@@ -317,7 +317,7 @@ ApplicationWindow {
                         const page = backend.page
                         if (page === "note" && seenPage !== "note")
                             Qt.callLater(function() {
-                                editor.forceActiveFocus()
+                                editor.focusEditor()
                                 editor.cursorPosition = editor.length
                             })
                         if (page !== "note" && seenPage === "note")
