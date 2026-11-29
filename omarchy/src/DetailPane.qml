@@ -2,51 +2,121 @@ import QtQuick
 import QtQuick.Controls
 import QtQuick.Controls.Material
 
-TextArea {
-    id: editor
-    wrapMode: TextArea.Wrap
-    readOnly: backend.page === "article"
-    color: "#f4f4f5"
-    Material.accent: theme.accent
-    placeholderText: backend.page === "note" ? qsTr("Write the note") : ""
-    // Typing breaks a text: binding, so the next note would keep this text and
-    // saveDetail would write it onto that note. The field is filled only when
-    // the open document changes, and an article is scrolled to its saved place once.
-    property string placedKey: ""
-    property string scrolledKey: ""
-    property bool applying: false
-    onActiveFocusChanged: backend.setComposing(activeFocus)
-    onTextChanged: if (!applying && backend.page === "note" && activeFocus) backend.saveDetail(text)
-    function showDocument() {
-        const note = backend.page === "note"
-        const article = backend.page === "article"
-        if (!note && !article) {
-            placedKey = ""
-            scrolledKey = ""
-            return
-        }
-        const key = backend.detailKey
-        if (!(note && activeFocus && key === placedKey)) {
-            if (text !== backend.detail) {
-                applying = true
-                text = backend.detail
-                applying = false
+// TextArea grows with its text and does not scroll, so a long note paints past
+// the window. TextArea.flickable keeps the caret on screen while typing.
+Flickable {
+    id: scroller
+    clip: true
+    boundsBehavior: Flickable.StopAtBounds
+    flickableDirection: Flickable.VerticalFlick
+
+    function focusEditor() {
+        editor.forceActiveFocus()
+    }
+    property alias cursorPosition: editor.cursorPosition
+    property alias length: editor.length
+
+    // Qt's wheel handler on Wayland moves about one row per notch, and a
+    // trackpad pixelDelta is left raw. Four desktop steps matches the list.
+    function clampedContentY(y) {
+        const top = originY
+        const bottom = originY + Math.max(0, contentHeight - height)
+        return Math.max(top, Math.min(bottom, y))
+    }
+    function wheelDistance(wheel) {
+        const notch = Math.max(1, Application.styleHints.wheelScrollLines) * 24 * 4
+        const device = wheel.device
+        const trackpad = device && (device.type === PointerDevice.TouchPad
+                                     || device.pointerType === PointerDevice.Finger)
+        if (trackpad)
+            return wheel.pixelDelta.y !== 0 ? wheel.pixelDelta.y * 4 : wheel.angleDelta.y / 120 * notch
+        if (wheel.angleDelta.y !== 0)
+            return wheel.angleDelta.y / 120 * notch
+        return wheel.pixelDelta.y * 4
+    }
+    onHeightChanged: editor.placeReading()
+
+    WheelHandler {
+        blocking: true
+        onWheel: wheel => {
+            const dy = scroller.wheelDistance(wheel)
+            if (dy !== 0) {
+                scroller.cancelFlick()
+                scroller.contentY = scroller.clampedContentY(scroller.contentY - dy)
             }
-            placedKey = key
+            wheel.accepted = true
         }
-        if (article && scrolledKey !== key)
-            placeReading()
     }
-    function placeReading() {
-        if (backend.page !== "article" || contentHeight <= height)
-            return
-        contentY = (contentHeight - height) * backend.readingFraction
-        scrolledKey = backend.detailKey
+
+    ScrollBar.vertical: ScrollBar {
+        policy: ScrollBar.AsNeeded
     }
-    onContentHeightChanged: if (backend.page === "article" && scrolledKey !== backend.detailKey) placeReading()
-    Connections {
-        target: backend
-        function onChanged() { editor.showDocument() }
+
+    TextArea.flickable: TextArea {
+        id: editor
+        wrapMode: TextArea.Wrap
+        readOnly: backend.page === "article"
+        color: "#f4f4f5"
+        Material.accent: theme.accent
+        placeholderText: backend.page === "note" ? qsTr("Write the note") : ""
+        // Typing breaks a text: binding, so the next note would keep this text and
+        // saveDetail would write it onto that note. The field is filled only when
+        // the open document changes, and an article is scrolled to its saved place once.
+        property string placedKey: ""
+        property string scrolledKey: ""
+        property bool applying: false
+        property bool placing: false
+        onActiveFocusChanged: backend.setComposing(activeFocus)
+        onTextChanged: if (!applying && backend.page === "note" && activeFocus) backend.saveDetail(text)
+        function showDocument() {
+            const note = backend.page === "note"
+            const article = backend.page === "article"
+            if (!note && !article) {
+                placedKey = ""
+                scrolledKey = ""
+                return
+            }
+            const key = backend.detailKey
+            const switched = key !== placedKey
+            // A content-height signal during the fill would place, then this reset
+            // would throw that place away. Clear first, and place after the fill.
+            if (switched) {
+                scrolledKey = ""
+                scroller.contentY = 0
+            }
+            if (!(note && activeFocus && key === placedKey)) {
+                if (text !== backend.detail) {
+                    applying = true
+                    text = backend.detail
+                    applying = false
+                }
+                placedKey = key
+            }
+            if (article && scrolledKey !== key)
+                placeReading()
+        }
+        function placeReading() {
+            if (placing || applying || backend.page !== "article" || scrolledKey === backend.detailKey || scroller.height <= 0)
+                return
+            const span = Math.max(0, editor.implicitHeight - scroller.height)
+            if (span <= 0)
+                return
+            placing = true
+            const y = span * backend.readingFraction
+            // The caret follows the viewport. Leaving it at the top would scroll
+            // the article back there the next time the text is laid out.
+            const pos = positionAt(leftPadding + 1, y + topPadding + 1)
+            if (pos >= 0 && cursorPosition !== pos)
+                cursorPosition = pos
+            scroller.contentY = scroller.clampedContentY(y)
+            scrolledKey = backend.detailKey
+            placing = false
+        }
+        onContentHeightChanged: placeReading()
+        Connections {
+            target: backend
+            function onChanged() { editor.showDocument() }
+        }
+        Component.onCompleted: showDocument()
     }
-    Component.onCompleted: showDocument()
 }
