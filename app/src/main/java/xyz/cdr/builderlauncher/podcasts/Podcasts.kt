@@ -469,6 +469,25 @@ object Podcasts {
     /** Starting a foreground service only to stop it crashes the launcher if startForeground is skipped. */
     fun startsForegroundServiceToStop(): Boolean = false
 
+    /**
+     * stopService destroys the service without onStartCommand. The foreground
+     * notification has to drop before the session is released, or Android kills
+     * a mediaPlayback service that never called stopForeground.
+     */
+    fun releaseForegroundPlayback(stopForeground: () -> Unit, release: () -> Unit) {
+        stopForeground()
+        release()
+    }
+
+    fun foregroundReleaseOrder(): List<String> {
+        val order = mutableListOf<String>()
+        releaseForegroundPlayback(
+            stopForeground = { order += "foreground" },
+            release = { order += "release" },
+        )
+        return order
+    }
+
     fun shouldOpenNowPlaying(action: String?, openExtra: Boolean): Boolean =
         action == ACTION_NOW_PLAYING || openExtra
 

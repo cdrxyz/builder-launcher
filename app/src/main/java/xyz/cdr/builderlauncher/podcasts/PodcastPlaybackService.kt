@@ -161,13 +161,19 @@ class PodcastPlaybackService : Service() {
     }
 
     override fun onDestroy() {
-        PodcastPlayer.persist()
-        session?.isActive = false
-        session?.release()
-        session = null
+        ready = false
         scope?.cancel()
         scope = null
         job = null
+        Podcasts.releaseForegroundPlayback(
+            stopForeground = { stopForeground(STOP_FOREGROUND_REMOVE) },
+            release = {
+                PodcastPlayer.persist()
+                session?.isActive = false
+                session?.release()
+                session = null
+            },
+        )
         super.onDestroy()
     }
 
