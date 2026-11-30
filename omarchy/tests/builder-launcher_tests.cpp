@@ -513,6 +513,23 @@ void BuilderLauncherTests::checkedTaskStaysUntilItLeaves() {
     QCOMPARE(backend.rows().at(0).toMap().value(QStringLiteral("id")).toString(), other);
     QCOMPARE(backend.rows().at(1).toMap().value(QStringLiteral("id")).toString(), id);
     QCOMPARE(backend.rows().at(1).toMap().value(QStringLiteral("kind")).toString(), QStringLiteral("done"));
+    // The highlight stays on the row that was underneath. It does not follow
+    // the finished task into the completed section.
+    QCOMPARE(backend.selected(), 0);
+
+    backend.setDraft(QStringLiteral("Plane the edge"));
+    backend.submit();
+    QCOMPARE(backend.rows().at(1).toMap().value(QStringLiteral("id")).toString(), other);
+    backend.moveSelection(1);
+    backend.toggleSelection();
+    QCOMPARE(backend.taskPhase(other), QStringLiteral("hold"));
+    QCOMPARE(backend.selected(), 1);
+    QTest::qWait(kTaskCompleteHoldMs + kTaskCompleteLeaveMs + 300);
+    QCOMPARE(backend.taskPhase(other), QString());
+    QCOMPARE(backend.selected(), 0);
+    QCOMPARE(backend.rows().at(0).toMap().value(QStringLiteral("kind")).toString(), QStringLiteral("todo"));
+    QCOMPARE(backend.rows().at(1).toMap().value(QStringLiteral("id")).toString(), other);
+    QCOMPARE(backend.rows().at(1).toMap().value(QStringLiteral("kind")).toString(), QStringLiteral("done"));
 }
 
 QTEST_MAIN(BuilderLauncherTests)

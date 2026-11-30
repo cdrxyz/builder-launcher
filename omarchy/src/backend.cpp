@@ -287,29 +287,58 @@ void Backend::advanceSettling() {
         armSettleTimer(now);
         return;
     }
-    bool removed = false;
+    QSet<QString> removedIds;
     for (auto it = before.cbegin(); it != before.cend(); ++it) {
         if (!m_settling.contains(it.key()))
-            removed = true;
+            removedIds.insert(it.key());
     }
     const QString keep = selectedId();
+    const int slot = m_selected;
     noteSettle();
-    if (removed)
-        rebuild();
-    else
+    if (removedIds.isEmpty())
         armSettleTimer(now);
+    else
+        rebuild();
     publishBar();
-    if (!removed || keep.isEmpty())
+    if (removedIds.isEmpty())
         return;
     const auto rows = visibleRows();
-    for (int index = 0; index < rows.size(); ++index) {
-        if (rows.at(index).toMap().value(QStringLiteral("id")).toString() != keep)
-            continue;
-        if (m_selected != index) {
-            m_selected = index;
-            emit changed();
+    if (rows.isEmpty())
+        return;
+    auto idAt = [&](int index) {
+        if (index < 0 || index >= rows.size())
+            return QString();
+        return rows.at(index).toMap().value(QStringLiteral("id")).toString();
+    };
+    auto kindAt = [&](int index) {
+        if (index < 0 || index >= rows.size())
+            return QString();
+        return rows.at(index).toMap().value(QStringLiteral("kind")).toString();
+    };
+    int index = -1;
+    if (removedIds.contains(keep)) {
+        // The finished row left this slot, so the next row has slid up into it.
+        // That copy also reappears at the top of the completed section. Stay
+        // with the row now in the slot, and step up if the slot is that section.
+        index = qBound(0, slot, static_cast<int>(rows.size()) - 1);
+        if (idAt(index) == keep || kindAt(index) == QLatin1String("done")) {
+            int above = index - 1;
+            while (above >= 0 && (removedIds.contains(idAt(above)) || kindAt(above) == QLatin1String("done")))
+                --above;
+            if (above >= 0)
+                index = above;
         }
-        break;
+    } else {
+        for (int i = 0; i < rows.size(); ++i) {
+            if (idAt(i) != keep)
+                continue;
+            index = i;
+            break;
+        }
+    }
+    if (index >= 0 && m_selected != index) {
+        m_selected = index;
+        emit changed();
     }
 }
 
