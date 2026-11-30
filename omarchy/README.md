@@ -72,7 +72,10 @@ invite code matches. Otherwise the same control joins the waitlist. A saved
 email is not treated as a live session. Logout revokes the refresh token.
 
 Sync waits 2 seconds after an ordinary edit, 5 seconds after a reorder, and
-8 seconds after a note keystroke. Podcast episode files stay on this desk.
+8 seconds after a note keystroke. While the desk is signed in it also pulls
+every 5 minutes, including while the window is hidden, so edits from the phone
+arrive on their own. A pull that matches the local vault stays quiet. Podcast
+episode files stay on this desk.
 The playhead is written about every 10 seconds, and the next play continues
 from that place, the same way the page does. The account copy keeps shows
 and progress.

@@ -104,8 +104,8 @@ public:
     Q_INVOKABLE void editSelection();
     Q_INVOKABLE void undo();
     Q_INVOKABLE void redo();
-    Q_INVOKABLE void pull();
-    Q_INVOKABLE void push();
+    Q_INVOKABLE void pull(bool quiet = false);
+    Q_INVOKABLE void push(bool quiet = false);
     Q_INVOKABLE void signIn(const QString &email, const QString &password);
     Q_INVOKABLE void signUp(const QString &email, const QString &password, const QString &code);
     Q_INVOKABLE void joinWaitlist(const QString &email);
@@ -165,10 +165,12 @@ private:
     void loadLocal();
     void scheduleSync(const QString &hold);
     void syncIfDue();
+    void armBackgroundSync();
+    void syncInBackground();
     void api(const QString &method, const QString &path, const QJsonObject &body, bool refresh,
              const std::function<void(QJsonObject, QString)> &done);
     void afterAuth(const QJsonObject &body);
-    void applyRemote(const QJsonObject &remote, bool existed);
+    void applyRemote(const QJsonObject &remote, bool existed, bool quiet);
     void finishPush(const QJsonObject &remote);
     QString selectedId() const;
     void playUrl(const QString &url, const QString &title, const QString &show, const QString &episodeId = {});
@@ -224,6 +226,8 @@ private:
     int m_selected = 0;
     int m_homePane = 0;
     int m_revision = 0;
+    // Bumped on every local edit. A push that started earlier must not replace a later undo.
+    int m_editGen = 0;
     bool m_dirty = false;
     bool m_syncing = false;
     bool m_includeAi = false;
@@ -232,6 +236,7 @@ private:
     bool m_refreshing = false;
     qint64 m_holdUntil = 0;
     QTimer m_syncTimer;
+    QTimer m_backgroundSync;
     QTimer m_clockTimer;
     QSet<QString> m_habitReminded;
     QString m_editingHabitId;

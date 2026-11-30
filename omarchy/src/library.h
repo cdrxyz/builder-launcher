@@ -24,6 +24,10 @@ bool signupCodeOpens(const QString &code);
 
 QJsonObject addTask(QJsonObject doc, const QString &text, qint64 now);
 QJsonObject toggleTask(QJsonObject doc, const QString &id, qint64 now);
+// Ctrl+Z restores an older snapshot. A check that already synced wins that merge
+// because its completion time is newer than the snapshot. Stamp the restored
+// rows so the undo is the edit that sticks.
+QJsonObject stampUndo(const QJsonObject &current, QJsonObject restored, qint64 now);
 QJsonObject updateItemText(QJsonObject doc, const QString &id, const QString &text, qint64 now);
 QJsonObject deleteItem(QJsonObject doc, const QString &id, qint64 now);
 QJsonObject moveOpenTask(QJsonObject doc, int from, int to, qint64 now);
@@ -99,6 +103,18 @@ double articleReadingFraction(const QJsonObject &doc, const QString &articleId);
 
 // The page writes a playhead about every 10 seconds, or at once on pause.
 bool playbackDue(qint64 lastSavedAt, qint64 now, qint64 lastPos, qint64 pos, bool force);
+
+// While the desk is signed in, pull remote edits on this cadence. Same interval
+// the phone uses while it is open.
+constexpr qint64 BACKGROUND_SYNC_MS = 5LL * 60 * 1000;
+
+enum class BackgroundSync { Wait, Pull, Push };
+
+// Wait while signed out, while a request is in flight, while a push is already
+// scheduled, or while an editor is open and its quiet period has not elapsed.
+// Push local edits that are still dirty. Otherwise pull.
+BackgroundSync backgroundSyncAction(bool signedIn, bool syncing, bool scheduled, bool composing, bool dirty, qint64 now,
+                                    qint64 holdUntil);
 bool playbackFinished(qint64 positionMs, qint64 durationMs);
 QJsonObject saveEpisodeProgress(QJsonObject doc, const QString &episodeId, qint64 positionMs, qint64 durationMs,
                                 qint64 now, bool ended);

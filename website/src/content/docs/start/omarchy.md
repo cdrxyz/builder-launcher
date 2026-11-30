@@ -43,5 +43,7 @@ After a later `git pull`, run `./bin/install` again.
 
 Open **Settings**. Sign in with the same email as the phone. Create account appears only while the invite code matches. Otherwise that control joins the waitlist.
 
+A signed-in desk pulls every 5 minutes, including while the window is hidden, and a pull that already matches stays quiet.
+
 Turn on **Include AI credentials** before `?` can use a synced key. A home Hermes box on the LAN stays on the phone.
 

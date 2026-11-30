@@ -71,6 +71,7 @@ void Backend::afterAuth(const QJsonObject &body) {
     m_refresh = body.value(QStringLiteral("refreshToken")).toString();
     saveSession();
     emit changed();
+    armBackgroundSync();
     pull();
 }
 
@@ -122,6 +123,7 @@ void Backend::signOut() {
     m_refresh.clear();
     m_email.clear();
     saveSession();
+    m_backgroundSync.stop();
     if (!token.isEmpty() && token != QLatin1String("demo"))
         api(QStringLiteral("POST"), QStringLiteral("/api/auth/logout"), body, false, [](QJsonObject, QString) {});
     setStatus(tr("Signed out."));
@@ -147,44 +149,60 @@ void Backend::saveApiKey(const QString &key) {
     setStatus(key.trimmed().isEmpty() ? tr("Cleared the API key.") : tr("Saved the API key."));
 }
 
-void Backend::pull() {
+void Backend::pull(bool quiet) {
     if (m_token.isEmpty() || m_token == QLatin1String("demo")) {
-        setStatus(tr("Sign in to sync."));
+        if (!quiet)
+            setStatus(tr("Sign in to sync."));
         return;
     }
     m_syncing = true;
     emit changed();
-    api(QStringLiteral("GET"), QStringLiteral("/api/vault"), {}, true, [this](QJsonObject body, QString error) {
+    api(QStringLiteral("GET"), QStringLiteral("/api/vault"), {}, true, [this, quiet](QJsonObject body, QString error) {
         m_syncing = false;
         if (!error.isEmpty()) {
-            setStatus(error);
+            if (!quiet)
+                setStatus(error);
             emit changed();
             return;
         }
         const bool existed = !body.value(QStringLiteral("document")).isNull() && body.value(QStringLiteral("document")).isObject();
-        applyRemote(body.value(QStringLiteral("document")).toObject(), existed);
+        applyRemote(body.value(QStringLiteral("document")).toObject(), existed, quiet);
     });
 }
 
-void Backend::push() {
+void Backend::push(bool quiet) {
     if (m_token.isEmpty() || m_token == QLatin1String("demo")) {
-        setStatus(tr("Sign in to sync."));
+        if (!quiet)
+            setStatus(tr("Sign in to sync."));
         return;
     }
     m_syncing = true;
     emit changed();
+    const int generation = m_editGen;
     const auto local = m_doc;
     QJsonObject body;
     body.insert(QStringLiteral("document"), slimDoc(m_doc));
-    api(QStringLiteral("PUT"), QStringLiteral("/api/vault"), body, true, [this, local](QJsonObject body, QString error) {
+    api(QStringLiteral("PUT"), QStringLiteral("/api/vault"), body, true, [this, local, generation, quiet](QJsonObject body, QString error) {
         m_syncing = false;
         if (!error.isEmpty()) {
-            setStatus(error);
+            if (!quiet)
+                setStatus(error);
             emit changed();
             return;
         }
         m_revision = body.value(QStringLiteral("revision")).toInt();
-        m_doc = restoreLocalMedia(body.value(QStringLiteral("document")).toObject(), local);
+        const auto remote = body.value(QStringLiteral("document")).toObject();
+        // Undo or another edit landed while this upload was in flight. Join it
+        // with the saved copy and send that, instead of putting the check back.
+        if (generation != m_editGen) {
+            m_doc = restoreLocalMedia(mergeDocs(m_doc, remote), m_doc);
+            m_dirty = true;
+            saveVault();
+            rebuild();
+            scheduleSync({});
+            return;
+        }
+        m_doc = restoreLocalMedia(remote, local);
         m_dirty = false;
         saveVault();
         setStatus(tr("Synced."));
@@ -193,11 +211,11 @@ void Backend::push() {
     });
 }
 
-void Backend::applyRemote(const QJsonObject &remote, bool existed) {
+void Backend::applyRemote(const QJsonObject &remote, bool existed, bool quiet) {
     if (!existed) {
         if (m_dirty)
-            push();
-        else
+            push(quiet);
+        else if (!quiet)
             setStatus(tr("Signed in. Nothing in the account yet."));
         emit changed();
         return;
@@ -207,7 +225,13 @@ void Backend::applyRemote(const QJsonObject &remote, bool existed) {
     m_revision = 0;
     if (m_dirty || slimDiffers(merged, remote)) {
         m_doc = merged;
-        push();
+        push(quiet);
+        return;
+    }
+    // A background pull that already matches the desk should not repaint the
+    // list or replace the status line.
+    if (quiet && !slimDiffers(merged, local)) {
+        emit changed();
         return;
     }
     m_doc = restoreLocalMedia(merged, local);
@@ -406,8 +430,10 @@ bool Backend::signupOpens(const QString &code) const {
 void Backend::undo() {
     if (m_undo.isEmpty())
         return;
+    const auto restored = stampUndo(m_doc, m_undo.takeLast(), QDateTime::currentMSecsSinceEpoch());
     m_redo.append(m_doc);
-    m_doc = m_undo.takeLast();
+    m_doc = restored;
+    ++m_editGen;
     m_dirty = true;
     saveVault();
     rebuild();
@@ -417,8 +443,10 @@ void Backend::undo() {
 void Backend::redo() {
     if (m_redo.isEmpty())
         return;
+    const auto restored = stampUndo(m_doc, m_redo.takeLast(), QDateTime::currentMSecsSinceEpoch());
     m_undo.append(m_doc);
-    m_doc = m_redo.takeLast();
+    m_doc = restored;
+    ++m_editGen;
     m_dirty = true;
     saveVault();
     rebuild();
@@ -638,6 +666,7 @@ void Backend::checkpointPlayback(bool force, bool ended) {
     m_playSavedPos = pos;
     // A moving playhead is not an edit Ctrl+Z should undo.
     m_doc = saveEpisodeProgress(m_doc, m_episodeId, pos, dur, now, ended);
+    ++m_editGen;
     m_dirty = true;
     saveVault();
     scheduleSync({});

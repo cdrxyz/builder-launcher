@@ -24,6 +24,7 @@ private slots:
     void slashResolvesAUniquePrefix();
     void feedEpisodesUseShowId();
     void playbackWaitsTenSeconds();
+    void backgroundSyncPullsEveryFiveMinutes();
     void playbackMarksNearlyFinished();
     void playbackProgressRoundTrips();
     void feedsRefreshEmptyShowsFirst();
@@ -37,6 +38,7 @@ private slots:
     void habitParsesNoonAndEditsInPlace();
     void taskSettleHoldsThenLeaves();
     void checkedTaskStaysUntilItLeaves();
+    void undoOfACheckStaysOpenAfterSync();
 
 private:
     static void write(const QString &path, const QByteArray &contents) {
@@ -141,6 +143,19 @@ void BuilderLauncherTests::playbackWaitsTenSeconds() {
     QVERIFY(playbackDue(0, 5000, 0, 20000, false));
     QVERIFY(playbackDue(0, 11000, 0, 1000, false));
     QVERIFY(playbackDue(1000, 1500, 0, 0, true));
+}
+
+void BuilderLauncherTests::backgroundSyncPullsEveryFiveMinutes() {
+    QCOMPARE(BACKGROUND_SYNC_MS, 5LL * 60 * 1000);
+    const qint64 now = 1000000;
+    QCOMPARE(backgroundSyncAction(false, false, false, false, false, now, 0), BackgroundSync::Wait);
+    QCOMPARE(backgroundSyncAction(true, true, false, false, false, now, 0), BackgroundSync::Wait);
+    QCOMPARE(backgroundSyncAction(true, false, true, false, true, now, 0), BackgroundSync::Wait);
+    QCOMPARE(backgroundSyncAction(true, false, false, true, true, now, now + 1000), BackgroundSync::Wait);
+    QCOMPARE(backgroundSyncAction(true, false, false, true, false, now, 0), BackgroundSync::Wait);
+    QCOMPARE(backgroundSyncAction(true, false, false, true, true, now, now - 1), BackgroundSync::Push);
+    QCOMPARE(backgroundSyncAction(true, false, false, false, true, now, 0), BackgroundSync::Push);
+    QCOMPARE(backgroundSyncAction(true, false, false, false, false, now, 0), BackgroundSync::Pull);
 }
 
 void BuilderLauncherTests::playbackMarksNearlyFinished() {
@@ -530,6 +545,41 @@ void BuilderLauncherTests::checkedTaskStaysUntilItLeaves() {
     QCOMPARE(backend.rows().at(0).toMap().value(QStringLiteral("kind")).toString(), QStringLiteral("todo"));
     QCOMPARE(backend.rows().at(1).toMap().value(QStringLiteral("id")).toString(), other);
     QCOMPARE(backend.rows().at(1).toMap().value(QStringLiteral("kind")).toString(), QStringLiteral("done"));
+}
+
+void BuilderLauncherTests::undoOfACheckStaysOpenAfterSync() {
+    QJsonObject open = addTask(emptyDoc(1), QStringLiteral("buy screws"), 1000);
+    const QString id = open.value(QStringLiteral("items")).toArray().first().toObject().value(QStringLiteral("id")).toString();
+    open = addTask(open, QStringLiteral("leave this"), 1100);
+    const auto checked = toggleTask(open, id, 2000);
+    const auto undone = stampUndo(checked, open, 2000);
+    const auto checkItem = [&](const QJsonObject &doc) {
+        for (const auto &value : doc.value(QStringLiteral("items")).toArray()) {
+            const auto item = value.toObject();
+            if (item.value(QStringLiteral("id")).toString() == id)
+                return item;
+        }
+        return QJsonObject();
+    };
+    const auto reopened = checkItem(undone);
+    QVERIFY(reopened.value(QStringLiteral("completedAt")).isNull());
+    QCOMPARE(reopened.value(QStringLiteral("updatedAt")).toDouble(), 2001.0);
+    QCOMPARE(reopened.value(QStringLiteral("text")).toString(), QStringLiteral("buy screws"));
+    // The task that was not part of the undo keeps its own stamp.
+    QCOMPARE(openTodos(undone).at(0).value(QStringLiteral("text")).toString(), QStringLiteral("leave this"));
+    QCOMPARE(openTodos(undone).at(0).value(QStringLiteral("updatedAt")).toDouble(), 0.0);
+
+    for (const auto &merged : {mergeDocs(undone, checked), mergeDocs(checked, undone)}) {
+        const auto item = checkItem(merged);
+        QVERIFY(item.value(QStringLiteral("completedAt")).isNull());
+        QCOMPARE(item.value(QStringLiteral("updatedAt")).toDouble(), 2001.0);
+    }
+
+    const auto again = stampUndo(undone, checked, 3000);
+    for (const auto &merged : {mergeDocs(again, undone), mergeDocs(undone, again)}) {
+        QCOMPARE(checkItem(merged).value(QStringLiteral("completedAt")).toDouble(), 2000.0);
+        QCOMPARE(checkItem(merged).value(QStringLiteral("updatedAt")).toDouble(), 3000.0);
+    }
 }
 
 QTEST_MAIN(BuilderLauncherTests)
