@@ -200,11 +200,23 @@ ApplicationWindow {
                     }
                     Component.onCompleted: followedSelection = backend.selected
                     delegate: Item {
+                        id: taskRow
                         width: list.width
                         required property var modelData
                         required property int index
-                        implicitHeight: Math.max(52, row.implicitHeight + 16)
+                        // taskSettleTick is read so the phase follows the timer without
+                        // rebuilding the list. A rebuild would restart the leave.
+                        readonly property string phase: backend.taskSettleTick >= 0 ? backend.taskPhase(modelData.id) : ""
+                        readonly property bool marked: phase === "hold" || phase === "leave" || modelData.kind === "done"
+                        readonly property int fullHeight: Math.max(52, row.implicitHeight + 16)
+                        property real shown: phase === "leave" ? 0 : 1
+                        implicitHeight: fullHeight * shown
                         height: implicitHeight
+                        opacity: shown
+                        clip: true
+                        Behavior on shown {
+                            NumberAnimation { duration: backend.taskLeaveMs; easing.type: Easing.InOutQuad }
+                        }
                         Rectangle {
                             anchors.fill: parent
                             radius: win.pad
@@ -217,7 +229,7 @@ ApplicationWindow {
                                 anchors.verticalCenter: parent.verticalCenter
                                 anchors.margins: 10
                                 Label {
-                                    text: modelData.kind === "todo" ? "○" : modelData.kind === "done" ? "●" : ""
+                                    text: modelData.kind === "todo" || modelData.kind === "done" ? (taskRow.marked ? "●" : "○") : ""
                                     color: theme.accent
                                     visible: text.length > 0
                                 }
@@ -226,6 +238,7 @@ ApplicationWindow {
                                     spacing: 0
                                     Label {
                                         text: modelData.title
+                                        font.strikeout: taskRow.phase === "hold" || taskRow.phase === "leave"
                                         wrapMode: modelData.kind === "message" ? Text.Wrap : Text.NoWrap
                                         elide: modelData.kind === "message" ? Text.ElideNone : Text.ElideRight
                                         Layout.fillWidth: true

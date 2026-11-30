@@ -121,6 +121,8 @@ Backend::Backend(QObject *parent) : QObject(parent), m_audio(this), m_player(thi
     m_barTimer.setSingleShot(true);
     m_barTimer.setInterval(400);
     connect(&m_barTimer, &QTimer::timeout, this, &Backend::publishBar);
+    m_settleTimer.setSingleShot(true);
+    connect(&m_settleTimer, &QTimer::timeout, this, &Backend::advanceSettling);
     m_barPulse.setInterval(2000);
     connect(&m_barPulse, &QTimer::timeout, this, &Backend::publishBar);
     m_barPulse.start();
@@ -238,6 +240,108 @@ void Backend::scheduleBar() {
         m_barTimer.start();
 }
 
+QString Backend::taskPhase(const QString &id) const {
+    const auto found = m_settling.constFind(id);
+    return found == m_settling.constEnd() ? QString() : found->phase;
+}
+
+void Backend::noteSettle() {
+    ++m_taskSettleTick;
+    emit taskSettleChanged();
+}
+
+void Backend::pruneSettling() {
+    QSet<QString> doneIds;
+    for (const auto &item : doneTodos(m_doc))
+        doneIds.insert(item.value(QStringLiteral("id")).toString());
+    const auto ids = m_settling.keys();
+    bool dropped = false;
+    for (const auto &id : ids) {
+        if (doneIds.contains(id))
+            continue;
+        m_settling.remove(id);
+        dropped = true;
+    }
+    if (dropped)
+        noteSettle();
+}
+
+void Backend::armSettleTimer(qint64 now) {
+    qint64 wait = -1;
+    for (auto it = m_settling.cbegin(); it != m_settling.cend(); ++it) {
+        const qint64 left = it->until - now;
+        wait = wait < 0 ? left : qMin(wait, left);
+    }
+    if (wait < 0) {
+        m_settleTimer.stop();
+        return;
+    }
+    m_settleTimer.start(static_cast<int>(qBound(qint64(1), wait, qint64(60000))));
+}
+
+void Backend::advanceSettling() {
+    const qint64 now = QDateTime::currentMSecsSinceEpoch();
+    const auto before = m_settling;
+    m_settling = advanceTaskSettle(m_settling, now);
+    if (m_settling == before) {
+        armSettleTimer(now);
+        return;
+    }
+    bool removed = false;
+    for (auto it = before.cbegin(); it != before.cend(); ++it) {
+        if (!m_settling.contains(it.key()))
+            removed = true;
+    }
+    const QString keep = selectedId();
+    noteSettle();
+    if (removed)
+        rebuild();
+    else
+        armSettleTimer(now);
+    publishBar();
+    if (!removed || keep.isEmpty())
+        return;
+    const auto rows = visibleRows();
+    for (int index = 0; index < rows.size(); ++index) {
+        if (rows.at(index).toMap().value(QStringLiteral("id")).toString() != keep)
+            continue;
+        if (m_selected != index) {
+            m_selected = index;
+            emit changed();
+        }
+        break;
+    }
+}
+
+void Backend::toggleTodo(const QString &id) {
+    const auto item = findById(m_doc.value(QStringLiteral("items")).toArray(), id);
+    if (item.value(QStringLiteral("kind")).toString().compare(QLatin1String("todo"), Qt::CaseInsensitive) != 0)
+        return;
+    const auto completed = item.value(QStringLiteral("completedAt"));
+    const bool done = !completed.isUndefined() && !completed.isNull();
+    const qint64 now = QDateTime::currentMSecsSinceEpoch();
+    if (done) {
+        // A second click during the pause or the leave restores the task.
+        m_settling = cancelTaskSettle(m_settling, id);
+        noteSettle();
+        mutate(toggleTask(m_doc, id, now));
+        publishBar();
+        return;
+    }
+    int index = 0;
+    const auto shown = displayOpenTodos(m_doc, m_settling);
+    for (int i = 0; i < shown.size(); ++i) {
+        if (shown.at(i).value(QStringLiteral("id")).toString() == id) {
+            index = i;
+            break;
+        }
+    }
+    m_settling = beginTaskSettle(m_settling, id, index, now);
+    noteSettle();
+    mutate(toggleTask(m_doc, id, now));
+    publishBar();
+}
+
 void Backend::publishBar() {
     if (m_token == QLatin1String("demo"))
         return;
@@ -263,7 +367,7 @@ void Backend::publishBar() {
     const auto current = m_forecast.value(QStringLiteral("current")).toObject();
     if (current.contains(QStringLiteral("temperature_2m")))
         temp = tr("%1°").arg(displayTemp(current.value(QStringLiteral("temperature_2m")).toDouble()));
-    auto status = barStatus(m_doc, m_quotes, media, reading, temp, deskLocale());
+    auto status = barStatus(m_doc, m_quotes, media, reading, temp, deskLocale(), m_settling);
     status.insert(QStringLiteral("at"), double(QDateTime::currentMSecsSinceEpoch()));
     writePrivate(barStatusPath(), QJsonDocument(status).toJson(QJsonDocument::Compact));
 }
@@ -312,11 +416,7 @@ void Backend::handleBar(const QJsonObject &command) {
         return;
     }
     if (name == QLatin1String("toggle")) {
-        const QString id = command.value(QStringLiteral("id")).toString();
-        const auto item = findById(m_doc.value(QStringLiteral("items")).toArray(), id);
-        if (item.value(QStringLiteral("kind")).toString().compare(QLatin1String("todo"), Qt::CaseInsensitive) != 0)
-            return;
-        mutate(toggleTask(m_doc, id, QDateTime::currentMSecsSinceEpoch()));
+        toggleTodo(command.value(QStringLiteral("id")).toString());
         return;
     }
     if (name == QLatin1String("add")) {
@@ -685,6 +785,7 @@ QString Backend::selectedId() const {
 }
 
 void Backend::rebuild() {
+    pruneSettling();
     m_rows.clear();
     m_menu.clear();
     const auto add = [this](const QVariantMap &entry) { m_rows.append(entry); };
@@ -705,7 +806,7 @@ void Backend::rebuild() {
         }
     }
     if (m_page == QLatin1String("home")) {
-        const auto open = openTodos(m_doc);
+        const auto open = displayOpenTodos(m_doc, m_settling);
         if (m_homePane == 1) {
             const qint64 now = QDateTime::currentMSecsSinceEpoch();
             add(row(QStringLiteral("graph"), habitDayLabel(m_doc, now), tr("today"), {}, QStringLiteral("label")));
@@ -729,7 +830,8 @@ void Backend::rebuild() {
             }
         }
         if (m_homePane != 1 && open.size() > 3)
-            add(row(QStringLiteral("tasks"), tr("All tasks"), tr("%n open tasks", "", open.size()), {}, QStringLiteral("link")));
+            add(row(QStringLiteral("tasks"), tr("All tasks"), tr("%n open tasks", "", openTodos(m_doc).size()), {},
+                    QStringLiteral("link")));
         if (!weatherPlace().isEmpty()) {
             const auto current = m_forecast.value(QStringLiteral("current")).toObject();
             QString trailing;
@@ -753,10 +855,10 @@ void Backend::rebuild() {
             break;
         }
     } else if (m_page == QLatin1String("tasks")) {
-        for (const auto &item : openTodos(m_doc))
+        for (const auto &item : displayOpenTodos(m_doc, m_settling))
             add(row(item.value(QStringLiteral("id")).toString(), item.value(QStringLiteral("text")).toString(), {}, {},
                     QStringLiteral("todo")));
-        for (const auto &item : doneTodos(m_doc))
+        for (const auto &item : displayDoneTodos(m_doc, m_settling))
             add(row(item.value(QStringLiteral("id")).toString(), item.value(QStringLiteral("text")).toString(), tr("done"), {},
                     QStringLiteral("done")));
     } else if (m_page == QLatin1String("habits")) {
@@ -884,4 +986,5 @@ void Backend::rebuild() {
     emit rowsChanged();
     emit changed();
     scheduleBar();
+    armSettleTimer(QDateTime::currentMSecsSinceEpoch());
 }

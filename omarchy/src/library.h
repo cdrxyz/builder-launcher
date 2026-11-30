@@ -31,6 +31,36 @@ QJsonObject addNote(QJsonObject doc, const QString &title, qint64 now);
 
 QVector<QJsonObject> openTodos(const QJsonObject &doc);
 QVector<QJsonObject> doneTodos(const QJsonObject &doc);
+
+// A checked task stays in the open list through a pause, then a slow leave.
+// Clicking it again during either phase restores it. The check is stored
+// immediately, so a sync during the pause still records it. The bar reads
+// taskLeaveMs from the status file so its fade matches this leave.
+constexpr int kTaskCompleteHoldMs = 1200;
+constexpr int kTaskCompleteLeaveMs = 700;
+
+struct TaskSettle {
+    QString phase;
+    qint64 until = 0;
+    qint64 leaveAt = 0;
+    int index = 0;
+};
+
+inline bool operator==(const TaskSettle &left, const TaskSettle &right) {
+    return left.phase == right.phase && left.until == right.until && left.leaveAt == right.leaveAt && left.index == right.index;
+}
+
+inline bool operator!=(const TaskSettle &left, const TaskSettle &right) { return !(left == right); }
+
+using TaskSettleMap = QHash<QString, TaskSettle>;
+
+TaskSettleMap beginTaskSettle(TaskSettleMap settling, const QString &id, int index, qint64 now);
+TaskSettleMap cancelTaskSettle(TaskSettleMap settling, const QString &id);
+TaskSettleMap advanceTaskSettle(TaskSettleMap settling, qint64 now);
+// Done tasks that are still settling stay where they were checked.
+QVector<QJsonObject> displayOpenTodos(const QJsonObject &doc, const TaskSettleMap &settling);
+QVector<QJsonObject> displayDoneTodos(const QJsonObject &doc, const TaskSettleMap &settling);
+
 QVector<QJsonObject> notesOf(const QJsonObject &doc);
 QString noteTitle(const QString &text);
 
@@ -109,7 +139,8 @@ QString deskDataDir();
 QString barSocketPath();
 QString barStatusPath();
 QJsonObject barStatus(const QJsonObject &doc, const QHash<QString, Quote> &quotes, const BarMedia &media,
-                      const BarMedia &reading, const QString &weatherTemp, const QLocale &locale);
+                      const BarMedia &reading, const QString &weatherTemp, const QLocale &locale,
+                      const TaskSettleMap &settling = {});
 // Text from the bar's add line. Empty after trim is rejected. Controls become
 // spaces so a paste cannot store a newline. Angle brackets stay in the vault;
 // the bar display strips those when it paints.

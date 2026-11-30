@@ -9,6 +9,8 @@ The Omarchy app is a keyboard desk for the same account as the phone and the pag
 
 Sign-in merges this desk with the account. It does not replace either side.
 
+Checking a task on the desk, or the circle in the bar panel, fills the mark and keeps the row in place. The row then slowly leaves. Click it again before it is gone, or press Space on that row, and the task comes back.
+
 ## Install
 
 ```sh

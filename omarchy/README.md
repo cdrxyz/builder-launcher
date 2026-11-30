@@ -37,7 +37,7 @@ To try it without installing the package:
 
 `./bin/test` checks the account merge against the web client's rules, plus tasks, alarms, quotes, and the theme fallback.
 
-The top bar shows the Builder mark. Click it and a panel opens under the bar with a line to add a task, the first three open tasks, play and pause for the podcast that is on, the article that is open, and the watchlist. Enter on that line adds the task. A circle marks a task done. The title opens that page. Article speech is not on this desk, so an open article is shown as reading rather than as something playing. Clicks go through `bar/desk`, which uses this checkout's build when that binary is present.
+The top bar shows the Builder mark. Click it and a panel opens under the bar with a line to add a task, the first three open tasks, play and pause for the podcast that is on, the article that is open, and the watchlist. Enter on that line adds the task. A circle marks a task done. The row stays put, with the circle filled, for a little over a second, then slowly leaves. Click the circle again before it is gone, or press Space on that row, and the task comes back. The same pause runs on the home list and the tasks page. The title opens that page. Article speech is not on this desk, so an open article is shown as reading rather than as something playing. Clicks go through `bar/desk`, which uses this checkout's build when that binary is present.
 
 After a later `git pull`, run `./bin/install` again. Sign in from Settings with the same account as the phone. Sign-in merges this desk with the account. It does not replace either side.
 

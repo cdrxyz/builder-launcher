@@ -224,6 +224,70 @@ QVector<QJsonObject> doneTodos(const QJsonObject &doc) {
     return done;
 }
 
+TaskSettleMap beginTaskSettle(TaskSettleMap settling, const QString &id, int index, qint64 now) {
+    if (id.isEmpty())
+        return settling;
+    TaskSettle entry;
+    entry.phase = QStringLiteral("hold");
+    entry.until = now + kTaskCompleteHoldMs;
+    entry.index = qMax(0, index);
+    settling.insert(id, entry);
+    return settling;
+}
+
+TaskSettleMap cancelTaskSettle(TaskSettleMap settling, const QString &id) {
+    settling.remove(id);
+    return settling;
+}
+
+TaskSettleMap advanceTaskSettle(TaskSettleMap settling, qint64 now) {
+    const auto ids = settling.keys();
+    for (const auto &id : ids) {
+        auto entry = settling.value(id);
+        if (now < entry.until)
+            continue;
+        // A timer that is a little late still plays the leave. One that slept
+        // through the whole leave drops the row instead of animating late.
+        if (entry.phase == QLatin1String("hold") && now < entry.until + kTaskCompleteLeaveMs) {
+            entry.phase = QStringLiteral("leave");
+            entry.leaveAt = now;
+            entry.until = now + kTaskCompleteLeaveMs;
+            settling.insert(id, entry);
+            continue;
+        }
+        settling.remove(id);
+    }
+    return settling;
+}
+
+QVector<QJsonObject> displayOpenTodos(const QJsonObject &doc, const TaskSettleMap &settling) {
+    auto open = openTodos(doc);
+    struct Held {
+        int index = 0;
+        QJsonObject item;
+    };
+    QVector<Held> held;
+    for (const auto &item : doneTodos(doc)) {
+        const auto found = settling.constFind(item.value(QStringLiteral("id")).toString());
+        if (found == settling.constEnd())
+            continue;
+        held.append(Held{found->index, item});
+    }
+    std::stable_sort(held.begin(), held.end(), [](const Held &left, const Held &right) { return left.index < right.index; });
+    for (const auto &entry : held)
+        open.insert(qBound(0, entry.index, static_cast<int>(open.size())), entry.item);
+    return open;
+}
+
+QVector<QJsonObject> displayDoneTodos(const QJsonObject &doc, const TaskSettleMap &settling) {
+    QVector<QJsonObject> shown;
+    for (const auto &item : doneTodos(doc)) {
+        if (!settling.contains(item.value(QStringLiteral("id")).toString()))
+            shown.append(item);
+    }
+    return shown;
+}
+
 QVector<QJsonObject> notesOf(const QJsonObject &doc) {
     QVector<QJsonObject> notes;
     for (const auto &value : itemsOf(doc)) {
@@ -1052,11 +1116,12 @@ QString barStatusPath() {
 }
 
 QJsonObject barStatus(const QJsonObject &doc, const QHash<QString, Quote> &quotes, const BarMedia &media,
-                      const BarMedia &reading, const QString &weatherTemp, const QLocale &locale) {
+                      const BarMedia &reading, const QString &weatherTemp, const QLocale &locale,
+                      const TaskSettleMap &settling) {
     QJsonObject status;
     QJsonArray todos;
     int shown = 0;
-    for (const auto &item : openTodos(doc)) {
+    for (const auto &item : displayOpenTodos(doc, settling)) {
         if (shown++ >= 3)
             break;
         const QString id = item.value(QStringLiteral("id")).toString();
@@ -1065,9 +1130,16 @@ QJsonObject barStatus(const QJsonObject &doc, const QHash<QString, Quote> &quote
         QJsonObject row;
         row.insert(QStringLiteral("id"), id);
         row.insert(QStringLiteral("title"), plainBar(item.value(QStringLiteral("text")).toString()));
+        const auto settle = settling.constFind(id);
+        if (settle != settling.constEnd()) {
+            row.insert(QStringLiteral("phase"), settle->phase);
+            if (settle->leaveAt > 0)
+                row.insert(QStringLiteral("leaveAt"), double(settle->leaveAt));
+        }
         todos.append(row);
     }
     status.insert(QStringLiteral("todos"), todos);
+    status.insert(QStringLiteral("taskLeaveMs"), kTaskCompleteLeaveMs);
 
     const auto mediaRow = [](const BarMedia &item) {
         QJsonObject row;
