@@ -183,6 +183,9 @@ private:
         QString detailId;
         bool podcastHits = false;
         QVariantList hits;
+        // Restored with the page. Left out of equality so a range change
+        // does not push another history entry.
+        QString stockRange;
         bool operator==(const Place &other) const;
     };
 

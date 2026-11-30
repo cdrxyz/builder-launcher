@@ -682,6 +682,8 @@ Backend::Place Backend::capture() const {
     place.podcastHits = m_showPodcastHits;
     if (m_showPodcastHits)
         place.hits = m_podcastHits;
+    if (m_page == QLatin1String("stock"))
+        place.stockRange = m_stockRange;
     return place;
 }
 
@@ -729,8 +731,11 @@ void Backend::travel(int delta) {
         refreshWeather();
     if (place.page == QLatin1String("stocks"))
         refreshQuotes();
-    if (place.page == QLatin1String("stock"))
+    if (place.page == QLatin1String("stock")) {
+        if (!place.stockRange.isEmpty())
+            m_stockRange = place.stockRange;
         beginStockLoad();
+    }
 }
 
 void Backend::dropNoteHistory(const QString &id) {

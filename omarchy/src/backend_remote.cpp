@@ -611,7 +611,8 @@ void Backend::fetchStockChart() {
     }
     const QString path = QStringLiteral("/api/yahoo/chart?symbol=%1&range=%2&interval=%3")
                              .arg(QString::fromUtf8(QUrl::toPercentEncoding(symbol)), range, interval);
-    api(QStringLiteral("GET"), path, {}, true, [this, gen, symbol](QJsonObject body, QString error) {
+    const QString shownRange = m_stockRange;
+    api(QStringLiteral("GET"), path, {}, true, [this, gen, symbol, shownRange](QJsonObject body, QString error) {
         if (gen != m_stockGen || m_page != QLatin1String("stock") || m_detailId != symbol)
             return;
         m_stockChartPending = false;
@@ -630,11 +631,14 @@ void Backend::fetchStockChart() {
             return;
         }
         setStatus({});
-        Quote quote;
+        Quote quote = m_quotes.value(symbol);
         quote.ok = true;
         quote.price = m_stockChart.price;
-        quote.percent = m_stockChart.percent;
         quote.currency = m_stockChart.currency;
+        // This percent is the return for the requested range. The list and the
+        // bar keep the daily move, which only the 1D chart shares.
+        if (shownRange == QLatin1String("1D"))
+            quote.percent = m_stockChart.percent;
         m_quotes.insert(symbol, quote);
         scheduleBar();
         refreshStockView();
@@ -691,13 +695,21 @@ void Backend::fetchStockFacts() {
         });
     if (symbol != QLatin1String("SPY") && m_marketPoints.size() < 30) {
         api(QStringLiteral("GET"), QStringLiteral("/api/yahoo/chart?symbol=SPY&range=10y&interval=1wk"), {}, true,
-            [this, gen, symbol](QJsonObject body, QString error) {
+            [this, gen](QJsonObject body, QString error) {
+                const bool current = gen == m_stockFundGen && m_page == QLatin1String("stock");
+                bool updated = false;
                 if (error.isEmpty()) {
                     const StockChart chart = stockChartFromYahoo(body, QDateTime::currentSecsSinceEpoch());
-                    if (chart.points.size() >= 30)
+                    // A late reply may fill an empty cache. It must not replace
+                    // a series a newer request already stored.
+                    if (chart.points.size() >= 30 && (current || m_marketPoints.size() < 30)) {
                         m_marketPoints = chart.points;
+                        updated = true;
+                    }
                 }
-                if (gen != m_stockFundGen || m_page != QLatin1String("stock") || m_detailId != symbol)
+                if (!current && !updated)
+                    return;
+                if (m_page != QLatin1String("stock") || m_detailId.isEmpty())
                     return;
                 recomputeStockBeta();
                 refreshStockView();
@@ -839,6 +851,13 @@ void Backend::setStockRange(const QString &label) {
     if (!stockRangeQuery(next, &range, &interval) || next == m_stockRange)
         return;
     m_stockRange = next;
+    if (m_historyIndex >= 0 && m_historyIndex < m_history.size()) {
+        Place here = m_history.at(m_historyIndex);
+        if (here.page == QLatin1String("stock") && here.detailId == m_detailId) {
+            here.stockRange = next;
+            m_history[m_historyIndex] = here;
+        }
+    }
     m_stockScrub = -1;
     m_stockChart = {};
     m_stockChartPending = true;
