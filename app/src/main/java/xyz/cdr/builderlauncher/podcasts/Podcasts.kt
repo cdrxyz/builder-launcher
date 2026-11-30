@@ -448,6 +448,25 @@ object Podcasts {
         progress: Map<String, EpisodeProgress>,
     ): List<String> = downloads.filter { finished(progress[it]) || skipped(progress[it]) }
 
+    /** One removal. Do not walk the show's episodes and rewrite the catalog per row. */
+    fun withoutShow(
+        shows: List<PodcastShow>,
+        episodes: List<PodcastEpisode>,
+        progress: Map<String, EpisodeProgress>,
+        feedUrl: String,
+    ): ShowRemoval {
+        val removedIds = episodes
+            .filter { it.showId.equals(feedUrl, ignoreCase = true) }
+            .map { it.id }
+            .toSet()
+        return ShowRemoval(
+            shows = shows.filterNot { it.feedUrl.equals(feedUrl, ignoreCase = true) },
+            episodes = episodes.filterNot { it.showId.equals(feedUrl, ignoreCase = true) },
+            progress = progress.filterKeys { it !in removedIds },
+            removedIds = removedIds,
+        )
+    }
+
     fun mediaSessionActive(
         episodeId: String?,
         stopped: Boolean,
@@ -600,6 +619,13 @@ object Podcasts {
     private val ENTITY = Regex("&#(\\d+);")
     private val CLOCK = Regex("(?<!\\d)(?:\\d{1,2}:)?\\d{1,2}:\\d{2}(?!\\d)")
 }
+
+data class ShowRemoval(
+    val shows: List<PodcastShow>,
+    val episodes: List<PodcastEpisode>,
+    val progress: Map<String, EpisodeProgress>,
+    val removedIds: Set<String>,
+)
 
 @Serializable
 enum class EpisodeOrder {

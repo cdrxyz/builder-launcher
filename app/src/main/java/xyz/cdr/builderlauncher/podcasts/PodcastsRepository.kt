@@ -1,8 +1,10 @@
 package xyz.cdr.builderlauncher.podcasts
 
 import android.content.Context
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
@@ -10,6 +12,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -22,6 +25,9 @@ import okhttp3.Request
 import xyz.cdr.builderlauncher.backup.PodcastBackup
 import xyz.cdr.builderlauncher.net.HttpClients
 import java.io.File
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.locks.ReentrantLock
+import kotlin.concurrent.withLock
 
 @Serializable
 private data class PodcastStore(
@@ -41,14 +47,21 @@ data class PodcastDownload(
     val lastAccessAt: Long = 0L,
 )
 
-class PodcastsRepository(
-    context: Context,
-    private val http: OkHttpClient = HttpClients.derived(connectSec = 15, readSec = 30),
+class PodcastsRepository internal constructor(
+    private val file: File,
+    private val cacheDir: File,
+    private val http: OkHttpClient = OkHttpClient(),
 ) {
-    private val appContext = context.applicationContext
-    private val file = File(appContext.filesDir, "podcasts.json")
-    private val cacheDir = File(appContext.filesDir, "podcasts")
-    private val json = Json { ignoreUnknownKeys = true; prettyPrint = true }
+    constructor(
+        context: Context,
+        http: OkHttpClient = HttpClients.derived(connectSec = 15, readSec = 30),
+    ) : this(
+        File(context.applicationContext.filesDir, "podcasts.json"),
+        File(context.applicationContext.filesDir, "podcasts"),
+        http,
+    )
+
+    private val json = Json { ignoreUnknownKeys = true }
     private val _shows = MutableStateFlow<List<PodcastShow>>(emptyList())
     val shows: StateFlow<List<PodcastShow>> = _shows.asStateFlow()
     private val _episodes = MutableStateFlow<List<PodcastEpisode>>(emptyList())
@@ -186,11 +199,18 @@ class PodcastsRepository(
     }
 
     fun unsubscribe(feedUrl: String) {
-        val ids = _episodes.value.filter { it.showId.equals(feedUrl, ignoreCase = true) }.map { it.id }.toSet()
-        ids.forEach { deleteDownload(it) }
-        _shows.value = _shows.value.filterNot { it.feedUrl.equals(feedUrl, ignoreCase = true) }
-        _episodes.value = _episodes.value.filterNot { it.showId.equals(feedUrl, ignoreCase = true) }
-        _progress.value = _progress.value.filterKeys { it !in ids }
+        val next = Podcasts.withoutShow(_shows.value, _episodes.value, _progress.value, feedUrl)
+        _shows.value = next.shows
+        _episodes.value = next.episodes
+        _progress.value = next.progress
+        _downloads.value = _downloads.value.filterKeys { it !in next.removedIds }
+        if (next.removedIds.isNotEmpty()) {
+            _downloadProgress.update { it - next.removedIds }
+        }
+        next.removedIds.forEach { id ->
+            File(cacheDir, Podcasts.cacheFileName(id)).delete()
+            File(cacheDir, Podcasts.cacheFileName(id) + ".part").delete()
+        }
         persist()
     }
 
@@ -331,7 +351,7 @@ class PodcastsRepository(
     private suspend fun downloadOne(episode: PodcastEpisode): File? = withContext(Dispatchers.IO) {
         val url = episode.enclosureUrl
         if (url.isBlank()) return@withContext null
-        if (Podcasts.skipped(_progress.value[episode.id])) {
+        if (abandonDownload(episode.id)) {
             File(cacheDir, Podcasts.cacheFileName(episode.id)).delete()
             File(cacheDir, Podcasts.cacheFileName(episode.id) + ".part").delete()
             return@withContext null
@@ -354,7 +374,7 @@ class PodcastsRepository(
                         val buf = ByteArray(64 * 1024)
                         var received = 0L
                         while (true) {
-                            if (Podcasts.skipped(_progress.value[episode.id])) return@use false
+                            if (abandonDownload(episode.id)) return@use false
                             val n = input.read(buf)
                             if (n < 0) break
                             out.write(buf, 0, n)
@@ -375,7 +395,7 @@ class PodcastsRepository(
             tmp.copyTo(dest, overwrite = true)
             tmp.delete()
         }
-        if (Podcasts.skipped(_progress.value[episode.id])) {
+        if (abandonDownload(episode.id)) {
             dest.delete()
             tmp.delete()
             return@withContext null
@@ -398,6 +418,11 @@ class PodcastsRepository(
     fun cacheUsedBytes(): Long = _downloads.value.values.sumOf { it.bytes }
 
     private fun touchDownload(episodeId: String, bytes: Long) {
+        if (abandonDownload(episodeId)) {
+            File(cacheDir, Podcasts.cacheFileName(episodeId)).delete()
+            File(cacheDir, Podcasts.cacheFileName(episodeId) + ".part").delete()
+            return
+        }
         _downloads.value = _downloads.value + (episodeId to PodcastDownload(
             episodeId = episodeId,
             bytes = bytes,
@@ -435,17 +460,56 @@ class PodcastsRepository(
             .get()
             .build()
 
+    private val snapshotLock = ReentrantLock()
+    private val writeLock = ReentrantLock()
+    private val persistGeneration = AtomicInteger(0)
+    private val persistScope by lazy { CoroutineScope(SupervisorJob() + Dispatchers.IO) }
+
+    /** Writes observed by tests. A click must not pay one of these per episode. */
+    internal var persistWrites: Int = 0
+        private set
+
+    private fun abandonDownload(episodeId: String): Boolean =
+        Podcasts.skipped(_progress.value[episodeId]) || _episodes.value.none { it.id == episodeId }
+
+    private fun onMainThread(): Boolean = try {
+        android.os.Looper.getMainLooper()?.thread == Thread.currentThread()
+    } catch (_: Throwable) {
+        false
+    }
+
+    private fun snapshot(): PodcastStore = PodcastStore(
+        shows = _shows.value,
+        episodes = _episodes.value,
+        progress = _progress.value.values.toList(),
+        cacheBytes = _cacheBytes.value,
+        playbackSpeed = _playbackSpeed.value,
+        skipSilence = _skipSilence.value,
+        downloads = _downloads.value.values.toList(),
+    )
+
+    /**
+     * The catalog encode allocates one large string. Doing that on the click
+     * thread waits on GC and the input dispatcher times out.
+     */
     private fun persist() {
+        val (generation, stored) = snapshotLock.withLock {
+            persistGeneration.incrementAndGet() to snapshot()
+        }
+        val write = {
+            writeLock.lock()
+            try {
+                if (generation == persistGeneration.get()) writeStore(stored)
+            } finally {
+                writeLock.unlock()
+            }
+        }
+        if (onMainThread()) persistScope.launch { write() } else write()
+    }
+
+    private fun writeStore(stored: PodcastStore) {
+        persistWrites++
         runCatching {
-            val stored = PodcastStore(
-                shows = _shows.value,
-                episodes = _episodes.value,
-                progress = _progress.value.values.toList(),
-                cacheBytes = _cacheBytes.value,
-                playbackSpeed = _playbackSpeed.value,
-                skipSilence = _skipSilence.value,
-                downloads = _downloads.value.values.toList(),
-            )
             val text = json.encodeToString(stored)
             val tmp = File(file.parentFile, "${file.name}.tmp")
             tmp.writeText(text)
