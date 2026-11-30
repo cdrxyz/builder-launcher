@@ -583,6 +583,10 @@ ApplicationWindow {
                                     if (habitEdit.visible && editAt.x >= -8 && editAt.y >= -8
                                             && editAt.x <= habitEdit.width + 8 && editAt.y <= habitEdit.height + 8)
                                         return
+                                    const deleteAt = deleteTap.mapFromGlobal(point.globalPosition.x, point.globalPosition.y)
+                                    if (deleteTap.visible && deleteAt.x >= 0 && deleteAt.y >= 0
+                                            && deleteAt.x <= deleteTap.width && deleteAt.y <= deleteTap.height)
+                                        return
                                     const rowIndex = index
                                     const id = modelData.id
                                     const title = modelData.title
@@ -624,9 +628,10 @@ ApplicationWindow {
                                 enabled: rowDrag.enabled
                                 cursorShape: Qt.OpenHandCursor
                             }
-                            // A child's mark stays under this row area. The delete
-                            // target is a later sibling, so the × receives the click.
+                            // The tap above still sees this press. It returns when the
+                            // point lands here, and this area deletes the note.
                             MouseArea {
+                                id: deleteTap
                                 z: 1
                                 width: 44
                                 anchors.right: parent.right
