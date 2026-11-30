@@ -620,8 +620,12 @@ void Backend::deleteSelection() {
         mutate(deleteHabit(m_doc, id, now));
     else if (kind == QLatin1String("alarm"))
         mutate(deleteAlarm(m_doc, id, now));
-    else if (kind == QLatin1String("todo") || kind == QLatin1String("done") || kind == QLatin1String("note"))
+    else if (kind == QLatin1String("todo") || kind == QLatin1String("done") || kind == QLatin1String("note")) {
+        // An earlier visit can still sit behind or ahead of the list.
+        if (kind == QLatin1String("note"))
+            dropNoteHistory(id);
         mutate(deleteItem(m_doc, id, now));
+    }
     else if (kind == QLatin1String("stock")) {
         QJsonArray kept;
         for (const auto &value : m_doc.value(QStringLiteral("watchlist")).toArray())
@@ -686,20 +690,8 @@ void Backend::deleteOpenNote() {
     const QString id = m_detailId;
     const qint64 now = QDateTime::currentMSecsSinceEpoch();
     const QJsonObject next = deleteItem(m_doc, id, now);
-    // Drop the open note so Back does not return to a page that no longer exists.
-    if (m_historyIndex >= 0 && m_historyIndex < m_history.size()) {
-        const Place here = m_history.at(m_historyIndex);
-        if (here.page == QLatin1String("note") && here.detailId == id) {
-            m_history.removeAt(m_historyIndex);
-            if (m_historyIndex > 0)
-                --m_historyIndex;
-            if (m_historyIndex + 1 < m_history.size())
-                m_history.resize(m_historyIndex + 1);
-            if (m_historyIndex >= m_history.size())
-                m_historyIndex = qMax(0, m_history.size() - 1);
-            emit historyChanged();
-        }
-    }
+    // Every visit to this note has to go, including one opened again after Back.
+    dropNoteHistory(id);
     m_composing = false;
     m_page = QStringLiteral("notes");
     m_detailId.clear();

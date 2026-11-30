@@ -349,20 +349,26 @@ ApplicationWindow {
                                         color: "#9a9aa3"
                                         font.pixelSize: 20
                                     }
-                                    MouseArea {
-                                        anchors.fill: parent
-                                        anchors.margins: -8
-                                        enabled: deleteMark.visible
-                                        onClicked: {
-                                            backend.moveSelection(index - backend.selected)
-                                            backend.deleteSelection()
-                                        }
-                                    }
                                 }
                             }
                             MouseArea {
                                 anchors.fill: parent
                                 onClicked: { backend.moveSelection(index - backend.selected); backend.activateSelection() }
+                            }
+                            // A child's mark stays under this row area. The delete
+                            // target is a later sibling, so the × receives the click.
+                            MouseArea {
+                                z: 1
+                                width: 44
+                                anchors.right: parent.right
+                                anchors.top: parent.top
+                                anchors.bottom: parent.bottom
+                                visible: deleteMark.visible
+                                enabled: deleteMark.visible
+                                onClicked: {
+                                    backend.moveSelection(index - backend.selected)
+                                    backend.deleteSelection()
+                                }
                             }
                         }
                     }

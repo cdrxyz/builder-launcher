@@ -731,6 +731,27 @@ void Backend::travel(int delta) {
         refreshQuotes();
 }
 
+void Backend::dropNoteHistory(const QString &id) {
+    bool removed = false;
+    for (int i = m_history.size() - 1; i >= 0; --i) {
+        const Place place = m_history.at(i);
+        if (place.page != QLatin1String("note") || place.detailId != id)
+            continue;
+        m_history.removeAt(i);
+        if (i < m_historyIndex)
+            --m_historyIndex;
+        removed = true;
+    }
+    if (m_history.isEmpty())
+        m_historyIndex = 0;
+    else if (m_historyIndex >= m_history.size())
+        m_historyIndex = m_history.size() - 1;
+    else if (m_historyIndex < 0)
+        m_historyIndex = 0;
+    if (removed)
+        emit historyChanged();
+}
+
 void Backend::back() { travel(-1); }
 
 void Backend::forward() { travel(1); }

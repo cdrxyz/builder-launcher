@@ -154,6 +154,7 @@ private:
     Place capture() const;
     void visit();
     void travel(int delta);
+    void dropNoteHistory(const QString &id);
     void setStatus(const QString &status);
     void clearDraft();
     void rebuild();

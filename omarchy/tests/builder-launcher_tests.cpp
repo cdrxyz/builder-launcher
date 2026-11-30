@@ -356,6 +356,30 @@ void BuilderLauncherTests::deleteNoteLeavesTheList() {
     QCOMPARE(backend.rows().size(), 0);
     backend.back();
     QVERIFY(backend.page() != QLatin1String("note"));
+
+    backend.undo();
+    backend.go(QStringLiteral("notes"));
+    QCOMPARE(backend.rows().size(), 1);
+    backend.activateSelection();
+    QCOMPARE(backend.page(), QStringLiteral("note"));
+    backend.go(QStringLiteral("notes"));
+    backend.activateSelection();
+    QCOMPARE(backend.page(), QStringLiteral("note"));
+    backend.deleteOpenNote();
+    QCOMPARE(backend.page(), QStringLiteral("notes"));
+    backend.back();
+    QVERIFY(backend.page() != QLatin1String("note"));
+
+    backend.undo();
+    QCOMPARE(backend.rows().size(), 1);
+    backend.activateSelection();
+    QCOMPARE(backend.page(), QStringLiteral("note"));
+    backend.back();
+    QCOMPARE(backend.page(), QStringLiteral("notes"));
+    backend.deleteSelection();
+    QCOMPARE(backend.rows().size(), 0);
+    backend.forward();
+    QVERIFY(backend.page() != QLatin1String("note"));
 }
 
 void BuilderLauncherTests::notePrintsAsMarkdown() {
