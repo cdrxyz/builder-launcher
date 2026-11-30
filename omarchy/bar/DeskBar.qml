@@ -51,6 +51,27 @@ WidgetButton {
     readonly property string alarmText: status.alarm && status.alarm.time ? String(status.alarm.time) : ""
     readonly property string alarmLabel: status.alarm && status.alarm.label ? plain(status.alarm.label) : ""
     readonly property bool hasFoot: weatherText.length > 0 || alarmText.length > 0
+    readonly property real taskLeaveMs: Number(status.taskLeaveMs || 700)
+    readonly property bool settlingLeave: {
+        var list = todos
+        for (var i = 0; i < list.length; ++i) {
+            if (Number(list[i] && list[i].leaveAt || 0) > 0)
+                return true
+        }
+        return false
+    }
+
+    // The desk publishes leaveAt. Progress comes from that clock, so a reload
+    // of bar.json does not restart the fade. The curve matches the desk list.
+    function leaveShown(leaveAt) {
+        var at = Number(leaveAt || 0)
+        if (!(at > 0))
+            return 1
+        var span = taskLeaveMs > 0 ? taskLeaveMs : 700
+        var raw = Math.max(0, Math.min(1, (now - at) / span))
+        var eased = raw < 0.5 ? 2 * raw * raw : 1 - Math.pow(-2 * raw + 2, 2) / 2
+        return 1 - eased
+    }
 
     property var status: ({})
     property double now: 0
@@ -205,6 +226,13 @@ WidgetButton {
             root.now = Date.now()
             statusFile.reload()
         }
+    }
+
+    Timer {
+        interval: 32
+        repeat: true
+        running: root.settlingLeave
+        onTriggered: root.now = Date.now()
     }
 
     component Plain: Text {
@@ -423,13 +451,19 @@ WidgetButton {
                         delegate: Item {
                             id: todo
                             required property var modelData
+                            readonly property string phase: String(modelData.phase || "")
+                            readonly property real leaveAt: Number(modelData.leaveAt || 0)
+                            readonly property bool marked: phase === "hold" || phase === "leave" || leaveAt > 0
+                            readonly property real shown: root.leaveShown(leaveAt)
                             width: body.width
-                            height: Style.space(26)
+                            height: Math.max(0, Style.space(26) * shown)
+                            opacity: shown
+                            clip: true
 
                             Plain {
                                 id: circle
                                 anchors.verticalCenter: parent.verticalCenter
-                                text: "○"
+                                text: todo.marked ? "●" : "○"
                                 color: root.dim
                             }
                             Plain {
@@ -438,6 +472,7 @@ WidgetButton {
                                 width: parent.width - x
                                 anchors.verticalCenter: parent.verticalCenter
                                 text: root.plain(todo.modelData.title || "")
+                                font.strikeout: todo.marked
                             }
                             MouseArea {
                                 width: circle.implicitWidth + Style.space(10)

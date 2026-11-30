@@ -47,6 +47,8 @@ class Backend : public QObject {
     Q_PROPERTY(bool asking READ asking NOTIFY changed)
     Q_PROPERTY(bool canBack READ canBack NOTIFY historyChanged)
     Q_PROPERTY(bool canForward READ canForward NOTIFY historyChanged)
+    Q_PROPERTY(int taskSettleTick READ taskSettleTick NOTIFY taskSettleChanged)
+    Q_PROPERTY(int taskLeaveMs READ taskLeaveMs CONSTANT)
 
 public:
     explicit Backend(QObject *parent = nullptr);
@@ -80,6 +82,9 @@ public:
     bool asking() const { return m_asking; }
     bool canBack() const { return m_historyIndex > 0; }
     bool canForward() const { return m_historyIndex + 1 < m_history.size(); }
+    int taskSettleTick() const { return m_taskSettleTick; }
+    int taskLeaveMs() const { return kTaskCompleteLeaveMs; }
+    Q_INVOKABLE QString taskPhase(const QString &id) const;
 
     void setDraft(const QString &draft);
     Q_INVOKABLE void loadDemo();
@@ -122,6 +127,7 @@ signals:
     // Rows are a new list on every read. Notifying them from changed() made the
     // task list rebuild, and playback ticks then yanked the scroll position.
     void rowsChanged();
+    void taskSettleChanged();
     void helpRequested();
     void historyChanged();
     void raiseRequested();
@@ -181,6 +187,11 @@ private:
     void refreshQuotes();
     void scheduleBar();
     void publishBar();
+    void toggleTodo(const QString &id);
+    void noteSettle();
+    void pruneSettling();
+    void armSettleTimer(qint64 now);
+    void advanceSettling();
     void startBar();
     void handleBar(const QJsonObject &command);
     void refreshPodcastFeeds();
@@ -231,6 +242,9 @@ private:
     QLocalServer m_barServer;
     QTimer m_barTimer;
     QTimer m_barPulse;
+    QTimer m_settleTimer;
+    TaskSettleMap m_settling;
+    int m_taskSettleTick = 0;
     QString m_api = QStringLiteral("https://builder.cdr.xyz");
     QString m_episodeId;
     QStringList m_feedQueue;

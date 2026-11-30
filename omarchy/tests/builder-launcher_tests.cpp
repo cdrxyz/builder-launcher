@@ -35,6 +35,8 @@ private slots:
     void barStatusKeepsPlainGlanceables();
     void barAddKeepsTheTypedTask();
     void habitParsesNoonAndEditsInPlace();
+    void taskSettleHoldsThenLeaves();
+    void checkedTaskStaysUntilItLeaves();
 
 private:
     static void write(const QString &path, const QByteArray &contents) {
@@ -428,6 +430,106 @@ void BuilderLauncherTests::habitParsesNoonAndEditsInPlace() {
     QCOMPARE(saved.value(QStringLiteral("createdAt")).toInt(), 1);
     QCOMPARE(saved.value(QStringLiteral("times")).toArray().first().toInt(), 21 * 60);
     QCOMPARE(saved.value(QStringLiteral("updatedAt")).toInt(), 9);
+}
+
+void BuilderLauncherTests::taskSettleHoldsThenLeaves() {
+    QJsonObject doc = emptyDoc(1);
+    doc = addTask(doc, QStringLiteral("one"), 10);
+    doc = addTask(doc, QStringLiteral("two"), 20);
+    doc = addTask(doc, QStringLiteral("three"), 30);
+    const QString three = QString::number(30, 36);
+    const QString two = QString::number(20, 36);
+    QCOMPARE(openTodos(doc).first().value(QStringLiteral("id")).toString(), three);
+
+    const auto marked = toggleTask(doc, three, 40);
+    const auto settling = beginTaskSettle({}, three, 0, 40);
+    QCOMPARE(settling.value(three).phase, QStringLiteral("hold"));
+    QCOMPARE(settling.value(three).until, qint64(40 + kTaskCompleteHoldMs));
+    const auto held = displayOpenTodos(marked, settling);
+    QCOMPARE(held.size(), 3);
+    QCOMPARE(held.at(0).value(QStringLiteral("id")).toString(), three);
+    QCOMPARE(held.at(1).value(QStringLiteral("id")).toString(), two);
+    QCOMPARE(displayDoneTodos(marked, settling).size(), 0);
+
+    const auto early = advanceTaskSettle(settling, 40 + kTaskCompleteHoldMs - 1);
+    QCOMPARE(early.value(three).phase, QStringLiteral("hold"));
+    const auto leaving = advanceTaskSettle(settling, 40 + kTaskCompleteHoldMs);
+    QCOMPARE(leaving.value(three).phase, QStringLiteral("leave"));
+    QCOMPARE(leaving.value(three).leaveAt, qint64(40 + kTaskCompleteHoldMs));
+    QCOMPARE(displayOpenTodos(marked, leaving).first().value(QStringLiteral("id")).toString(), three);
+
+    const auto gone = advanceTaskSettle(leaving, leaving.value(three).until);
+    QVERIFY(!gone.contains(three));
+    QCOMPARE(displayOpenTodos(marked, gone).size(), 2);
+    QCOMPARE(displayDoneTodos(marked, gone).first().value(QStringLiteral("id")).toString(), three);
+
+    const auto cancelled = cancelTaskSettle(leaving, three);
+    QVERIFY(cancelled.isEmpty());
+    const auto reopened = toggleTask(marked, three, 50);
+    QCOMPARE(displayOpenTodos(reopened, cancelled).size(), 3);
+    QVERIFY(displayDoneTodos(reopened, cancelled).isEmpty());
+
+    const QLocale en(QLocale::English, QLocale::UnitedStates);
+    const auto status = barStatus(marked, {}, BarMedia(), BarMedia(), {}, en, leaving);
+    const auto todos = status.value(QStringLiteral("todos")).toArray();
+    QCOMPARE(todos.size(), 3);
+    QCOMPARE(todos.first().toObject().value(QStringLiteral("title")).toString(), QStringLiteral("three"));
+    QCOMPARE(todos.first().toObject().value(QStringLiteral("phase")).toString(), QStringLiteral("leave"));
+    QCOMPARE(qint64(todos.first().toObject().value(QStringLiteral("leaveAt")).toDouble()), leaving.value(three).leaveAt);
+    QCOMPARE(status.value(QStringLiteral("taskLeaveMs")).toInt(), kTaskCompleteLeaveMs);
+
+    const auto slept = advanceTaskSettle(settling, 40 + kTaskCompleteHoldMs + kTaskCompleteLeaveMs);
+    QVERIFY(!slept.contains(three));
+}
+
+void BuilderLauncherTests::checkedTaskStaysUntilItLeaves() {
+    QStandardPaths::setTestModeEnabled(true);
+    Backend backend;
+    backend.loadDemo();
+    backend.go(QStringLiteral("tasks"));
+    QCOMPARE(backend.rows().size(), 2);
+    const QString id = backend.rows().at(0).toMap().value(QStringLiteral("id")).toString();
+    const QString other = backend.rows().at(1).toMap().value(QStringLiteral("id")).toString();
+
+    backend.toggleSelection();
+    QCOMPARE(backend.taskPhase(id), QStringLiteral("hold"));
+    QCOMPARE(backend.rows().at(0).toMap().value(QStringLiteral("id")).toString(), id);
+    QCOMPARE(backend.rows().at(0).toMap().value(QStringLiteral("kind")).toString(), QStringLiteral("todo"));
+
+    backend.toggleSelection();
+    QCOMPARE(backend.taskPhase(id), QString());
+    QCOMPARE(backend.rows().at(0).toMap().value(QStringLiteral("id")).toString(), id);
+    QCOMPARE(backend.rows().at(0).toMap().value(QStringLiteral("kind")).toString(), QStringLiteral("todo"));
+
+    backend.toggleSelection();
+    QCOMPARE(backend.taskPhase(id), QStringLiteral("hold"));
+    QTest::qWait(kTaskCompleteHoldMs + 200);
+    QCOMPARE(backend.taskPhase(id), QStringLiteral("leave"));
+    QCOMPARE(backend.rows().at(0).toMap().value(QStringLiteral("id")).toString(), id);
+    QCOMPARE(backend.rows().at(0).toMap().value(QStringLiteral("kind")).toString(), QStringLiteral("todo"));
+
+    QTest::qWait(kTaskCompleteLeaveMs + 200);
+    QCOMPARE(backend.taskPhase(id), QString());
+    QCOMPARE(backend.rows().at(0).toMap().value(QStringLiteral("id")).toString(), other);
+    QCOMPARE(backend.rows().at(1).toMap().value(QStringLiteral("id")).toString(), id);
+    QCOMPARE(backend.rows().at(1).toMap().value(QStringLiteral("kind")).toString(), QStringLiteral("done"));
+    // The highlight stays on the row that was underneath. It does not follow
+    // the finished task into the completed section.
+    QCOMPARE(backend.selected(), 0);
+
+    backend.setDraft(QStringLiteral("Plane the edge"));
+    backend.submit();
+    QCOMPARE(backend.rows().at(1).toMap().value(QStringLiteral("id")).toString(), other);
+    backend.moveSelection(1);
+    backend.toggleSelection();
+    QCOMPARE(backend.taskPhase(other), QStringLiteral("hold"));
+    QCOMPARE(backend.selected(), 1);
+    QTest::qWait(kTaskCompleteHoldMs + kTaskCompleteLeaveMs + 300);
+    QCOMPARE(backend.taskPhase(other), QString());
+    QCOMPARE(backend.selected(), 0);
+    QCOMPARE(backend.rows().at(0).toMap().value(QStringLiteral("kind")).toString(), QStringLiteral("todo"));
+    QCOMPARE(backend.rows().at(1).toMap().value(QStringLiteral("id")).toString(), other);
+    QCOMPARE(backend.rows().at(1).toMap().value(QStringLiteral("kind")).toString(), QStringLiteral("done"));
 }
 
 QTEST_MAIN(BuilderLauncherTests)

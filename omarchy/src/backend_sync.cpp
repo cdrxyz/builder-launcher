@@ -455,7 +455,7 @@ void Backend::toggleSelection() {
         const qint64 slot = openHabitSlot(findById(m_doc.value(QStringLiteral("habits")).toArray(), id), now);
         mutate(toggleHabit(m_doc, id, slot, now));
     } else if (kind == QLatin1String("todo") || kind == QLatin1String("done"))
-        mutate(toggleTask(m_doc, id, now));
+        toggleTodo(id);
     else if (kind == QLatin1String("alarm"))
         mutate(toggleAlarm(m_doc, id, now));
 }
