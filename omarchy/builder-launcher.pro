@@ -19,6 +19,7 @@ SOURCES += \
     src/backend_sync.cpp \
     src/http.cpp \
     src/library.cpp \
+    src/stock.cpp \
     src/merge.cpp \
     src/theme.cpp \
     src/translator.cpp

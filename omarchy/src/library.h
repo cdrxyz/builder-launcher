@@ -148,6 +148,99 @@ QString formatQuoteChange(const Quote &quote, const QLocale &locale);
 // "up", "down", or "flat", using the same tenth-of-a-percent the label shows.
 QString quoteTone(double percent);
 
+// A ticker chart, matching the phone's Yahoo parse. Missing numbers stay unset.
+struct StockPoint {
+    qint64 time = 0;
+    double close = 0;
+};
+
+struct StockChart {
+    bool ok = false;
+    QString symbol;
+    QString name;
+    QString currency;
+    double price = 0;
+    double previousClose = 0;
+    double change = 0;
+    double percent = 0;
+    bool hasOpen = false;
+    double open = 0;
+    bool hasHigh = false;
+    double high = 0;
+    bool hasLow = false;
+    double low = 0;
+    bool hasVolume = false;
+    qint64 volume = 0;
+    bool hasWeek52High = false;
+    double week52High = 0;
+    bool hasWeek52Low = false;
+    double week52Low = 0;
+    QString extendedLabel;
+    bool hasExtendedPrice = false;
+    double extendedPrice = 0;
+    bool hasExtendedChange = false;
+    double extendedChange = 0;
+    bool hasExtendedPercent = false;
+    double extendedPercent = 0;
+    QVector<StockPoint> points;
+    QVector<qint64> volumes;
+};
+
+struct StockFundamentals {
+    bool hasPe = false;
+    double pe = 0;
+    bool hasMarketCap = false;
+    double marketCap = 0;
+    bool hasYield = false;
+    double dividendYield = 0;
+    bool hasEps = false;
+    double eps = 0;
+};
+
+struct StockCagr {
+    bool has1 = false;
+    double y1 = 0;
+    bool has3 = false;
+    double y3 = 0;
+    bool has5 = false;
+    double y5 = 0;
+    bool has10 = false;
+    double y10 = 0;
+};
+
+struct StockStatRow {
+    QString leftLabel;
+    QString leftValue;
+    QString rightLabel;
+    QString rightValue;
+};
+
+class QTimeZone;
+
+StockChart stockChartFromYahoo(const QJsonObject &body, qint64 nowSec);
+StockFundamentals stockFundamentalsFromYahoo(const QJsonObject &body);
+StockCagr stockPerformance(const QVector<StockPoint> &points, double endPrice, qint64 nowSec);
+bool stockBeta(const QVector<StockPoint> &stock, const QVector<StockPoint> &market, qint64 nowSec, double *out);
+qint64 stockAvgVolume(const QVector<qint64> &volumes, bool *ok);
+int stockIndexAt(double x, double width, int count);
+// 1D percent is versus the previous close. Longer ranges use the first point.
+bool stockScrubBaseline(const QVector<StockPoint> &points, const QString &range, double previousClose, double *out);
+QStringList stockRangeLabels();
+bool stockRangeQuery(const QString &label, QString *range, QString *interval);
+QString formatStockPrice(double price, const QString &currency);
+QString formatStockChange(double change);
+QString formatStockPercent(double percent);
+QString formatStockNumber(double value, bool ok);
+QString formatStockRatio(double value, bool ok);
+QString formatStockVolume(qint64 volume, bool ok);
+QString formatStockMarketCap(double value, bool ok);
+QString formatStockYield(double ratio, bool ok);
+QString formatStockChartTime(qint64 timeSec, const QString &range, const QTimeZone &zone);
+QString formatStockExtended(const StockChart &chart);
+QVector<StockStatRow> stockQuoteStats(const StockChart &day, const StockFundamentals &funds, bool hasBeta, double beta,
+                                      bool hasAvgVolume, qint64 avgVolume);
+QVector<StockStatRow> stockCagrStats(const StockCagr &cagr);
+
 // What the top bar is allowed to show. Titles are plain text: a task body is
 // untrusted, and the bar paints it in a process that treats rich text as markup.
 struct BarMedia {

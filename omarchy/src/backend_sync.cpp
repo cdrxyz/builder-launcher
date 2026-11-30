@@ -401,7 +401,7 @@ void Backend::openSelection() {
     const QString kind = rows.at(m_selected).toMap().value(QStringLiteral("kind")).toString();
     if (kind == QLatin1String("slash") || kind == QLatin1String("note") || kind == QLatin1String("show") ||
         kind == QLatin1String("episode") || kind == QLatin1String("article") || kind == QLatin1String("video") ||
-        kind == QLatin1String("hit") || kind == QLatin1String("link"))
+        kind == QLatin1String("hit") || kind == QLatin1String("link") || kind == QLatin1String("stock"))
         activateSelection();
 }
 
@@ -426,7 +426,12 @@ void Backend::submit() {
             return;
         }
         if (m_prompt == QLatin1String("$")) {
-            go(QStringLiteral("stocks"));
+            // On the list, Enter opens the selected ticker. Anywhere else it
+            // shows the list, including from a chart already on screen.
+            if (m_page == QLatin1String("stocks"))
+                openSelection();
+            else
+                go(QStringLiteral("stocks"));
             return;
         }
         openSelection();
@@ -783,6 +788,10 @@ void Backend::activateSelection() {
     if (kind == QLatin1String("hit")) {
         const auto map = rows.at(m_selected).toMap();
         subscribeShow(id, map.value(QStringLiteral("title")).toString(), map.value(QStringLiteral("subtitle")).toString());
+        return;
+    }
+    if (kind == QLatin1String("stock")) {
+        openStock(id);
         return;
     }
     if (kind == QLatin1String("link"))

@@ -51,6 +51,22 @@ class Backend : public QObject {
     Q_PROPERTY(bool canForward READ canForward NOTIFY historyChanged)
     Q_PROPERTY(int taskSettleTick READ taskSettleTick NOTIFY taskSettleChanged)
     Q_PROPERTY(int taskLeaveMs READ taskLeaveMs CONSTANT)
+    Q_PROPERTY(QString stockSymbol READ stockSymbol NOTIFY stockChanged)
+    Q_PROPERTY(QString stockName READ stockName NOTIFY stockChanged)
+    Q_PROPERTY(QString stockPrice READ stockPrice NOTIFY stockChanged)
+    Q_PROPERTY(QString stockChange READ stockChange NOTIFY stockChanged)
+    Q_PROPERTY(QString stockTone READ stockTone NOTIFY stockChanged)
+    Q_PROPERTY(QString stockChartTone READ stockChartTone NOTIFY stockChanged)
+    Q_PROPERTY(QString stockDate READ stockDate NOTIFY stockChanged)
+    Q_PROPERTY(QString stockExtended READ stockExtended NOTIFY stockChanged)
+    Q_PROPERTY(QString stockExtendedTone READ stockExtendedTone NOTIFY stockChanged)
+    Q_PROPERTY(QVariantList stockCloses READ stockCloses NOTIFY stockChanged)
+    Q_PROPERTY(int stockScrub READ stockScrub NOTIFY stockChanged)
+    Q_PROPERTY(QString stockRange READ stockRange NOTIFY stockChanged)
+    Q_PROPERTY(QStringList stockRanges READ stockRanges CONSTANT)
+    Q_PROPERTY(QVariantList stockStats READ stockStats NOTIFY stockChanged)
+    Q_PROPERTY(QVariantList stockCagr READ stockCagr NOTIFY stockChanged)
+    Q_PROPERTY(QString stockChartNote READ stockChartNote NOTIFY stockChanged)
 
 public:
     explicit Backend(QObject *parent = nullptr);
@@ -100,6 +116,25 @@ public:
     Q_INVOKABLE void nudgeHomePane(int dx);
     int homePane() const { return m_homePane; }
     Q_INVOKABLE void moveSelection(int delta);
+    QString stockSymbol() const { return m_viewSymbol; }
+    QString stockName() const { return m_viewName; }
+    QString stockPrice() const { return m_viewPrice; }
+    QString stockChange() const { return m_viewChange; }
+    QString stockTone() const { return m_viewTone; }
+    QString stockChartTone() const { return m_viewChartTone; }
+    QString stockDate() const { return m_viewDate; }
+    QString stockExtended() const { return m_viewExtended; }
+    QString stockExtendedTone() const { return m_viewExtendedTone; }
+    QVariantList stockCloses() const { return m_viewCloses; }
+    int stockScrub() const { return m_stockScrub; }
+    QString stockRange() const { return m_stockRange; }
+    QStringList stockRanges() const;
+    QVariantList stockStats() const { return m_viewStats; }
+    QVariantList stockCagr() const { return m_viewCagr; }
+    QString stockChartNote() const { return m_viewNote; }
+    Q_INVOKABLE void setStockRange(const QString &label);
+    Q_INVOKABLE void setStockScrub(double x, double width);
+    Q_INVOKABLE void clearStockScrub();
     Q_INVOKABLE void activateSelection();
     Q_INVOKABLE void deleteSelection();
     Q_INVOKABLE void deleteOpenNote();
@@ -136,6 +171,7 @@ signals:
     void helpRequested();
     void historyChanged();
     void raiseRequested();
+    void stockChanged();
 
 private:
     friend class BuilderLauncherTests;
@@ -199,6 +235,12 @@ private:
     void ask(const QString &question);
     void refreshWeather();
     void refreshQuotes();
+    void openStock(const QString &symbol);
+    void beginStockLoad();
+    void fetchStockChart();
+    void fetchStockFacts();
+    void refreshStockView();
+    void recomputeStockBeta();
     void scheduleBar();
     void publishBar();
     void toggleTodo(const QString &id);
@@ -282,4 +324,29 @@ private:
     qint64 m_resumeMs = 0;
     qint64 m_playSavedAt = 0;
     qint64 m_playSavedPos = 0;
+    QString m_stockRange = QStringLiteral("1D");
+    int m_stockGen = 0;
+    int m_stockFundGen = 0;
+    int m_stockScrub = -1;
+    bool m_stockChartPending = false;
+    bool m_stockHasBeta = false;
+    double m_stockBeta = 0;
+    StockChart m_stockChart;
+    StockChart m_stockLong;
+    StockFundamentals m_stockFunds;
+    QVector<qint64> m_stockVols;
+    QVector<StockPoint> m_marketPoints;
+    QString m_viewSymbol;
+    QString m_viewName;
+    QString m_viewPrice = QStringLiteral("—");
+    QString m_viewChange;
+    QString m_viewTone = QStringLiteral("flat");
+    QString m_viewChartTone = QStringLiteral("flat");
+    QString m_viewDate;
+    QString m_viewExtended;
+    QString m_viewExtendedTone = QStringLiteral("up");
+    QString m_viewNote;
+    QVariantList m_viewCloses;
+    QVariantList m_viewStats;
+    QVariantList m_viewCagr;
 };

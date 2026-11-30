@@ -572,8 +572,8 @@ QString Backend::title() const {
         return tr("Habits");
     if (page == QLatin1String("notes") || page == QLatin1String("note"))
         return tr("Notes");
-    if (page == QLatin1String("stocks"))
-        return tr("Stocks");
+    if (page == QLatin1String("stocks") || page == QLatin1String("stock"))
+        return page == QLatin1String("stock") && !m_detailId.isEmpty() ? m_detailId : tr("Stocks");
     if (page == QLatin1String("podcasts") || page == QLatin1String("show") || page == QLatin1String("episode"))
         return tr("Podcasts");
     if (page == QLatin1String("articles") || page == QLatin1String("article"))
@@ -664,7 +664,7 @@ bool Backend::Place::operator==(const Place &other) const {
 void Backend::applyPrompt(const QString &page) {
     if (page == QLatin1String("notes") || page == QLatin1String("note"))
         m_prompt = QStringLiteral("+");
-    else if (page == QLatin1String("stocks"))
+    else if (page == QLatin1String("stocks") || page == QLatin1String("stock"))
         m_prompt = QStringLiteral("$");
     else if (page == QLatin1String("podcasts") || page == QLatin1String("articles") || page == QLatin1String("videos") ||
              page == QLatin1String("show"))
@@ -729,6 +729,8 @@ void Backend::travel(int delta) {
         refreshWeather();
     if (place.page == QLatin1String("stocks"))
         refreshQuotes();
+    if (place.page == QLatin1String("stock"))
+        beginStockLoad();
 }
 
 void Backend::dropNoteHistory(const QString &id) {

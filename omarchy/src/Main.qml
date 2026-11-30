@@ -224,7 +224,7 @@ ApplicationWindow {
             StackLayout {
                 Layout.fillWidth: true
                 Layout.fillHeight: true
-                currentIndex: backend.page === "settings" ? 1 : backend.page === "note" || backend.page === "article" ? 2 : 0
+                currentIndex: backend.page === "settings" ? 1 : backend.page === "note" || backend.page === "article" ? 2 : backend.page === "stock" ? 3 : 0
 
                 ListView {
                     id: list
@@ -428,6 +428,7 @@ ApplicationWindow {
 
                 SettingsForm { }
                 DetailPane { id: editor }
+                StockPane { }
                 Connections {
                     target: backend
                     property string seenPage: ""
