@@ -253,6 +253,15 @@ ApplicationWindow {
                     property real dragDy: 0
                     property real dragStep: 1
                     property real dragPressContentY: 0
+                    property string dragIds: ""
+                    function reorderSignature() {
+                        const rows = backend.rows
+                        const count = Math.min(backend.reorderCount, rows.length)
+                        let ids = ""
+                        for (let i = 0; i < count; ++i)
+                            ids += rows[i].id + "\n"
+                        return ids
+                    }
                     function clampedContentY(y) {
                         const top = originY
                         const bottom = originY + Math.max(0, contentHeight - height)
@@ -278,6 +287,7 @@ ApplicationWindow {
                         const local = mapFromGlobal(sceneX, sceneY)
                         dragPressContentY = local.y + contentY
                         dragDy = 0
+                        dragIds = reorderSignature()
                     }
                     function trackDrag(sceneX, sceneY) {
                         if (!dragging)
@@ -527,6 +537,7 @@ ApplicationWindow {
                                     visible: text.length > 0
                                 }
                                 Label {
+                                    id: habitEdit
                                     text: modelData.kind === "habit" && backend.page === "habits" ? qsTr("edit") : ""
                                     color: theme.accent
                                     visible: text.length > 0
@@ -568,6 +579,10 @@ ApplicationWindow {
                                 enabled: list.editingId !== modelData.id
                                 onPressedChanged: list.taskPress = pressed
                                 onTapped: (point) => {
+                                    const editAt = habitEdit.mapFromGlobal(point.globalPosition.x, point.globalPosition.y)
+                                    if (habitEdit.visible && editAt.x >= -8 && editAt.y >= -8
+                                            && editAt.x <= habitEdit.width + 8 && editAt.y <= habitEdit.height + 8)
+                                        return
                                     const rowIndex = index
                                     const id = modelData.id
                                     const title = modelData.title
@@ -643,8 +658,11 @@ ApplicationWindow {
                             })
                         }
                         function onRowsChanged() {
-                            if (list.dragging)
-                                list.cancelDrag()
+                            if (!list.dragging)
+                                return
+                            if (list.reorderSignature() === list.dragIds)
+                                return
+                            list.cancelDrag()
                         }
                     }
                     Keys.onPressed: event => {

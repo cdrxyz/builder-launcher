@@ -889,8 +889,13 @@ void Backend::moveSelection(int delta) {
 int Backend::reorderCount() const {
     if (menuOpen())
         return 0;
-    if (m_page == QLatin1String("tasks"))
+    if (m_page == QLatin1String("tasks")) {
+        // A leaving row is still on screen, and its index is not an openTodos
+        // index. A drag there would move a different task.
+        if (!m_settling.isEmpty())
+            return 0;
         return openTodos(m_doc).size();
+    }
     if (m_page == QLatin1String("notes"))
         return notesOf(m_doc).size();
     if (m_page == QLatin1String("stocks"))
@@ -900,6 +905,8 @@ int Backend::reorderCount() const {
 
 void Backend::moveRow(int from, int to) {
     if (from == to)
+        return;
+    if (m_page == QLatin1String("tasks") && !m_settling.isEmpty())
         return;
     const qint64 now = QDateTime::currentMSecsSinceEpoch();
     QJsonObject next;

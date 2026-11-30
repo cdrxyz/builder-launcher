@@ -1156,6 +1156,21 @@ void BuilderLauncherTests::dragReordersOpenTasksNotesAndStocks() {
     QCOMPARE(doc.value(QStringLiteral("exportedAt")).toDouble(), 9000.0);
     QCOMPARE(moveWatch(doc, -1, 0, 9100), doc);
     QCOMPARE(openTodos(doc).at(0).value(QStringLiteral("text")).toString(), QStringLiteral("two"));
+
+    QStandardPaths::setTestModeEnabled(true);
+    const QString dir = QStandardPaths::writableLocation(QStandardPaths::AppDataLocation);
+    QVERIFY(!dir.contains(QStringLiteral("/cdr/builder-launcher")));
+    Backend backend;
+    backend.loadDemo();
+    backend.go(QStringLiteral("tasks"));
+    QVERIFY(backend.reorderCount() >= 2);
+    const QString first = backend.rows().at(0).toMap().value(QStringLiteral("id")).toString();
+    const QString second = backend.rows().at(1).toMap().value(QStringLiteral("id")).toString();
+    backend.toggleSelection();
+    QCOMPARE(backend.reorderCount(), 0);
+    backend.moveRow(0, 1);
+    QCOMPARE(backend.rows().at(0).toMap().value(QStringLiteral("id")).toString(), first);
+    QCOMPARE(backend.rows().at(1).toMap().value(QStringLiteral("id")).toString(), second);
 }
 
 void BuilderLauncherTests::editKeepsTheTaskOpenOrDone() {
