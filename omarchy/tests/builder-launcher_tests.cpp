@@ -146,6 +146,12 @@ void BuilderLauncherTests::playbackWaitsTenSeconds() {
 }
 
 void BuilderLauncherTests::backgroundSyncPullsEveryFiveMinutes() {
+    QStandardPaths::setTestModeEnabled(true);
+    const QString dir = QStandardPaths::writableLocation(QStandardPaths::AppDataLocation);
+    QVERIFY(!dir.contains(QStringLiteral("/cdr/builder-launcher")));
+    Backend backend;
+    QVERIFY(backend.metaObject()->indexOfMethod("pull()") >= 0);
+    QVERIFY(backend.metaObject()->indexOfMethod("push()") >= 0);
     QCOMPARE(BACKGROUND_SYNC_MS, 5LL * 60 * 1000);
     const qint64 now = 1000000;
     QCOMPARE(backgroundSyncAction(false, false, false, false, false, now, 0), BackgroundSync::Wait);
@@ -580,6 +586,24 @@ void BuilderLauncherTests::undoOfACheckStaysOpenAfterSync() {
         QCOMPARE(checkItem(merged).value(QStringLiteral("completedAt")).toDouble(), 2000.0);
         QCOMPARE(checkItem(merged).value(QStringLiteral("updatedAt")).toDouble(), 3000.0);
     }
+
+    const auto added = addTask(open, QStringLiteral("extra"), 4000);
+    // addTask puts the new row first.
+    const QString extra = added.value(QStringLiteral("items")).toArray().first().toObject().value(QStringLiteral("id")).toString();
+    const auto dropped = stampUndo(added, open, 4000);
+    bool extraLive = false;
+    bool extraTombstone = false;
+    for (const auto &value : dropped.value(QStringLiteral("items")).toArray())
+        if (value.toObject().value(QStringLiteral("id")).toString() == extra)
+            extraLive = true;
+    for (const auto &value : dropped.value(QStringLiteral("deletedIds")).toArray())
+        if (value.toString() == extra)
+            extraTombstone = true;
+    QVERIFY(!extraLive);
+    QVERIFY(extraTombstone);
+    const auto keptAway = mergeDocs(dropped, added);
+    for (const auto &value : keptAway.value(QStringLiteral("items")).toArray())
+        QVERIFY(value.toObject().value(QStringLiteral("id")).toString() != extra);
 }
 
 QTEST_MAIN(BuilderLauncherTests)

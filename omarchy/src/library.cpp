@@ -162,7 +162,37 @@ QJsonObject stampUndo(const QJsonObject &current, QJsonObject restored, qint64 n
             item.insert(QStringLiteral("orderedAt"), double(at));
         items.append(item);
     }
+    QSet<QString> restoredIds;
+    for (const auto &value : items) {
+        const QString id = itemId(value.toObject());
+        if (!id.isEmpty())
+            restoredIds.insert(id);
+    }
+    QSet<QString> liveIds;
+    for (const auto &value : itemsOf(current)) {
+        const QString id = itemId(value.toObject());
+        if (!id.isEmpty())
+            liveIds.insert(id);
+    }
+    // A restored row must not keep a tombstone. A row the undo removed needs one,
+    // or the in-flight copy of an add is merged back in.
+    QJsonArray deleted;
+    QSet<QString> seenDelete;
+    for (const auto &value : restored.value(QStringLiteral("deletedIds")).toArray()) {
+        const QString id = value.toString();
+        if (id.isEmpty() || restoredIds.contains(id) || seenDelete.contains(id))
+            continue;
+        seenDelete.insert(id);
+        deleted.append(id);
+    }
+    for (const auto &id : liveIds) {
+        if (restoredIds.contains(id) || seenDelete.contains(id))
+            continue;
+        seenDelete.insert(id);
+        deleted.append(id);
+    }
     restored.insert(QStringLiteral("items"), items);
+    restored.insert(QStringLiteral("deletedIds"), deleted);
     return restored;
 }
 

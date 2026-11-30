@@ -149,6 +149,10 @@ void Backend::saveApiKey(const QString &key) {
     setStatus(key.trimmed().isEmpty() ? tr("Cleared the API key.") : tr("Saved the API key."));
 }
 
+void Backend::pull() { pull(false); }
+
+void Backend::push() { push(false); }
+
 void Backend::pull(bool quiet) {
     if (m_token.isEmpty() || m_token == QLatin1String("demo")) {
         if (!quiet)
@@ -156,9 +160,18 @@ void Backend::pull(bool quiet) {
         return;
     }
     m_syncing = true;
-    emit changed();
-    api(QStringLiteral("GET"), QStringLiteral("/api/vault"), {}, true, [this, quiet](QJsonObject body, QString error) {
+    m_quietSync = quiet;
+    if (!quiet)
+        emit changed();
+    const QString token = m_token;
+    api(QStringLiteral("GET"), QStringLiteral("/api/vault"), {}, true, [this, quiet, token](QJsonObject body, QString error) {
         m_syncing = false;
+        m_quietSync = false;
+        // Sign-out, or a different account, landed while this request was open.
+        if (m_token != token) {
+            emit changed();
+            return;
+        }
         if (!error.isEmpty()) {
             if (!quiet)
                 setStatus(error);
@@ -177,13 +190,21 @@ void Backend::push(bool quiet) {
         return;
     }
     m_syncing = true;
-    emit changed();
+    m_quietSync = quiet;
+    if (!quiet)
+        emit changed();
     const int generation = m_editGen;
+    const QString token = m_token;
     const auto local = m_doc;
     QJsonObject body;
     body.insert(QStringLiteral("document"), slimDoc(m_doc));
-    api(QStringLiteral("PUT"), QStringLiteral("/api/vault"), body, true, [this, local, generation, quiet](QJsonObject body, QString error) {
+    api(QStringLiteral("PUT"), QStringLiteral("/api/vault"), body, true, [this, local, generation, quiet, token](QJsonObject body, QString error) {
         m_syncing = false;
+        m_quietSync = false;
+        if (m_token != token) {
+            emit changed();
+            return;
+        }
         if (!error.isEmpty()) {
             if (!quiet)
                 setStatus(error);
@@ -199,7 +220,9 @@ void Backend::push(bool quiet) {
             m_dirty = true;
             saveVault();
             rebuild();
-            scheduleSync({});
+            // The later edit already armed the hold. Do not shorten it to 2 seconds.
+            if (!m_syncTimer.isActive())
+                scheduleSync({});
             return;
         }
         m_doc = restoreLocalMedia(remote, local);
@@ -213,27 +236,30 @@ void Backend::push(bool quiet) {
 
 void Backend::applyRemote(const QJsonObject &remote, bool existed, bool quiet) {
     if (!existed) {
-        if (m_dirty)
+        if (m_dirty && signedIn())
             push(quiet);
         else if (!quiet)
             setStatus(tr("Signed in. Nothing in the account yet."));
-        emit changed();
+        if (!quiet)
+            emit changed();
         return;
     }
     const auto local = m_doc;
     const auto merged = mergeDocs(local, remote);
     m_revision = 0;
     if (m_dirty || slimDiffers(merged, remote)) {
+        if (!signedIn()) {
+            emit changed();
+            return;
+        }
         m_doc = merged;
         push(quiet);
         return;
     }
     // A background pull that already matches the desk should not repaint the
     // list or replace the status line.
-    if (quiet && !slimDiffers(merged, local)) {
-        emit changed();
+    if (quiet && !slimDiffers(merged, local))
         return;
-    }
     m_doc = restoreLocalMedia(merged, local);
     m_dirty = false;
     saveVault();
@@ -666,6 +692,7 @@ void Backend::checkpointPlayback(bool force, bool ended) {
     m_playSavedPos = pos;
     // A moving playhead is not an edit Ctrl+Z should undo.
     m_doc = saveEpisodeProgress(m_doc, m_episodeId, pos, dur, now, ended);
+    // The counter still moves so a push that started earlier cannot write this tick away.
     ++m_editGen;
     m_dirty = true;
     saveVault();

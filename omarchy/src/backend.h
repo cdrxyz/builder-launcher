@@ -104,8 +104,9 @@ public:
     Q_INVOKABLE void editSelection();
     Q_INVOKABLE void undo();
     Q_INVOKABLE void redo();
-    Q_INVOKABLE void pull(bool quiet = false);
-    Q_INVOKABLE void push(bool quiet = false);
+    // QML does not apply a C++ default, so the buttons call these with no flag.
+    Q_INVOKABLE void pull();
+    Q_INVOKABLE void push();
     Q_INVOKABLE void signIn(const QString &email, const QString &password);
     Q_INVOKABLE void signUp(const QString &email, const QString &password, const QString &code);
     Q_INVOKABLE void joinWaitlist(const QString &email);
@@ -170,6 +171,8 @@ private:
     void api(const QString &method, const QString &path, const QJsonObject &body, bool refresh,
              const std::function<void(QJsonObject, QString)> &done);
     void afterAuth(const QJsonObject &body);
+    void pull(bool quiet);
+    void push(bool quiet);
     void applyRemote(const QJsonObject &remote, bool existed, bool quiet);
     void finishPush(const QJsonObject &remote);
     QString selectedId() const;
@@ -230,6 +233,8 @@ private:
     int m_editGen = 0;
     bool m_dirty = false;
     bool m_syncing = false;
+    // A background pull is in flight. The header stays quiet while this is set.
+    bool m_quietSync = false;
     bool m_includeAi = false;
     bool m_asking = false;
     bool m_composing = false;

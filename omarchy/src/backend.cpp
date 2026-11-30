@@ -590,7 +590,7 @@ QString Backend::title() const {
 }
 
 QString Backend::syncLabel() const {
-    if (m_syncing)
+    if (m_syncing && !m_quietSync)
         return tr("Syncing…");
     if (m_token.isEmpty() || m_token == QLatin1String("demo"))
         return tr("Not signed in");
