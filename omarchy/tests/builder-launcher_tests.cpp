@@ -60,6 +60,8 @@ private slots:
     void themeFallsBack();
     void translatorFallsBackToEnglish();
     void historyWalksPagesAndNotes();
+    void deleteNoteLeavesTheList();
+    void notePrintsAsMarkdown();
     void quotesUseCurrencyAndDailyColor();
     void barStatusKeepsPlainGlanceables();
     void barAddKeepsTheTypedTask();
@@ -329,6 +331,58 @@ void BuilderLauncherTests::historyWalksPagesAndNotes() {
     QCOMPARE(backend.page(), QStringLiteral("note"));
     QCOMPARE(backend.detail(), QStringLiteral("# Shop notes"));
     QVERIFY(backend.canForward());
+}
+
+void BuilderLauncherTests::deleteNoteLeavesTheList() {
+    QStandardPaths::setTestModeEnabled(true);
+    const QString dir = QStandardPaths::writableLocation(QStandardPaths::AppDataLocation);
+    QVERIFY(!dir.contains(QStringLiteral("/cdr/builder-launcher")));
+    Backend backend;
+    backend.loadDemo();
+    backend.go(QStringLiteral("notes"));
+    QCOMPARE(backend.rows().size(), 1);
+    QCOMPARE(backend.rows().first().toMap().value(QStringLiteral("title")).toString(), QStringLiteral("Shop notes"));
+    backend.deleteSelection();
+    QCOMPARE(backend.page(), QStringLiteral("notes"));
+    QCOMPARE(backend.rows().size(), 0);
+    backend.undo();
+    QCOMPARE(backend.rows().size(), 1);
+
+    backend.activateSelection();
+    QCOMPARE(backend.page(), QStringLiteral("note"));
+    QVERIFY(backend.canBack());
+    backend.deleteOpenNote();
+    QCOMPARE(backend.page(), QStringLiteral("notes"));
+    QCOMPARE(backend.rows().size(), 0);
+    backend.back();
+    QVERIFY(backend.page() != QLatin1String("note"));
+}
+
+void BuilderLauncherTests::notePrintsAsMarkdown() {
+    const QString markdown = QStringLiteral("# Shop notes\n\n**bold** and *italic* and `code`\n\n- first\n- second\n");
+    const QString html = noteMarkdownHtml(markdown);
+    QVERIFY(html.contains(QStringLiteral("Shop notes")));
+    QVERIFY(!html.contains(QStringLiteral("# Shop")));
+    QVERIFY(!html.contains(QStringLiteral("**bold**")));
+    QVERIFY(!html.contains(QStringLiteral("*italic*")));
+    QVERIFY(!html.contains(QStringLiteral("`code`")));
+    QVERIFY(html.contains(QStringLiteral("bold")));
+    QVERIFY(html.contains(QStringLiteral("italic")));
+    QVERIFY(html.contains(QStringLiteral("code")));
+    QVERIFY(html.contains(QStringLiteral("<h1")));
+    QVERIFY(html.contains(QStringLiteral("<li")));
+    QVERIFY(html.contains(QStringLiteral("first")));
+    QVERIFY(html.contains(QStringLiteral("second")));
+
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    const QString path = dir.filePath(QStringLiteral("note.pdf"));
+    QVERIFY(writeNotePdf(markdown, path));
+    QFile file(path);
+    QVERIFY(file.open(QIODevice::ReadOnly));
+    const QByteArray pdf = file.readAll();
+    QVERIFY(pdf.startsWith("%PDF"));
+    QVERIFY(pdf.size() > 500);
 }
 
 void BuilderLauncherTests::quotesUseCurrencyAndDailyColor() {

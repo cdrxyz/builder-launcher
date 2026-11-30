@@ -68,6 +68,13 @@ QVector<QJsonObject> displayDoneTodos(const QJsonObject &doc, const TaskSettleMa
 QVector<QJsonObject> notesOf(const QJsonObject &doc);
 QString noteTitle(const QString &text);
 
+class QTextDocument;
+// Headings, lists, emphasis, and code become a printable document. The markers
+// themselves are not part of the page.
+void prepareNoteDocument(QTextDocument &document, const QString &markdown);
+QString noteMarkdownHtml(const QString &markdown);
+bool writeNotePdf(const QString &markdown, const QString &path);
+
 QVector<ParsedAlarm> parseAlarmInputs(const QString &raw);
 QString formatAlarmTime(int hour, int minute);
 QString formatAlarmDays(const QVector<int> &days);

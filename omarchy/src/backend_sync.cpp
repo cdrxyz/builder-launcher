@@ -5,6 +5,9 @@
 
 #include <QDateTime>
 #include <QJsonArray>
+#include <QPrintDialog>
+#include <QPrinter>
+#include <QTextDocument>
 #include <QJsonDocument>
 #include <QSet>
 #include <QProcess>
@@ -675,6 +678,56 @@ void Backend::deleteSelection() {
         next.insert(QStringLiteral("podcasts"), pods);
         mutate(touchExported(next, now));
     }
+}
+
+void Backend::deleteOpenNote() {
+    if (m_page != QLatin1String("note") || m_detailId.isEmpty())
+        return;
+    const QString id = m_detailId;
+    const qint64 now = QDateTime::currentMSecsSinceEpoch();
+    const QJsonObject next = deleteItem(m_doc, id, now);
+    // Drop the open note so Back does not return to a page that no longer exists.
+    if (m_historyIndex >= 0 && m_historyIndex < m_history.size()) {
+        const Place here = m_history.at(m_historyIndex);
+        if (here.page == QLatin1String("note") && here.detailId == id) {
+            m_history.removeAt(m_historyIndex);
+            if (m_historyIndex > 0)
+                --m_historyIndex;
+            if (m_historyIndex + 1 < m_history.size())
+                m_history.resize(m_historyIndex + 1);
+            if (m_historyIndex >= m_history.size())
+                m_historyIndex = qMax(0, m_history.size() - 1);
+            emit historyChanged();
+        }
+    }
+    m_composing = false;
+    m_page = QStringLiteral("notes");
+    m_detailId.clear();
+    m_detail.clear();
+    m_selected = 0;
+    applyPrompt(m_page);
+    clearDraft();
+    m_status.clear();
+    mutate(next);
+}
+
+void Backend::printOpenNote() {
+    if (m_page != QLatin1String("note"))
+        return;
+    const QString text = m_detail;
+    if (text.trimmed().isEmpty()) {
+        setStatus(tr("Nothing to print."));
+        return;
+    }
+    QTextDocument document;
+    prepareNoteDocument(document, text);
+    QPrinter printer(QPrinter::HighResolution);
+    printer.setDocName(noteTitle(text));
+    QPrintDialog dialog(&printer);
+    dialog.setWindowTitle(tr("Print note"));
+    if (dialog.exec() != QDialog::Accepted)
+        return;
+    document.print(&printer);
 }
 
 void Backend::activateSelection() {

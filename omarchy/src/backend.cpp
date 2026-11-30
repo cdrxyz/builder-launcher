@@ -641,7 +641,9 @@ QStringList Backend::shortcutRows() const {
             tr("Delete removes the row when the bar is empty"),
             tr("? in the bar asks. Ctrl+/ shows this"),
             tr("Cmd+[ or Alt+Left goes back. Cmd+] or Alt+Right goes forward."),
-            tr("Ctrl+Z undoes a local edit. Ctrl+Q quits")};
+            tr("Ctrl+Z undoes a local edit. Ctrl+Q quits"),
+            tr("The × on a note deletes that note"),
+            tr("Ctrl+P prints the open note, with headings, lists, and emphasis")};
 }
 
 bool Backend::Place::operator==(const Place &other) const {

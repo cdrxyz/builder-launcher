@@ -57,6 +57,12 @@ ApplicationWindow {
     Shortcut { sequences: [StandardKey.Undo]; context: Qt.ApplicationShortcut; onActivated: backend.undo() }
     Shortcut { sequences: [StandardKey.Redo]; context: Qt.ApplicationShortcut; onActivated: backend.redo() }
     Shortcut { sequence: "Ctrl+/"; context: Qt.ApplicationShortcut; onActivated: win.helpVisible = !win.helpVisible }
+    Shortcut {
+        sequence: StandardKey.Print
+        context: Qt.ApplicationShortcut
+        enabled: backend.page === "note"
+        onActivated: backend.printOpenNote()
+    }
     // Omarchy delivers Cmd+[ and Cmd+] as Alt+Left and Alt+Right. That is
     // StandardKey.Back and Forward here, along with the Back and Forward keys.
     // Meta+[ is the same chord when the compositor does not translate it.
@@ -155,6 +161,55 @@ ApplicationWindow {
                 }
                 Label { text: backend.title; font.pixelSize: 22; font.bold: true; Layout.leftMargin: 6 }
                 Item { Layout.fillWidth: true }
+                AbstractButton {
+                    id: printNoteButton
+                    visible: backend.page === "note"
+                    hoverEnabled: true
+                    onClicked: backend.printOpenNote()
+                    Layout.preferredWidth: printNoteLabel.implicitWidth + 16
+                    Layout.preferredHeight: 32
+                    Layout.alignment: Qt.AlignVCenter
+                    Accessible.name: qsTr("Print note")
+                    contentItem: Text {
+                        id: printNoteLabel
+                        text: qsTr("Print")
+                        color: "#d7d7de"
+                        font.pixelSize: 13
+                        horizontalAlignment: Text.AlignHCenter
+                        verticalAlignment: Text.AlignVCenter
+                    }
+                    background: Rectangle {
+                        color: printNoteButton.down ? "#2a2a30" : (printNoteButton.hovered ? "#1c1c22" : "transparent")
+                        radius: Math.min(4, theme.radius)
+                    }
+                    ToolTip.visible: printNoteButton.hovered
+                    ToolTip.text: qsTr("Print note")
+                    ToolTip.delay: 500
+                }
+                AbstractButton {
+                    id: deleteNoteButton
+                    visible: backend.page === "note"
+                    hoverEnabled: true
+                    onClicked: backend.deleteOpenNote()
+                    Layout.preferredWidth: 32
+                    Layout.preferredHeight: 32
+                    Layout.alignment: Qt.AlignVCenter
+                    Accessible.name: qsTr("Delete note")
+                    contentItem: Text {
+                        text: "×"
+                        color: "#9a9aa3"
+                        font.pixelSize: 20
+                        horizontalAlignment: Text.AlignHCenter
+                        verticalAlignment: Text.AlignVCenter
+                    }
+                    background: Rectangle {
+                        color: deleteNoteButton.down ? "#2a2a30" : (deleteNoteButton.hovered ? "#1c1c22" : "transparent")
+                        radius: Math.min(4, theme.radius)
+                    }
+                    ToolTip.visible: deleteNoteButton.hovered
+                    ToolTip.text: qsTr("Delete note")
+                    ToolTip.delay: 500
+                }
                 Label { text: backend.syncLabel; color: "#9a9aa3"; font.pixelSize: 12 }
             }
 
@@ -276,6 +331,33 @@ ApplicationWindow {
                                     text: modelData.change || ""
                                     visible: text.length > 0
                                     color: modelData.tone === "up" ? "#3DDC97" : modelData.tone === "down" ? "#FF5F57" : "#9a9aa3"
+                                }
+                                Item {
+                                    id: deleteMark
+                                    visible: modelData.kind === "note"
+                                    z: 2
+                                    implicitWidth: visible ? 36 : 0
+                                    implicitHeight: 36
+                                    Layout.preferredWidth: implicitWidth
+                                    Layout.preferredHeight: implicitHeight
+                                    Layout.alignment: Qt.AlignVCenter
+                                    Accessible.role: Accessible.Button
+                                    Accessible.name: qsTr("Delete note")
+                                    Label {
+                                        anchors.centerIn: parent
+                                        text: "×"
+                                        color: "#9a9aa3"
+                                        font.pixelSize: 20
+                                    }
+                                    MouseArea {
+                                        anchors.fill: parent
+                                        anchors.margins: -8
+                                        enabled: deleteMark.visible
+                                        onClicked: {
+                                            backend.moveSelection(index - backend.selected)
+                                            backend.deleteSelection()
+                                        }
+                                    }
                                 }
                             }
                             MouseArea {

@@ -55,7 +55,9 @@ After a later `git pull`, run `./bin/install` again. Sign in from Settings with 
 | `/` | Open a page: tasks, notes, podcasts, articles, videos, weather, clock, settings. A unique prefix is enough |
 | Up / Down | Move the selection |
 | Space | Toggle the selected task or alarm when the bar is empty |
-| Delete | Delete the selected row when the bar is empty |
+| Delete | Delete the selected row when the bar is empty. The × on a note deletes that note |
+| × | Delete that note from the list, or from the open note |
+| Ctrl+P | Print the open note. Headings, lists, and emphasis are printed as formatted Markdown. The header Print button does this too |
 | Ctrl+Z / Ctrl+Shift+Z | Undo / redo a local edit |
 | Ctrl+/ | Shortcuts |
 | ← / Cmd+[ / Alt+Left | Back. The header button, the mouse back button, and the Back key do this too |

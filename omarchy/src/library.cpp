@@ -5,12 +5,15 @@
 #include <QDateTime>
 #include <QDir>
 #include <QFile>
+#include <QFont>
 #include <QHash>
 #include <QJsonDocument>
 #include <QLocalSocket>
+#include <QPrinter>
 #include <QRegularExpression>
 #include <QSet>
 #include <QStandardPaths>
+#include <QTextDocument>
 #include <QTimeZone>
 #include <QUrl>
 #include <QUrlQuery>
@@ -268,6 +271,33 @@ QJsonObject moveOpenTask(QJsonObject doc, int from, int to, qint64 now) {
 QString noteTitle(const QString &text) {
     const QString line = text.split('\n').value(0).trimmed().remove(QRegularExpression(QStringLiteral("^#+\\s*")));
     return line.isEmpty() ? QStringLiteral("untitled") : line;
+}
+
+void prepareNoteDocument(QTextDocument &document, const QString &markdown) {
+    QFont font;
+    font.setFamilies({QStringLiteral("sans-serif")});
+    font.setPointSize(11);
+    document.setDefaultFont(font);
+    document.setMarkdown(markdown);
+}
+
+QString noteMarkdownHtml(const QString &markdown) {
+    QTextDocument document;
+    prepareNoteDocument(document, markdown);
+    return document.toHtml();
+}
+
+bool writeNotePdf(const QString &markdown, const QString &path) {
+    if (path.isEmpty())
+        return false;
+    QTextDocument document;
+    prepareNoteDocument(document, markdown);
+    QPrinter printer(QPrinter::ScreenResolution);
+    printer.setOutputFormat(QPrinter::PdfFormat);
+    printer.setOutputFileName(path);
+    printer.setDocName(noteTitle(markdown));
+    document.print(&printer);
+    return QFile::exists(path) && QFile(path).size() > 0;
 }
 
 QJsonObject addNote(QJsonObject doc, const QString &title, qint64 now) {

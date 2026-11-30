@@ -1,4 +1,4 @@
-QT += core gui qml quick quickcontrols2 dbus network multimedia
+QT += core gui widgets printsupport qml quick quickcontrols2 dbus network multimedia
 CONFIG += c++17 release
 CONFIG -= app_bundle
 TARGET = builder-launcher

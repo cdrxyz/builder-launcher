@@ -102,6 +102,8 @@ public:
     Q_INVOKABLE void moveSelection(int delta);
     Q_INVOKABLE void activateSelection();
     Q_INVOKABLE void deleteSelection();
+    Q_INVOKABLE void deleteOpenNote();
+    Q_INVOKABLE void printOpenNote();
     Q_INVOKABLE void toggleSelection();
     Q_INVOKABLE void editSelection();
     Q_INVOKABLE void undo();

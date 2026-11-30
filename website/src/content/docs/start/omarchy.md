@@ -11,6 +11,8 @@ Sign-in merges this desk with the account. It does not replace either side.
 
 Checking a task on the desk, or the circle in the bar panel, fills the mark and keeps the row in place. The row then slowly leaves. Click it again before it is gone, or press Space on that row, and the task comes back.
 
+A note can be deleted from the list or from the open note. Print or Ctrl+P prints the open note with headings, lists, and emphasis.
+
 ## Install
 
 ```sh
