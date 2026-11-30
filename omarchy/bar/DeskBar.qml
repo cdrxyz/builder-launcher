@@ -296,12 +296,17 @@ WidgetButton {
         transformOrigin: Item.Center
     }
 
-    PopupCard {
+    // The bar surface does not take the keyboard, and a PopupCard is an xdg
+    // popup hung off that surface, so keystrokes never arrive in the field.
+    // KeyboardPanel is a layer-shell surface that takes the keyboard while
+    // it is open, which is how the shell's own text fields get their input.
+    KeyboardPanel {
         id: popup
         anchorItem: root
         bar: root.bar
         owner: root
         open: root.popupOpen
+        focusTarget: taskInput
         contentWidth: popup.fittedContentWidth(Style.space(300))
         contentHeight: popup.fittedContentHeight(Math.min(body.implicitHeight, Style.space(420)))
 
