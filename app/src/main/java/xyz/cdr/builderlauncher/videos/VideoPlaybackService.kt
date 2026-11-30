@@ -48,6 +48,14 @@ class VideoPlaybackService : Service() {
         )
     }
 
+    override fun onDestroy() {
+        Podcasts.releaseForegroundPlayback(
+            stopForeground = { stopForeground(STOP_FOREGROUND_REMOVE) },
+            release = {},
+        )
+        super.onDestroy()
+    }
+
     companion object {
         private const val CHANNEL = "saved-videos"
         private const val NOTIFICATION_ID = 48
