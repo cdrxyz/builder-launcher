@@ -51,6 +51,16 @@ double rankOf(const QJsonObject &item) {
     return order != 0 ? order : docNum(item, "createdAt");
 }
 
+// A dragged note keeps that place. A note that has never been placed still
+// follows the last edit, which is what the phone shows.
+double noteRank(const QJsonObject &item) {
+    const double order = docNum(item, "order");
+    if (order != 0)
+        return order;
+    const double edited = docNum(item, "updatedAt");
+    return edited > 0 ? edited : docNum(item, "createdAt");
+}
+
 QJsonObject replaceItems(QJsonObject doc, const QJsonArray &items, qint64 now) {
     doc.insert(QStringLiteral("items"), items);
     return touchExported(doc, now);
@@ -268,6 +278,38 @@ QJsonObject moveOpenTask(QJsonObject doc, int from, int to, qint64 now) {
     return replaceItems(doc, items, now);
 }
 
+QJsonObject moveNotes(QJsonObject doc, int from, int to, qint64 now) {
+    auto notes = notesOf(doc);
+    if (from == to || from < 0 || to < 0 || from >= notes.size() || to >= notes.size())
+        return doc;
+    const auto moved = notes.takeAt(from);
+    notes.insert(to, moved);
+    const qint64 top = now > notes.size() ? now - 1 : notes.size();
+    QHash<QString, QJsonObject> ranked;
+    for (int index = 0; index < notes.size(); ++index) {
+        auto item = notes.at(index);
+        item.insert(QStringLiteral("order"), double(top - index));
+        item.insert(QStringLiteral("orderedAt"), double(now));
+        ranked.insert(itemId(item), item);
+    }
+    QJsonArray items;
+    for (const auto &value : itemsOf(doc)) {
+        const auto item = value.toObject();
+        items.append(ranked.contains(itemId(item)) ? ranked.value(itemId(item)) : item);
+    }
+    return replaceItems(doc, items, now);
+}
+
+QJsonObject moveWatch(QJsonObject doc, int from, int to, qint64 now) {
+    auto list = doc.value(QStringLiteral("watchlist")).toArray();
+    if (from == to || from < 0 || to < 0 || from >= list.size() || to >= list.size())
+        return doc;
+    const auto moved = list.takeAt(from);
+    list.insert(to, moved);
+    doc.insert(QStringLiteral("watchlist"), list);
+    return touchExported(doc, now);
+}
+
 QString noteTitle(const QString &text) {
     const QString line = text.split('\n').value(0).trimmed().remove(QRegularExpression(QStringLiteral("^#+\\s*")));
     return line.isEmpty() ? QStringLiteral("untitled") : line;
@@ -412,9 +454,7 @@ QVector<QJsonObject> notesOf(const QJsonObject &doc) {
             notes.append(item);
     }
     std::stable_sort(notes.begin(), notes.end(), [](const QJsonObject &a, const QJsonObject &b) {
-        const double ae = docNum(a, "updatedAt") > 0 ? docNum(a, "updatedAt") : docNum(a, "createdAt");
-        const double be = docNum(b, "updatedAt") > 0 ? docNum(b, "updatedAt") : docNum(b, "createdAt");
-        return ae > be;
+        return noteRank(a) > noteRank(b);
     });
     return notes;
 }
@@ -846,10 +886,10 @@ QString savedVideoId(const QString &raw) {
 }
 
 QStringList slashNames() {
-    return {QStringLiteral("articles"), QStringLiteral("clock"),  QStringLiteral("help"),     QStringLiteral("home"),
-            QStringLiteral("notes"),    QStringLiteral("podcasts"), QStringLiteral("pull"),   QStringLiteral("push"),
-            QStringLiteral("settings"), QStringLiteral("stocks"),  QStringLiteral("tasks"),   QStringLiteral("videos"),
-            QStringLiteral("weather")};
+    return {QStringLiteral("articles"), QStringLiteral("clock"),       QStringLiteral("help"),     QStringLiteral("home"),
+            QStringLiteral("keybindings"), QStringLiteral("notes"),    QStringLiteral("podcasts"), QStringLiteral("pull"),
+            QStringLiteral("push"),     QStringLiteral("settings"),    QStringLiteral("stocks"),   QStringLiteral("tasks"),
+            QStringLiteral("videos"),   QStringLiteral("weather")};
 }
 
 QString slashCommand(const QString &query) {
@@ -863,7 +903,11 @@ QString slashCommand(const QString &query) {
         {QStringLiteral("setting"), QStringLiteral("settings")}, {QStringLiteral("backup"), QStringLiteral("settings")},
         {QStringLiteral("todo"), QStringLiteral("tasks")},       {QStringLiteral("todos"), QStringLiteral("tasks")},
         {QStringLiteral("ai"), QStringLiteral("chat")},          {QStringLiteral("ask"), QStringLiteral("chat")},
-        {QStringLiteral("chat"), QStringLiteral("chat")}};
+        {QStringLiteral("chat"), QStringLiteral("chat")},
+        {QStringLiteral("keys"), QStringLiteral("keybindings")},
+        {QStringLiteral("shortcuts"), QStringLiteral("keybindings")},
+        {QStringLiteral("keybinding"), QStringLiteral("keybindings")},
+        {QStringLiteral("bindings"), QStringLiteral("keybindings")}};
     if (alias.contains(q))
         return alias.value(q);
     const QStringList names = slashNames();

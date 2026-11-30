@@ -67,6 +67,7 @@ class Backend : public QObject {
     Q_PROPERTY(QVariantList stockStats READ stockStats NOTIFY stockChanged)
     Q_PROPERTY(QVariantList stockCagr READ stockCagr NOTIFY stockChanged)
     Q_PROPERTY(QString stockChartNote READ stockChartNote NOTIFY stockChanged)
+    Q_PROPERTY(int reorderCount READ reorderCount NOTIFY rowsChanged)
 
 public:
     explicit Backend(QObject *parent = nullptr);
@@ -135,12 +136,15 @@ public:
     Q_INVOKABLE void setStockRange(const QString &label);
     Q_INVOKABLE void setStockScrub(double x, double width);
     Q_INVOKABLE void clearStockScrub();
+    Q_INVOKABLE void moveRow(int from, int to);
+    int reorderCount() const;
     Q_INVOKABLE void activateSelection();
     Q_INVOKABLE void deleteSelection();
     Q_INVOKABLE void deleteOpenNote();
     Q_INVOKABLE void printOpenNote();
     Q_INVOKABLE void toggleSelection();
     Q_INVOKABLE void editSelection();
+    Q_INVOKABLE void renameTask(const QString &id, const QString &text);
     Q_INVOKABLE void undo();
     Q_INVOKABLE void redo();
     // QML does not apply a C++ default, so the buttons call these with no flag.

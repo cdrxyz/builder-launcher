@@ -635,13 +635,18 @@ QString Backend::positionLabel() const {
 }
 
 QStringList Backend::shortcutRows() const {
-    return {tr("Enter submits the command. An empty bar opens the selection"),
-            tr("/ opens a page. Tab cycles the prompt. A typed prefix switches mode"),
-            tr("Up and Down move. Space toggles when the bar is empty"),
-            tr("Delete removes the row when the bar is empty"),
-            tr("? in the bar asks. Ctrl+/ shows this"),
+    return {tr("Space completes or reopens the selected task, or toggles an alarm, when the bar is empty"),
+            tr("Click a task title to rename it. Enter saves the title. Esc cancels the edit"),
+            tr("Ctrl+Z undoes a local edit. Ctrl+Shift+Z or Ctrl+Y redoes it. Both stay off while a title is open"),
+            tr("Enter submits the bar. An empty bar opens or plays the selection"),
+            tr("Delete removes the selected row when the bar is empty. X does that when the list has focus"),
+            tr("Up and Down move the selection. J and K do that when the list has focus"),
+            tr("Tab cycles the prompt. A leading - + $ ? / switches mode"),
+            tr("/keybindings shows these shortcuts. /keys and /shortcuts do too. Ctrl+/ toggles them"),
+            tr("? in the bar asks. On the list, ? toggles these shortcuts"),
             tr("Cmd+[ or Alt+Left goes back. Cmd+] or Alt+Right goes forward."),
-            tr("Ctrl+Z undoes a local edit. Ctrl+Q quits"),
+            tr("Esc closes the shortcuts, leaves a note, or goes home. Ctrl+Q quits"),
+            tr("Drag a row on Tasks, Notes, or Stocks to reorder it. The circle completes or restores a task. A click renames a task or opens the row"),
             tr("The × on a note deletes that note"),
             tr("Ctrl+P prints the open note, with headings, lists, and emphasis")};
 }
@@ -881,6 +886,37 @@ void Backend::moveSelection(int delta) {
     emit changed();
 }
 
+int Backend::reorderCount() const {
+    if (menuOpen())
+        return 0;
+    if (m_page == QLatin1String("tasks"))
+        return openTodos(m_doc).size();
+    if (m_page == QLatin1String("notes"))
+        return notesOf(m_doc).size();
+    if (m_page == QLatin1String("stocks"))
+        return m_doc.value(QStringLiteral("watchlist")).toArray().size();
+    return 0;
+}
+
+void Backend::moveRow(int from, int to) {
+    if (from == to)
+        return;
+    const qint64 now = QDateTime::currentMSecsSinceEpoch();
+    QJsonObject next;
+    if (m_page == QLatin1String("tasks"))
+        next = moveOpenTask(m_doc, from, to, now);
+    else if (m_page == QLatin1String("notes"))
+        next = moveNotes(m_doc, from, to, now);
+    else if (m_page == QLatin1String("stocks"))
+        next = moveWatch(m_doc, from, to, now);
+    else
+        return;
+    if (next == m_doc)
+        return;
+    m_selected = to;
+    mutate(next, QStringLiteral("order"));
+}
+
 QString Backend::selectedId() const {
     const auto rows = visibleRows();
     if (m_selected < 0 || m_selected >= rows.size())
@@ -897,7 +933,8 @@ void Backend::rebuild() {
         const QString query = m_draft.trimmed().toLower();
         const QHash<QString, QString> labels = {
             {QStringLiteral("articles"), tr("saved articles")}, {QStringLiteral("clock"), tr("alarms")},
-            {QStringLiteral("habits"), tr("habit tracker")}, {QStringLiteral("help"), tr("commands")},           {QStringLiteral("home"), tr("home")},
+            {QStringLiteral("habits"), tr("habit tracker")}, {QStringLiteral("help"), tr("commands")},
+            {QStringLiteral("home"), tr("home")},               {QStringLiteral("keybindings"), tr("shortcuts")},
             {QStringLiteral("notes"), tr("all notes")},         {QStringLiteral("podcasts"), tr("all podcasts")},
             {QStringLiteral("pull"), tr("sync down")},          {QStringLiteral("push"), tr("sync up")},
             {QStringLiteral("settings"), tr("settings")},       {QStringLiteral("stocks"), tr("watchlist")},

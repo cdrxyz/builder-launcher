@@ -74,6 +74,8 @@ private slots:
     void syncWaitsWhileARequestIsInFlight();
     void quietFailureDoesNotReadAsSynced();
     void stockDetailMatchesThePhone();
+    void dragReordersOpenTasksNotesAndStocks();
+    void editKeepsTheTaskOpenOrDone();
 
 private:
     static void write(const QString &path, const QByteArray &contents) {
@@ -1078,6 +1080,119 @@ void BuilderLauncherTests::stockDetailMatchesThePhone() {
     QCOMPARE(kept.price, 210.0);
     QCOMPARE(kept.percent, 1.24);
     QCOMPARE(kept.currency, QStringLiteral("EUR"));
+}
+
+void BuilderLauncherTests::dragReordersOpenTasksNotesAndStocks() {
+    QJsonObject doc = emptyDoc(1);
+    doc = addTask(doc, QStringLiteral("shelved"), 100);
+    const QString shelved = doc.value(QStringLiteral("items")).toArray().first().toObject().value(QStringLiteral("id")).toString();
+    doc = toggleTask(doc, shelved, 200);
+    doc = addTask(doc, QStringLiteral("one"), 1000);
+    doc = addTask(doc, QStringLiteral("two"), 2000);
+    doc = addTask(doc, QStringLiteral("three"), 3000);
+    QCOMPARE(openTodos(doc).at(0).value(QStringLiteral("text")).toString(), QStringLiteral("three"));
+    QCOMPARE(openTodos(doc).at(1).value(QStringLiteral("text")).toString(), QStringLiteral("two"));
+    QCOMPARE(openTodos(doc).at(2).value(QStringLiteral("text")).toString(), QStringLiteral("one"));
+
+    QCOMPARE(moveOpenTask(doc, 0, 0, 3900), doc);
+    QCOMPARE(moveOpenTask(doc, -1, 0, 3900), doc);
+    doc = moveOpenTask(doc, 0, 2, 4000);
+    QCOMPARE(openTodos(doc).at(0).value(QStringLiteral("text")).toString(), QStringLiteral("two"));
+    QCOMPARE(openTodos(doc).at(1).value(QStringLiteral("text")).toString(), QStringLiteral("one"));
+    QCOMPARE(openTodos(doc).at(2).value(QStringLiteral("text")).toString(), QStringLiteral("three"));
+    QCOMPARE(openTodos(doc).at(0).value(QStringLiteral("order")).toDouble(), 3999.0);
+    QCOMPARE(openTodos(doc).at(0).value(QStringLiteral("orderedAt")).toDouble(), 4000.0);
+    QCOMPARE(openTodos(doc).at(2).value(QStringLiteral("orderedAt")).toDouble(), 4000.0);
+    QCOMPARE(doneTodos(doc).size(), 1);
+    QCOMPARE(doneTodos(doc).first().value(QStringLiteral("text")).toString(), QStringLiteral("shelved"));
+    QCOMPARE(doneTodos(doc).first().value(QStringLiteral("orderedAt")).toDouble(), 0.0);
+
+    doc = addNote(doc, QStringLiteral("older"), 5000);
+    doc = addNote(doc, QStringLiteral("newer"), 6000);
+    QCOMPARE(noteTitle(notesOf(doc).at(0).value(QStringLiteral("text")).toString()), QStringLiteral("newer"));
+    const QString olderId = notesOf(doc).at(1).value(QStringLiteral("id")).toString();
+    doc = updateItemText(doc, olderId, QStringLiteral("# older"), 7000);
+    QCOMPARE(noteTitle(notesOf(doc).at(0).value(QStringLiteral("text")).toString()), QStringLiteral("older"));
+    QCOMPARE(noteTitle(notesOf(doc).at(1).value(QStringLiteral("text")).toString()), QStringLiteral("newer"));
+    QCOMPARE(notesOf(doc).at(0).value(QStringLiteral("order")).toDouble(), 0.0);
+
+    QCOMPARE(moveNotes(doc, 3, 0, 7900), doc);
+    doc = moveNotes(doc, 0, 1, 8000);
+    QCOMPARE(noteTitle(notesOf(doc).at(0).value(QStringLiteral("text")).toString()), QStringLiteral("newer"));
+    QCOMPARE(noteTitle(notesOf(doc).at(1).value(QStringLiteral("text")).toString()), QStringLiteral("older"));
+    QCOMPARE(notesOf(doc).at(0).value(QStringLiteral("order")).toDouble(), 7999.0);
+    QCOMPARE(notesOf(doc).at(1).value(QStringLiteral("order")).toDouble(), 7998.0);
+    QCOMPARE(notesOf(doc).at(0).value(QStringLiteral("orderedAt")).toDouble(), 8000.0);
+    QCOMPARE(notesOf(doc).at(1).value(QStringLiteral("orderedAt")).toDouble(), 8000.0);
+    QCOMPARE(openTodos(doc).at(0).value(QStringLiteral("orderedAt")).toDouble(), 4000.0);
+
+    doc = addNote(doc, QStringLiteral("fresh"), 9000);
+    QCOMPARE(noteTitle(notesOf(doc).at(0).value(QStringLiteral("text")).toString()), QStringLiteral("fresh"));
+    QCOMPARE(noteTitle(notesOf(doc).at(1).value(QStringLiteral("text")).toString()), QStringLiteral("newer"));
+    QCOMPARE(noteTitle(notesOf(doc).at(2).value(QStringLiteral("text")).toString()), QStringLiteral("older"));
+    QCOMPARE(notesOf(doc).at(0).value(QStringLiteral("order")).toDouble(), 0.0);
+    QCOMPARE(openTodos(doc).at(0).value(QStringLiteral("text")).toString(), QStringLiteral("two"));
+    QCOMPARE(openTodos(doc).at(1).value(QStringLiteral("text")).toString(), QStringLiteral("one"));
+    QCOMPARE(openTodos(doc).at(2).value(QStringLiteral("text")).toString(), QStringLiteral("three"));
+
+    QJsonArray watch;
+    const auto symbol = [](const char *name) {
+        QJsonObject entry;
+        entry.insert(QStringLiteral("symbol"), QString::fromLatin1(name));
+        entry.insert(QStringLiteral("name"), QString::fromLatin1(name));
+        return entry;
+    };
+    watch.append(symbol("AAA"));
+    watch.append(symbol("BBB"));
+    watch.append(symbol("CCC"));
+    doc.insert(QStringLiteral("watchlist"), watch);
+    QCOMPARE(moveWatch(doc, 0, 0, 8900), doc);
+    QCOMPARE(moveWatch(doc, 2, 9, 8900), doc);
+    doc = moveWatch(doc, 2, 0, 9000);
+    const auto moved = doc.value(QStringLiteral("watchlist")).toArray();
+    QCOMPARE(moved.at(0).toObject().value(QStringLiteral("symbol")).toString(), QStringLiteral("CCC"));
+    QCOMPARE(moved.at(1).toObject().value(QStringLiteral("symbol")).toString(), QStringLiteral("AAA"));
+    QCOMPARE(moved.at(2).toObject().value(QStringLiteral("symbol")).toString(), QStringLiteral("BBB"));
+    QCOMPARE(doc.value(QStringLiteral("exportedAt")).toDouble(), 9000.0);
+    QCOMPARE(moveWatch(doc, -1, 0, 9100), doc);
+    QCOMPARE(openTodos(doc).at(0).value(QStringLiteral("text")).toString(), QStringLiteral("two"));
+}
+
+void BuilderLauncherTests::editKeepsTheTaskOpenOrDone() {
+    QJsonObject doc = addTask(emptyDoc(1), QStringLiteral("buy screws"), 1000);
+    const QString id = doc.value(QStringLiteral("items")).toArray().first().toObject().value(QStringLiteral("id")).toString();
+    doc = addTask(doc, QStringLiteral("leave this"), 1100);
+    const auto itemById = [](const QJsonObject &source, const QString &itemId) {
+        for (const auto &value : source.value(QStringLiteral("items")).toArray()) {
+            const auto item = value.toObject();
+            if (item.value(QStringLiteral("id")).toString() == itemId)
+                return item;
+        }
+        return QJsonObject();
+    };
+    const QString sibling = doc.value(QStringLiteral("items")).toArray().first().toObject().value(QStringLiteral("id")).toString();
+    QVERIFY(sibling != id);
+
+    doc = updateItemText(doc, id, QStringLiteral("buy bolts"), 3000);
+    const auto open = itemById(doc, id);
+    QCOMPARE(open.value(QStringLiteral("text")).toString(), QStringLiteral("buy bolts"));
+    QVERIFY(open.value(QStringLiteral("completedAt")).isNull());
+    QCOMPARE(open.value(QStringLiteral("updatedAt")).toDouble(), 3000.0);
+    QCOMPARE(itemById(doc, sibling).value(QStringLiteral("text")).toString(), QStringLiteral("leave this"));
+    QCOMPARE(itemById(doc, sibling).value(QStringLiteral("updatedAt")).toDouble(), 0.0);
+    QVERIFY(itemById(doc, sibling).value(QStringLiteral("completedAt")).isNull());
+    QCOMPARE(openTodos(doc).size(), 2);
+
+    doc = toggleTask(doc, id, 4000);
+    doc = updateItemText(doc, id, QStringLiteral("buy washers"), 5000);
+    const auto done = itemById(doc, id);
+    QCOMPARE(done.value(QStringLiteral("text")).toString(), QStringLiteral("buy washers"));
+    QCOMPARE(done.value(QStringLiteral("completedAt")).toDouble(), 4000.0);
+    QCOMPARE(done.value(QStringLiteral("updatedAt")).toDouble(), 5000.0);
+    QCOMPARE(itemById(doc, sibling).value(QStringLiteral("text")).toString(), QStringLiteral("leave this"));
+    QCOMPARE(itemById(doc, sibling).value(QStringLiteral("updatedAt")).toDouble(), 0.0);
+    QCOMPARE(doneTodos(doc).size(), 1);
+    QCOMPARE(openTodos(doc).size(), 1);
 }
 
 QTEST_MAIN(BuilderLauncherTests)

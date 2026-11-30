@@ -380,7 +380,7 @@ void Backend::runSlash(const QString &name) {
         rebuild();
         return;
     }
-    if (key == QLatin1String("help")) {
+    if (key == QLatin1String("help") || key == QLatin1String("keybindings")) {
         m_prompt = QStringLiteral("-");
         showHelp();
         rebuild();
@@ -614,6 +614,23 @@ void Backend::toggleSelection() {
         toggleTodo(id);
     else if (kind == QLatin1String("alarm"))
         mutate(toggleAlarm(m_doc, id, now));
+}
+
+void Backend::renameTask(const QString &id, const QString &text) {
+    const QString clean = barTaskText(text);
+    if (id.isEmpty() || clean.isEmpty())
+        return;
+    for (const auto &value : m_doc.value(QStringLiteral("items")).toArray()) {
+        const auto item = value.toObject();
+        if (item.value(QStringLiteral("id")).toString() != id)
+            continue;
+        if (item.value(QStringLiteral("kind")).toString().compare(QLatin1String("todo"), Qt::CaseInsensitive) != 0)
+            return;
+        if (item.value(QStringLiteral("text")).toString() == clean)
+            return;
+        mutate(updateItemText(m_doc, id, clean, QDateTime::currentMSecsSinceEpoch()), QStringLiteral("text"));
+        return;
+    }
 }
 
 void Backend::deleteSelection() {

@@ -9,7 +9,7 @@ The Omarchy app is a keyboard desk for the same account as the phone and the pag
 
 Sign-in merges this desk with the account. It does not replace either side.
 
-Checking a task on the desk, or the circle in the bar panel, fills the mark and keeps the row in place. The row then slowly leaves. Click it again before it is gone, or press Space on that row, and the task comes back.
+Checking a task on the desk, or the circle in the bar panel, fills the mark and keeps the row in place. The row then slowly leaves. A second press of the circle, or Space, restores the task, and a click on the title renames it instead. Tasks, Notes, and Stocks can be reordered by dragging a row. /keybindings lists the shortcuts.
 
 A note can be deleted from the list or from the open note. Print or Ctrl+P prints the open note with headings, lists, and emphasis.
 

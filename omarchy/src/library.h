@@ -31,6 +31,8 @@ QJsonObject stampUndo(const QJsonObject &current, QJsonObject restored, qint64 n
 QJsonObject updateItemText(QJsonObject doc, const QString &id, const QString &text, qint64 now);
 QJsonObject deleteItem(QJsonObject doc, const QString &id, qint64 now);
 QJsonObject moveOpenTask(QJsonObject doc, int from, int to, qint64 now);
+QJsonObject moveNotes(QJsonObject doc, int from, int to, qint64 now);
+QJsonObject moveWatch(QJsonObject doc, int from, int to, qint64 now);
 QJsonObject addNote(QJsonObject doc, const QString &title, qint64 now);
 
 QVector<QJsonObject> openTodos(const QJsonObject &doc);
