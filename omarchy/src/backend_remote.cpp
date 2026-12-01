@@ -631,16 +631,12 @@ void Backend::fetchStockChart() {
             return;
         }
         setStatus({});
-        Quote quote = m_quotes.value(symbol);
-        quote.ok = true;
-        quote.price = m_stockChart.price;
-        quote.currency = m_stockChart.currency;
-        // This percent is the return for the requested range. The list and the
-        // bar keep the daily move, which only the 1D chart shares.
-        if (shownRange == QLatin1String("1D"))
-            quote.percent = m_stockChart.percent;
-        m_quotes.insert(symbol, quote);
-        scheduleBar();
+        Quote quote;
+        if (quoteForShownRange(m_quotes.value(symbol), shownRange, m_stockChart.price, m_stockChart.percent,
+                               m_stockChart.currency, &quote)) {
+            m_quotes.insert(symbol, quote);
+            scheduleBar();
+        }
         refreshStockView();
         emit stockChanged();
     });

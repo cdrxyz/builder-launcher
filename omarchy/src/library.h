@@ -143,6 +143,10 @@ struct Quote {
 };
 
 Quote quoteFromChart(const QJsonObject &body);
+// A non-1D percent is not the daily move. Refresh price and currency only
+// when that move is already known; otherwise leave the symbol unset.
+bool quoteForShownRange(const Quote &existing, const QString &shownRange, double price, double percent,
+                        const QString &currency, Quote *out);
 QString formatQuotePrice(const Quote &quote, const QLocale &locale);
 QString formatQuoteChange(const Quote &quote, const QLocale &locale);
 // "up", "down", or "flat", using the same tenth-of-a-percent the label shows.

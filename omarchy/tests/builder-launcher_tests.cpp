@@ -1046,6 +1046,38 @@ void BuilderLauncherTests::stockDetailMatchesThePhone() {
 
     QVERIFY(!stockChartFromYahoo(QJsonDocument::fromJson(QStringLiteral(R"({"chart":{"result":null,"error":{"code":"Not Found"}}})").toUtf8()).object(), 0).ok);
     QVERIFY(!stockChartFromYahoo(QJsonDocument::fromJson("not-json").object(), 0).ok);
+
+    Quote absent;
+    Quote held;
+    QHash<QString, Quote> quotes;
+    if (quoteForShownRange(absent, QStringLiteral("1W"), 200.0, 4.5, QStringLiteral("USD"), &held))
+        quotes.insert(QStringLiteral("ACME"), held);
+    QJsonObject doc = emptyDoc(1);
+    QJsonObject listed;
+    listed.insert(QStringLiteral("symbol"), QStringLiteral("ACME"));
+    QJsonArray watch;
+    watch.append(listed);
+    doc.insert(QStringLiteral("watchlist"), watch);
+    const QLocale en(QLocale::English, QLocale::UnitedStates);
+    const auto status = barStatus(doc, quotes, BarMedia(), BarMedia(), {}, en);
+    const auto published = status.value(QStringLiteral("quotes")).toArray().first().toObject();
+    QCOMPARE(published.value(QStringLiteral("symbol")).toString(), QStringLiteral("ACME"));
+    QVERIFY(!published.contains(QStringLiteral("change")));
+    QVERIFY(!published.contains(QStringLiteral("price")));
+    QVERIFY(!QJsonDocument(status).toJson(QJsonDocument::Compact).contains("0.0%"));
+    QVERIFY(!quotes.contains(QStringLiteral("ACME")));
+
+    QVERIFY(quoteForShownRange(absent, QStringLiteral("1D"), 190.5, 1.24, QStringLiteral("USD"), &held));
+    QVERIFY(held.ok);
+    QCOMPARE(held.price, 190.5);
+    QCOMPARE(held.percent, 1.24);
+    QCOMPARE(held.currency, QStringLiteral("USD"));
+    Quote kept;
+    QVERIFY(quoteForShownRange(held, QStringLiteral("1M"), 210.0, 9.0, QStringLiteral("EUR"), &kept));
+    QVERIFY(kept.ok);
+    QCOMPARE(kept.price, 210.0);
+    QCOMPARE(kept.percent, 1.24);
+    QCOMPARE(kept.currency, QStringLiteral("EUR"));
 }
 
 QTEST_MAIN(BuilderLauncherTests)

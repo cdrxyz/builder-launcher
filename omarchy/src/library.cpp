@@ -1199,6 +1199,23 @@ Quote quoteFromChart(const QJsonObject &body) {
     return quote;
 }
 
+bool quoteForShownRange(const Quote &existing, const QString &shownRange, double price, double percent,
+                        const QString &currency, Quote *out) {
+    if (!out)
+        return false;
+    const bool daily = shownRange == QLatin1String("1D");
+    if (!daily && !existing.ok)
+        return false;
+    Quote quote = existing;
+    quote.ok = true;
+    quote.price = price;
+    quote.currency = currency;
+    if (daily)
+        quote.percent = percent;
+    *out = quote;
+    return true;
+}
+
 QString formatQuotePrice(const Quote &quote, const QLocale &locale) {
     if (!quote.ok)
         return {};
