@@ -4,12 +4,17 @@
 #include "merge.h"
 
 #include <QDateTime>
+#include <QGuiApplication>
 #include <QJsonArray>
+#include <QPrintDialog>
+#include <QPrinter>
+#include <QTextDocument>
 #include <QJsonDocument>
 #include <QSet>
 #include <QProcess>
 #include <QUrl>
 #include <QUrlQuery>
+#include <QWindow>
 #include <QXmlStreamReader>
 
 namespace {
@@ -617,8 +622,12 @@ void Backend::deleteSelection() {
         mutate(deleteHabit(m_doc, id, now));
     else if (kind == QLatin1String("alarm"))
         mutate(deleteAlarm(m_doc, id, now));
-    else if (kind == QLatin1String("todo") || kind == QLatin1String("done") || kind == QLatin1String("note"))
+    else if (kind == QLatin1String("todo") || kind == QLatin1String("done") || kind == QLatin1String("note")) {
+        // An earlier visit can still sit behind or ahead of the list.
+        if (kind == QLatin1String("note"))
+            dropNoteHistory(id);
         mutate(deleteItem(m_doc, id, now));
+    }
     else if (kind == QLatin1String("stock")) {
         QJsonArray kept;
         for (const auto &value : m_doc.value(QStringLiteral("watchlist")).toArray())
@@ -675,6 +684,61 @@ void Backend::deleteSelection() {
         next.insert(QStringLiteral("podcasts"), pods);
         mutate(touchExported(next, now));
     }
+}
+
+void Backend::deleteOpenNote() {
+    if (m_page != QLatin1String("note") || m_detailId.isEmpty())
+        return;
+    const QString id = m_detailId;
+    const qint64 now = QDateTime::currentMSecsSinceEpoch();
+    const QJsonObject next = deleteItem(m_doc, id, now);
+    // Every visit to this note has to go, including one opened again after Back.
+    dropNoteHistory(id);
+    m_composing = false;
+    m_page = QStringLiteral("notes");
+    m_detailId.clear();
+    m_detail.clear();
+    m_selected = 0;
+    applyPrompt(m_page);
+    clearDraft();
+    m_status.clear();
+    // A page that was ahead of the note slides into the cursor. Step onto the
+    // previous entry so visit() records this list there and leaves that page
+    // ahead, instead of appending the list behind it.
+    if (m_historyIndex > 0 && m_historyIndex < m_history.size()) {
+        Place notes;
+        notes.page = QStringLiteral("notes");
+        if (!(m_history.at(m_historyIndex) == notes)) {
+            --m_historyIndex;
+            emit historyChanged();
+        }
+    }
+    mutate(next);
+}
+
+void Backend::printOpenNote() {
+    if (m_page != QLatin1String("note"))
+        return;
+    const QString text = m_detail;
+    if (text.trimmed().isEmpty()) {
+        setStatus(tr("Nothing to print."));
+        return;
+    }
+    QTextDocument document;
+    prepareNoteDocument(document, text);
+    QPrinter printer(QPrinter::HighResolution);
+    printer.setDocName(noteTitle(text));
+    QPrintDialog dialog(&printer);
+    dialog.setWindowTitle(tr("Print note"));
+    // Wayland ignores a parentless dialog. Create the window, then parent it
+    // to the desk that currently has focus.
+    if (!dialog.windowHandle())
+        dialog.winId();
+    if (QWindow *window = dialog.windowHandle())
+        window->setTransientParent(QGuiApplication::focusWindow());
+    if (dialog.exec() != QDialog::Accepted)
+        return;
+    document.print(&printer);
 }
 
 void Backend::activateSelection() {

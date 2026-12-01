@@ -1,7 +1,7 @@
 // Builder Launcher — the desk for the builder.cdr.xyz account.
 
+#include <QApplication>
 #include <QCoreApplication>
-#include <QGuiApplication>
 #include <QIcon>
 #include <QQmlApplicationEngine>
 #include <QQmlContext>
@@ -45,7 +45,8 @@ int main(int argc, char *argv[]) {
     if (headless)
         qputenv("QT_QPA_PLATFORM", "offscreen");
 
-    QGuiApplication app(argc, argv);
+    // The print dialog is a widget. QApplication is that dialog's app object.
+    QApplication app(argc, argv);
     app.setApplicationName(QStringLiteral("builder-launcher"));
     app.setOrganizationName(QStringLiteral("cdr"));
     app.setApplicationVersion(QStringLiteral("0.1.0"));
