@@ -27,6 +27,40 @@ QString failure(const QByteArray &body, int status, const QString &transport) {
     return status == 0 ? QStringLiteral("Could not reach builder.cdr.xyz.") : QStringLiteral("HTTP %1").arg(status);
 }
 
+// The server copy wins a subscribedAt tie and drops a local feed check.
+// Put that stamp back onto the merged show when the desk has one.
+void copyLocalShowChecks(QJsonObject &merged, const QJsonObject &local) {
+    QHash<QString, QJsonValue> checks;
+    const auto localShows = local.value(QStringLiteral("podcasts")).toObject().value(QStringLiteral("shows")).toArray();
+    for (const auto &value : localShows) {
+        const auto show = value.toObject();
+        const auto stamp = show.value(QStringLiteral("lastCheckedAt"));
+        if (!stamp.isDouble() || stamp.toDouble() <= 0)
+            continue;
+        const QString feed = show.value(QStringLiteral("feedUrl")).toString().toLower();
+        if (!feed.isEmpty())
+            checks.insert(feed, stamp);
+    }
+    if (checks.isEmpty())
+        return;
+    auto pods = merged.value(QStringLiteral("podcasts")).toObject();
+    QJsonArray shows;
+    bool applied = false;
+    for (const auto &value : pods.value(QStringLiteral("shows")).toArray()) {
+        auto show = value.toObject();
+        const auto found = checks.constFind(show.value(QStringLiteral("feedUrl")).toString().toLower());
+        if (found != checks.constEnd()) {
+            show.insert(QStringLiteral("lastCheckedAt"), *found);
+            applied = true;
+        }
+        shows.append(show);
+    }
+    if (!applied)
+        return;
+    pods.insert(QStringLiteral("shows"), shows);
+    merged.insert(QStringLiteral("podcasts"), pods);
+}
+
 } // namespace
 
 bool looksLikeUrl(const QString &text);
@@ -66,6 +100,8 @@ void Backend::api(const QString &method, const QString &path, const QJsonObject 
 }
 
 void Backend::afterAuth(const QJsonObject &body) {
+    ++m_authGen;
+    m_sendIsPush = false;
     m_email = body.value(QStringLiteral("email")).toString();
     m_token = body.value(QStringLiteral("token")).toString();
     m_refresh = body.value(QStringLiteral("refreshToken")).toString();
@@ -117,6 +153,8 @@ void Backend::joinWaitlist(const QString &email) {
 }
 
 void Backend::signOut() {
+    ++m_authGen;
+    m_sendIsPush = false;
     QJsonObject body{{QStringLiteral("refreshToken"), m_refresh}};
     const QString token = m_token;
     m_token.clear();
@@ -153,33 +191,54 @@ void Backend::pull() { pull(false); }
 
 void Backend::push() { push(false); }
 
+void Backend::noteSyncFailure(bool quiet, const QString &error) {
+    if (!quiet) {
+        setStatus(error);
+        emit changed();
+        return;
+    }
+    // The header says the sync failed. The transport text stays off it.
+    if (m_quietFailed)
+        return;
+    m_quietFailed = true;
+    emit changed();
+}
+
+void Backend::noteSyncSuccess() { m_quietFailed = false; }
+
 void Backend::pull(bool quiet) {
     if (m_token.isEmpty() || m_token == QLatin1String("demo")) {
         if (!quiet)
             setStatus(tr("Sign in to sync."));
         return;
     }
+    const int send = ++m_sendId;
+    const int auth = m_authGen;
     m_syncing = true;
     m_quietSync = quiet;
     if (!quiet)
         emit changed();
-    const QString token = m_token;
-    api(QStringLiteral("GET"), QStringLiteral("/api/vault"), {}, true, [this, quiet, token](QJsonObject body, QString error) {
+    api(QStringLiteral("GET"), QStringLiteral("/api/vault"), {}, true, [this, quiet, auth, send](QJsonObject body, QString error) {
+        if (send != m_sendId)
+            return;
         m_syncing = false;
         m_quietSync = false;
-        // Sign-out, or a different account, landed while this request was open.
-        if (m_token != token) {
+        // Sign-out, a new sign-in, or the sample desk. Refresh keeps this generation.
+        if (auth != m_authGen) {
+            m_sendIsPush = false;
             emit changed();
             return;
         }
         if (!error.isEmpty()) {
-            if (!quiet)
-                setStatus(error);
-            emit changed();
+            m_sendIsPush = false;
+            noteSyncFailure(quiet, error);
             return;
         }
         const bool existed = !body.value(QStringLiteral("document")).isNull() && body.value(QStringLiteral("document")).isObject();
         applyRemote(body.value(QStringLiteral("document")).toObject(), existed, quiet);
+        // applyRemote may have started a push, which is now the newest send.
+        if (send == m_sendId)
+            m_sendIsPush = false;
     });
 }
 
@@ -189,78 +248,102 @@ void Backend::push(bool quiet) {
             setStatus(tr("Sign in to sync."));
         return;
     }
+    const int send = ++m_sendId;
+    const int auth = m_authGen;
+    const int generation = m_editGen;
+    m_sendIsPush = true;
     m_syncing = true;
     m_quietSync = quiet;
     if (!quiet)
         emit changed();
-    const int generation = m_editGen;
-    const QString token = m_token;
     const auto local = m_doc;
     QJsonObject body;
     body.insert(QStringLiteral("document"), slimDoc(m_doc));
-    api(QStringLiteral("PUT"), QStringLiteral("/api/vault"), body, true, [this, local, generation, quiet, token](QJsonObject body, QString error) {
-        m_syncing = false;
-        m_quietSync = false;
-        if (m_token != token) {
-            emit changed();
-            return;
-        }
-        if (!error.isEmpty()) {
-            if (!quiet)
-                setStatus(error);
-            emit changed();
-            return;
-        }
-        m_revision = body.value(QStringLiteral("revision")).toInt();
-        const auto remote = body.value(QStringLiteral("document")).toObject();
-        // Undo or another edit landed while this upload was in flight. Join it
-        // with the saved copy and send that, instead of putting the check back.
-        if (generation != m_editGen) {
-            m_doc = restoreLocalMedia(mergeDocs(m_doc, remote), m_doc);
-            m_dirty = true;
+    api(QStringLiteral("PUT"), QStringLiteral("/api/vault"), body, true,
+        [this, local, generation, quiet, auth, send](QJsonObject body, QString error) {
+            if (send != m_sendId)
+                return;
+            m_syncing = false;
+            m_quietSync = false;
+            m_sendIsPush = false;
+            if (auth != m_authGen) {
+                emit changed();
+                return;
+            }
+            if (!error.isEmpty()) {
+                noteSyncFailure(quiet, error);
+                return;
+            }
+            noteSyncSuccess();
+            m_revision = body.value(QStringLiteral("revision")).toInt();
+            const auto remote = body.value(QStringLiteral("document")).toObject();
+            // Undo or another edit landed while this upload was in flight. Join it
+            // with the saved copy and send that, instead of putting the check back.
+            if (generation != m_editGen) {
+                m_doc = restoreLocalMedia(mergeDocs(m_doc, remote), m_doc);
+                m_dirty = true;
+                saveVault();
+                rebuild();
+                // The later edit already armed the hold. Do not shorten it to 2 seconds.
+                if (!m_syncTimer.isActive())
+                    scheduleSync({});
+                return;
+            }
+            m_doc = restoreLocalMedia(remote, local);
+            m_dirty = false;
             saveVault();
+            setStatus(tr("Synced."));
             rebuild();
-            // The later edit already armed the hold. Do not shorten it to 2 seconds.
-            if (!m_syncTimer.isActive())
-                scheduleSync({});
-            return;
-        }
-        m_doc = restoreLocalMedia(remote, local);
-        m_dirty = false;
-        saveVault();
-        setStatus(tr("Synced."));
-        rebuild();
-        hydrate();
-    });
+            hydrate();
+        });
 }
 
 void Backend::applyRemote(const QJsonObject &remote, bool existed, bool quiet) {
     if (!existed) {
+        const bool failed = m_quietFailed;
+        noteSyncSuccess();
         if (m_dirty && signedIn())
             push(quiet);
         else if (!quiet)
             setStatus(tr("Signed in. Nothing in the account yet."));
-        if (!quiet)
+        if (!quiet || failed)
             emit changed();
         return;
     }
     const auto local = m_doc;
-    const auto merged = mergeDocs(local, remote);
-    m_revision = 0;
-    if (m_dirty || slimDiffers(merged, remote)) {
+    auto merged = mergeDocs(local, remote);
+    // lastCheckedAt is not a synced edit. Judge the vault first, then put the
+    // desk's feed check back so a matching quiet pull does not repaint.
+    const bool upload = m_dirty || slimDiffers(merged, remote);
+    copyLocalShowChecks(merged, local);
+    if (upload) {
         if (!signedIn()) {
             emit changed();
             return;
         }
+        // A push still in flight captured m_editGen. This merge has to count
+        // so that reply cannot mark the desk clean.
+        if (m_sendIsPush)
+            ++m_editGen;
         m_doc = merged;
+        m_revision = 0;
         push(quiet);
         return;
     }
     // A background pull that already matches the desk should not repaint the
-    // list or replace the status line.
-    if (quiet && !slimDiffers(merged, local))
+    // list, replace the status line, or drop the stored revision.
+    if (quiet && !slimDiffers(merged, local)) {
+        const bool failed = m_quietFailed;
+        noteSyncSuccess();
+        if (failed)
+            emit changed();
         return;
+    }
+    if (m_sendIsPush)
+        ++m_editGen;
+    m_revision = 0;
     m_doc = restoreLocalMedia(merged, local);
+    noteSyncSuccess();
     m_dirty = false;
     saveVault();
     setStatus(tr("Synced."));

@@ -1,6 +1,7 @@
 #include <QFile>
 #include <QJsonArray>
 #include <QJsonDocument>
+#include <QSignalSpy>
 #include <QStandardPaths>
 #include <QTemporaryDir>
 #include <QtTest>
@@ -10,6 +11,33 @@
 #include "merge.h"
 #include "theme.h"
 #include "translator.h"
+
+namespace {
+
+QJsonObject vaultWithShow(double lastCheckedAt) {
+    QJsonObject show;
+    show.insert(QStringLiteral("feedUrl"), QStringLiteral("https://example.com/a"));
+    show.insert(QStringLiteral("title"), QStringLiteral("Show"));
+    show.insert(QStringLiteral("subscribedAt"), 50);
+    if (lastCheckedAt > 0)
+        show.insert(QStringLiteral("lastCheckedAt"), lastCheckedAt);
+    auto doc = emptyDoc(1000);
+    auto pods = doc.value(QStringLiteral("podcasts")).toObject();
+    QJsonArray shows;
+    shows.append(show);
+    pods.insert(QStringLiteral("shows"), shows);
+    doc.insert(QStringLiteral("podcasts"), pods);
+    return mergeDocs(doc, doc);
+}
+
+double showCheckedAt(const QJsonObject &doc) {
+    const auto shows = doc.value(QStringLiteral("podcasts")).toObject().value(QStringLiteral("shows")).toArray();
+    if (shows.isEmpty())
+        return 0;
+    return shows.at(0).toObject().value(QStringLiteral("lastCheckedAt")).toDouble();
+}
+
+} // namespace
 
 class BuilderLauncherTests : public QObject {
     Q_OBJECT
@@ -39,6 +67,9 @@ private slots:
     void taskSettleHoldsThenLeaves();
     void checkedTaskStaysUntilItLeaves();
     void undoOfACheckStaysOpenAfterSync();
+    void quietPullKeepsALocalFeedCheck();
+    void syncWaitsWhileARequestIsInFlight();
+    void quietFailureDoesNotReadAsSynced();
 
 private:
     static void write(const QString &path, const QByteArray &contents) {
@@ -604,6 +635,120 @@ void BuilderLauncherTests::undoOfACheckStaysOpenAfterSync() {
     const auto keptAway = mergeDocs(dropped, added);
     for (const auto &value : keptAway.value(QStringLiteral("items")).toArray())
         QVERIFY(value.toObject().value(QStringLiteral("id")).toString() != extra);
+}
+
+void BuilderLauncherTests::quietPullKeepsALocalFeedCheck() {
+    QStandardPaths::setTestModeEnabled(true);
+    const QString dir = QStandardPaths::writableLocation(QStandardPaths::AppDataLocation);
+    QVERIFY(!dir.contains(QStringLiteral("/cdr/builder-launcher")));
+    Backend backend;
+    const auto remote = vaultWithShow(0);
+    const auto local = vaultWithShow(5000);
+    QCOMPARE(showCheckedAt(local), 5000.0);
+    QCOMPARE(showCheckedAt(remote), 0.0);
+
+    // Demo never opens a socket. A mistaken upload returns before the request.
+    backend.m_token = QStringLiteral("demo");
+    backend.m_doc = local;
+    backend.m_dirty = false;
+    backend.m_revision = 7;
+    backend.m_status = QStringLiteral("Playing.");
+    QSignalSpy changed(&backend, &Backend::changed);
+    QSignalSpy rows(&backend, &Backend::rowsChanged);
+    backend.applyRemote(remote, true, true);
+    QCOMPARE(changed.count(), 0);
+    QCOMPARE(rows.count(), 0);
+    QCOMPARE(backend.m_revision, 7);
+    QCOMPARE(backend.status(), QStringLiteral("Playing."));
+    QCOMPARE(showCheckedAt(backend.m_doc), 5000.0);
+    QVERIFY(!backend.syncing());
+
+    backend.m_quietFailed = true;
+    backend.applyRemote(remote, true, true);
+    QVERIFY(!backend.m_quietFailed);
+    QCOMPARE(changed.count(), 1);
+    QCOMPARE(rows.count(), 0);
+    QCOMPARE(backend.m_revision, 7);
+    QCOMPARE(backend.status(), QStringLiteral("Playing."));
+
+    auto edited = remote;
+    auto pods = edited.value(QStringLiteral("podcasts")).toObject();
+    auto shows = pods.value(QStringLiteral("shows")).toArray();
+    auto show = shows.at(0).toObject();
+    show.insert(QStringLiteral("title"), QStringLiteral("Other"));
+    shows.replace(0, show);
+    pods.insert(QStringLiteral("shows"), shows);
+    edited.insert(QStringLiteral("podcasts"), pods);
+    backend.m_doc = local;
+    backend.m_revision = 7;
+    backend.m_status = QStringLiteral("Playing.");
+    const int before = changed.count();
+    backend.applyRemote(edited, true, true);
+    QVERIFY(changed.count() > before);
+    QCOMPARE(rows.count(), 0);
+    QCOMPARE(backend.m_revision, 7);
+    QCOMPARE(backend.status(), QStringLiteral("Playing."));
+    QCOMPARE(showCheckedAt(backend.m_doc), 5000.0);
+}
+
+void BuilderLauncherTests::syncWaitsWhileARequestIsInFlight() {
+    QStandardPaths::setTestModeEnabled(true);
+    const QString dir = QStandardPaths::writableLocation(QStandardPaths::AppDataLocation);
+    QVERIFY(!dir.contains(QStringLiteral("/cdr/builder-launcher")));
+    Backend backend;
+    backend.m_token = QStringLiteral("demo");
+    backend.m_dirty = true;
+    backend.m_syncing = true;
+    backend.m_sendId = 3;
+    const QString status = backend.status();
+    backend.syncIfDue();
+    QCOMPARE(backend.status(), status);
+    QCOMPARE(backend.m_sendId, 3);
+    QVERIFY(backend.syncing());
+    QVERIFY(backend.m_syncTimer.isActive());
+    QCOMPARE(backend.m_syncTimer.interval(), 1000);
+
+    backend.m_syncing = false;
+    backend.m_syncTimer.stop();
+    backend.syncIfDue();
+    QCOMPARE(backend.status(), QStringLiteral("Sign in to sync."));
+    QCOMPARE(backend.m_sendId, 3);
+
+    // A merge while that push is still the newest send has to count as an edit.
+    backend.m_token = QStringLiteral("demo");
+    backend.m_doc = vaultWithShow(5000);
+    backend.m_sendIsPush = true;
+    backend.m_syncing = true;
+    backend.m_editGen = 4;
+    backend.m_dirty = false;
+    backend.applyRemote(vaultWithShow(0), true, false);
+    QCOMPARE(backend.m_editGen, 5);
+}
+
+void BuilderLauncherTests::quietFailureDoesNotReadAsSynced() {
+    QStandardPaths::setTestModeEnabled(true);
+    const QString dir = QStandardPaths::writableLocation(QStandardPaths::AppDataLocation);
+    QVERIFY(!dir.contains(QStringLiteral("/cdr/builder-launcher")));
+    Backend backend;
+    backend.m_token = QStringLiteral("session");
+    backend.m_dirty = false;
+    backend.m_syncing = false;
+    QCOMPARE(backend.syncLabel(), QStringLiteral("Synced"));
+
+    const QString status = backend.status();
+    backend.noteSyncFailure(true, QStringLiteral("Could not reach builder.cdr.xyz."));
+    QCOMPARE(backend.status(), status);
+    QCOMPARE(backend.syncLabel(), QStringLiteral("Sync failed"));
+    backend.m_dirty = true;
+    QCOMPARE(backend.syncLabel(), QStringLiteral("Waiting to sync"));
+    backend.m_dirty = false;
+    QCOMPARE(backend.syncLabel(), QStringLiteral("Sync failed"));
+
+    backend.noteSyncFailure(false, QStringLiteral("HTTP 500"));
+    QCOMPARE(backend.status(), QStringLiteral("HTTP 500"));
+
+    backend.noteSyncSuccess();
+    QCOMPARE(backend.syncLabel(), QStringLiteral("Synced"));
 }
 
 QTEST_MAIN(BuilderLauncherTests)

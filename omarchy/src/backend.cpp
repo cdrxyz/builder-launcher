@@ -172,6 +172,8 @@ void Backend::start() {
 }
 
 void Backend::loadDemo() {
+    ++m_authGen;
+    m_sendIsPush = false;
     m_backgroundSync.stop();
     m_barPulse.stop();
     m_barTimer.stop();
@@ -596,6 +598,8 @@ QString Backend::syncLabel() const {
         return tr("Not signed in");
     if (m_dirty)
         return tr("Waiting to sync");
+    if (m_quietFailed)
+        return tr("Sync failed");
     return tr("Synced");
 }
 
@@ -753,6 +757,11 @@ void Backend::scheduleSync(const QString &hold) {
 }
 
 void Backend::syncIfDue() {
+    // One vault request at a time. The edit timer comes back when it finishes.
+    if (m_syncing) {
+        m_syncTimer.start(1000);
+        return;
+    }
     if (m_composing && QDateTime::currentMSecsSinceEpoch() < m_holdUntil) {
         m_syncTimer.start(1000);
         return;
