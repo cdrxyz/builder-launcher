@@ -410,10 +410,6 @@ ApplicationWindow {
                                 return 0
                             }
                         }
-                        ListView.onPooled: {
-                            if (rowDrag.origin >= 0 && rowDrag.origin === list.dragFrom)
-                                list.cancelDrag()
-                        }
                         Rectangle {
                             anchors.fill: parent
                             radius: win.pad

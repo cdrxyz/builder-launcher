@@ -71,11 +71,19 @@ export function displayDoneTodos(items, pending) {
 	return doneTodos(items).filter((item) => pendingIndex(pending, item.id) == null);
 }
 
+// A dragged note keeps that place. Otherwise last edit, then created.
+export function noteRank(item) {
+	const order = Number(item?.order) || 0;
+	if (order !== 0) return order;
+	const edited = Number(item?.updatedAt) || 0;
+	return edited > 0 ? edited : Number(item?.createdAt) || 0;
+}
+
 export function notesByEdited(items) {
 	return (items || [])
 		.filter(isNote)
 		.slice()
-		.sort((a, b) => editedAt(b) - editedAt(a));
+		.sort((a, b) => noteRank(b) - noteRank(a));
 }
 
 export function newId(now = Date.now()) {

@@ -52,7 +52,7 @@ double rankOf(const QJsonObject &item) {
 }
 
 // A dragged note keeps that place. A note that has never been placed still
-// follows the last edit, which is what the phone shows.
+// follows the last edit. The phone and the web use this same rank.
 double noteRank(const QJsonObject &item) {
     const double order = docNum(item, "order");
     if (order != 0)
