@@ -341,8 +341,6 @@ ApplicationWindow {
                                     Layout.preferredWidth: implicitWidth
                                     Layout.preferredHeight: implicitHeight
                                     Layout.alignment: Qt.AlignVCenter
-                                    Accessible.role: Accessible.Button
-                                    Accessible.name: qsTr("Delete note")
                                     Label {
                                         anchors.centerIn: parent
                                         text: "×"
@@ -365,10 +363,14 @@ ApplicationWindow {
                                 anchors.bottom: parent.bottom
                                 visible: deleteMark.visible
                                 enabled: deleteMark.visible
-                                onClicked: {
+                                Accessible.role: Accessible.Button
+                                Accessible.name: qsTr("Delete note")
+                                function removeNote() {
                                     backend.moveSelection(index - backend.selected)
                                     backend.deleteSelection()
                                 }
+                                Accessible.onPressAction: removeNote()
+                                onClicked: removeNote()
                             }
                         }
                     }

@@ -742,6 +742,21 @@ void Backend::dropNoteHistory(const QString &id) {
             --m_historyIndex;
         removed = true;
     }
+    // The list can now sit on both sides of where the note was. Drop the
+    // earlier of two equal places: a slot before the cursor moves the cursor
+    // back, and dropping the current slot leaves the index on the page that
+    // slides into it.
+    for (int i = 1; i < m_history.size();) {
+        if (!(m_history.at(i) == m_history.at(i - 1))) {
+            ++i;
+            continue;
+        }
+        const int drop = i - 1;
+        m_history.removeAt(drop);
+        if (drop < m_historyIndex)
+            --m_historyIndex;
+        removed = true;
+    }
     if (m_history.isEmpty())
         m_historyIndex = 0;
     else if (m_historyIndex >= m_history.size())

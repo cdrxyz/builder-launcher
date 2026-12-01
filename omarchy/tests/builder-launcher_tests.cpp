@@ -355,7 +355,8 @@ void BuilderLauncherTests::deleteNoteLeavesTheList() {
     QCOMPARE(backend.page(), QStringLiteral("notes"));
     QCOMPARE(backend.rows().size(), 0);
     backend.back();
-    QVERIFY(backend.page() != QLatin1String("note"));
+    // Nothing was ahead of the note, so this Back leaves the list for home.
+    QCOMPARE(backend.page(), QStringLiteral("home"));
 
     backend.undo();
     backend.go(QStringLiteral("notes"));
@@ -368,9 +369,12 @@ void BuilderLauncherTests::deleteNoteLeavesTheList() {
     backend.deleteOpenNote();
     QCOMPARE(backend.page(), QStringLiteral("notes"));
     backend.back();
-    QVERIFY(backend.page() != QLatin1String("note"));
+    // The note was opened twice, so the list sat on both sides of it. One
+    // Back leaves that list instead of landing on the duplicate.
+    QCOMPARE(backend.page(), QStringLiteral("home"));
 
     backend.undo();
+    backend.go(QStringLiteral("notes"));
     QCOMPARE(backend.rows().size(), 1);
     backend.activateSelection();
     QCOMPARE(backend.page(), QStringLiteral("note"));
@@ -380,6 +384,26 @@ void BuilderLauncherTests::deleteNoteLeavesTheList() {
     QCOMPARE(backend.rows().size(), 0);
     backend.forward();
     QVERIFY(backend.page() != QLatin1String("note"));
+
+    backend.undo();
+    QCOMPARE(backend.page(), QStringLiteral("notes"));
+    QCOMPARE(backend.rows().size(), 1);
+    backend.activateSelection();
+    QCOMPARE(backend.page(), QStringLiteral("note"));
+    backend.go(QStringLiteral("tasks"));
+    backend.back();
+    QCOMPARE(backend.page(), QStringLiteral("note"));
+    backend.deleteOpenNote();
+    QCOMPARE(backend.page(), QStringLiteral("notes"));
+    // Tasks was ahead of the note. The first Back from the list reaches home,
+    // the page under the note, and leaves tasks forward.
+    backend.back();
+    QCOMPARE(backend.page(), QStringLiteral("home"));
+    QVERIFY(backend.canForward());
+    backend.forward();
+    QCOMPARE(backend.page(), QStringLiteral("notes"));
+    backend.forward();
+    QCOMPARE(backend.page(), QStringLiteral("tasks"));
 }
 
 void BuilderLauncherTests::notePrintsAsMarkdown() {

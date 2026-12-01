@@ -4,6 +4,7 @@
 #include "merge.h"
 
 #include <QDateTime>
+#include <QGuiApplication>
 #include <QJsonArray>
 #include <QPrintDialog>
 #include <QPrinter>
@@ -13,6 +14,7 @@
 #include <QProcess>
 #include <QUrl>
 #include <QUrlQuery>
+#include <QWindow>
 #include <QXmlStreamReader>
 
 namespace {
@@ -700,6 +702,17 @@ void Backend::deleteOpenNote() {
     applyPrompt(m_page);
     clearDraft();
     m_status.clear();
+    // A page that was ahead of the note slides into the cursor. Step onto the
+    // previous entry so visit() records this list there and leaves that page
+    // ahead, instead of appending the list behind it.
+    if (m_historyIndex > 0 && m_historyIndex < m_history.size()) {
+        Place notes;
+        notes.page = QStringLiteral("notes");
+        if (!(m_history.at(m_historyIndex) == notes)) {
+            --m_historyIndex;
+            emit historyChanged();
+        }
+    }
     mutate(next);
 }
 
@@ -717,6 +730,12 @@ void Backend::printOpenNote() {
     printer.setDocName(noteTitle(text));
     QPrintDialog dialog(&printer);
     dialog.setWindowTitle(tr("Print note"));
+    // Wayland ignores a parentless dialog. Create the window, then parent it
+    // to the desk that currently has focus.
+    if (!dialog.windowHandle())
+        dialog.winId();
+    if (QWindow *window = dialog.windowHandle())
+        window->setTransientParent(QGuiApplication::focusWindow());
     if (dialog.exec() != QDialog::Accepted)
         return;
     document.print(&printer);
