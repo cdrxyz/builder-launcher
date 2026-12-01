@@ -76,6 +76,7 @@ private slots:
     void syncWaitsWhileARequestIsInFlight();
     void quietFailureDoesNotReadAsSynced();
     void stockDetailMatchesThePhone();
+    void stockSearchListsMatchesAndDeleteRemoves();
     void dragReordersOpenTasksNotesAndStocks();
     void editKeepsTheTaskOpenOrDone();
 
@@ -1187,6 +1188,145 @@ void BuilderLauncherTests::stockDetailMatchesThePhone() {
     QCOMPARE(kept.price, 210.0);
     QCOMPARE(kept.percent, 1.24);
     QCOMPARE(kept.currency, QStringLiteral("EUR"));
+}
+
+void BuilderLauncherTests::stockSearchListsMatchesAndDeleteRemoves() {
+    QVERIFY(stockLooksLikeSymbol(QStringLiteral("AAPL")));
+    QVERIFY(stockLooksLikeSymbol(QStringLiteral("BRK.B")));
+    QVERIFY(stockLooksLikeSymbol(QStringLiteral("^GSPC")));
+    QVERIFY(!stockLooksLikeSymbol(QStringLiteral("apple inc")));
+    QVERIFY(!stockLooksLikeSymbol(QString()));
+    QVERIFY(!stockLooksLikeSymbol(QStringLiteral("TOOLONG12")));
+
+    const auto quote = [](const QString &symbol, const QString &shortName, const QString &longName, const QString &exchange) {
+        QJsonObject obj;
+        obj.insert(QStringLiteral("symbol"), symbol);
+        if (!shortName.isEmpty())
+            obj.insert(QStringLiteral("shortname"), shortName);
+        if (!longName.isEmpty())
+            obj.insert(QStringLiteral("longname"), longName);
+        if (!exchange.isEmpty())
+            obj.insert(QStringLiteral("exchDisp"), exchange);
+        return obj;
+    };
+    QJsonArray quotes;
+    quotes.append(quote(QStringLiteral("aapl"), QStringLiteral("Apple Inc."), QStringLiteral("Apple Inc. Long"), QStringLiteral("NasdaqGS")));
+    quotes.append(quote(QStringLiteral("AAPL"), QStringLiteral("dup"), {}, QStringLiteral("X")));
+    quotes.append(quote(QStringLiteral("appl"), {}, QStringLiteral("Apple Hospitality"), QStringLiteral("NasdaqGS")));
+    quotes.append(quote({}, QStringLiteral("blank"), {}, {}));
+    QJsonObject shortField;
+    shortField.insert(QStringLiteral("symbol"), QStringLiteral("xyz"));
+    shortField.insert(QStringLiteral("shortName"), QStringLiteral("Short Name Field"));
+    shortField.insert(QStringLiteral("exchange"), QStringLiteral("NYSE"));
+    quotes.append(shortField);
+    for (int index = 0; index < 6; ++index) {
+        QJsonObject extra;
+        extra.insert(QStringLiteral("symbol"), QStringLiteral("E%1").arg(index));
+        extra.insert(QStringLiteral("shortname"), QStringLiteral("extra"));
+        quotes.append(extra);
+    }
+    QJsonObject body;
+    body.insert(QStringLiteral("quotes"), quotes);
+    const auto hits = stockHitsFromYahoo(body);
+    QCOMPARE(hits.size(), 8);
+    QCOMPARE(hits.at(0).symbol, QStringLiteral("AAPL"));
+    QCOMPARE(hits.at(0).name, QStringLiteral("Apple Inc."));
+    QCOMPARE(hits.at(0).exchange, QStringLiteral("NasdaqGS"));
+    QCOMPARE(hits.at(1).symbol, QStringLiteral("APPL"));
+    QCOMPARE(hits.at(1).name, QStringLiteral("Apple Hospitality"));
+    QCOMPARE(hits.at(2).symbol, QStringLiteral("XYZ"));
+    QCOMPARE(hits.at(2).name, QStringLiteral("Short Name Field"));
+    QCOMPARE(hits.at(2).exchange, QStringLiteral("NYSE"));
+    QCOMPARE(hits.at(7).symbol, QStringLiteral("E4"));
+    QCOMPARE(stockHitsFromYahoo(QJsonObject()).size(), 0);
+
+    QStandardPaths::setTestModeEnabled(true);
+    const QString dir = QStandardPaths::writableLocation(QStandardPaths::AppDataLocation);
+    QVERIFY(!dir.contains(QStringLiteral("/cdr/builder-launcher")));
+    Backend backend;
+    backend.loadDemo();
+    backend.go(QStringLiteral("stocks"));
+    QCOMPARE(backend.rows().at(0).toMap().value(QStringLiteral("id")).toString(), QStringLiteral("ACME"));
+    QCOMPARE(backend.rows().at(1).toMap().value(QStringLiteral("id")).toString(), QStringLiteral("NOPE"));
+    backend.deleteSelection();
+    QCOMPARE(backend.rows().size(), 1);
+    QCOMPARE(backend.rows().at(0).toMap().value(QStringLiteral("id")).toString(), QStringLiteral("NOPE"));
+    backend.undo();
+    QCOMPARE(backend.rows().at(0).toMap().value(QStringLiteral("id")).toString(), QStringLiteral("ACME"));
+
+    backend.m_page = QStringLiteral("stock");
+    backend.m_detailId = QStringLiteral("ACME");
+    backend.rebuild();
+    QCOMPARE(backend.page(), QStringLiteral("stock"));
+    backend.deleteSelection();
+    QCOMPARE(backend.page(), QStringLiteral("stocks"));
+    QCOMPARE(backend.rows().size(), 1);
+    QCOMPARE(backend.rows().at(0).toMap().value(QStringLiteral("id")).toString(), QStringLiteral("NOPE"));
+    QVERIFY(!backend.canForward());
+    backend.back();
+    QCOMPARE(backend.page(), QStringLiteral("home"));
+    QVERIFY(backend.canForward());
+    backend.forward();
+    QCOMPARE(backend.page(), QStringLiteral("stocks"));
+    QCOMPARE(backend.rows().at(0).toMap().value(QStringLiteral("id")).toString(), QStringLiteral("NOPE"));
+    backend.undo();
+    QCOMPARE(backend.rows().at(0).toMap().value(QStringLiteral("id")).toString(), QStringLiteral("ACME"));
+
+    backend.setDraft(QStringLiteral("app"));
+    QCOMPARE(backend.rows().at(0).toMap().value(QStringLiteral("kind")).toString(), QStringLiteral("stock"));
+    QVERIFY(backend.m_stockSearchTimer.isActive());
+    backend.m_stockSearchTimer.stop();
+    ++backend.m_stockSearchGen;
+
+    QJsonArray found;
+    found.append(quote(QStringLiteral("APPL"), {}, QStringLiteral("Apple Hospitality"), QStringLiteral("NasdaqGS")));
+    found.append(quote(QStringLiteral("AAPL"), QStringLiteral("Apple Inc."), {}, QStringLiteral("NasdaqGS")));
+    QJsonObject matches;
+    matches.insert(QStringLiteral("quotes"), found);
+    backend.setDraft(QStringLiteral("AAPL"));
+    backend.m_stockSearchTimer.stop();
+    ++backend.m_stockSearchGen;
+    backend.applyStockSearch(matches);
+    QCOMPARE(backend.rows().size(), 2);
+    QCOMPARE(backend.rows().at(0).toMap().value(QStringLiteral("kind")).toString(), QStringLiteral("stock-hit"));
+    QCOMPARE(backend.rows().at(1).toMap().value(QStringLiteral("title")).toString(), QStringLiteral("AAPL"));
+    QCOMPARE(backend.rows().at(1).toMap().value(QStringLiteral("subtitle")).toString(), QStringLiteral("Apple Inc."));
+    QCOMPARE(backend.rows().at(1).toMap().value(QStringLiteral("trailing")).toString(), QStringLiteral("NasdaqGS"));
+    QCOMPARE(backend.selected(), 1);
+    QCOMPARE(backend.reorderCount(), 0);
+    backend.moveRow(0, 1);
+    QCOMPARE(backend.rows().at(0).toMap().value(QStringLiteral("title")).toString(), QStringLiteral("APPL"));
+    const int before = backend.m_doc.value(QStringLiteral("watchlist")).toArray().size();
+    backend.deleteSelection();
+    QCOMPARE(backend.m_doc.value(QStringLiteral("watchlist")).toArray().size(), before);
+
+    // The highlighted row is AAPL, the second match, so Enter must not take APPL.
+    backend.submit();
+    QCOMPARE(backend.draft(), QString());
+    QCOMPARE(backend.rows().at(0).toMap().value(QStringLiteral("kind")).toString(), QStringLiteral("stock"));
+    QCOMPARE(backend.rows().at(0).toMap().value(QStringLiteral("id")).toString(), QStringLiteral("AAPL"));
+    QCOMPARE(backend.rows().at(0).toMap().value(QStringLiteral("subtitle")).toString(), QStringLiteral("Apple Inc."));
+
+    backend.setDraft(QStringLiteral("AAPL"));
+    backend.m_stockSearchTimer.stop();
+    ++backend.m_stockSearchGen;
+    backend.applyStockSearch(matches);
+    backend.submit();
+    QCOMPARE(backend.status(), QStringLiteral("AAPL is already on the list."));
+    QCOMPARE(backend.rows().at(0).toMap().value(QStringLiteral("kind")).toString(), QStringLiteral("stock"));
+    QCOMPARE(backend.m_doc.value(QStringLiteral("watchlist")).toArray().size(), before + 1);
+
+    QJsonArray full;
+    for (int index = 0; index < 100; ++index) {
+        QJsonObject item;
+        item.insert(QStringLiteral("symbol"), QStringLiteral("S%1").arg(index));
+        item.insert(QStringLiteral("name"), QStringLiteral("Name"));
+        full.append(item);
+    }
+    backend.m_doc.insert(QStringLiteral("watchlist"), full);
+    QVERIFY(!backend.addWatched(QStringLiteral("MSFT"), QStringLiteral("Microsoft"), QStringLiteral("NasdaqGS")));
+    QCOMPARE(backend.status(), QStringLiteral("The watchlist is full."));
+    QCOMPARE(backend.m_doc.value(QStringLiteral("watchlist")).toArray().size(), 100);
 }
 
 void BuilderLauncherTests::dragReordersOpenTasksNotesAndStocks() {

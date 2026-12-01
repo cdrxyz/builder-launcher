@@ -559,3 +559,43 @@ QVector<StockStatRow> stockCagrStats(const StockCagr &cagr) {
     return {StockStatRow{QStringLiteral("1Y"), pct(cagr.has1, cagr.y1), QStringLiteral("3Y"), pct(cagr.has3, cagr.y3)},
             StockStatRow{QStringLiteral("5Y"), pct(cagr.has5, cagr.y5), QStringLiteral("10Y"), pct(cagr.has10, cagr.y10)}};
 }
+
+bool stockLooksLikeSymbol(const QString &query) {
+    const QString text = query.trimmed().toUpper();
+    if (text.size() < 1 || text.size() > 8)
+        return false;
+    for (const QChar ch : text) {
+        if (ch.isLetterOrNumber() || ch == QLatin1Char('.') || ch == QLatin1Char('-') || ch == QLatin1Char('^'))
+            continue;
+        return false;
+    }
+    return true;
+}
+
+QVector<StockHit> stockHitsFromYahoo(const QJsonObject &body, int limit) {
+    QVector<StockHit> hits;
+    if (limit < 1)
+        return hits;
+    QSet<QString> seen;
+    for (const auto &value : body.value(QStringLiteral("quotes")).toArray()) {
+        const auto obj = value.toObject();
+        const QString symbol = obj.value(QStringLiteral("symbol")).toString().trimmed().toUpper();
+        if (symbol.isEmpty() || seen.contains(symbol))
+            continue;
+        seen.insert(symbol);
+        QString name = obj.value(QStringLiteral("shortname")).toString().trimmed();
+        if (name.isEmpty())
+            name = obj.value(QStringLiteral("longname")).toString().trimmed();
+        if (name.isEmpty())
+            name = obj.value(QStringLiteral("shortName")).toString().trimmed();
+        if (name.isEmpty())
+            name = symbol;
+        QString exchange = obj.value(QStringLiteral("exchDisp")).toString().trimmed();
+        if (exchange.isEmpty())
+            exchange = obj.value(QStringLiteral("exchange")).toString().trimmed();
+        hits.append(StockHit{symbol, name, exchange});
+        if (hits.size() >= limit)
+            break;
+    }
+    return hits;
+}

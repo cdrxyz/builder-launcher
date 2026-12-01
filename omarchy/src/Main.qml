@@ -668,14 +668,14 @@ ApplicationWindow {
                         }
                     }
                     Keys.onPressed: event => {
-                        if (event.isAutoRepeat && (event.key === Qt.Key_Space || event.key === Qt.Key_X)) {
+                        if (event.isAutoRepeat && (event.key === Qt.Key_Space || event.key === Qt.Key_X || event.key === Qt.Key_Delete || event.key === Qt.Key_Backspace)) {
                             event.accepted = true
                             return
                         }
                         if (event.key === Qt.Key_J || event.key === Qt.Key_Down) { backend.moveSelection(1); event.accepted = true }
                         if (event.key === Qt.Key_K || event.key === Qt.Key_Up) { backend.moveSelection(-1); event.accepted = true }
                         if (event.key === Qt.Key_Space) { backend.toggleSelection(); event.accepted = true }
-                        if (event.key === Qt.Key_X) { backend.deleteSelection(); event.accepted = true }
+                        if (event.key === Qt.Key_X || event.key === Qt.Key_Delete || event.key === Qt.Key_Backspace) { backend.deleteSelection(); event.accepted = true }
                         if (event.key === Qt.Key_E && backend.page === "habits") { backend.editSelection(); event.accepted = true }
                         if (event.key === Qt.Key_Left && backend.page === "home") { backend.nudgeHomePane(80); event.accepted = true }
                         if (event.key === Qt.Key_Right && backend.page === "home") { backend.nudgeHomePane(-80); event.accepted = true }
@@ -790,13 +790,19 @@ ApplicationWindow {
                                 event.accepted = true
                                 return
                             }
+                            // An Apple keyboard labels this key Delete, and it sends Backspace.
+                            // Holding it must keep deleting characters, then stop once the bar is empty.
+                            if (event.isAutoRepeat && event.key === Qt.Key_Backspace && text.length === 0) {
+                                event.accepted = true
+                                return
+                            }
                             if (event.key === Qt.Key_Up || event.key === Qt.Key_Down) {
                                 backend.moveSelection(event.key === Qt.Key_Down ? 1 : -1)
                                 event.accepted = true
                             } else if (event.key === Qt.Key_Space && text.length === 0) {
                                 backend.toggleSelection()
                                 event.accepted = true
-                            } else if (event.key === Qt.Key_Delete && text.length === 0) {
+                            } else if ((event.key === Qt.Key_Delete || event.key === Qt.Key_Backspace) && text.length === 0) {
                                 backend.deleteSelection()
                                 event.accepted = true
                             }

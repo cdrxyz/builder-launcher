@@ -128,6 +128,10 @@ Backend::Backend(QObject *parent) : QObject(parent), m_audio(this), m_player(thi
     m_barPulse.setInterval(2000);
     connect(&m_barPulse, &QTimer::timeout, this, &Backend::publishBar);
     m_barPulse.start();
+    // Same pause as the phone before a ticker search replaces the watchlist.
+    m_stockSearchTimer.setSingleShot(true);
+    m_stockSearchTimer.setInterval(280);
+    connect(&m_stockSearchTimer, &QTimer::timeout, this, &Backend::runStockSearch);
     connect(&m_player, &QMediaPlayer::playbackStateChanged, this, [this](QMediaPlayer::PlaybackState state) {
         if (state != QMediaPlayer::PlayingState)
             checkpointPlayback(true, false);
@@ -536,10 +540,18 @@ void Backend::setStatus(const QString &status) {
 }
 
 void Backend::clearDraft() {
-    if (m_draft.isEmpty())
+    const bool hits = m_showStockHits;
+    stopStockSearch();
+    if (m_draft.isEmpty()) {
+        if (hits)
+            rebuild();
         return;
+    }
     m_draft.clear();
-    emit changed();
+    if (hits)
+        rebuild();
+    else
+        emit changed();
 }
 
 void Backend::setDraft(const QString &draft) {
@@ -557,6 +569,7 @@ void Backend::setDraft(const QString &draft) {
         rebuild();
     else
         emit changed();
+    scheduleStockSearch();
 }
 
 QVariantList Backend::visibleRows() const {
@@ -661,7 +674,7 @@ QString Backend::commandHint() const {
     if (m_prompt == QLatin1String("+"))
         return tr("New note");
     if (m_prompt == QLatin1String("$"))
-        return tr("Symbol");
+        return tr("Ticker or name");
     if (m_prompt == QLatin1String("?"))
         return tr("Ask");
     if (m_prompt == QLatin1String("/"))
@@ -687,7 +700,7 @@ QStringList Backend::shortcutRows() const {
             tr("Click a task title to rename it. Enter saves the title. Esc cancels the edit"),
             tr("Ctrl+Z undoes a local edit. Ctrl+Shift+Z or Ctrl+Y redoes it. Both stay off while a title is open"),
             tr("Enter submits the bar. An empty bar opens or plays the selection"),
-            tr("Delete removes the selected row when the bar is empty. X does that when the list has focus. A note or a podcast holds first"),
+            tr("Delete or Backspace removes the selected row when the bar is empty. X does that when the list has focus. A note or a podcast holds first"),
             tr("Up and Down move the selection. J and K do that when the list has focus"),
             tr("Tab cycles the prompt. A leading - + $ ? / switches mode"),
             tr("/keybindings shows these shortcuts. /keys and /shortcuts do too. Ctrl+/ toggles them"),
@@ -768,6 +781,7 @@ void Backend::travel(int delta) {
     // Recording this restore would drop the pages still ahead of it.
     m_restoring = true;
     ++m_searchGen;
+    stopStockSearch();
     m_showPodcastHits = place.podcastHits;
     m_podcastHits = place.podcastHits ? place.hits : QVariantList{};
     m_page = place.page;
@@ -896,6 +910,7 @@ void Backend::nudgeHomePane(int dx) {
 
 void Backend::go(const QString &page) {
     ++m_searchGen;
+    stopStockSearch();
     m_showPodcastHits = false;
     m_podcastHits.clear();
     m_page = page;
@@ -919,6 +934,7 @@ void Backend::setPrompt(const QString &glyph) {
     if (glyph.isEmpty())
         return;
     ++m_searchGen;
+    stopStockSearch();
     m_showPodcastHits = false;
     m_podcastHits.clear();
     m_prompt = glyph.left(1);
@@ -949,8 +965,11 @@ int Backend::reorderCount() const {
             return 0;
         return notesOf(m_doc).size();
     }
-    if (m_page == QLatin1String("stocks"))
+    if (m_page == QLatin1String("stocks")) {
+        if (m_showStockHits)
+            return 0;
         return m_doc.value(QStringLiteral("watchlist")).toArray().size();
+    }
     return 0;
 }
 
@@ -960,6 +979,9 @@ void Backend::moveRow(int from, int to) {
     if (m_page == QLatin1String("tasks") && !m_settling.isEmpty())
         return;
     if (m_page == QLatin1String("notes") && !m_removing.isEmpty())
+        return;
+    // Search rows are not the watchlist. A drag there would reorder a hidden list.
+    if (m_page == QLatin1String("stocks") && m_showStockHits)
         return;
     const qint64 now = QDateTime::currentMSecsSinceEpoch();
     QJsonObject next;
@@ -1103,6 +1125,13 @@ void Backend::rebuild() {
             const QDateTime there = QDateTime::currentDateTimeUtc().toTimeZone(QTimeZone(zone.value(QStringLiteral("zoneId")).toString().toUtf8()));
             add(row(zone.value(QStringLiteral("id")).toString(), zone.value(QStringLiteral("label")).toString(),
                     zone.value(QStringLiteral("zoneId")).toString(), there.toString(QStringLiteral("HH:mm")), QStringLiteral("zone")));
+        }
+    } else if (m_page == QLatin1String("stocks") && m_showStockHits) {
+        if (m_stockHits.isEmpty())
+            add(row(QStringLiteral("none"), tr("No ticker matches."), {}, {}, QStringLiteral("label")));
+        else {
+            for (const auto &hit : m_stockHits)
+                add(hit.toMap());
         }
     } else if (m_page == QLatin1String("stocks")) {
         for (const auto &value : m_doc.value(QStringLiteral("watchlist")).toArray()) {
