@@ -339,6 +339,15 @@ void Backend::applyRemote(const QJsonObject &remote, bool existed, bool quiet) {
             emit changed();
         return;
     }
+    // Signed out there is nothing to upload. Leave the local vault, the
+    // revision, and the status line alone. A push still in flight captured
+    // its edit generation and still has to lose the race.
+    if (!signedIn()) {
+        if (m_sendIsPush)
+            ++m_editGen;
+        emit changed();
+        return;
+    }
     if (m_sendIsPush)
         ++m_editGen;
     m_revision = 0;

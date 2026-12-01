@@ -711,6 +711,12 @@ void BuilderLauncherTests::syncWaitsWhileARequestIsInFlight() {
     backend.m_syncing = false;
     backend.m_syncTimer.stop();
     backend.syncIfDue();
+    // The timer does not upload a demo vault, and it does not borrow the
+    // manual sign-in message. That message belongs to an explicit push.
+    QCOMPARE(backend.status(), QString());
+    QCOMPARE(backend.m_sendId, 3);
+    QVERIFY(!backend.syncing());
+    backend.push();
     QCOMPARE(backend.status(), QStringLiteral("Sign in to sync."));
     QCOMPARE(backend.m_sendId, 3);
 
