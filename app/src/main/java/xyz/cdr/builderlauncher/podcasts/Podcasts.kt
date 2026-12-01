@@ -3,6 +3,7 @@ package xyz.cdr.builderlauncher.podcasts
 import xyz.cdr.builderlauncher.read.Reads
 import xyz.cdr.builderlauncher.videos.Videos
 import kotlinx.serialization.Serializable
+import java.security.MessageDigest
 
 object Podcasts {
     const val MORE = "… all podcasts >"
@@ -184,6 +185,13 @@ object Podcasts {
     fun cacheFileName(episodeId: String): String {
         val hex = episodeId.hashCode().toUInt().toString(16)
         return "$hex.bin"
+    }
+
+    /** One file per show. Unsubscribe deletes it instead of rewriting every other show's notes. */
+    fun catalogName(feedUrl: String): String {
+        val digest = MessageDigest.getInstance("SHA-256")
+            .digest(feedUrl.trim().lowercase().toByteArray(Charsets.UTF_8))
+        return digest.take(8).joinToString("") { "%02x".format(it) } + ".json"
     }
 
     fun skip(positionMs: Long, durationMs: Long, deltaMs: Long): Long {
@@ -448,6 +456,25 @@ object Podcasts {
         progress: Map<String, EpisodeProgress>,
     ): List<String> = downloads.filter { finished(progress[it]) || skipped(progress[it]) }
 
+    /** One removal. Do not walk the show's episodes and rewrite the catalog per row. */
+    fun withoutShow(
+        shows: List<PodcastShow>,
+        episodes: List<PodcastEpisode>,
+        progress: Map<String, EpisodeProgress>,
+        feedUrl: String,
+    ): ShowRemoval {
+        val removedIds = episodes
+            .filter { it.showId.equals(feedUrl, ignoreCase = true) }
+            .map { it.id }
+            .toSet()
+        return ShowRemoval(
+            shows = shows.filterNot { it.feedUrl.equals(feedUrl, ignoreCase = true) },
+            episodes = episodes.filterNot { it.showId.equals(feedUrl, ignoreCase = true) },
+            progress = progress.filterKeys { it !in removedIds },
+            removedIds = removedIds,
+        )
+    }
+
     fun mediaSessionActive(
         episodeId: String?,
         stopped: Boolean,
@@ -600,6 +627,13 @@ object Podcasts {
     private val ENTITY = Regex("&#(\\d+);")
     private val CLOCK = Regex("(?<!\\d)(?:\\d{1,2}:)?\\d{1,2}:\\d{2}(?!\\d)")
 }
+
+data class ShowRemoval(
+    val shows: List<PodcastShow>,
+    val episodes: List<PodcastEpisode>,
+    val progress: Map<String, EpisodeProgress>,
+    val removedIds: Set<String>,
+)
 
 @Serializable
 enum class EpisodeOrder {

@@ -22,6 +22,10 @@ import okhttp3.Request
 import xyz.cdr.builderlauncher.backup.PodcastBackup
 import xyz.cdr.builderlauncher.net.HttpClients
 import java.io.File
+import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.locks.ReentrantLock
+import kotlin.concurrent.withLock
 
 @Serializable
 private data class PodcastStore(
@@ -35,20 +39,44 @@ private data class PodcastStore(
 )
 
 @Serializable
+private data class PodcastIndex(
+    val shows: List<PodcastShow> = emptyList(),
+    val progress: List<EpisodeProgress> = emptyList(),
+    val cacheBytes: Long = Podcasts.DEFAULT_CACHE_BYTES,
+    val playbackSpeed: Float = Podcasts.DEFAULT_SPEED,
+    val skipSilence: Boolean = Podcasts.DEFAULT_SKIP_SILENCE,
+    val downloads: List<PodcastDownload> = emptyList(),
+)
+
+@Serializable
+private data class ShowCatalog(
+    val episodes: List<PodcastEpisode> = emptyList(),
+)
+
+@Serializable
 data class PodcastDownload(
     val episodeId: String,
     val bytes: Long = 0L,
     val lastAccessAt: Long = 0L,
 )
 
-class PodcastsRepository(
-    context: Context,
-    private val http: OkHttpClient = HttpClients.derived(connectSec = 15, readSec = 30),
+class PodcastsRepository internal constructor(
+    private val file: File,
+    private val cacheDir: File,
+    private val http: OkHttpClient = OkHttpClient(),
 ) {
-    private val appContext = context.applicationContext
-    private val file = File(appContext.filesDir, "podcasts.json")
-    private val cacheDir = File(appContext.filesDir, "podcasts")
-    private val json = Json { ignoreUnknownKeys = true; prettyPrint = true }
+    constructor(
+        context: Context,
+        http: OkHttpClient = HttpClients.derived(connectSec = 15, readSec = 30),
+    ) : this(
+        File(context.applicationContext.filesDir, "podcasts.json"),
+        File(context.applicationContext.filesDir, "podcasts"),
+        http,
+    )
+
+    private val json = Json { ignoreUnknownKeys = true }
+    private val catalogDir = File(file.parentFile ?: file, "podcast-catalogs")
+    private val legacyEmbedded = AtomicBoolean(false)
     private val _shows = MutableStateFlow<List<PodcastShow>>(emptyList())
     val shows: StateFlow<List<PodcastShow>> = _shows.asStateFlow()
     private val _episodes = MutableStateFlow<List<PodcastEpisode>>(emptyList())
@@ -99,7 +127,7 @@ class PodcastsRepository(
         }
         _progress.value = backup.progress.associateBy { it.episodeId }
         if (backup.cacheBytes > 0L) _cacheBytes.value = backup.cacheBytes
-        persist()
+        persist(replaceCatalogs = true)
     }
 
     fun show(feedUrl: String): PodcastShow? =
@@ -186,12 +214,19 @@ class PodcastsRepository(
     }
 
     fun unsubscribe(feedUrl: String) {
-        val ids = _episodes.value.filter { it.showId.equals(feedUrl, ignoreCase = true) }.map { it.id }.toSet()
-        ids.forEach { deleteDownload(it) }
-        _shows.value = _shows.value.filterNot { it.feedUrl.equals(feedUrl, ignoreCase = true) }
-        _episodes.value = _episodes.value.filterNot { it.showId.equals(feedUrl, ignoreCase = true) }
-        _progress.value = _progress.value.filterKeys { it !in ids }
-        persist()
+        val next = Podcasts.withoutShow(_shows.value, _episodes.value, _progress.value, feedUrl)
+        _shows.value = next.shows
+        _episodes.value = next.episodes
+        _progress.value = next.progress
+        _downloads.value = _downloads.value.filterKeys { it !in next.removedIds }
+        if (next.removedIds.isNotEmpty()) {
+            _downloadProgress.update { it - next.removedIds }
+        }
+        next.removedIds.forEach { id ->
+            File(cacheDir, Podcasts.cacheFileName(id)).delete()
+            File(cacheDir, Podcasts.cacheFileName(id) + ".part").delete()
+        }
+        persist(dropFeed = feedUrl)
     }
 
     suspend fun importHits(hits: List<PodcastHit>): Int {
@@ -232,7 +267,7 @@ class PodcastsRepository(
             )
         }
         _episodes.value = keepOther + incoming
-        persist()
+        persist(feedUrl = feedUrl)
     }
 
     fun saveProgress(episodeId: String, positionMs: Long, durationMs: Long, finished: Boolean = false) {
@@ -331,7 +366,7 @@ class PodcastsRepository(
     private suspend fun downloadOne(episode: PodcastEpisode): File? = withContext(Dispatchers.IO) {
         val url = episode.enclosureUrl
         if (url.isBlank()) return@withContext null
-        if (Podcasts.skipped(_progress.value[episode.id])) {
+        if (abandonDownload(episode.id)) {
             File(cacheDir, Podcasts.cacheFileName(episode.id)).delete()
             File(cacheDir, Podcasts.cacheFileName(episode.id) + ".part").delete()
             return@withContext null
@@ -354,7 +389,7 @@ class PodcastsRepository(
                         val buf = ByteArray(64 * 1024)
                         var received = 0L
                         while (true) {
-                            if (Podcasts.skipped(_progress.value[episode.id])) return@use false
+                            if (abandonDownload(episode.id)) return@use false
                             val n = input.read(buf)
                             if (n < 0) break
                             out.write(buf, 0, n)
@@ -375,7 +410,7 @@ class PodcastsRepository(
             tmp.copyTo(dest, overwrite = true)
             tmp.delete()
         }
-        if (Podcasts.skipped(_progress.value[episode.id])) {
+        if (abandonDownload(episode.id)) {
             dest.delete()
             tmp.delete()
             return@withContext null
@@ -398,6 +433,11 @@ class PodcastsRepository(
     fun cacheUsedBytes(): Long = _downloads.value.values.sumOf { it.bytes }
 
     private fun touchDownload(episodeId: String, bytes: Long) {
+        if (abandonDownload(episodeId)) {
+            File(cacheDir, Podcasts.cacheFileName(episodeId)).delete()
+            File(cacheDir, Podcasts.cacheFileName(episodeId) + ".part").delete()
+            return
+        }
         _downloads.value = _downloads.value + (episodeId to PodcastDownload(
             episodeId = episodeId,
             bytes = bytes,
@@ -435,31 +475,154 @@ class PodcastsRepository(
             .get()
             .build()
 
-    private fun persist() {
-        runCatching {
-            val stored = PodcastStore(
-                shows = _shows.value,
-                episodes = _episodes.value,
-                progress = _progress.value.values.toList(),
-                cacheBytes = _cacheBytes.value,
-                playbackSpeed = _playbackSpeed.value,
-                skipSilence = _skipSilence.value,
-                downloads = _downloads.value.values.toList(),
-            )
-            val text = json.encodeToString(stored)
-            val tmp = File(file.parentFile, "${file.name}.tmp")
-            tmp.writeText(text)
-            if (!tmp.renameTo(file)) {
-                tmp.copyTo(file, overwrite = true)
-                tmp.delete()
+    private val snapshotLock = ReentrantLock()
+    private val writeLock = ReentrantLock()
+    private val writer = Executors.newSingleThreadExecutor { runnable ->
+        Thread(runnable, "podcast-store").apply { isDaemon = true }
+    }
+
+    /** Writes observed by tests. A click must not pay one of these per episode. */
+    internal var persistWrites: Int = 0
+        private set
+
+    internal fun catalogFile(feedUrl: String): File = File(catalogDir, Podcasts.catalogName(feedUrl))
+
+    private fun abandonDownload(episodeId: String): Boolean =
+        Podcasts.skipped(_progress.value[episodeId]) || _episodes.value.none { it.id == episodeId }
+
+    private fun onMainThread(): Boolean = try {
+        android.os.Looper.getMainLooper()?.thread == Thread.currentThread()
+    } catch (_: Throwable) {
+        false
+    }
+
+    private data class DiskJob(
+        val index: PodcastStore,
+        val catalogs: Map<String, List<PodcastEpisode>>? = null,
+        val replaceCatalogs: Boolean = false,
+        val dropFeed: String? = null,
+    )
+
+    private fun episodesOf(feedUrl: String): List<PodcastEpisode> =
+        _episodes.value.filter { it.showId.equals(feedUrl, ignoreCase = true) }
+
+    private fun catalogSnapshot(): Map<String, List<PodcastEpisode>> =
+        _shows.value.associate { show -> show.feedUrl to episodesOf(show.feedUrl) }
+
+    private fun snapshotIndex(): PodcastStore = PodcastStore(
+        shows = _shows.value,
+        episodes = emptyList(),
+        progress = _progress.value.values.toList(),
+        cacheBytes = _cacheBytes.value,
+        playbackSpeed = _playbackSpeed.value,
+        skipSilence = _skipSilence.value,
+        downloads = _downloads.value.values.toList(),
+    )
+
+    /**
+     * Episode notes are one file per show. The index is shows, progress, and
+     * downloads only, so a click does not allocate a string of every other show.
+     */
+    private fun persist(
+        dropFeed: String? = null,
+        feedUrl: String? = null,
+        replaceCatalogs: Boolean = false,
+    ) {
+        val job = snapshotLock.withLock {
+            val flushAll = legacyEmbedded.get() || replaceCatalogs
+            val catalogs = when {
+                flushAll -> catalogSnapshot()
+                feedUrl != null -> mapOf(feedUrl to episodesOf(feedUrl))
+                else -> null
             }
+            DiskJob(snapshotIndex(), catalogs, replaceCatalogs, dropFeed)
+        }
+        val write = { runJob(job) }
+        if (onMainThread()) writer.execute(write) else writer.submit(write).get()
+    }
+
+    private fun runJob(job: DiskJob) {
+        writeLock.lock()
+        try {
+            persistWrites++
+            val wrote = runCatching {
+                job.catalogs?.forEach { (feed, episodes) -> writeCatalog(feed, episodes) }
+                if (job.replaceCatalogs) deleteUnknownCatalogs(job.catalogs.orEmpty().keys)
+                writeIndex(job.index)
+                job.dropFeed?.let { deleteCatalog(it) }
+            }
+            if (wrote.isSuccess && job.catalogs != null) legacyEmbedded.set(false)
+        } finally {
+            writeLock.unlock()
+        }
+    }
+
+    private fun writeIndex(stored: PodcastStore) {
+        val index = PodcastIndex(
+            shows = stored.shows,
+            progress = stored.progress,
+            cacheBytes = stored.cacheBytes,
+            playbackSpeed = stored.playbackSpeed,
+            skipSilence = stored.skipSilence,
+            downloads = stored.downloads,
+        )
+        writeAtomic(file, json.encodeToString(index))
+    }
+
+    private fun writeCatalog(feedUrl: String, episodes: List<PodcastEpisode>) {
+        writeAtomic(catalogFile(feedUrl), json.encodeToString(ShowCatalog(episodes)))
+    }
+
+    private fun deleteCatalog(feedUrl: String) {
+        catalogFile(feedUrl).delete()
+    }
+
+    private fun deleteUnknownCatalogs(feeds: Set<String>) {
+        val keep = feeds.map { Podcasts.catalogName(it) }.toSet()
+        catalogDir.listFiles()?.forEach { child ->
+            if (child.isFile && child.name !in keep) child.delete()
+        }
+    }
+
+    private fun writeAtomic(dest: File, text: String) {
+        dest.parentFile?.mkdirs()
+        val tmp = File(dest.parentFile, "${dest.name}.tmp")
+        tmp.writeText(text)
+        if (!tmp.renameTo(dest)) {
+            tmp.copyTo(dest, overwrite = true)
+            tmp.delete()
         }
     }
 
     private fun load(): PodcastStore {
         if (!file.exists()) return PodcastStore()
-        return runCatching {
+        val stored = runCatching {
             json.decodeFromString<PodcastStore>(file.readText())
         }.getOrDefault(PodcastStore())
+        if (stored.episodes.isNotEmpty()) legacyEmbedded.set(true)
+        val fromFiles = readCatalogs().filter { episode ->
+            stored.shows.any { it.feedUrl.equals(episode.showId, ignoreCase = true) }
+        }
+        val covered = fromFiles.map { it.showId.lowercase() }.toSet()
+        val episodes = if (fromFiles.isEmpty()) {
+            stored.episodes
+        } else {
+            fromFiles + stored.episodes.filter { it.showId.lowercase() !in covered }
+        }
+        val keepNames = stored.shows.map { Podcasts.catalogName(it.feedUrl) }.toSet()
+        catalogDir.listFiles()?.forEach { child ->
+            if (child.isFile && child.name.endsWith(".json") && child.name !in keepNames) child.delete()
+        }
+        return stored.copy(episodes = episodes)
+    }
+
+    private fun readCatalogs(): List<PodcastEpisode> {
+        if (!catalogDir.isDirectory) return emptyList()
+        return catalogDir.listFiles().orEmpty()
+            .filter { it.isFile && it.name.endsWith(".json") }
+            .flatMap { child ->
+                runCatching { json.decodeFromString<ShowCatalog>(child.readText()).episodes }
+                    .getOrDefault(emptyList())
+            }
     }
 }

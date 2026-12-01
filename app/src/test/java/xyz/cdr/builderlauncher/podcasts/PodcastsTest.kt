@@ -576,6 +576,34 @@ class PodcastsTest {
         assertEquals(null, Podcasts.parseTimestamp("2024"))
     }
 
+    @Test
+    fun withoutShowDropsThatShowOnce() {
+        val keep = PodcastShow("https://keep.fm/rss", "Keep")
+        val drop = PodcastShow("https://drop.fm/rss", "Drop")
+        val episodes = listOf(
+            episode("keep-1", keep.feedUrl, "Stay", 1),
+            episode("drop-1", drop.feedUrl, "Gone", 2),
+            episode("drop-2", "HTTPS://DROP.FM/RSS", "Also gone", 3),
+        )
+        val progress = mapOf(
+            "keep-1" to EpisodeProgress("keep-1", positionMs = 10, lastPlayedAt = 5),
+            "drop-1" to EpisodeProgress("drop-1", positionMs = 20, lastPlayedAt = 6),
+            "drop-2" to EpisodeProgress("drop-2", positionMs = 30, lastPlayedAt = 7),
+        )
+        val next = Podcasts.withoutShow(listOf(keep, drop), episodes, progress, "https://Drop.fm/rss")
+        assertEquals(listOf(keep.feedUrl), next.shows.map { it.feedUrl })
+        assertEquals(listOf("keep-1"), next.episodes.map { it.id })
+        assertEquals(setOf("keep-1"), next.progress.keys)
+        assertEquals(setOf("drop-1", "drop-2"), next.removedIds)
+    }
+
+    @Test
+    fun catalogNameIsStablePerShow() {
+        assertEquals(Podcasts.catalogName("https://Drop.fm/rss"), Podcasts.catalogName("https://drop.fm/rss"))
+        assertTrue(Podcasts.catalogName("https://keep.fm/rss").endsWith(".json"))
+        assertFalse(Podcasts.catalogName("https://keep.fm/rss") == Podcasts.catalogName("https://drop.fm/rss"))
+    }
+
     private fun episode(id: String, showId: String, title: String, pubDate: Long) = PodcastEpisode(
         id = id,
         showId = showId,
