@@ -597,6 +597,13 @@ class PodcastsTest {
         assertEquals(setOf("drop-1", "drop-2"), next.removedIds)
     }
 
+    @Test
+    fun catalogNameIsStablePerShow() {
+        assertEquals(Podcasts.catalogName("https://Drop.fm/rss"), Podcasts.catalogName("https://drop.fm/rss"))
+        assertTrue(Podcasts.catalogName("https://keep.fm/rss").endsWith(".json"))
+        assertFalse(Podcasts.catalogName("https://keep.fm/rss") == Podcasts.catalogName("https://drop.fm/rss"))
+    }
+
     private fun episode(id: String, showId: String, title: String, pubDate: Long) = PodcastEpisode(
         id = id,
         showId = showId,

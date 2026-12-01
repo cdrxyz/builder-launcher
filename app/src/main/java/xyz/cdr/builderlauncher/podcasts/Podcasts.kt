@@ -3,6 +3,7 @@ package xyz.cdr.builderlauncher.podcasts
 import xyz.cdr.builderlauncher.read.Reads
 import xyz.cdr.builderlauncher.videos.Videos
 import kotlinx.serialization.Serializable
+import java.security.MessageDigest
 
 object Podcasts {
     const val MORE = "… all podcasts >"
@@ -184,6 +185,13 @@ object Podcasts {
     fun cacheFileName(episodeId: String): String {
         val hex = episodeId.hashCode().toUInt().toString(16)
         return "$hex.bin"
+    }
+
+    /** One file per show. Unsubscribe deletes it instead of rewriting every other show's notes. */
+    fun catalogName(feedUrl: String): String {
+        val digest = MessageDigest.getInstance("SHA-256")
+            .digest(feedUrl.trim().lowercase().toByteArray(Charsets.UTF_8))
+        return digest.take(8).joinToString("") { "%02x".format(it) } + ".json"
     }
 
     fun skip(positionMs: Long, durationMs: Long, deltaMs: Long): Long {
