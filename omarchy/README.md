@@ -65,7 +65,7 @@ After a later `git pull`, run `./bin/install` again. Sign in from Settings with 
 | Ctrl+Q | Quit. Asks first when a sync is still waiting |
 | Esc | Close the quit dialog, then the shortcuts. In a note, return to the list. Otherwise go home |
 
-`?` in the command bar asks. Ctrl+/ shows the shortcuts. On articles, `1` opens the first article. On videos, paste a YouTube link. The saved id matches the phone (`v` plus the video id). Podcast episodes use the same `showId` as the phone, so a show synced from the phone opens here.
+`?` in the command bar asks. Ctrl+/ shows the shortcuts. Enter on the stocks list opens the selected ticker's chart. On articles, `1` opens the first article. On videos, paste a YouTube link. The saved id matches the phone (`v` plus the video id). Podcast episodes use the same `showId` as the phone, so a show synced from the phone opens here.
 
 ## Account
 

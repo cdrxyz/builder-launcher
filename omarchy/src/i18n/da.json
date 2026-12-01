@@ -122,5 +122,7 @@
   "Turn on Include AI credentials to sync the key.": "Slå Medtag AI-legitimationsoplysninger til for at synkronisere nøglen.",
   "Cleared the API key.": "API-nøglen er ryddet.",
   "Saved the API key.": "API-nøglen er gemt.",
+  "Loading chart…": "Indlæser graf…",
+  "Chart failed": "Grafen fejlede",
   "%n open tasks": { "one": "%n åben opgave", "other": "%n åbne opgaver" }
 }

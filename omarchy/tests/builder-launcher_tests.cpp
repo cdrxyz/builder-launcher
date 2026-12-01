@@ -4,6 +4,7 @@
 #include <QSignalSpy>
 #include <QStandardPaths>
 #include <QTemporaryDir>
+#include <QTimeZone>
 #include <QtTest>
 
 #include "backend.h"
@@ -72,6 +73,7 @@ private slots:
     void quietPullKeepsALocalFeedCheck();
     void syncWaitsWhileARequestIsInFlight();
     void quietFailureDoesNotReadAsSynced();
+    void stockDetailMatchesThePhone();
 
 private:
     static void write(const QString &path, const QByteArray &contents) {
@@ -857,6 +859,225 @@ void BuilderLauncherTests::quietFailureDoesNotReadAsSynced() {
 
     backend.noteSyncSuccess();
     QCOMPARE(backend.syncLabel(), QStringLiteral("Synced"));
+}
+
+void BuilderLauncherTests::stockDetailMatchesThePhone() {
+    QCOMPARE(formatStockPrice(319.97, QStringLiteral("USD")), QStringLiteral("$319.97"));
+    QCOMPARE(formatStockPrice(1234.5, {}), QStringLiteral("$1,234.50"));
+    QCOMPARE(formatStockPrice(12.5, QStringLiteral("EUR")), QStringLiteral("12.50 EUR"));
+    QCOMPARE(formatStockPercent(1.24), QStringLiteral("+1.24%"));
+    QCOMPARE(formatStockPercent(-2.5), QStringLiteral("-2.50%"));
+    QCOMPARE(formatStockChange(8.24), QStringLiteral("+8.24"));
+    QCOMPARE(formatStockVolume(39600000, true), QStringLiteral("39.6M"));
+    QCOMPARE(formatStockNumber(0, false), QStringLiteral("—"));
+    QCOMPARE(formatStockNumber(328.21, true), QStringLiteral("328.21"));
+    QCOMPARE(formatStockRatio(36.61, true), QStringLiteral("36.61"));
+    QCOMPARE(formatStockMarketCap(4.67e12, true), QStringLiteral("$4.7T"));
+    QCOMPARE(formatStockYield(0.0034, true), QStringLiteral("0.34%"));
+    QCOMPARE(formatStockYield(0, false), QStringLiteral("—"));
+    bool averageOk = false;
+    QCOMPARE(stockAvgVolume(QVector<qint64>{50000000, 57600000}, &averageOk), qint64(53800000));
+    QVERIFY(averageOk);
+    QCOMPARE(formatStockVolume(stockAvgVolume(QVector<qint64>{50000000, 57600000}, &averageOk), true), QStringLiteral("53.8M"));
+    QCOMPARE(stockAvgVolume(QVector<qint64>{1, 2}, &averageOk), qint64(1));
+    QCOMPARE(stockAvgVolume({}, &averageOk), qint64(0));
+    QVERIFY(!averageOk);
+
+    QCOMPARE(stockIndexAt(0, 100, 3), 0);
+    QCOMPARE(stockIndexAt(50, 100, 3), 1);
+    QCOMPARE(stockIndexAt(100, 100, 3), 2);
+    QCOMPARE(stockIndexAt(-10, 100, 3), 0);
+    QCOMPARE(stockIndexAt(999, 100, 3), 2);
+    QCOMPARE(stockIndexAt(0, 0, 3), 0);
+    const QVector<StockPoint> scrubPoints{{1700000000, 100.0}, {1700000300, 110.0}, {1700000600, 90.0}};
+    double baseline = 0;
+    QVERIFY(stockScrubBaseline(scrubPoints, QStringLiteral("1M"), 95.0, &baseline));
+    QCOMPARE(baseline, 100.0);
+    QVERIFY(stockScrubBaseline(scrubPoints, QStringLiteral("1D"), 95.0, &baseline));
+    QCOMPARE(baseline, 95.0);
+    const auto clock = [](const QString &text) {
+        QString out = text;
+        out.replace(QChar(0x202F), QLatin1Char(' '));
+        out.replace(QChar(0x00A0), QLatin1Char(' '));
+        return out;
+    };
+    const QTimeZone utc = QTimeZone::utc();
+    QCOMPARE(clock(formatStockChartTime(1700000000, QStringLiteral("1D"), utc)), QStringLiteral("10:13 PM"));
+    QCOMPARE(clock(formatStockChartTime(1700000000, QStringLiteral("1W"), utc)), QStringLiteral("Tue 10:13 PM"));
+    QCOMPARE(clock(formatStockChartTime(1700000000, QStringLiteral("1M"), utc)), QStringLiteral("Nov 14"));
+    QCOMPARE(clock(formatStockChartTime(1700000000, QStringLiteral("1Y"), utc)), QStringLiteral("Nov 14, 2023"));
+
+    QString range;
+    QString interval;
+    QVERIFY(stockRangeQuery(QStringLiteral("1D"), &range, &interval));
+    QCOMPARE(range, QStringLiteral("1d"));
+    QCOMPARE(interval, QStringLiteral("5m"));
+    QVERIFY(stockRangeQuery(QStringLiteral("1W"), &range, &interval));
+    QCOMPARE(range, QStringLiteral("5d"));
+    QCOMPARE(interval, QStringLiteral("15m"));
+    QVERIFY(stockRangeQuery(QStringLiteral("1M"), &range, &interval));
+    QCOMPARE(range, QStringLiteral("1mo"));
+    QCOMPARE(interval, QStringLiteral("1d"));
+    QVERIFY(stockRangeQuery(QStringLiteral("3M"), &range, &interval));
+    QCOMPARE(range, QStringLiteral("3mo"));
+    QVERIFY(stockRangeQuery(QStringLiteral("1Y"), &range, &interval));
+    QCOMPARE(range, QStringLiteral("1y"));
+    QCOMPARE(interval, QStringLiteral("1d"));
+    QVERIFY(stockRangeQuery(QStringLiteral("5Y"), &range, &interval));
+    QCOMPARE(range, QStringLiteral("5y"));
+    QCOMPARE(interval, QStringLiteral("1wk"));
+    QVERIFY(!stockRangeQuery(QStringLiteral("2D"), &range, &interval));
+
+    const qint64 year = qint64(365.25 * 86400.0);
+    const qint64 now = 1800000000;
+    const QVector<StockPoint> history{{now - 10 * year, 46.65}, {now - 5 * year, 75.13}, {now - 3 * year, 90.96},
+                                      {now - year, 110.0},      {now, 121.0}};
+    const StockCagr cagr = stockPerformance(history, 121.0, now);
+    QVERIFY(cagr.has1);
+    QVERIFY(cagr.has3);
+    QVERIFY(cagr.has5);
+    QVERIFY(cagr.has10);
+    QVERIFY(qAbs(cagr.y1 - 10.0) < 0.2);
+    QVERIFY(qAbs(cagr.y3 - 10.0) < 0.2);
+    QVERIFY(qAbs(cagr.y5 - 10.0) < 0.2);
+    QVERIFY(qAbs(cagr.y10 - 10.0) < 0.2);
+    const auto cagrRows = stockCagrStats(cagr);
+    QCOMPARE(cagrRows.first().leftLabel, QStringLiteral("1Y"));
+    QCOMPARE(cagrRows.first().rightLabel, QStringLiteral("3Y"));
+    QCOMPARE(cagrRows.last().rightLabel, QStringLiteral("10Y"));
+
+    StockChart day;
+    day.hasOpen = true;
+    day.open = 328.0;
+    StockFundamentals funds;
+    funds.hasPe = true;
+    funds.pe = 36.61;
+    funds.hasMarketCap = true;
+    funds.marketCap = 4.67e12;
+    funds.hasYield = true;
+    funds.dividendYield = 0.0034;
+    funds.hasEps = true;
+    funds.eps = 8.74;
+    const auto stats = stockQuoteStats(day, funds, true, 1.09, true, 53800000);
+    QCOMPARE(stats.at(2).leftLabel, QStringLiteral("P/E"));
+    QCOMPARE(stats.at(2).leftValue, QStringLiteral("36.61"));
+    QCOMPARE(stats.at(2).rightValue, QStringLiteral("$4.7T"));
+    QCOMPARE(stats.at(3).leftValue, QStringLiteral("8.74"));
+    QCOMPARE(stats.at(3).rightValue, QStringLiteral("0.34%"));
+    QCOMPARE(stats.at(4).leftValue, QStringLiteral("1.09"));
+    QCOMPARE(stats.at(4).rightValue, QStringLiteral("53.8M"));
+
+    const qint64 week = 7 * 86400;
+    QVector<StockPoint> market;
+    QVector<StockPoint> doubled;
+    for (int i = 0; i <= 40; ++i) {
+        market.append(StockPoint{now - (40 - i) * week, 100.0 + i});
+        doubled.append(StockPoint{market.last().time, market.last().close * 2.0});
+    }
+    double beta = 0;
+    QVERIFY(stockBeta(doubled, market, now, &beta));
+    QVERIFY(qAbs(beta - 1.0) < 0.05);
+
+    const auto chartBody = QJsonDocument::fromJson(QStringLiteral(
+        R"({"chart":{"result":[{"meta":{"currency":"USD","symbol":"AAPL","shortName":"Apple Inc.","regularMarketPrice":319.97,"chartPreviousClose":328.21,"regularMarketDayHigh":328.93,"regularMarketDayLow":317.86,"regularMarketVolume":39606884,"fiftyTwoWeekHigh":344.57,"fiftyTwoWeekLow":225.95,"regularMarketOpen":328.00},"timestamp":[1,2,3,4],"indicators":{"quote":[{"close":[328.0,322.5,null,319.97],"open":[328.0,327.0,null,320.0],"high":[329.0,328.0,null,321.0],"low":[327.0,321.0,null,317.86],"volume":[100,200,null,300]}]}}],"error":null}})").toUtf8()).object();
+    const StockChart chart = stockChartFromYahoo(chartBody, 0);
+    QVERIFY(chart.ok);
+    QCOMPARE(chart.symbol, QStringLiteral("AAPL"));
+    QCOMPARE(chart.name, QStringLiteral("Apple Inc."));
+    QCOMPARE(chart.price, 319.97);
+    QCOMPARE(chart.previousClose, 328.21);
+    QVERIFY(chart.change < 0);
+    QVERIFY(chart.hasOpen);
+    QCOMPARE(chart.open, 328.0);
+    QVERIFY(chart.hasHigh);
+    QCOMPARE(chart.high, 328.93);
+    QVERIFY(chart.hasLow);
+    QCOMPARE(chart.low, 317.86);
+    QVERIFY(chart.hasVolume);
+    QCOMPARE(chart.volume, qint64(39606884));
+    QVERIFY(chart.hasWeek52High);
+    QCOMPARE(chart.week52High, 344.57);
+    QVERIFY(chart.hasWeek52Low);
+    QCOMPARE(chart.week52Low, 225.95);
+    QCOMPARE(chart.points.size(), 3);
+    QCOMPARE(chart.points.at(0).close, 328.0);
+    QCOMPARE(chart.points.at(1).close, 322.5);
+    QCOMPARE(chart.points.at(2).close, 319.97);
+    QCOMPARE(chart.points.at(0).time, qint64(1));
+    QCOMPARE(chart.points.at(1).time, qint64(2));
+    QCOMPARE(chart.points.at(2).time, qint64(4));
+    QCOMPARE(chart.volumes, (QVector<qint64>{100, 200, 300}));
+    QVERIFY(chart.extendedLabel.isEmpty());
+
+    const auto sessionBody = QJsonDocument::fromJson(QStringLiteral(
+        R"({"chart":{"result":[{"meta":{"currency":"USD","symbol":"AAPL","shortName":"Apple Inc.","regularMarketPrice":319.97,"chartPreviousClose":328.21,"hasPrePostMarketData":true,"fulldayPrice":318.55,"fulldayChange":-1.42,"fulldayChangePercent":-0.444,"currentTradingPeriod":{"pre":{"start":100,"end":200},"regular":{"start":200,"end":300},"post":{"start":300,"end":400}}},"timestamp":[1,2],"indicators":{"quote":[{"close":[319.97,318.55]}]}}],"error":null}})").toUtf8()).object();
+    const StockChart pre = stockChartFromYahoo(sessionBody, 150);
+    QCOMPARE(pre.extendedLabel, QStringLiteral("Pre-Market"));
+    QVERIFY(pre.hasExtendedPrice);
+    QCOMPARE(pre.extendedPrice, 318.55);
+    QCOMPARE(formatStockExtended(pre), QStringLiteral("Pre-Market $318.55 -1.42 (-0.44%)"));
+    const StockChart after = stockChartFromYahoo(sessionBody, 350);
+    QCOMPARE(after.extendedLabel, QStringLiteral("After Hours"));
+    QCOMPARE(formatStockExtended(after), QStringLiteral("After Hours $318.55 -1.42 (-0.44%)"));
+    const StockChart regular = stockChartFromYahoo(sessionBody, 250);
+    QVERIFY(regular.extendedLabel.isEmpty());
+    QVERIFY(formatStockExtended(regular).isEmpty());
+
+    const auto shel = QJsonDocument::fromJson(QStringLiteral(
+        R"({"chart":{"result":[{"meta":{"currency":"GBp","symbol":"SHEL.L","shortName":"Shell PLC","regularMarketPrice":3494.5,"chartPreviousClose":3483.0,"hasPrePostMarketData":false,"fulldayPrice":3494.5,"fulldayChange":11.5,"fulldayChangePercent":0.33,"currentTradingPeriod":{"pre":{"start":100,"end":200},"regular":{"start":200,"end":300},"post":{"start":300,"end":400}}},"timestamp":[1],"indicators":{"quote":[{"close":[3494.5]}]}}],"error":null}})").toUtf8()).object();
+    const StockChart london = stockChartFromYahoo(shel, 150);
+    QVERIFY(london.extendedLabel.isEmpty());
+    QVERIFY(formatStockExtended(london).isEmpty());
+
+    const auto fundsBody = QJsonDocument::fromJson(QStringLiteral(
+        R"({"timeseries":{"result":[{"meta":{"symbol":["AAPL"],"type":["trailingDividendYield"]},"trailingDividendYield":[{"dataValue":0.0033}]},{"meta":{"symbol":["AAPL"],"type":["trailingMarketCap"]},"trailingMarketCap":[{"reportedValue":{"raw":4669700046848.0,"fmt":"4.67T"}}]},{"meta":{"symbol":["AAPL"],"type":["trailingPeRatio"]},"trailingPeRatio":[{"reportedValue":{"raw":36.61,"fmt":"36.61"}}]},{"meta":{"symbol":["AAPL"],"type":["trailingDilutedEPS"]},"trailingDilutedEPS":[{"reportedValue":{"raw":8.74,"fmt":"8.74"}}]}],"error":null}})").toUtf8()).object();
+    const StockFundamentals parsed = stockFundamentalsFromYahoo(fundsBody);
+    QVERIFY(parsed.hasPe);
+    QCOMPARE(parsed.pe, 36.61);
+    QVERIFY(parsed.hasMarketCap);
+    QCOMPARE(parsed.marketCap, 4669700046848.0);
+    QVERIFY(parsed.hasYield);
+    QCOMPARE(parsed.dividendYield, 0.0033);
+    QVERIFY(parsed.hasEps);
+    QCOMPARE(parsed.eps, 8.74);
+    const StockFundamentals junk = stockFundamentalsFromYahoo(QJsonDocument::fromJson("not-json").object());
+    QVERIFY(!junk.hasPe);
+    QVERIFY(!junk.hasMarketCap);
+
+    QVERIFY(!stockChartFromYahoo(QJsonDocument::fromJson(QStringLiteral(R"({"chart":{"result":null,"error":{"code":"Not Found"}}})").toUtf8()).object(), 0).ok);
+    QVERIFY(!stockChartFromYahoo(QJsonDocument::fromJson("not-json").object(), 0).ok);
+
+    Quote absent;
+    Quote held;
+    QHash<QString, Quote> quotes;
+    if (quoteForShownRange(absent, QStringLiteral("1W"), 200.0, 4.5, QStringLiteral("USD"), &held))
+        quotes.insert(QStringLiteral("ACME"), held);
+    QJsonObject doc = emptyDoc(1);
+    QJsonObject listed;
+    listed.insert(QStringLiteral("symbol"), QStringLiteral("ACME"));
+    QJsonArray watch;
+    watch.append(listed);
+    doc.insert(QStringLiteral("watchlist"), watch);
+    const QLocale en(QLocale::English, QLocale::UnitedStates);
+    const auto status = barStatus(doc, quotes, BarMedia(), BarMedia(), {}, en);
+    const auto published = status.value(QStringLiteral("quotes")).toArray().first().toObject();
+    QCOMPARE(published.value(QStringLiteral("symbol")).toString(), QStringLiteral("ACME"));
+    QVERIFY(!published.contains(QStringLiteral("change")));
+    QVERIFY(!published.contains(QStringLiteral("price")));
+    QVERIFY(!QJsonDocument(status).toJson(QJsonDocument::Compact).contains("0.0%"));
+    QVERIFY(!quotes.contains(QStringLiteral("ACME")));
+
+    QVERIFY(quoteForShownRange(absent, QStringLiteral("1D"), 190.5, 1.24, QStringLiteral("USD"), &held));
+    QVERIFY(held.ok);
+    QCOMPARE(held.price, 190.5);
+    QCOMPARE(held.percent, 1.24);
+    QCOMPARE(held.currency, QStringLiteral("USD"));
+    Quote kept;
+    QVERIFY(quoteForShownRange(held, QStringLiteral("1M"), 210.0, 9.0, QStringLiteral("EUR"), &kept));
+    QVERIFY(kept.ok);
+    QCOMPARE(kept.price, 210.0);
+    QCOMPARE(kept.percent, 1.24);
+    QCOMPARE(kept.currency, QStringLiteral("EUR"));
 }
 
 QTEST_MAIN(BuilderLauncherTests)
