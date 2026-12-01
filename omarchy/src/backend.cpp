@@ -115,6 +115,8 @@ Backend::Backend(QObject *parent) : QObject(parent), m_audio(this), m_player(thi
     m_player.setAudioOutput(&m_audio);
     m_syncTimer.setSingleShot(true);
     connect(&m_syncTimer, &QTimer::timeout, this, &Backend::syncIfDue);
+    m_backgroundSync.setInterval(int(BACKGROUND_SYNC_MS));
+    connect(&m_backgroundSync, &QTimer::timeout, this, &Backend::syncInBackground);
     m_clockTimer.setInterval(15000);
     connect(&m_clockTimer, &QTimer::timeout, this, &Backend::checkAlarms);
     m_clockTimer.start();
@@ -164,11 +166,15 @@ void Backend::start() {
     scheduleBar();
     if (m_token.isEmpty())
         return;
+    armBackgroundSync();
     pull();
     QTimer::singleShot(0, this, [this] { hydrate(); });
 }
 
 void Backend::loadDemo() {
+    ++m_authGen;
+    m_sendIsPush = false;
+    m_backgroundSync.stop();
     m_barPulse.stop();
     m_barTimer.stop();
     const qint64 now = QDateTime::currentMSecsSinceEpoch();
@@ -586,12 +592,14 @@ QString Backend::title() const {
 }
 
 QString Backend::syncLabel() const {
-    if (m_syncing)
+    if (m_syncing && !m_quietSync)
         return tr("Syncing…");
     if (m_token.isEmpty() || m_token == QLatin1String("demo"))
         return tr("Not signed in");
     if (m_dirty)
         return tr("Waiting to sync");
+    if (m_quietFailed)
+        return tr("Sync failed");
     return tr("Synced");
 }
 
@@ -735,6 +743,7 @@ void Backend::remember() {
 void Backend::mutate(const QJsonObject &next, const QString &hold) {
     remember();
     m_doc = next;
+    ++m_editGen;
     m_dirty = true;
     saveVault();
     rebuild();
@@ -748,12 +757,33 @@ void Backend::scheduleSync(const QString &hold) {
 }
 
 void Backend::syncIfDue() {
+    // One vault request at a time. The edit timer comes back when it finishes.
+    if (m_syncing) {
+        m_syncTimer.start(1000);
+        return;
+    }
     if (m_composing && QDateTime::currentMSecsSinceEpoch() < m_holdUntil) {
         m_syncTimer.start(1000);
         return;
     }
     if (m_dirty && !m_token.isEmpty() && m_token != QLatin1String("demo"))
         push();
+}
+
+void Backend::armBackgroundSync() {
+    if (!signedIn())
+        return;
+    if (!m_backgroundSync.isActive())
+        m_backgroundSync.start();
+}
+
+void Backend::syncInBackground() {
+    const auto action = backgroundSyncAction(signedIn(), m_syncing, m_syncTimer.isActive(), m_composing, m_dirty,
+                                              QDateTime::currentMSecsSinceEpoch(), m_holdUntil);
+    if (action == BackgroundSync::Pull)
+        pull(true);
+    else if (action == BackgroundSync::Push)
+        push(true);
 }
 
 void Backend::nudgeHomePane(int dx) {

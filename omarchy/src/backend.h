@@ -15,6 +15,8 @@
 #include "http.h"
 #include "library.h"
 
+class BuilderLauncherTests;
+
 class Backend : public QObject {
     Q_OBJECT
     Q_PROPERTY(QString page READ page NOTIFY changed)
@@ -104,6 +106,7 @@ public:
     Q_INVOKABLE void editSelection();
     Q_INVOKABLE void undo();
     Q_INVOKABLE void redo();
+    // QML does not apply a C++ default, so the buttons call these with no flag.
     Q_INVOKABLE void pull();
     Q_INVOKABLE void push();
     Q_INVOKABLE void signIn(const QString &email, const QString &password);
@@ -133,6 +136,8 @@ signals:
     void raiseRequested();
 
 private:
+    friend class BuilderLauncherTests;
+
     // A page plus the detail it opened. Podcast search keeps its hit list so
     // Back can return to those results after a show is opened.
     struct Place {
@@ -165,10 +170,16 @@ private:
     void loadLocal();
     void scheduleSync(const QString &hold);
     void syncIfDue();
+    void armBackgroundSync();
+    void syncInBackground();
     void api(const QString &method, const QString &path, const QJsonObject &body, bool refresh,
              const std::function<void(QJsonObject, QString)> &done);
     void afterAuth(const QJsonObject &body);
-    void applyRemote(const QJsonObject &remote, bool existed);
+    void pull(bool quiet);
+    void push(bool quiet);
+    void applyRemote(const QJsonObject &remote, bool existed, bool quiet);
+    void noteSyncFailure(bool quiet, const QString &error);
+    void noteSyncSuccess();
     void finishPush(const QJsonObject &remote);
     QString selectedId() const;
     void playUrl(const QString &url, const QString &title, const QString &show, const QString &episodeId = {});
@@ -224,14 +235,27 @@ private:
     int m_selected = 0;
     int m_homePane = 0;
     int m_revision = 0;
+    // Bumped on every local edit. A push that started earlier must not replace a later undo.
+    int m_editGen = 0;
+    // Bumped on sign-out, sign-in, and the sample desk. A token refresh is the same session.
+    int m_authGen = 0;
+    // Newest pull or push. An older reply must not clear the in-flight flag or apply.
+    int m_sendId = 0;
+    // A push has not applied yet. It captured m_editGen and must not mark a later merge clean.
+    bool m_sendIsPush = false;
     bool m_dirty = false;
     bool m_syncing = false;
+    // A background pull is in flight. The header stays quiet while this is set.
+    bool m_quietSync = false;
+    // A background sync failed. The header must not say Synced until a later one works.
+    bool m_quietFailed = false;
     bool m_includeAi = false;
     bool m_asking = false;
     bool m_composing = false;
     bool m_refreshing = false;
     qint64 m_holdUntil = 0;
     QTimer m_syncTimer;
+    QTimer m_backgroundSync;
     QTimer m_clockTimer;
     QSet<QString> m_habitReminded;
     QString m_editingHabitId;

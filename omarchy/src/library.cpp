@@ -110,6 +110,92 @@ QJsonObject addTask(QJsonObject doc, const QString &text, qint64 now) {
     return replaceItems(doc, items, now);
 }
 
+namespace {
+
+QJsonObject withoutOrderStamps(QJsonObject item) {
+    item.remove(QStringLiteral("updatedAt"));
+    item.remove(QStringLiteral("orderedAt"));
+    item.remove(QStringLiteral("order"));
+    return item;
+}
+
+qint64 newerEditStamp(const QJsonObject &current, qint64 now) {
+    qint64 latest = 0;
+    for (const auto &value : itemsOf(current)) {
+        const auto item = value.toObject();
+        latest = std::max(latest, qint64(docNum(item, "updatedAt")));
+        latest = std::max(latest, qint64(docNum(item, "completedAt")));
+        latest = std::max(latest, qint64(docNum(item, "createdAt")));
+        latest = std::max(latest, qint64(docNum(item, "orderedAt")));
+    }
+    return std::max(now, latest + 1);
+}
+
+} // namespace
+
+QJsonObject stampUndo(const QJsonObject &current, QJsonObject restored, qint64 now) {
+    const qint64 at = newerEditStamp(current, now);
+    QHash<QString, QJsonObject> live;
+    for (const auto &value : itemsOf(current)) {
+        const auto item = value.toObject();
+        const QString id = itemId(item);
+        if (!id.isEmpty())
+            live.insert(id, item);
+    }
+    QJsonArray items;
+    for (const auto &value : itemsOf(restored)) {
+        auto item = value.toObject();
+        const QString id = itemId(item);
+        const auto found = live.constFind(id);
+        if (found == live.constEnd()) {
+            item.insert(QStringLiteral("updatedAt"), double(at));
+            items.append(item);
+            continue;
+        }
+        const auto before = found.value();
+        const bool contentChanged = !jsonEqual(withoutOrderStamps(item), withoutOrderStamps(before));
+        const bool orderChanged = docNum(item, "order") != docNum(before, "order") ||
+                                  docNum(item, "orderedAt") != docNum(before, "orderedAt");
+        if (contentChanged)
+            item.insert(QStringLiteral("updatedAt"), double(at));
+        if (orderChanged)
+            item.insert(QStringLiteral("orderedAt"), double(at));
+        items.append(item);
+    }
+    QSet<QString> restoredIds;
+    for (const auto &value : items) {
+        const QString id = itemId(value.toObject());
+        if (!id.isEmpty())
+            restoredIds.insert(id);
+    }
+    QSet<QString> liveIds;
+    for (const auto &value : itemsOf(current)) {
+        const QString id = itemId(value.toObject());
+        if (!id.isEmpty())
+            liveIds.insert(id);
+    }
+    // A restored row must not keep a tombstone. A row the undo removed needs one,
+    // or the in-flight copy of an add is merged back in.
+    QJsonArray deleted;
+    QSet<QString> seenDelete;
+    for (const auto &value : restored.value(QStringLiteral("deletedIds")).toArray()) {
+        const QString id = value.toString();
+        if (id.isEmpty() || restoredIds.contains(id) || seenDelete.contains(id))
+            continue;
+        seenDelete.insert(id);
+        deleted.append(id);
+    }
+    for (const auto &id : liveIds) {
+        if (restoredIds.contains(id) || seenDelete.contains(id))
+            continue;
+        seenDelete.insert(id);
+        deleted.append(id);
+    }
+    restored.insert(QStringLiteral("items"), items);
+    restored.insert(QStringLiteral("deletedIds"), deleted);
+    return restored;
+}
+
 QJsonObject toggleTask(QJsonObject doc, const QString &id, qint64 now) {
     QJsonArray items;
     for (const auto &value : itemsOf(doc)) {
@@ -968,6 +1054,17 @@ bool playbackDue(qint64 lastSavedAt, qint64 now, qint64 lastPos, qint64 pos, boo
     if (force)
         return true;
     return !(now - lastSavedAt < 10000 && qAbs(pos - lastPos) < 10000);
+}
+
+BackgroundSync backgroundSyncAction(bool signedIn, bool syncing, bool scheduled, bool composing, bool dirty, qint64 now,
+                                    qint64 holdUntil) {
+    if (!signedIn || syncing || scheduled)
+        return BackgroundSync::Wait;
+    if (composing && (!dirty || now < holdUntil))
+        return BackgroundSync::Wait;
+    if (dirty)
+        return BackgroundSync::Push;
+    return BackgroundSync::Pull;
 }
 
 bool playbackFinished(qint64 positionMs, qint64 durationMs) {

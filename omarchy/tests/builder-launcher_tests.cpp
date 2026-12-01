@@ -1,6 +1,7 @@
 #include <QFile>
 #include <QJsonArray>
 #include <QJsonDocument>
+#include <QSignalSpy>
 #include <QStandardPaths>
 #include <QTemporaryDir>
 #include <QtTest>
@@ -10,6 +11,33 @@
 #include "merge.h"
 #include "theme.h"
 #include "translator.h"
+
+namespace {
+
+QJsonObject vaultWithShow(double lastCheckedAt) {
+    QJsonObject show;
+    show.insert(QStringLiteral("feedUrl"), QStringLiteral("https://example.com/a"));
+    show.insert(QStringLiteral("title"), QStringLiteral("Show"));
+    show.insert(QStringLiteral("subscribedAt"), 50);
+    if (lastCheckedAt > 0)
+        show.insert(QStringLiteral("lastCheckedAt"), lastCheckedAt);
+    auto doc = emptyDoc(1000);
+    auto pods = doc.value(QStringLiteral("podcasts")).toObject();
+    QJsonArray shows;
+    shows.append(show);
+    pods.insert(QStringLiteral("shows"), shows);
+    doc.insert(QStringLiteral("podcasts"), pods);
+    return mergeDocs(doc, doc);
+}
+
+double showCheckedAt(const QJsonObject &doc) {
+    const auto shows = doc.value(QStringLiteral("podcasts")).toObject().value(QStringLiteral("shows")).toArray();
+    if (shows.isEmpty())
+        return 0;
+    return shows.at(0).toObject().value(QStringLiteral("lastCheckedAt")).toDouble();
+}
+
+} // namespace
 
 class BuilderLauncherTests : public QObject {
     Q_OBJECT
@@ -24,6 +52,7 @@ private slots:
     void slashResolvesAUniquePrefix();
     void feedEpisodesUseShowId();
     void playbackWaitsTenSeconds();
+    void backgroundSyncPullsEveryFiveMinutes();
     void playbackMarksNearlyFinished();
     void playbackProgressRoundTrips();
     void feedsRefreshEmptyShowsFirst();
@@ -37,6 +66,10 @@ private slots:
     void habitParsesNoonAndEditsInPlace();
     void taskSettleHoldsThenLeaves();
     void checkedTaskStaysUntilItLeaves();
+    void undoOfACheckStaysOpenAfterSync();
+    void quietPullKeepsALocalFeedCheck();
+    void syncWaitsWhileARequestIsInFlight();
+    void quietFailureDoesNotReadAsSynced();
 
 private:
     static void write(const QString &path, const QByteArray &contents) {
@@ -141,6 +174,25 @@ void BuilderLauncherTests::playbackWaitsTenSeconds() {
     QVERIFY(playbackDue(0, 5000, 0, 20000, false));
     QVERIFY(playbackDue(0, 11000, 0, 1000, false));
     QVERIFY(playbackDue(1000, 1500, 0, 0, true));
+}
+
+void BuilderLauncherTests::backgroundSyncPullsEveryFiveMinutes() {
+    QStandardPaths::setTestModeEnabled(true);
+    const QString dir = QStandardPaths::writableLocation(QStandardPaths::AppDataLocation);
+    QVERIFY(!dir.contains(QStringLiteral("/cdr/builder-launcher")));
+    Backend backend;
+    QVERIFY(backend.metaObject()->indexOfMethod("pull()") >= 0);
+    QVERIFY(backend.metaObject()->indexOfMethod("push()") >= 0);
+    QCOMPARE(BACKGROUND_SYNC_MS, 5LL * 60 * 1000);
+    const qint64 now = 1000000;
+    QCOMPARE(backgroundSyncAction(false, false, false, false, false, now, 0), BackgroundSync::Wait);
+    QCOMPARE(backgroundSyncAction(true, true, false, false, false, now, 0), BackgroundSync::Wait);
+    QCOMPARE(backgroundSyncAction(true, false, true, false, true, now, 0), BackgroundSync::Wait);
+    QCOMPARE(backgroundSyncAction(true, false, false, true, true, now, now + 1000), BackgroundSync::Wait);
+    QCOMPARE(backgroundSyncAction(true, false, false, true, false, now, 0), BackgroundSync::Wait);
+    QCOMPARE(backgroundSyncAction(true, false, false, true, true, now, now - 1), BackgroundSync::Push);
+    QCOMPARE(backgroundSyncAction(true, false, false, false, true, now, 0), BackgroundSync::Push);
+    QCOMPARE(backgroundSyncAction(true, false, false, false, false, now, 0), BackgroundSync::Pull);
 }
 
 void BuilderLauncherTests::playbackMarksNearlyFinished() {
@@ -530,6 +582,179 @@ void BuilderLauncherTests::checkedTaskStaysUntilItLeaves() {
     QCOMPARE(backend.rows().at(0).toMap().value(QStringLiteral("kind")).toString(), QStringLiteral("todo"));
     QCOMPARE(backend.rows().at(1).toMap().value(QStringLiteral("id")).toString(), other);
     QCOMPARE(backend.rows().at(1).toMap().value(QStringLiteral("kind")).toString(), QStringLiteral("done"));
+}
+
+void BuilderLauncherTests::undoOfACheckStaysOpenAfterSync() {
+    QJsonObject open = addTask(emptyDoc(1), QStringLiteral("buy screws"), 1000);
+    const QString id = open.value(QStringLiteral("items")).toArray().first().toObject().value(QStringLiteral("id")).toString();
+    open = addTask(open, QStringLiteral("leave this"), 1100);
+    const auto checked = toggleTask(open, id, 2000);
+    const auto undone = stampUndo(checked, open, 2000);
+    const auto checkItem = [&](const QJsonObject &doc) {
+        for (const auto &value : doc.value(QStringLiteral("items")).toArray()) {
+            const auto item = value.toObject();
+            if (item.value(QStringLiteral("id")).toString() == id)
+                return item;
+        }
+        return QJsonObject();
+    };
+    const auto reopened = checkItem(undone);
+    QVERIFY(reopened.value(QStringLiteral("completedAt")).isNull());
+    QCOMPARE(reopened.value(QStringLiteral("updatedAt")).toDouble(), 2001.0);
+    QCOMPARE(reopened.value(QStringLiteral("text")).toString(), QStringLiteral("buy screws"));
+    // The task that was not part of the undo keeps its own stamp.
+    QCOMPARE(openTodos(undone).at(0).value(QStringLiteral("text")).toString(), QStringLiteral("leave this"));
+    QCOMPARE(openTodos(undone).at(0).value(QStringLiteral("updatedAt")).toDouble(), 0.0);
+
+    for (const auto &merged : {mergeDocs(undone, checked), mergeDocs(checked, undone)}) {
+        const auto item = checkItem(merged);
+        QVERIFY(item.value(QStringLiteral("completedAt")).isNull());
+        QCOMPARE(item.value(QStringLiteral("updatedAt")).toDouble(), 2001.0);
+    }
+
+    const auto again = stampUndo(undone, checked, 3000);
+    for (const auto &merged : {mergeDocs(again, undone), mergeDocs(undone, again)}) {
+        QCOMPARE(checkItem(merged).value(QStringLiteral("completedAt")).toDouble(), 2000.0);
+        QCOMPARE(checkItem(merged).value(QStringLiteral("updatedAt")).toDouble(), 3000.0);
+    }
+
+    const auto added = addTask(open, QStringLiteral("extra"), 4000);
+    // addTask puts the new row first.
+    const QString extra = added.value(QStringLiteral("items")).toArray().first().toObject().value(QStringLiteral("id")).toString();
+    const auto dropped = stampUndo(added, open, 4000);
+    bool extraLive = false;
+    bool extraTombstone = false;
+    for (const auto &value : dropped.value(QStringLiteral("items")).toArray())
+        if (value.toObject().value(QStringLiteral("id")).toString() == extra)
+            extraLive = true;
+    for (const auto &value : dropped.value(QStringLiteral("deletedIds")).toArray())
+        if (value.toString() == extra)
+            extraTombstone = true;
+    QVERIFY(!extraLive);
+    QVERIFY(extraTombstone);
+    const auto keptAway = mergeDocs(dropped, added);
+    for (const auto &value : keptAway.value(QStringLiteral("items")).toArray())
+        QVERIFY(value.toObject().value(QStringLiteral("id")).toString() != extra);
+}
+
+void BuilderLauncherTests::quietPullKeepsALocalFeedCheck() {
+    QStandardPaths::setTestModeEnabled(true);
+    const QString dir = QStandardPaths::writableLocation(QStandardPaths::AppDataLocation);
+    QVERIFY(!dir.contains(QStringLiteral("/cdr/builder-launcher")));
+    Backend backend;
+    const auto remote = vaultWithShow(0);
+    const auto local = vaultWithShow(5000);
+    QCOMPARE(showCheckedAt(local), 5000.0);
+    QCOMPARE(showCheckedAt(remote), 0.0);
+
+    // Demo never opens a socket. A mistaken upload returns before the request.
+    backend.m_token = QStringLiteral("demo");
+    backend.m_doc = local;
+    backend.m_dirty = false;
+    backend.m_revision = 7;
+    backend.m_status = QStringLiteral("Playing.");
+    QSignalSpy changed(&backend, &Backend::changed);
+    QSignalSpy rows(&backend, &Backend::rowsChanged);
+    backend.applyRemote(remote, true, true);
+    QCOMPARE(changed.count(), 0);
+    QCOMPARE(rows.count(), 0);
+    QCOMPARE(backend.m_revision, 7);
+    QCOMPARE(backend.status(), QStringLiteral("Playing."));
+    QCOMPARE(showCheckedAt(backend.m_doc), 5000.0);
+    QVERIFY(!backend.syncing());
+
+    backend.m_quietFailed = true;
+    backend.applyRemote(remote, true, true);
+    QVERIFY(!backend.m_quietFailed);
+    QCOMPARE(changed.count(), 1);
+    QCOMPARE(rows.count(), 0);
+    QCOMPARE(backend.m_revision, 7);
+    QCOMPARE(backend.status(), QStringLiteral("Playing."));
+
+    auto edited = remote;
+    auto pods = edited.value(QStringLiteral("podcasts")).toObject();
+    auto shows = pods.value(QStringLiteral("shows")).toArray();
+    auto show = shows.at(0).toObject();
+    show.insert(QStringLiteral("title"), QStringLiteral("Other"));
+    shows.replace(0, show);
+    pods.insert(QStringLiteral("shows"), shows);
+    edited.insert(QStringLiteral("podcasts"), pods);
+    backend.m_doc = local;
+    backend.m_revision = 7;
+    backend.m_status = QStringLiteral("Playing.");
+    const int before = changed.count();
+    backend.applyRemote(edited, true, true);
+    QVERIFY(changed.count() > before);
+    QCOMPARE(rows.count(), 0);
+    QCOMPARE(backend.m_revision, 7);
+    QCOMPARE(backend.status(), QStringLiteral("Playing."));
+    QCOMPARE(showCheckedAt(backend.m_doc), 5000.0);
+}
+
+void BuilderLauncherTests::syncWaitsWhileARequestIsInFlight() {
+    QStandardPaths::setTestModeEnabled(true);
+    const QString dir = QStandardPaths::writableLocation(QStandardPaths::AppDataLocation);
+    QVERIFY(!dir.contains(QStringLiteral("/cdr/builder-launcher")));
+    Backend backend;
+    backend.m_token = QStringLiteral("demo");
+    backend.m_dirty = true;
+    backend.m_syncing = true;
+    backend.m_sendId = 3;
+    const QString status = backend.status();
+    backend.syncIfDue();
+    QCOMPARE(backend.status(), status);
+    QCOMPARE(backend.m_sendId, 3);
+    QVERIFY(backend.syncing());
+    QVERIFY(backend.m_syncTimer.isActive());
+    QCOMPARE(backend.m_syncTimer.interval(), 1000);
+
+    backend.m_syncing = false;
+    backend.m_syncTimer.stop();
+    backend.syncIfDue();
+    // The timer does not upload a demo vault, and it does not borrow the
+    // manual sign-in message. That message belongs to an explicit push.
+    QCOMPARE(backend.status(), QString());
+    QCOMPARE(backend.m_sendId, 3);
+    QVERIFY(!backend.syncing());
+    backend.push();
+    QCOMPARE(backend.status(), QStringLiteral("Sign in to sync."));
+    QCOMPARE(backend.m_sendId, 3);
+
+    // A merge while that push is still the newest send has to count as an edit.
+    backend.m_token = QStringLiteral("demo");
+    backend.m_doc = vaultWithShow(5000);
+    backend.m_sendIsPush = true;
+    backend.m_syncing = true;
+    backend.m_editGen = 4;
+    backend.m_dirty = false;
+    backend.applyRemote(vaultWithShow(0), true, false);
+    QCOMPARE(backend.m_editGen, 5);
+}
+
+void BuilderLauncherTests::quietFailureDoesNotReadAsSynced() {
+    QStandardPaths::setTestModeEnabled(true);
+    const QString dir = QStandardPaths::writableLocation(QStandardPaths::AppDataLocation);
+    QVERIFY(!dir.contains(QStringLiteral("/cdr/builder-launcher")));
+    Backend backend;
+    backend.m_token = QStringLiteral("session");
+    backend.m_dirty = false;
+    backend.m_syncing = false;
+    QCOMPARE(backend.syncLabel(), QStringLiteral("Synced"));
+
+    const QString status = backend.status();
+    backend.noteSyncFailure(true, QStringLiteral("Could not reach builder.cdr.xyz."));
+    QCOMPARE(backend.status(), status);
+    QCOMPARE(backend.syncLabel(), QStringLiteral("Sync failed"));
+    backend.m_dirty = true;
+    QCOMPARE(backend.syncLabel(), QStringLiteral("Waiting to sync"));
+    backend.m_dirty = false;
+    QCOMPARE(backend.syncLabel(), QStringLiteral("Sync failed"));
+
+    backend.noteSyncFailure(false, QStringLiteral("HTTP 500"));
+    QCOMPARE(backend.status(), QStringLiteral("HTTP 500"));
+
+    backend.noteSyncSuccess();
+    QCOMPARE(backend.syncLabel(), QStringLiteral("Synced"));
 }
 
 QTEST_MAIN(BuilderLauncherTests)
