@@ -383,6 +383,7 @@ ApplicationWindow {
                         required property int index
                         // taskSettleTick is read so the phase follows the timer without
                         // rebuilding the list. A rebuild would restart the leave.
+                        // A note or a podcast uses the same phase while it is being removed.
                         readonly property string phase: backend.taskSettleTick >= 0 ? backend.taskPhase(modelData.id) : ""
                         readonly property bool marked: phase === "hold" || phase === "leave" || modelData.kind === "done"
                         readonly property int fullHeight: Math.max(52, row.implicitHeight + 16)
@@ -554,7 +555,7 @@ ApplicationWindow {
                                 }
                                 Item {
                                     id: deleteMark
-                                    visible: modelData.kind === "note"
+                                    visible: modelData.kind === "note" || modelData.kind === "show"
                                     z: 2
                                     implicitWidth: visible ? 36 : 0
                                     implicitHeight: 36
@@ -564,7 +565,7 @@ ApplicationWindow {
                                     Label {
                                         anchors.centerIn: parent
                                         text: "×"
-                                        color: "#9a9aa3"
+                                        color: taskRow.phase === "hold" || taskRow.phase === "leave" ? theme.accent : "#9a9aa3"
                                         font.pixelSize: 20
                                     }
                                 }
@@ -636,7 +637,7 @@ ApplicationWindow {
                                 visible: deleteMark.visible
                                 enabled: deleteMark.visible
                                 Accessible.role: Accessible.Button
-                                Accessible.name: qsTr("Delete note")
+                                Accessible.name: modelData.kind === "show" ? qsTr("Unsubscribe") : qsTr("Delete note")
                                 function removeNote() {
                                     backend.moveSelection(index - backend.selected)
                                     backend.deleteSelection()

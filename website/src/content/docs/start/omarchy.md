@@ -11,7 +11,7 @@ Sign-in merges this desk with the account. It does not replace either side.
 
 Checking a task on the desk, or the circle in the bar panel, fills the mark and keeps the row in place. The row then slowly leaves. A second press of the circle, or Space, restores the task, and a click on the title renames it instead. Tasks, Notes, and Stocks can be reordered by dragging a row. /keybindings lists the shortcuts.
 
-A note can be deleted from the list or from the open note. Print or Ctrl+P prints the open note with headings, lists, and emphasis.
+A note can be deleted from the list or from the open note, and a podcast can be removed from its list. The row holds, then slowly leaves. Pressing the ×, Delete, or X again keeps it. Print or Ctrl+P prints the open note with headings, lists, and emphasis.
 
 Clicking a ticker, or pressing Enter on the stocks list, opens the chart with ranges 1D/1W/1M/3M/1Y/5Y, scrub, session stats, and CAGR. The header back button returns to the list.
 

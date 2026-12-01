@@ -57,8 +57,8 @@ After a later `git pull`, run `./bin/install` again. Sign in from Settings with 
 | Drag | On Tasks, Notes, and Stocks, drag a row to change its order. The circle completes a task or reopens it. A click renames a task or opens the row. Enter saves the task, Esc cancels. Done tasks stay put |
 | Space | Complete or reopen the selected task, or toggle an alarm, when the bar is empty |
 | Click a task title | Rename it. Enter saves, Esc cancels. There is no key that starts the rename |
-| Delete | Delete the selected row when the bar is empty. The × on a note deletes that note |
-| × | Delete that note from the list, or from the open note |
+| Delete | Delete the selected row when the bar is empty. A note or a podcast holds, then leaves. Delete again keeps it |
+| × | Hold, then delete that note or podcast. Press it again to keep the row. On an open note, the header × does this too |
 | Ctrl+P | Print the open note. Headings, lists, and emphasis are printed as formatted Markdown. The header Print button does this too |
 | Ctrl+Z / Ctrl+Shift+Z | Undo / redo a local edit. Both stay off while a title is open. Ctrl+Y also redoes |
 | `/keybindings` | Show every shortcut. `/keys`, `/shortcuts`, and `/k` do the same. `/help` does too |

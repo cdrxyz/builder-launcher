@@ -255,6 +255,13 @@ private:
     void pruneSettling();
     void armSettleTimer(qint64 now);
     void advanceSettling();
+    // A note or a podcast stays on screen through the same pause and leave as
+    // a checked task. The delete is stored when the leave finishes. A second
+    // press before then keeps the row.
+    void beginRemoval(const QString &id, const QString &kind, int index);
+    void cancelRemoval(const QString &id);
+    void cancelRemovals();
+    void commitRemoval(const QString &id);
     void startBar();
     void handleBar(const QJsonObject &command);
     void refreshPodcastFeeds();
@@ -320,6 +327,8 @@ private:
     QTimer m_barPulse;
     QTimer m_settleTimer;
     TaskSettleMap m_settling;
+    TaskSettleMap m_removing;
+    QHash<QString, QString> m_removalKind;
     int m_taskSettleTick = 0;
     QString m_api = QStringLiteral("https://builder.cdr.xyz");
     QString m_episodeId;
