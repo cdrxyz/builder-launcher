@@ -380,7 +380,7 @@ void Backend::runSlash(const QString &name) {
         rebuild();
         return;
     }
-    if (key == QLatin1String("help")) {
+    if (key == QLatin1String("help") || key == QLatin1String("keybindings")) {
         m_prompt = QStringLiteral("-");
         showHelp();
         rebuild();
@@ -556,6 +556,10 @@ bool Backend::signupOpens(const QString &code) const {
 }
 
 void Backend::undo() {
+    if (!m_removing.isEmpty()) {
+        cancelRemovals();
+        return;
+    }
     if (m_undo.isEmpty())
         return;
     const auto restored = stampUndo(m_doc, m_undo.takeLast(), QDateTime::currentMSecsSinceEpoch());
@@ -569,6 +573,10 @@ void Backend::undo() {
 }
 
 void Backend::redo() {
+    if (!m_removing.isEmpty()) {
+        cancelRemovals();
+        return;
+    }
     if (m_redo.isEmpty())
         return;
     const auto restored = stampUndo(m_doc, m_redo.takeLast(), QDateTime::currentMSecsSinceEpoch());
@@ -616,23 +624,98 @@ void Backend::toggleSelection() {
         mutate(toggleAlarm(m_doc, id, now));
 }
 
+void Backend::renameTask(const QString &id, const QString &text) {
+    const QString clean = barTaskText(text);
+    if (id.isEmpty() || clean.isEmpty())
+        return;
+    for (const auto &value : m_doc.value(QStringLiteral("items")).toArray()) {
+        const auto item = value.toObject();
+        if (item.value(QStringLiteral("id")).toString() != id)
+            continue;
+        if (item.value(QStringLiteral("kind")).toString().compare(QLatin1String("todo"), Qt::CaseInsensitive) != 0)
+            return;
+        if (item.value(QStringLiteral("text")).toString() == clean)
+            return;
+        mutate(updateItemText(m_doc, id, clean, QDateTime::currentMSecsSinceEpoch()), QStringLiteral("text"));
+        return;
+    }
+}
+
+void Backend::commitRemoval(const QString &id) {
+    const QString kind = m_removalKind.take(id);
+    const qint64 now = QDateTime::currentMSecsSinceEpoch();
+    if (kind == QLatin1String("note")) {
+        dropNoteHistory(id);
+        if (m_page == QLatin1String("note") && m_detailId == id) {
+            m_composing = false;
+            m_page = QStringLiteral("notes");
+            m_detailId.clear();
+            m_detail.clear();
+            m_selected = 0;
+            applyPrompt(m_page);
+            clearDraft();
+            m_status.clear();
+        }
+        mutate(deleteItem(m_doc, id, now));
+        return;
+    }
+    if (kind != QLatin1String("show"))
+        return;
+    if (m_page == QLatin1String("show") && m_detailId.compare(id, Qt::CaseInsensitive) == 0) {
+        m_page = QStringLiteral("podcasts");
+        m_detailId.clear();
+        m_selected = 0;
+        applyPrompt(m_page);
+        clearDraft();
+    }
+    auto pods = m_doc.value(QStringLiteral("podcasts")).toObject();
+    QJsonArray shows;
+    for (const auto &value : pods.value(QStringLiteral("shows")).toArray())
+        if (value.toObject().value(QStringLiteral("feedUrl")).toString().compare(id, Qt::CaseInsensitive) != 0)
+            shows.append(value);
+    QJsonArray episodes;
+    QSet<QString> dropped;
+    for (const auto &value : pods.value(QStringLiteral("episodes")).toArray()) {
+        const auto episode = value.toObject();
+        const QString showId = episode.value(QStringLiteral("showId")).toString(episode.value(QStringLiteral("feedUrl")).toString());
+        if (showId.compare(id, Qt::CaseInsensitive) == 0)
+            dropped.insert(episode.value(QStringLiteral("id")).toString());
+        else
+            episodes.append(episode);
+    }
+    QJsonArray progress;
+    for (const auto &value : pods.value(QStringLiteral("progress")).toArray())
+        if (!dropped.contains(value.toObject().value(QStringLiteral("episodeId")).toString()))
+            progress.append(value);
+    pods.insert(QStringLiteral("shows"), shows);
+    pods.insert(QStringLiteral("episodes"), episodes);
+    pods.insert(QStringLiteral("progress"), progress);
+    auto next = m_doc;
+    next.insert(QStringLiteral("podcasts"), pods);
+    mutate(touchExported(next, now));
+}
+
 void Backend::deleteSelection() {
     const QString id = selectedId();
     if (id.isEmpty())
         return;
+    if (m_removing.contains(id)) {
+        cancelRemoval(id);
+        return;
+    }
     const auto rows = visibleRows();
     const QString kind = rows.at(m_selected).toMap().value(QStringLiteral("kind")).toString();
+    if (kind == QLatin1String("note") || kind == QLatin1String("show")) {
+        beginRemoval(id, kind, m_selected);
+        return;
+    }
     const qint64 now = QDateTime::currentMSecsSinceEpoch();
     if (kind == QLatin1String("habit"))
         mutate(deleteHabit(m_doc, id, now));
     else if (kind == QLatin1String("alarm"))
         mutate(deleteAlarm(m_doc, id, now));
-    else if (kind == QLatin1String("todo") || kind == QLatin1String("done") || kind == QLatin1String("note")) {
-        // An earlier visit can still sit behind or ahead of the list.
-        if (kind == QLatin1String("note"))
-            dropNoteHistory(id);
+    else if (kind == QLatin1String("todo") || kind == QLatin1String("done"))
         mutate(deleteItem(m_doc, id, now));
-    }
     else if (kind == QLatin1String("stock")) {
         QJsonArray kept;
         for (const auto &value : m_doc.value(QStringLiteral("watchlist")).toArray())
@@ -662,32 +745,6 @@ void Backend::deleteSelection() {
         auto next = m_doc;
         next.insert(bagName, bag);
         mutate(touchExported(next, now));
-    } else if (kind == QLatin1String("show")) {
-        auto pods = m_doc.value(QStringLiteral("podcasts")).toObject();
-        QJsonArray shows;
-        for (const auto &value : pods.value(QStringLiteral("shows")).toArray())
-            if (value.toObject().value(QStringLiteral("feedUrl")).toString().compare(id, Qt::CaseInsensitive) != 0)
-                shows.append(value);
-        QJsonArray episodes;
-        QSet<QString> dropped;
-        for (const auto &value : pods.value(QStringLiteral("episodes")).toArray()) {
-            const auto episode = value.toObject();
-            const QString showId = episode.value(QStringLiteral("showId")).toString(episode.value(QStringLiteral("feedUrl")).toString());
-            if (showId.compare(id, Qt::CaseInsensitive) == 0)
-                dropped.insert(episode.value(QStringLiteral("id")).toString());
-            else
-                episodes.append(episode);
-        }
-        QJsonArray progress;
-        for (const auto &value : pods.value(QStringLiteral("progress")).toArray())
-            if (!dropped.contains(value.toObject().value(QStringLiteral("episodeId")).toString()))
-                progress.append(value);
-        pods.insert(QStringLiteral("shows"), shows);
-        pods.insert(QStringLiteral("episodes"), episodes);
-        pods.insert(QStringLiteral("progress"), progress);
-        auto next = m_doc;
-        next.insert(QStringLiteral("podcasts"), pods);
-        mutate(touchExported(next, now));
     }
 }
 
@@ -695,9 +752,20 @@ void Backend::deleteOpenNote() {
     if (m_page != QLatin1String("note") || m_detailId.isEmpty())
         return;
     const QString id = m_detailId;
-    const qint64 now = QDateTime::currentMSecsSinceEpoch();
-    const QJsonObject next = deleteItem(m_doc, id, now);
+    if (m_removing.contains(id)) {
+        cancelRemoval(id);
+        return;
+    }
+    int index = 0;
+    const auto notes = notesOf(m_doc);
+    for (int i = 0; i < notes.size(); ++i) {
+        if (notes.at(i).value(QStringLiteral("id")).toString() == id) {
+            index = i;
+            break;
+        }
+    }
     // Every visit to this note has to go, including one opened again after Back.
+    // The row itself stays until the leave finishes, so a second press can keep it.
     dropNoteHistory(id);
     m_composing = false;
     m_page = QStringLiteral("notes");
@@ -718,7 +786,8 @@ void Backend::deleteOpenNote() {
             emit historyChanged();
         }
     }
-    mutate(next);
+    beginRemoval(id, QStringLiteral("note"), index);
+    rebuild();
 }
 
 void Backend::printOpenNote() {
@@ -750,6 +819,8 @@ void Backend::activateSelection() {
     const QString id = selectedId();
     if (id.isEmpty())
         return;
+    if (m_removing.contains(id))
+        cancelRemoval(id);
     const auto rows = visibleRows();
     const QString kind = rows.at(m_selected).toMap().value(QStringLiteral("kind")).toString();
     if (kind == QLatin1String("todo") || kind == QLatin1String("done") || kind == QLatin1String("habit") ||

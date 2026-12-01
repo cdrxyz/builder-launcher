@@ -11,9 +11,12 @@ object Notes {
     const val PREFIX = "+"
     const val COMMAND = "notes"
 
+    /** Dragged notes keep `order`. Otherwise last edit, then created. Higher is closer to the top. */
+    fun rank(item: LocalItem): Long = if (item.order != 0L) item.order else item.editedAt
+
     fun of(items: List<LocalItem>): List<LocalItem> =
         items.filter { it.kind.equals("note", ignoreCase = true) }
-            .sortedByDescending { it.editedAt }
+            .sortedByDescending { rank(it) }
 
     fun title(text: String): String {
         val first = text.lineSequence().firstOrNull { it.isNotBlank() }?.trim().orEmpty()

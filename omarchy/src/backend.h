@@ -67,6 +67,7 @@ class Backend : public QObject {
     Q_PROPERTY(QVariantList stockStats READ stockStats NOTIFY stockChanged)
     Q_PROPERTY(QVariantList stockCagr READ stockCagr NOTIFY stockChanged)
     Q_PROPERTY(QString stockChartNote READ stockChartNote NOTIFY stockChanged)
+    Q_PROPERTY(int reorderCount READ reorderCount NOTIFY rowsChanged)
 
 public:
     explicit Backend(QObject *parent = nullptr);
@@ -135,12 +136,15 @@ public:
     Q_INVOKABLE void setStockRange(const QString &label);
     Q_INVOKABLE void setStockScrub(double x, double width);
     Q_INVOKABLE void clearStockScrub();
+    Q_INVOKABLE void moveRow(int from, int to);
+    int reorderCount() const;
     Q_INVOKABLE void activateSelection();
     Q_INVOKABLE void deleteSelection();
     Q_INVOKABLE void deleteOpenNote();
     Q_INVOKABLE void printOpenNote();
     Q_INVOKABLE void toggleSelection();
     Q_INVOKABLE void editSelection();
+    Q_INVOKABLE void renameTask(const QString &id, const QString &text);
     Q_INVOKABLE void undo();
     Q_INVOKABLE void redo();
     // QML does not apply a C++ default, so the buttons call these with no flag.
@@ -251,6 +255,13 @@ private:
     void pruneSettling();
     void armSettleTimer(qint64 now);
     void advanceSettling();
+    // A note or a podcast stays on screen through the same pause and leave as
+    // a checked task. The delete is stored when the leave finishes. A second
+    // press before then keeps the row.
+    void beginRemoval(const QString &id, const QString &kind, int index);
+    void cancelRemoval(const QString &id);
+    void cancelRemovals();
+    void commitRemoval(const QString &id);
     void startBar();
     void handleBar(const QJsonObject &command);
     void refreshPodcastFeeds();
@@ -316,6 +327,8 @@ private:
     QTimer m_barPulse;
     QTimer m_settleTimer;
     TaskSettleMap m_settling;
+    TaskSettleMap m_removing;
+    QHash<QString, QString> m_removalKind;
     int m_taskSettleTick = 0;
     QString m_api = QStringLiteral("https://builder.cdr.xyz");
     QString m_episodeId;

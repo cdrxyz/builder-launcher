@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import test from 'node:test';
 import { decrypt, encodeUtf8, encrypt, MAGIC } from '../public/web/crypto.js';
-import { alignOpenOrder, displayDoneTodos, displayOpenTodos, doneTodos, moveOpenItems, noteTitle, notesByEdited, openTodos, seedNote, taskRank, TASK_COMPLETE_FADE_MS, TASK_COMPLETE_HOLD_MS } from '../public/web/items.js';
+import { alignOpenOrder, displayDoneTodos, displayOpenTodos, doneTodos, moveOpenItems, noteRank, noteTitle, notesByEdited, openTodos, seedNote, taskRank, TASK_COMPLETE_FADE_MS, TASK_COMPLETE_HOLD_MS } from '../public/web/items.js';
 import { renderMarkdown } from '../public/web/markdown.js';
 import { credentialsReady, objectUrl, regionFor, sign } from '../public/web/s3.js';
 import {
@@ -142,7 +142,25 @@ test('notes and todos split like the phone', () => {
 		notesByEdited(items).map((item) => noteTitle(item.text)),
 		['Hello', 'older'],
 	);
+	assert.equal(noteRank(items[2]), 8);
+	assert.equal(noteRank(items[3]), 2);
 	assert.equal(seedNote('idea'), '# idea');
+});
+
+test('a dragged note keeps its order above a later edit', () => {
+	const items = [
+		{ id: 'a', kind: 'note', text: 'older', createdAt: 5000, updatedAt: 7000, order: 7998, orderedAt: 8000 },
+		{ id: 'b', kind: 'note', text: '# newer', createdAt: 6000, updatedAt: 6000, order: 7999, orderedAt: 8000 },
+		{ id: 'c', kind: 'note', text: 'fresh', createdAt: 9000, updatedAt: 0 },
+		{ id: 'd', kind: 'todo', text: 'not a note', createdAt: 99999, order: 1 },
+	];
+	assert.equal(noteRank(items[0]), 7998);
+	assert.equal(noteRank(items[1]), 7999);
+	assert.equal(noteRank(items[2]), 9000);
+	assert.deepEqual(
+		notesByEdited(items).map((item) => noteTitle(item.text)),
+		['fresh', 'newer', 'older'],
+	);
 });
 
 test('markdown escapes html', () => {

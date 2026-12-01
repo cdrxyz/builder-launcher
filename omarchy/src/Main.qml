@@ -53,9 +53,16 @@ ApplicationWindow {
             win.requestActivate()
         }
     }
-    Shortcut { sequence: "Ctrl+Q"; context: Qt.ApplicationShortcut; onActivated: backend.dirty ? quitDialog.open() : win.leave() }
-    Shortcut { sequences: [StandardKey.Undo]; context: Qt.ApplicationShortcut; onActivated: backend.undo() }
-    Shortcut { sequences: [StandardKey.Redo]; context: Qt.ApplicationShortcut; onActivated: backend.redo() }
+    Shortcut {
+        sequence: "Ctrl+Q"
+        context: Qt.ApplicationShortcut
+        onActivated: {
+            list.commitTaskEdit()
+            backend.dirty ? quitDialog.open() : win.leave()
+        }
+    }
+    Shortcut { sequences: [StandardKey.Undo]; context: Qt.ApplicationShortcut; enabled: list.editingId === ""; onActivated: backend.undo() }
+    Shortcut { sequences: [StandardKey.Redo]; context: Qt.ApplicationShortcut; enabled: list.editingId === ""; onActivated: backend.redo() }
     Shortcut { sequence: "Ctrl+/"; context: Qt.ApplicationShortcut; onActivated: win.helpVisible = !win.helpVisible }
     Shortcut {
         sequence: StandardKey.Print
@@ -70,17 +77,18 @@ ApplicationWindow {
         sequences: [StandardKey.Back, "Meta+["]
         context: Qt.ApplicationShortcut
         enabled: backend.canBack
-        onActivated: backend.back()
+        onActivated: { list.commitTaskEdit(); backend.back() }
     }
     Shortcut {
         sequences: [StandardKey.Forward, "Meta+]"]
         context: Qt.ApplicationShortcut
         enabled: backend.canForward
-        onActivated: backend.forward()
+        onActivated: { list.commitTaskEdit(); backend.forward() }
     }
     Shortcut {
         sequence: "Esc"
         context: Qt.ApplicationShortcut
+        enabled: list.editingId === ""
         onActivated: {
             if (quitDialog.visible)
                 quitDialog.close()
@@ -115,7 +123,7 @@ ApplicationWindow {
                     id: backButton
                     enabled: backend.canBack
                     hoverEnabled: true
-                    onClicked: backend.back()
+                    onClicked: { list.commitTaskEdit(); backend.back() }
                     Layout.preferredWidth: 32
                     Layout.preferredHeight: 32
                     Layout.alignment: Qt.AlignVCenter
@@ -139,7 +147,7 @@ ApplicationWindow {
                     id: forwardButton
                     enabled: backend.canForward
                     hoverEnabled: true
-                    onClicked: backend.forward()
+                    onClicked: { list.commitTaskEdit(); backend.forward() }
                     Layout.preferredWidth: 32
                     Layout.preferredHeight: 32
                     Layout.alignment: Qt.AlignVCenter
@@ -232,11 +240,28 @@ ApplicationWindow {
                     spacing: 4
                     reuseItems: true
                     model: backend.menuOpen ? backend.menu : backend.rows
+                    // A press on a list that can be reordered is a drag, not a flick.
+                    interactive: backend.reorderCount < 2
                     // Qt's wheel handler on Wayland moves about one row per notch, and a
                     // trackpad pixelDelta is left raw. Four desktop steps matches the
                     // other Omarchy apps. Keyboard movement still follows the selection;
                     // playback and status updates do not pull the list back.
                     property int followedSelection: -1
+                    property bool dragging: false
+                    property int dragFrom: -1
+                    property int dragTo: -1
+                    property real dragDy: 0
+                    property real dragStep: 1
+                    property real dragPressContentY: 0
+                    property string dragIds: ""
+                    function reorderSignature() {
+                        const rows = backend.rows
+                        const count = Math.min(backend.reorderCount, rows.length)
+                        let ids = ""
+                        for (let i = 0; i < count; ++i)
+                            ids += rows[i].id + "\n"
+                        return ids
+                    }
                     function clampedContentY(y) {
                         const top = originY
                         const bottom = originY + Math.max(0, contentHeight - height)
@@ -253,6 +278,103 @@ ApplicationWindow {
                             return wheel.angleDelta.y / 120 * notch
                         return wheel.pixelDelta.y * 4
                     }
+                    function beginDrag(index, step, sceneX, sceneY) {
+                        cancelFlick()
+                        dragging = true
+                        dragFrom = index
+                        dragTo = index
+                        dragStep = Math.max(1, step)
+                        const local = mapFromGlobal(sceneX, sceneY)
+                        dragPressContentY = local.y + contentY
+                        dragDy = 0
+                        dragIds = reorderSignature()
+                    }
+                    function trackDrag(sceneX, sceneY) {
+                        if (!dragging)
+                            return
+                        const local = mapFromGlobal(sceneX, sceneY)
+                        dragDy = local.y + contentY - dragPressContentY
+                        const shift = Math.round(dragDy / dragStep)
+                        const limit = Math.max(0, backend.reorderCount - 1)
+                        dragTo = Math.max(0, Math.min(limit, dragFrom + shift))
+                    }
+                    // Drop the gesture before saving. The save rebuilds the rows, and that
+                    // signal must not treat the drop as a cancelled drag.
+                    function finishDrag() {
+                        if (!dragging)
+                            return
+                        const from = dragFrom
+                        const to = dragTo
+                        cancelDrag()
+                        if (from !== to && from >= 0 && to >= 0)
+                            backend.moveRow(from, to)
+                    }
+                    function cancelDrag() {
+                        dragging = false
+                        dragFrom = -1
+                        dragTo = -1
+                        dragDy = 0
+                    }
+                    // The open task editor. Empty means no row is being renamed.
+                    property string editingId: ""
+                    property string editingDraft: ""
+                    // True while a row press is down, so a focus loss from that press
+                    // does not save and rebuild before the release lands.
+                    property bool taskPress: false
+                    function beginTaskEdit(id, title) {
+                        editingDraft = title
+                        editingId = id
+                    }
+                    function commitTaskEdit() {
+                        if (editingId.length === 0)
+                            return
+                        const id = editingId
+                        const draft = editingDraft
+                        editingId = ""
+                        editingDraft = ""
+                        backend.renameTask(id, draft)
+                    }
+                    function cancelTaskEdit() {
+                        editingId = ""
+                        editingDraft = ""
+                    }
+                    function commitTaskEditAndFocusCommand() {
+                        commitTaskEdit()
+                        command.forceActiveFocus()
+                    }
+                    function cancelTaskEditAndFocusCommand() {
+                        cancelTaskEdit()
+                        command.forceActiveFocus()
+                    }
+                    // Runs on the list, not the row. rename rebuilds the rows, and a
+                    // closure owned by the row would be destroyed mid-call.
+                    function commitTaskEditIfCurrent(id) {
+                        if (taskPress || editingId !== id)
+                            return
+                        commitTaskEditAndFocusCommand()
+                    }
+                    function finishCircleTap(rowIndex) {
+                        backend.moveSelection(rowIndex - backend.selected)
+                        commitTaskEdit()
+                        backend.toggleSelection()
+                    }
+                    function openTaskFromTap(rowIndex, id, title, kind, onCircle) {
+                        backend.moveSelection(rowIndex - backend.selected)
+                        if (kind === "todo" || kind === "done") {
+                            if (onCircle) {
+                                commitTaskEdit()
+                                backend.toggleSelection()
+                            } else {
+                                commitTaskEdit()
+                                beginTaskEdit(id, title)
+                            }
+                            return
+                        }
+                        commitTaskEdit()
+                        backend.activateSelection()
+                        if (backend.page !== "note")
+                            command.forceActiveFocus()
+                    }
                     Component.onCompleted: followedSelection = backend.selected
                     delegate: Item {
                         id: taskRow
@@ -261,6 +383,7 @@ ApplicationWindow {
                         required property int index
                         // taskSettleTick is read so the phase follows the timer without
                         // rebuilding the list. A rebuild would restart the leave.
+                        // A note or a podcast uses the same phase while it is being removed.
                         readonly property string phase: backend.taskSettleTick >= 0 ? backend.taskPhase(modelData.id) : ""
                         readonly property bool marked: phase === "hold" || phase === "leave" || modelData.kind === "done"
                         readonly property int fullHeight: Math.max(52, row.implicitHeight + 16)
@@ -272,10 +395,26 @@ ApplicationWindow {
                         Behavior on shown {
                             NumberAnimation { duration: backend.taskLeaveMs; easing.type: Easing.InOutQuad }
                         }
+                        z: list.dragging && index === list.dragFrom ? 2 : 0
+                        // Layout slots stay put. The paint position moves, so the pointer
+                        // delta is not measured on the row that is already sliding.
+                        transform: Translate {
+                            y: {
+                                if (!list.dragging || list.dragFrom < 0)
+                                    return 0
+                                if (index === list.dragFrom)
+                                    return list.dragDy
+                                if (list.dragFrom < list.dragTo && index > list.dragFrom && index <= list.dragTo)
+                                    return -list.dragStep
+                                if (list.dragFrom > list.dragTo && index >= list.dragTo && index < list.dragFrom)
+                                    return list.dragStep
+                                return 0
+                            }
+                        }
                         Rectangle {
                             anchors.fill: parent
                             radius: win.pad
-                            color: index === backend.selected ? "#1c1c22" : "transparent"
+                            color: list.dragging && index === list.dragFrom ? "#24242b" : index === backend.selected ? "#1c1c22" : "transparent"
                             border.color: index === backend.selected ? theme.accent : "transparent"
                             RowLayout {
                                 id: row
@@ -283,20 +422,101 @@ ApplicationWindow {
                                 anchors.right: parent.right
                                 anchors.verticalCenter: parent.verticalCenter
                                 anchors.margins: 10
-                                Label {
-                                    text: modelData.kind === "todo" || modelData.kind === "done" ? (taskRow.marked ? "●" : "○") : ""
-                                    color: theme.accent
-                                    visible: text.length > 0
+                                Item {
+                                    id: mark
+                                    visible: modelData.kind === "todo" || modelData.kind === "done"
+                                    implicitWidth: 36
+                                    implicitHeight: 36
+                                    Layout.preferredWidth: implicitWidth
+                                    Layout.preferredHeight: implicitHeight
+                                    Layout.alignment: Qt.AlignVCenter
+                                    Label {
+                                        anchors.centerIn: parent
+                                        text: taskRow.marked ? "●" : "○"
+                                        color: theme.accent
+                                        font.pixelSize: 18
+                                    }
+                                    HoverHandler {
+                                        enabled: mark.visible
+                                        cursorShape: Qt.PointingHandCursor
+                                    }
+                                    // The row handler is off while this task is open, so the
+                                    // circle keeps its own click for that case.
+                                    TapHandler {
+                                        gesturePolicy: TapHandler.DragThreshold
+                                        enabled: mark.visible && modelData.id === list.editingId
+                                        onPressedChanged: list.taskPress = pressed
+                                        onTapped: Qt.callLater(list.finishCircleTap, index)
+                                    }
                                 }
                                 ColumnLayout {
                                     Layout.fillWidth: true
                                     spacing: 0
                                     Label {
+                                        id: titleLabel
+                                        visible: modelData.id !== list.editingId
                                         text: modelData.title
                                         font.strikeout: taskRow.phase === "hold" || taskRow.phase === "leave"
                                         wrapMode: modelData.kind === "message" ? Text.Wrap : Text.NoWrap
                                         elide: modelData.kind === "message" ? Text.ElideNone : Text.ElideRight
                                         Layout.fillWidth: true
+                                        HoverHandler {
+                                            enabled: titleLabel.visible && (modelData.kind === "todo" || modelData.kind === "done")
+                                            cursorShape: Qt.IBeamCursor
+                                        }
+                                    }
+                                    TextField {
+                                        id: taskField
+                                        // No text: binding. The first keystroke would break it and the
+                                        // next task would keep this draft. Fill once when the row opens.
+                                        visible: (modelData.kind === "todo" || modelData.kind === "done") && modelData.id === list.editingId
+                                        Layout.fillWidth: true
+                                        Layout.preferredHeight: Math.max(20, titleLabel.implicitHeight)
+                                        padding: 0
+                                        leftPadding: 0
+                                        rightPadding: 0
+                                        topPadding: 0
+                                        bottomPadding: 0
+                                        color: titleLabel.color
+                                        font.pixelSize: titleLabel.font.pixelSize
+                                        font.family: titleLabel.font.family
+                                        selectByMouse: true
+                                        verticalAlignment: TextInput.AlignVCenter
+                                        background: Item {}
+                                        property bool applying: false
+                                        function showDraft() {
+                                            if (!visible || (activeFocus && text === list.editingDraft))
+                                                return
+                                            applying = true
+                                            text = list.editingDraft
+                                            applying = false
+                                            selectAll()
+                                            forceActiveFocus()
+                                        }
+                                        onVisibleChanged: {
+                                            if (visible)
+                                                showDraft()
+                                            else if (text.length > 0) {
+                                                applying = true
+                                                text = ""
+                                                applying = false
+                                            }
+                                        }
+                                        onTextEdited: if (!applying) list.editingDraft = text
+                                        onAccepted: Qt.callLater(list.commitTaskEditAndFocusCommand)
+                                        onActiveFocusChanged: {
+                                            if (activeFocus || list.editingId !== modelData.id)
+                                                return
+                                            Qt.callLater(list.commitTaskEditIfCurrent, modelData.id)
+                                        }
+                                        Keys.onPressed: event => {
+                                            if (event.key === Qt.Key_Escape) {
+                                                event.accepted = true
+                                                Qt.callLater(list.cancelTaskEditAndFocusCommand)
+                                            } else if (event.key === Qt.Key_Up || event.key === Qt.Key_Down) {
+                                                event.accepted = true
+                                            }
+                                        }
                                     }
                                     Label {
                                         text: modelData.subtitle
@@ -314,6 +534,7 @@ ApplicationWindow {
                                     visible: text.length > 0
                                 }
                                 Label {
+                                    id: habitEdit
                                     text: modelData.kind === "habit" && backend.page === "habits" ? qsTr("edit") : ""
                                     color: theme.accent
                                     visible: text.length > 0
@@ -334,7 +555,7 @@ ApplicationWindow {
                                 }
                                 Item {
                                     id: deleteMark
-                                    visible: modelData.kind === "note"
+                                    visible: modelData.kind === "note" || modelData.kind === "show"
                                     z: 2
                                     implicitWidth: visible ? 36 : 0
                                     implicitHeight: 36
@@ -344,18 +565,70 @@ ApplicationWindow {
                                     Label {
                                         anchors.centerIn: parent
                                         text: "×"
-                                        color: "#9a9aa3"
+                                        color: taskRow.phase === "hold" || taskRow.phase === "leave" ? theme.accent : "#9a9aa3"
                                         font.pixelSize: 20
                                     }
                                 }
                             }
-                            MouseArea {
-                                anchors.fill: parent
-                                onClicked: { backend.moveSelection(index - backend.selected); backend.activateSelection() }
+                            TapHandler {
+                                gesturePolicy: TapHandler.DragThreshold
+                                // Off while this row is the editor, so the field can place the cursor.
+                                enabled: list.editingId !== modelData.id
+                                onPressedChanged: list.taskPress = pressed
+                                onTapped: (point) => {
+                                    const editAt = habitEdit.mapFromGlobal(point.globalPosition.x, point.globalPosition.y)
+                                    if (habitEdit.visible && editAt.x >= -8 && editAt.y >= -8
+                                            && editAt.x <= habitEdit.width + 8 && editAt.y <= habitEdit.height + 8)
+                                        return
+                                    const deleteAt = deleteTap.mapFromGlobal(point.globalPosition.x, point.globalPosition.y)
+                                    if (deleteTap.visible && deleteAt.x >= 0 && deleteAt.y >= 0
+                                            && deleteAt.x <= deleteTap.width && deleteAt.y <= deleteTap.height)
+                                        return
+                                    const rowIndex = index
+                                    const id = modelData.id
+                                    const title = modelData.title
+                                    const kind = modelData.kind
+                                    const at = mark.mapFromGlobal(point.globalPosition.x, point.globalPosition.y)
+                                    const onCircle = mark.visible && at.x >= -4 && at.y >= -8 && at.x <= mark.width + 4 && at.y <= mark.height + 8
+                                    // Save after this tap returns. A rebuild inside the press
+                                    // drops the handler before the click can land.
+                                    Qt.callLater(list.openTaskFromTap, rowIndex, id, title, kind, onCircle)
+                                }
                             }
-                            // A child's mark stays under this row area. The delete
-                            // target is a later sibling, so the × receives the click.
+                            DragHandler {
+                                id: rowDrag
+                                target: null
+                                xAxis.enabled: false
+                                cursorShape: Qt.ClosedHandCursor
+                                enabled: list.editingId === "" && index < backend.reorderCount && backend.reorderCount > 1
+                                property int origin: -1
+                                onActiveChanged: {
+                                    if (active) {
+                                        origin = index
+                                        const press = centroid.scenePressPosition
+                                        list.beginDrag(index, taskRow.height + list.spacing, press.x, press.y)
+                                        list.trackDrag(centroid.scenePosition.x, centroid.scenePosition.y)
+                                    } else if (origin === list.dragFrom && list.dragging) {
+                                        origin = -1
+                                        // A rebuild in this same turn cancels first; the drop then sees it.
+                                        Qt.callLater(function() { list.finishDrag() })
+                                    } else {
+                                        origin = -1
+                                    }
+                                }
+                                onTranslationChanged: {
+                                    if (active && list.dragging && origin === list.dragFrom)
+                                        list.trackDrag(centroid.scenePosition.x, centroid.scenePosition.y)
+                                }
+                            }
+                            HoverHandler {
+                                enabled: rowDrag.enabled
+                                cursorShape: Qt.OpenHandCursor
+                            }
+                            // The tap above still sees this press. It returns when the
+                            // point lands here, and this area deletes the note.
                             MouseArea {
+                                id: deleteTap
                                 z: 1
                                 width: 44
                                 anchors.right: parent.right
@@ -364,7 +637,7 @@ ApplicationWindow {
                                 visible: deleteMark.visible
                                 enabled: deleteMark.visible
                                 Accessible.role: Accessible.Button
-                                Accessible.name: qsTr("Delete note")
+                                Accessible.name: modelData.kind === "show" ? qsTr("Unsubscribe") : qsTr("Delete note")
                                 function removeNote() {
                                     backend.moveSelection(index - backend.selected)
                                     backend.deleteSelection()
@@ -386,6 +659,13 @@ ApplicationWindow {
                                     list.positionViewAtIndex(index, ListView.Contain)
                             })
                         }
+                        function onRowsChanged() {
+                            if (!list.dragging)
+                                return
+                            if (list.reorderSignature() === list.dragIds)
+                                return
+                            list.cancelDrag()
+                        }
                     }
                     Keys.onPressed: event => {
                         if (event.isAutoRepeat && (event.key === Qt.Key_Space || event.key === Qt.Key_X)) {
@@ -405,6 +685,10 @@ ApplicationWindow {
                     WheelHandler {
                         blocking: true
                         onWheel: wheel => {
+                            if (list.dragging) {
+                                wheel.accepted = true
+                                return
+                            }
                             const dy = list.wheelDistance(wheel)
                             if (dy !== 0) {
                                 list.cancelFlick()
@@ -584,10 +868,13 @@ ApplicationWindow {
             anchors.fill: parent
             acceptedButtons: Qt.BackButton | Qt.ForwardButton
             onPressed: mouse => {
-                if (mouse.button === Qt.BackButton)
+                if (mouse.button === Qt.BackButton) {
+                    list.commitTaskEdit()
                     backend.back()
-                else if (mouse.button === Qt.ForwardButton)
+                } else if (mouse.button === Qt.ForwardButton) {
+                    list.commitTaskEdit()
                     backend.forward()
+                }
                 mouse.accepted = true
             }
         }

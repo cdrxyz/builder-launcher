@@ -52,20 +52,23 @@ After a later `git pull`, run `./bin/install` again. Sign in from Settings with 
 | `+` | New note |
 | `$` | Add a symbol |
 | `?` | Ask, once Include AI credentials is on |
-| `/` | Open a page: tasks, notes, podcasts, articles, videos, weather, clock, settings. A unique prefix is enough |
+| `/` | Open a page: tasks, notes, podcasts, articles, videos, weather, clock, settings, keybindings. A unique prefix is enough |
 | Up / Down | Move the selection |
-| Space | Toggle the selected task or alarm when the bar is empty |
-| Delete | Delete the selected row when the bar is empty. The × on a note deletes that note |
-| × | Delete that note from the list, or from the open note |
+| Drag | On Tasks, Notes, and Stocks, drag a row to change its order. The circle completes a task or reopens it. A click renames a task or opens the row. Enter saves the task, Esc cancels. Done tasks stay put |
+| Space | Complete or reopen the selected task, or toggle an alarm, when the bar is empty |
+| Click a task title | Rename it. Enter saves, Esc cancels. There is no key that starts the rename |
+| Delete | Delete the selected row when the bar is empty. A note or a podcast holds, then leaves. Delete again keeps it |
+| × | Hold, then delete that note or podcast. Press it again to keep the row. On an open note, the header × does this too |
 | Ctrl+P | Print the open note. Headings, lists, and emphasis are printed as formatted Markdown. The header Print button does this too |
-| Ctrl+Z / Ctrl+Shift+Z | Undo / redo a local edit |
+| Ctrl+Z / Ctrl+Shift+Z | Undo / redo a local edit. Both stay off while a title is open. Ctrl+Y also redoes |
+| `/keybindings` | Show every shortcut. `/keys`, `/shortcuts`, and `/k` do the same. `/help` does too |
 | Ctrl+/ | Shortcuts |
 | ← / Cmd+[ / Alt+Left | Back. The header button, the mouse back button, and the Back key do this too |
 | → / Cmd+] / Alt+Right | Forward, same as the header button, the mouse forward button, and the Forward key |
 | Ctrl+Q | Quit. Asks first when a sync is still waiting |
 | Esc | Close the quit dialog, then the shortcuts. In a note, return to the list. Otherwise go home |
 
-`?` in the command bar asks. Ctrl+/ shows the shortcuts. Enter on the stocks list opens the selected ticker's chart. On articles, `1` opens the first article. On videos, paste a YouTube link. The saved id matches the phone (`v` plus the video id). Podcast episodes use the same `showId` as the phone, so a show synced from the phone opens here.
+`?` in the command bar asks. `/keybindings` and Ctrl+/ show the shortcuts. Enter on the stocks list opens the selected ticker's chart. On articles, `1` opens the first article. On videos, paste a YouTube link. The saved id matches the phone (`v` plus the video id). Podcast episodes use the same `showId` as the phone, so a show synced from the phone opens here.
 
 ## Account
 

@@ -247,8 +247,11 @@ void Backend::scheduleBar() {
 }
 
 QString Backend::taskPhase(const QString &id) const {
-    const auto found = m_settling.constFind(id);
-    return found == m_settling.constEnd() ? QString() : found->phase;
+    const auto task = m_settling.constFind(id);
+    if (task != m_settling.constEnd())
+        return task->phase;
+    const auto removal = m_removing.constFind(id);
+    return removal == m_removing.constEnd() ? QString() : removal->phase;
 }
 
 void Backend::noteSettle() {
@@ -274,10 +277,14 @@ void Backend::pruneSettling() {
 
 void Backend::armSettleTimer(qint64 now) {
     qint64 wait = -1;
-    for (auto it = m_settling.cbegin(); it != m_settling.cend(); ++it) {
-        const qint64 left = it->until - now;
-        wait = wait < 0 ? left : qMin(wait, left);
-    }
+    const auto consider = [&](const TaskSettleMap &settling) {
+        for (auto it = settling.cbegin(); it != settling.cend(); ++it) {
+            const qint64 left = it->until - now;
+            wait = wait < 0 ? left : qMin(wait, left);
+        }
+    };
+    consider(m_settling);
+    consider(m_removing);
     if (wait < 0) {
         m_settleTimer.stop();
         return;
@@ -285,29 +292,70 @@ void Backend::armSettleTimer(qint64 now) {
     m_settleTimer.start(static_cast<int>(qBound(qint64(1), wait, qint64(60000))));
 }
 
+void Backend::beginRemoval(const QString &id, const QString &kind, int index) {
+    if (id.isEmpty())
+        return;
+    m_removing = beginTaskSettle(m_removing, id, index, QDateTime::currentMSecsSinceEpoch());
+    m_removalKind.insert(id, kind);
+    noteSettle();
+    armSettleTimer(QDateTime::currentMSecsSinceEpoch());
+}
+
+void Backend::cancelRemoval(const QString &id) {
+    m_removing = cancelTaskSettle(m_removing, id);
+    m_removalKind.remove(id);
+    noteSettle();
+    armSettleTimer(QDateTime::currentMSecsSinceEpoch());
+}
+
+void Backend::cancelRemovals() {
+    if (m_removing.isEmpty())
+        return;
+    m_removing.clear();
+    m_removalKind.clear();
+    noteSettle();
+    armSettleTimer(QDateTime::currentMSecsSinceEpoch());
+}
+
 void Backend::advanceSettling() {
     const qint64 now = QDateTime::currentMSecsSinceEpoch();
-    const auto before = m_settling;
+    const auto tasksBefore = m_settling;
     m_settling = advanceTaskSettle(m_settling, now);
-    if (m_settling == before) {
+    const auto removalBefore = m_removing;
+    m_removing = advanceTaskSettle(m_removing, now);
+    if (m_settling == tasksBefore && m_removing == removalBefore) {
         armSettleTimer(now);
         return;
     }
     QSet<QString> removedIds;
-    for (auto it = before.cbegin(); it != before.cend(); ++it) {
+    for (auto it = tasksBefore.cbegin(); it != tasksBefore.cend(); ++it) {
         if (!m_settling.contains(it.key()))
             removedIds.insert(it.key());
     }
+    QStringList finishedRemovals;
+    for (auto it = removalBefore.cbegin(); it != removalBefore.cend(); ++it) {
+        if (!m_removing.contains(it.key()))
+            finishedRemovals.append(it.key());
+    }
+    // A phase change keeps the row. Clearing the phase before the row is
+    // removed would play the leave backwards.
+    if (removedIds.isEmpty() && finishedRemovals.isEmpty()) {
+        noteSettle();
+        armSettleTimer(now);
+        return;
+    }
     const QString keep = selectedId();
     const int slot = m_selected;
-    noteSettle();
-    if (removedIds.isEmpty())
-        armSettleTimer(now);
-    else
+    if (!finishedRemovals.isEmpty()) {
+        for (const auto &id : finishedRemovals) {
+            removedIds.insert(id);
+            commitRemoval(id);
+        }
+    } else {
+        noteSettle();
         rebuild();
+    }
     publishBar();
-    if (removedIds.isEmpty())
-        return;
     const auto rows = visibleRows();
     if (rows.isEmpty())
         return;
@@ -635,14 +683,19 @@ QString Backend::positionLabel() const {
 }
 
 QStringList Backend::shortcutRows() const {
-    return {tr("Enter submits the command. An empty bar opens the selection"),
-            tr("/ opens a page. Tab cycles the prompt. A typed prefix switches mode"),
-            tr("Up and Down move. Space toggles when the bar is empty"),
-            tr("Delete removes the row when the bar is empty"),
-            tr("? in the bar asks. Ctrl+/ shows this"),
+    return {tr("Space completes or reopens the selected task, or toggles an alarm, when the bar is empty"),
+            tr("Click a task title to rename it. Enter saves the title. Esc cancels the edit"),
+            tr("Ctrl+Z undoes a local edit. Ctrl+Shift+Z or Ctrl+Y redoes it. Both stay off while a title is open"),
+            tr("Enter submits the bar. An empty bar opens or plays the selection"),
+            tr("Delete removes the selected row when the bar is empty. X does that when the list has focus. A note or a podcast holds first"),
+            tr("Up and Down move the selection. J and K do that when the list has focus"),
+            tr("Tab cycles the prompt. A leading - + $ ? / switches mode"),
+            tr("/keybindings shows these shortcuts. /keys and /shortcuts do too. Ctrl+/ toggles them"),
+            tr("? in the bar asks. On the list, ? toggles these shortcuts"),
             tr("Cmd+[ or Alt+Left goes back. Cmd+] or Alt+Right goes forward."),
-            tr("Ctrl+Z undoes a local edit. Ctrl+Q quits"),
-            tr("The × on a note deletes that note"),
+            tr("Esc closes the shortcuts, leaves a note, or goes home. Ctrl+Q quits"),
+            tr("Drag a row on Tasks, Notes, or Stocks to reorder it. The circle completes or restores a task. A click renames a task or opens the row"),
+            tr("The × on a note or a podcast holds the row, then removes it. Press it again to keep the row"),
             tr("Ctrl+P prints the open note, with headings, lists, and emphasis")};
 }
 
@@ -881,6 +934,49 @@ void Backend::moveSelection(int delta) {
     emit changed();
 }
 
+int Backend::reorderCount() const {
+    if (menuOpen())
+        return 0;
+    if (m_page == QLatin1String("tasks")) {
+        // A leaving row is still on screen, and its index is not an openTodos
+        // index. A drag there would move a different task.
+        if (!m_settling.isEmpty())
+            return 0;
+        return openTodos(m_doc).size();
+    }
+    if (m_page == QLatin1String("notes")) {
+        if (!m_removing.isEmpty())
+            return 0;
+        return notesOf(m_doc).size();
+    }
+    if (m_page == QLatin1String("stocks"))
+        return m_doc.value(QStringLiteral("watchlist")).toArray().size();
+    return 0;
+}
+
+void Backend::moveRow(int from, int to) {
+    if (from == to)
+        return;
+    if (m_page == QLatin1String("tasks") && !m_settling.isEmpty())
+        return;
+    if (m_page == QLatin1String("notes") && !m_removing.isEmpty())
+        return;
+    const qint64 now = QDateTime::currentMSecsSinceEpoch();
+    QJsonObject next;
+    if (m_page == QLatin1String("tasks"))
+        next = moveOpenTask(m_doc, from, to, now);
+    else if (m_page == QLatin1String("notes"))
+        next = moveNotes(m_doc, from, to, now);
+    else if (m_page == QLatin1String("stocks"))
+        next = moveWatch(m_doc, from, to, now);
+    else
+        return;
+    if (next == m_doc)
+        return;
+    m_selected = to;
+    mutate(next, QStringLiteral("order"));
+}
+
 QString Backend::selectedId() const {
     const auto rows = visibleRows();
     if (m_selected < 0 || m_selected >= rows.size())
@@ -897,7 +993,8 @@ void Backend::rebuild() {
         const QString query = m_draft.trimmed().toLower();
         const QHash<QString, QString> labels = {
             {QStringLiteral("articles"), tr("saved articles")}, {QStringLiteral("clock"), tr("alarms")},
-            {QStringLiteral("habits"), tr("habit tracker")}, {QStringLiteral("help"), tr("commands")},           {QStringLiteral("home"), tr("home")},
+            {QStringLiteral("habits"), tr("habit tracker")}, {QStringLiteral("help"), tr("commands")},
+            {QStringLiteral("home"), tr("home")},               {QStringLiteral("keybindings"), tr("shortcuts")},
             {QStringLiteral("notes"), tr("all notes")},         {QStringLiteral("podcasts"), tr("all podcasts")},
             {QStringLiteral("pull"), tr("sync down")},          {QStringLiteral("push"), tr("sync up")},
             {QStringLiteral("settings"), tr("settings")},       {QStringLiteral("stocks"), tr("watchlist")},
