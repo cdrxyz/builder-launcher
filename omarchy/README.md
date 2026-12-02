@@ -50,14 +50,14 @@ After a later `git pull`, run `./bin/install` again. Sign in from Settings with 
 | `-` `+` `$` `?` `/` | Type the prefix at the start of the bar to switch mode, same as the phone |
 | `-` | Add a task. On Clock, a time such as `weekdays 7:30` saves an alarm |
 | `+` | New note |
-| `$` | Add a symbol |
+| `$` | On the watchlist, type a ticker or a company name. Matches replace the list. Enter adds the selected one |
 | `?` | Ask, once Include AI credentials is on |
 | `/` | Open a page: tasks, notes, podcasts, articles, videos, weather, clock, settings, keybindings. A unique prefix is enough |
 | Up / Down | Move the selection |
 | Drag | On Tasks, Notes, and Stocks, drag a row to change its order. The circle completes a task or reopens it. A click renames a task or opens the row. Enter saves the task, Esc cancels. Done tasks stay put |
 | Space | Complete or reopen the selected task, or toggle an alarm, when the bar is empty |
 | Click a task title | Rename it. Enter saves, Esc cancels. There is no key that starts the rename |
-| Delete | Delete the selected row when the bar is empty. A note or a podcast holds, then leaves. Delete again keeps it |
+| Delete / Backspace | Delete the selected row when the bar is empty. On an Apple keyboard the key labeled Delete sends Backspace. A note or a podcast holds, then leaves. Press it again and the row stays |
 | × | Hold, then delete that note or podcast. Press it again to keep the row. On an open note, the header × does this too |
 | Ctrl+P | Print the open note. Headings, lists, and emphasis are printed as formatted Markdown. The header Print button does this too |
 | Ctrl+Z / Ctrl+Shift+Z | Undo / redo a local edit. Both stay off while a title is open. Ctrl+Y also redoes |
@@ -68,7 +68,7 @@ After a later `git pull`, run `./bin/install` again. Sign in from Settings with 
 | Ctrl+Q | Quit. Asks first when a sync is still waiting |
 | Esc | Close the quit dialog, then the shortcuts. In a note, return to the list. Otherwise go home |
 
-`?` in the command bar asks. `/keybindings` and Ctrl+/ show the shortcuts. Enter on the stocks list opens the selected ticker's chart. On articles, `1` opens the first article. On videos, paste a YouTube link. The saved id matches the phone (`v` plus the video id). Podcast episodes use the same `showId` as the phone, so a show synced from the phone opens here.
+`?` in the command bar asks. `/keybindings` and Ctrl+/ show the shortcuts. Enter on the stocks list opens the selected ticker's chart. Typing a ticker or a company name there lists the matches. Enter adds the highlighted one. Delete or Backspace, with an empty bar, removes the selected stock, and does the same for the stock open on its chart. On articles, `1` opens the first article. On videos, paste a YouTube link. The saved id matches the phone (`v` plus the video id). Podcast episodes use the same `showId` as the phone, so a show synced from the phone opens here.
 
 ## Account
 

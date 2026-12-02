@@ -51,8 +51,158 @@ QString providerBase(const QString &provider) {
 
 } // namespace
 
+void Backend::stopStockSearch() {
+    m_stockSearchTimer.stop();
+    ++m_stockSearchGen;
+    m_showStockHits = false;
+    m_stockHits.clear();
+}
+
+void Backend::scheduleStockSearch() {
+    const QString query = m_draft.trimmed();
+    if (m_prompt != QLatin1String("$") || query.isEmpty()) {
+        const bool hits = m_showStockHits;
+        stopStockSearch();
+        if (hits)
+            rebuild();
+        return;
+    }
+    m_stockSearchTimer.start();
+}
+
+void Backend::runStockSearch() {
+    const QString query = m_draft.trimmed();
+    if (m_prompt != QLatin1String("$") || query.isEmpty())
+        return;
+    // The matches replace the watchlist, so a query typed on another page
+    // opens that list without dropping what was typed.
+    if (m_page != QLatin1String("stocks")) {
+        m_page = QStringLiteral("stocks");
+        m_selected = 0;
+        m_detailId.clear();
+        m_detail.clear();
+        m_editingHabitId.clear();
+        applyPrompt(m_page);
+        rebuild();
+    }
+    const int generation = ++m_stockSearchGen;
+    setStatus(tr("Searching tickers…"));
+    api(QStringLiteral("GET"), QStringLiteral("/api/yahoo/search?q=") + QString::fromUtf8(QUrl::toPercentEncoding(query)), {}, true,
+        [this, generation, query](QJsonObject body, QString error) {
+            if (generation != m_stockSearchGen || m_prompt != QLatin1String("$") || m_draft.trimmed() != query)
+                return;
+            if (!error.isEmpty()) {
+                m_showStockHits = false;
+                m_stockHits.clear();
+                setStatus(error);
+                rebuild();
+                return;
+            }
+            applyStockSearch(body);
+        });
+}
+
+void Backend::applyStockSearch(const QJsonObject &body) {
+    const QString query = m_draft.trimmed().toUpper();
+    m_stockHits.clear();
+    for (const auto &hit : stockHitsFromYahoo(body)) {
+        m_stockHits.append(QVariantMap{{QStringLiteral("id"), hit.symbol},
+                                       {QStringLiteral("title"), hit.symbol},
+                                       {QStringLiteral("subtitle"), hit.name},
+                                       {QStringLiteral("trailing"), hit.exchange},
+                                       {QStringLiteral("kind"), QStringLiteral("stock-hit")}});
+    }
+    m_showStockHits = true;
+    m_selected = 0;
+    for (int index = 0; index < m_stockHits.size(); ++index) {
+        if (m_stockHits.at(index).toMap().value(QStringLiteral("id")).toString().compare(query, Qt::CaseInsensitive) == 0) {
+            m_selected = index;
+            break;
+        }
+    }
+    if (m_page != QLatin1String("stocks")) {
+        m_page = QStringLiteral("stocks");
+        m_detailId.clear();
+        m_detail.clear();
+        applyPrompt(m_page);
+    }
+    setStatus(m_stockHits.isEmpty() ? tr("No ticker matches.") : tr("Enter adds the selected ticker."));
+    rebuild();
+}
+
+bool Backend::addWatched(const QString &symbol, const QString &name, const QString &exchange) {
+    const QString found = symbol.trimmed().toUpper();
+    if (found.isEmpty())
+        return false;
+    const auto list = m_doc.value(QStringLiteral("watchlist")).toArray();
+    int existing = -1;
+    for (int index = 0; index < list.size(); ++index) {
+        if (list.at(index).toObject().value(QStringLiteral("symbol")).toString().compare(found, Qt::CaseInsensitive) == 0) {
+            existing = index;
+            break;
+        }
+    }
+    if (existing < 0 && list.size() >= 100) {
+        setStatus(tr("The watchlist is full."));
+        return false;
+    }
+    stopStockSearch();
+    if (m_page != QLatin1String("stocks")) {
+        m_page = QStringLiteral("stocks");
+        m_detailId.clear();
+        m_detail.clear();
+        applyPrompt(m_page);
+    }
+    if (existing >= 0) {
+        m_selected = existing;
+        clearDraft();
+        setStatus(tr("%1 is already on the list.").arg(found));
+        rebuild();
+        return false;
+    }
+    QJsonObject item;
+    item.insert(QStringLiteral("symbol"), found);
+    item.insert(QStringLiteral("name"), name.trimmed().isEmpty() ? found : name.trimmed());
+    item.insert(QStringLiteral("exchange"), exchange.trimmed());
+    item.insert(QStringLiteral("addedAt"), double(QDateTime::currentMSecsSinceEpoch()));
+    QJsonArray nextList;
+    nextList.append(item);
+    for (const auto &value : list)
+        nextList.append(value);
+    auto next = m_doc;
+    next.insert(QStringLiteral("watchlist"), nextList);
+    m_selected = 0;
+    clearDraft();
+    setStatus({});
+    mutate(touchExported(next, QDateTime::currentMSecsSinceEpoch()));
+    refreshQuotes();
+    return true;
+}
+
+void Backend::removeWatched(const QString &symbol) {
+    const QString id = symbol.trimmed();
+    if (id.isEmpty())
+        return;
+    QJsonArray kept;
+    bool removed = false;
+    for (const auto &value : m_doc.value(QStringLiteral("watchlist")).toArray()) {
+        if (value.toObject().value(QStringLiteral("symbol")).toString().compare(id, Qt::CaseInsensitive) == 0) {
+            removed = true;
+            continue;
+        }
+        kept.append(value);
+    }
+    if (!removed)
+        return;
+    auto next = m_doc;
+    next.insert(QStringLiteral("watchlist"), kept);
+    mutate(touchExported(next, QDateTime::currentMSecsSinceEpoch()));
+}
+
 void Backend::searchStock(const QString &query) {
     const QString symbol = query.trimmed().toUpper();
+    if (symbol.isEmpty())
+        return;
     setStatus(tr("Looking up %1…").arg(symbol));
     api(QStringLiteral("GET"), QStringLiteral("/api/yahoo/search?q=") + QString::fromUtf8(QUrl::toPercentEncoding(symbol)), {}, true,
         [this, symbol](QJsonObject body, QString error) {
@@ -60,26 +210,26 @@ void Backend::searchStock(const QString &query) {
                 setStatus(error);
                 return;
             }
-            const auto quotes = body.value(QStringLiteral("quotes")).toArray();
-            const auto quote = quotes.isEmpty() ? QJsonObject() : quotes.first().toObject();
-            const QString found = quote.value(QStringLiteral("symbol")).toString(symbol);
-            auto list = m_doc.value(QStringLiteral("watchlist")).toArray();
-            for (const auto &value : list)
-                if (value.toObject().value(QStringLiteral("symbol")).toString().compare(found, Qt::CaseInsensitive) == 0) {
-                    setStatus(tr("%1 is already on the list.").arg(found));
+            const auto hits = stockHitsFromYahoo(body);
+            StockHit chosen;
+            bool have = false;
+            for (const auto &hit : hits) {
+                if (!have || hit.symbol.compare(symbol, Qt::CaseInsensitive) == 0) {
+                    chosen = hit;
+                    have = true;
+                    if (hit.symbol.compare(symbol, Qt::CaseInsensitive) == 0)
+                        break;
+                }
+            }
+            if (!have) {
+                if (!stockLooksLikeSymbol(symbol)) {
+                    setStatus(tr("No ticker matches."));
                     return;
                 }
-            QJsonObject item;
-            item.insert(QStringLiteral("symbol"), found);
-            item.insert(QStringLiteral("name"), quote.value(QStringLiteral("shortname")).toString(found));
-            item.insert(QStringLiteral("exchange"), quote.value(QStringLiteral("exchange")).toString());
-            item.insert(QStringLiteral("addedAt"), double(QDateTime::currentMSecsSinceEpoch()));
-            list.prepend(item);
-            auto next = m_doc;
-            next.insert(QStringLiteral("watchlist"), list);
-            mutate(touchExported(next, QDateTime::currentMSecsSinceEpoch()));
-            go(QStringLiteral("stocks"));
-            refreshQuotes();
+                chosen.symbol = symbol;
+                chosen.name = symbol;
+            }
+            addWatched(chosen.symbol, chosen.name, chosen.exchange);
         });
 }
 

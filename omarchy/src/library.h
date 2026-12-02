@@ -247,6 +247,18 @@ QVector<StockStatRow> stockQuoteStats(const StockChart &day, const StockFundamen
                                       bool hasAvgVolume, qint64 avgVolume);
 QVector<StockStatRow> stockCagrStats(const StockCagr &cagr);
 
+// One Yahoo search row. The name is the company, and the exchange is the display name.
+struct StockHit {
+    QString symbol;
+    QString name;
+    QString exchange;
+};
+
+// A typed ticker such as AAPL, BRK.B, or ^GSPC. A company name does not match.
+bool stockLooksLikeSymbol(const QString &query);
+// Quotes from /api/yahoo/search, in Yahoo's order, with duplicate symbols dropped.
+QVector<StockHit> stockHitsFromYahoo(const QJsonObject &body, int limit = 8);
+
 // What the top bar is allowed to show. Titles are plain text: a task body is
 // untrusted, and the bar paints it in a process that treats rich text as markup.
 struct BarMedia {

@@ -235,6 +235,15 @@ private:
     void setHabitReminders(bool on);
     void setHabitSound(const QString &sound);
     void searchStock(const QString &query);
+    void scheduleStockSearch();
+    void stopStockSearch();
+    void runStockSearch();
+    void applyStockSearch(const QJsonObject &body);
+    // Puts the ticker at the top of the watchlist. A name already there is left
+    // where it is, and the list stays capped at 100.
+    bool addWatched(const QString &symbol, const QString &name, const QString &exchange);
+    void removeWatched(const QString &symbol);
+    void deleteOpenStock();
     void searchPodcast(const QString &query);
     void saveArticle(const QString &url);
     void saveVideo(const QString &url);
@@ -337,6 +346,12 @@ private:
     int m_searchGen = 0;
     bool m_feedBusy = false;
     bool m_showPodcastHits = false;
+    // Live Yahoo matches for the $ bar. Shown in place of the watchlist until
+    // the query is cleared or one of them is added.
+    QTimer m_stockSearchTimer;
+    QVariantList m_stockHits;
+    int m_stockSearchGen = 0;
+    bool m_showStockHits = false;
     qint64 m_resumeMs = 0;
     qint64 m_playSavedAt = 0;
     qint64 m_playSavedPos = 0;

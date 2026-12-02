@@ -497,6 +497,16 @@ void Backend::submit() {
             go(QStringLiteral("stocks"));
             return;
         }
+        // A match list is already on screen. Enter adds the highlighted row
+        // instead of looking the query up again and taking the first hit.
+        if (m_page == QLatin1String("stocks") && m_showStockHits) {
+            const auto rows = visibleRows();
+            if (m_selected >= 0 && m_selected < rows.size() &&
+                rows.at(m_selected).toMap().value(QStringLiteral("kind")).toString() == QLatin1String("stock-hit")) {
+                activateSelection();
+                return;
+            }
+        }
         searchStock(text);
         clearDraft();
         return;
@@ -695,7 +705,38 @@ void Backend::commitRemoval(const QString &id) {
     mutate(touchExported(next, now));
 }
 
+void Backend::deleteOpenStock() {
+    const QString symbol = m_detailId;
+    removeWatched(symbol);
+    // The chart is the current page. Drop it so Back does not open a ticker
+    // that just left the watchlist, then show the page that was under it.
+    for (int index = m_history.size() - 1; index >= 0; --index) {
+        const Place place = m_history.at(index);
+        if (place.page != QLatin1String("stock") || place.detailId.compare(symbol, Qt::CaseInsensitive) != 0)
+            continue;
+        m_history.removeAt(index);
+        if (index <= m_historyIndex)
+            --m_historyIndex;
+    }
+    if (m_history.isEmpty()) {
+        m_historyIndex = 0;
+        go(QStringLiteral("stocks"));
+        return;
+    }
+    if (m_historyIndex >= m_history.size())
+        m_historyIndex = m_history.size() - 1;
+    if (m_historyIndex < 0)
+        m_historyIndex = 0;
+    travel(0);
+    if (m_page == QLatin1String("stock"))
+        go(QStringLiteral("stocks"));
+}
+
 void Backend::deleteSelection() {
+    if (m_page == QLatin1String("stock") && m_draft.trimmed().isEmpty() && !m_detailId.isEmpty()) {
+        deleteOpenStock();
+        return;
+    }
     const QString id = selectedId();
     if (id.isEmpty())
         return;
@@ -716,15 +757,9 @@ void Backend::deleteSelection() {
         mutate(deleteAlarm(m_doc, id, now));
     else if (kind == QLatin1String("todo") || kind == QLatin1String("done"))
         mutate(deleteItem(m_doc, id, now));
-    else if (kind == QLatin1String("stock")) {
-        QJsonArray kept;
-        for (const auto &value : m_doc.value(QStringLiteral("watchlist")).toArray())
-            if (value.toObject().value(QStringLiteral("symbol")).toString().compare(id, Qt::CaseInsensitive) != 0)
-                kept.append(value);
-        auto next = m_doc;
-        next.insert(QStringLiteral("watchlist"), kept);
-        mutate(touchExported(next, now));
-    } else if (kind == QLatin1String("article") || kind == QLatin1String("video")) {
+    else if (kind == QLatin1String("stock"))
+        removeWatched(id);
+    else if (kind == QLatin1String("article") || kind == QLatin1String("video")) {
         const QString bagName = kind == QLatin1String("article") ? QStringLiteral("reads") : QStringLiteral("videos");
         const QString listName = kind == QLatin1String("article") ? QStringLiteral("articles") : QStringLiteral("videos");
         const QString progressKey = kind == QLatin1String("article") ? QStringLiteral("articleId") : QStringLiteral("videoId");
@@ -859,6 +894,11 @@ void Backend::activateSelection() {
     if (kind == QLatin1String("hit")) {
         const auto map = rows.at(m_selected).toMap();
         subscribeShow(id, map.value(QStringLiteral("title")).toString(), map.value(QStringLiteral("subtitle")).toString());
+        return;
+    }
+    if (kind == QLatin1String("stock-hit")) {
+        const auto map = rows.at(m_selected).toMap();
+        addWatched(id, map.value(QStringLiteral("subtitle")).toString(), map.value(QStringLiteral("trailing")).toString());
         return;
     }
     if (kind == QLatin1String("stock")) {
