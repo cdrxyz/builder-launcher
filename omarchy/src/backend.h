@@ -71,6 +71,7 @@ class Backend : public QObject {
 
 public:
     explicit Backend(QObject *parent = nullptr);
+    ~Backend() override;
 
     QString page() const { return m_page; }
     QString prompt() const { return m_prompt; }
@@ -212,6 +213,7 @@ private:
     void mutate(const QJsonObject &next, const QString &hold = {});
     void remember();
     void saveVault();
+    void flushNoteSave();
     void saveSession();
     void loadLocal();
     void scheduleSync(const QString &hold);
@@ -220,6 +222,7 @@ private:
     void syncInBackground();
     void api(const QString &method, const QString &path, const QJsonObject &body, bool refresh,
              const std::function<void(QJsonObject, QString)> &done);
+    void refreshAuth(std::function<void(const QString &)> done);
     void afterAuth(const QJsonObject &body);
     void pull(bool quiet);
     void push(bool quiet);
@@ -234,6 +237,7 @@ private:
     void notify(const QString &title, const QString &body);
     void setHabitReminders(bool on);
     void setHabitSound(const QString &sound);
+    void playHabitSound(const QString &sound);
     void searchStock(const QString &query);
     void scheduleStockSearch();
     void stopStockSearch();
@@ -249,7 +253,7 @@ private:
     void saveVideo(const QString &url);
     void resolveVideo(const QString &id);
     void ask(const QString &question);
-    void refreshWeather();
+    void refreshWeather(bool quiet = false);
     void refreshQuotes();
     void openStock(const QString &symbol);
     void beginStockLoad();
@@ -321,10 +325,14 @@ private:
     bool m_asking = false;
     bool m_composing = false;
     bool m_refreshing = false;
+    QVector<std::function<void(const QString &)>> m_refreshWaiters;
     qint64 m_holdUntil = 0;
     QTimer m_syncTimer;
     QTimer m_backgroundSync;
     QTimer m_clockTimer;
+    QTimer m_noteSaveTimer;
+    bool m_vaultPending = false;
+    QString m_noteUndoId;
     QSet<QString> m_habitReminded;
     QString m_editingHabitId;
     QMediaPlayer m_player;

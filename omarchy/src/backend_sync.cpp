@@ -70,30 +70,66 @@ void copyLocalShowChecks(QJsonObject &merged, const QJsonObject &local) {
 
 bool looksLikeUrl(const QString &text);
 
+void Backend::refreshAuth(std::function<void(const QString &)> done) {
+    m_refreshWaiters.append(std::move(done));
+    if (m_refreshing)
+        return;
+    m_refreshing = true;
+    const int auth = m_authGen;
+    QJsonObject refreshBody;
+    refreshBody.insert(QStringLiteral("refreshToken"), m_refresh);
+    m_http.request(QStringLiteral("POST"), QUrl(m_api + QStringLiteral("/api/auth/refresh")),
+                   QJsonDocument(refreshBody).toJson(QJsonDocument::Compact), {},
+                   [this, auth](int code, const QByteArray &raw, const QString &error) {
+                       m_refreshing = false;
+                       const auto waiters = std::move(m_refreshWaiters);
+                       m_refreshWaiters.clear();
+                       if (auth != m_authGen) {
+                           for (const auto &waiter : waiters)
+                               waiter(tr("Signed out."));
+                           return;
+                       }
+                       const auto next = objectOf(raw);
+                       if (code == 401) {
+                           m_token.clear();
+                           m_refresh.clear();
+                           saveSession();
+                           m_backgroundSync.stop();
+                           const QString expired = tr("Session expired. Sign in again.");
+                           setStatus(expired);
+                           emit changed();
+                           for (const auto &waiter : waiters)
+                               waiter(expired);
+                           return;
+                       }
+                       if (code < 200 || code >= 300 || next.value(QStringLiteral("token")).toString().isEmpty()) {
+                           const QString message = error.isEmpty() ? failure(raw, code, error) : error;
+                           for (const auto &waiter : waiters)
+                               waiter(message);
+                           return;
+                       }
+                       m_token = next.value(QStringLiteral("token")).toString();
+                       if (!next.value(QStringLiteral("refreshToken")).toString().isEmpty())
+                           m_refresh = next.value(QStringLiteral("refreshToken")).toString();
+                       saveSession();
+                       for (const auto &waiter : waiters)
+                           waiter({});
+                   });
+}
+
 void Backend::api(const QString &method, const QString &path, const QJsonObject &body, bool refresh,
                   const std::function<void(QJsonObject, QString)> &done) {
     const QByteArray payload = body.isEmpty() && method == QLatin1String("GET") ? QByteArray() : QJsonDocument(body).toJson(QJsonDocument::Compact);
     m_http.request(method, QUrl(m_api + path), method == QLatin1String("GET") ? QByteArray() : payload, m_token,
                    [this, method, path, body, refresh, done](int status, const QByteArray &bytes, const QString &transport) {
-                       if (status == 401 && refresh && !m_refresh.isEmpty() && !m_refreshing) {
-                           m_refreshing = true;
-                           QJsonObject refreshBody;
-                           refreshBody.insert(QStringLiteral("refreshToken"), m_refresh);
-                           m_http.request(QStringLiteral("POST"), QUrl(m_api + QStringLiteral("/api/auth/refresh")),
-                                          QJsonDocument(refreshBody).toJson(QJsonDocument::Compact), {},
-                                          [this, method, path, body, done](int code, const QByteArray &raw, const QString &error) {
-                                              m_refreshing = false;
-                                              const auto next = objectOf(raw);
-                                              if (code < 200 || code >= 300 || next.value(QStringLiteral("token")).toString().isEmpty()) {
-                                                  done({}, error.isEmpty() ? failure(raw, code, error) : error);
-                                                  return;
-                                              }
-                                              m_token = next.value(QStringLiteral("token")).toString();
-                                              if (!next.value(QStringLiteral("refreshToken")).toString().isEmpty())
-                                                  m_refresh = next.value(QStringLiteral("refreshToken")).toString();
-                                              saveSession();
-                                              api(method, path, body, false, done);
-                                          });
+                       if (status == 401 && refresh && !m_refresh.isEmpty()) {
+                           refreshAuth([this, method, path, body, done](const QString &refreshError) {
+                               if (!refreshError.isEmpty()) {
+                                   done({}, refreshError);
+                                   return;
+                               }
+                               api(method, path, body, false, done);
+                           });
                            return;
                        }
                        if (status < 200 || status >= 300) {
@@ -141,20 +177,28 @@ void Backend::signUp(const QString &email, const QString &password, const QStrin
                      {QStringLiteral("password"), password},
                      {QStringLiteral("code"), code.trimmed()}};
     setStatus(tr("Creating the account…"));
-    api(QStringLiteral("POST"), QStringLiteral("/api/auth/signup"), body, false, [this](QJsonObject body, QString error) {
-        if (!error.isEmpty()) {
-            setStatus(error);
-            return;
-        }
-        afterAuth(body);
-    });
+    m_http.request(QStringLiteral("POST"), QUrl(m_api + QStringLiteral("/api/auth/signup")),
+                   QJsonDocument(body).toJson(QJsonDocument::Compact), {},
+                   [this](int status, const QByteArray &bytes, const QString &transport) {
+                       if (status < 200 || status >= 300) {
+                           setStatus(failure(bytes, status, transport));
+                           return;
+                       }
+                       afterAuth(objectOf(bytes));
+                   });
 }
 
 void Backend::joinWaitlist(const QString &email) {
     QJsonObject body{{QStringLiteral("email"), email.trimmed()}};
-    api(QStringLiteral("POST"), QStringLiteral("/api/waitlist"), body, false, [this](QJsonObject, QString error) {
-        setStatus(error.isEmpty() ? tr("Joined the waitlist.") : error);
-    });
+    m_http.request(QStringLiteral("POST"), QUrl(m_api + QStringLiteral("/api/waitlist")),
+                   QJsonDocument(body).toJson(QJsonDocument::Compact), {},
+                   [this](int status, const QByteArray &bytes, const QString &transport) {
+                       if (status < 200 || status >= 300) {
+                           setStatus(failure(bytes, status, transport));
+                           return;
+                       }
+                       setStatus(tr("Joined the waitlist."));
+                   });
 }
 
 void Backend::signOut() {
@@ -167,8 +211,11 @@ void Backend::signOut() {
     m_email.clear();
     saveSession();
     m_backgroundSync.stop();
-    if (!token.isEmpty() && token != QLatin1String("demo"))
-        api(QStringLiteral("POST"), QStringLiteral("/api/auth/logout"), body, false, [](QJsonObject, QString) {});
+    if (!token.isEmpty() && token != QLatin1String("demo")) {
+        m_http.request(QStringLiteral("POST"), QUrl(m_api + QStringLiteral("/api/auth/logout")),
+                       QJsonDocument(body).toJson(QJsonDocument::Compact), token,
+                       [](int, const QByteArray &, const QString &) {});
+    }
     setStatus(tr("Signed out."));
     rebuild();
 }
@@ -212,6 +259,7 @@ void Backend::noteSyncFailure(bool quiet, const QString &error) {
 void Backend::noteSyncSuccess() { m_quietFailed = false; }
 
 void Backend::pull(bool quiet) {
+    flushNoteSave();
     if (m_token.isEmpty() || m_token == QLatin1String("demo")) {
         if (!quiet)
             setStatus(tr("Sign in to sync."));
@@ -248,6 +296,7 @@ void Backend::pull(bool quiet) {
 }
 
 void Backend::push(bool quiet) {
+    flushNoteSave();
     if (m_token.isEmpty() || m_token == QLatin1String("demo")) {
         if (!quiet)
             setStatus(tr("Sign in to sync."));
@@ -262,8 +311,20 @@ void Backend::push(bool quiet) {
     if (!quiet)
         emit changed();
     const auto local = m_doc;
+    QJsonObject outgoing = slimDoc(m_doc);
+    if (!m_includeAi) {
+        auto settings = outgoing.value(QStringLiteral("settings")).toObject();
+        if (!settings.isEmpty()) {
+            settings.remove(QStringLiteral("apiKey"));
+            settings.remove(QStringLiteral("oauthAccess"));
+            settings.remove(QStringLiteral("oauthRefresh"));
+            settings.remove(QStringLiteral("oauthAccount"));
+            settings.remove(QStringLiteral("oauthExpiresAtEpochMs"));
+            outgoing.insert(QStringLiteral("settings"), settings);
+        }
+    }
     QJsonObject body;
-    body.insert(QStringLiteral("document"), slimDoc(m_doc));
+    body.insert(QStringLiteral("document"), outgoing);
     api(QStringLiteral("PUT"), QStringLiteral("/api/vault"), body, true,
         [this, local, generation, quiet, auth, send](QJsonObject body, QString error) {
             if (send != m_sendId)
@@ -285,7 +346,9 @@ void Backend::push(bool quiet) {
             // Undo or another edit landed while this upload was in flight. Join it
             // with the saved copy and send that, instead of putting the check back.
             if (generation != m_editGen) {
-                m_doc = restoreLocalMedia(mergeDocs(m_doc, remote), m_doc);
+                const auto currentLocal = m_doc;
+                m_doc = restoreLocalMedia(mergeDocs(m_doc, remote), currentLocal);
+                copyLocalShowChecks(m_doc, currentLocal);
                 m_dirty = true;
                 saveVault();
                 rebuild();
@@ -295,9 +358,11 @@ void Backend::push(bool quiet) {
                 return;
             }
             m_doc = restoreLocalMedia(remote, local);
+            copyLocalShowChecks(m_doc, local);
             m_dirty = false;
             saveVault();
-            setStatus(tr("Synced."));
+            if (!quiet)
+                setStatus(tr("Synced."));
             rebuild();
             hydrate();
         });
@@ -332,6 +397,8 @@ void Backend::applyRemote(const QJsonObject &remote, bool existed, bool quiet) {
             ++m_editGen;
         m_doc = merged;
         m_revision = 0;
+        m_dirty = true;
+        saveVault();
         push(quiet);
         return;
     }
@@ -360,7 +427,8 @@ void Backend::applyRemote(const QJsonObject &remote, bool existed, bool quiet) {
     noteSyncSuccess();
     m_dirty = false;
     saveVault();
-    setStatus(tr("Synced."));
+    if (!quiet)
+        setStatus(tr("Synced."));
     rebuild();
     hydrate();
 }
@@ -447,13 +515,14 @@ void Backend::submit() {
             setStatus(tr("stretch daily · daily at noon Vitamin D · water every 4 hours"));
             return;
         }
+        const QString editId = m_editingHabitId;
+        m_editingHabitId.clear();
+        clearDraft();
         const qint64 now = QDateTime::currentMSecsSinceEpoch();
-        if (m_editingHabitId.isEmpty())
+        if (editId.isEmpty())
             mutate(addHabit(m_doc, draft, now));
         else
-            mutate(updateHabit(m_doc, m_editingHabitId, draft, now));
-        m_editingHabitId.clear();
-        m_draft.clear();
+            mutate(updateHabit(m_doc, editId, draft, now));
         return;
     }
     if (m_prompt == QLatin1String("-")) {
@@ -566,6 +635,7 @@ bool Backend::signupOpens(const QString &code) const {
 }
 
 void Backend::undo() {
+    m_noteUndoId.clear();
     if (!m_removing.isEmpty()) {
         cancelRemovals();
         return;
@@ -583,6 +653,7 @@ void Backend::undo() {
 }
 
 void Backend::redo() {
+    m_noteUndoId.clear();
     if (!m_removing.isEmpty()) {
         cancelRemovals();
         return;
@@ -792,6 +863,8 @@ void Backend::deleteSelection() {
 void Backend::deleteOpenNote() {
     if (m_page != QLatin1String("note") || m_detailId.isEmpty())
         return;
+    m_noteUndoId.clear();
+    flushNoteSave();
     const QString id = m_detailId;
     if (m_removing.contains(id)) {
         cancelRemoval(id);
@@ -919,6 +992,10 @@ void Backend::activateSelection() {
 
 void Backend::setComposing(bool on) {
     m_composing = on;
+    if (!on) {
+        m_noteUndoId.clear();
+        flushNoteSave();
+    }
 }
 
 void Backend::saveDetail(const QString &text) {
@@ -926,10 +1003,23 @@ void Backend::saveDetail(const QString &text) {
         return;
     if (text == findById(m_doc.value(QStringLiteral("items")).toArray(), m_detailId).value(QStringLiteral("text")).toString())
         return;
+    // Coalesce consecutive keystrokes on the same note into one undo snapshot
+    // and debounce the disk write so typing does not churn vault.json.
+    if (m_noteUndoId != m_detailId) {
+        remember();
+        m_noteUndoId = m_detailId;
+    }
     // Keep the editor's text. rebuild() leaves it alone while composing, and a
     // binding back to the previous detail would eat the keystroke.
     m_detail = text;
-    mutate(updateItemText(m_doc, m_detailId, text, QDateTime::currentMSecsSinceEpoch()), QStringLiteral("text"));
+    m_doc = updateItemText(m_doc, m_detailId, text, QDateTime::currentMSecsSinceEpoch());
+    ++m_editGen;
+    m_dirty = true;
+    m_vaultPending = true;
+    m_noteSaveTimer.start();
+    scheduleSync(QStringLiteral("text"));
+    scheduleBar();
+    emit changed();
 }
 
 void Backend::playPause() {
@@ -1018,7 +1108,13 @@ void Backend::checkAlarms() {
         if (m_alert.isEmpty())
             m_alert = tr("Alarm");
         m_alertTime = formatAlarmTime(alarm.value(QStringLiteral("hour")).toInt(), alarm.value(QStringLiteral("minute")).toInt());
-        mutate(stampAlarmFired(m_doc, m_alertId, now));
+        // Automated alarm firing updates lastFiredAt without pushing an undo entry.
+        m_doc = stampAlarmFired(m_doc, m_alertId, now);
+        ++m_editGen;
+        m_dirty = true;
+        saveVault();
+        rebuild();
+        scheduleSync({});
         notify(m_alert, m_alertTime);
         emit changed();
         // The desk may be hidden for the bar. The alarm screen lives on the window.
@@ -1033,7 +1129,7 @@ void Backend::checkAlarms() {
     if (!due.isEmpty()) {
         m_habitReminded.insert(due.value(QStringLiteral("key")).toString());
         notify(due.value(QStringLiteral("name")).toString(), due.value(QStringLiteral("body")).toString());
-        setHabitSound(settings.value(QStringLiteral("habitSound")).toString(QStringLiteral("PULSE")));
+        playHabitSound(settings.value(QStringLiteral("habitSound")).toString(QStringLiteral("PULSE")));
     }
 }
 
@@ -1042,7 +1138,19 @@ void Backend::setHabitReminders(bool on) {
     settings.insert(QStringLiteral("habitReminders"), on);
     auto next = m_doc;
     next.insert(QStringLiteral("settings"), settings);
-    mutate(next);
+    mutate(touchExported(next, QDateTime::currentMSecsSinceEpoch()));
+}
+
+void Backend::playHabitSound(const QString &sound) {
+    const QString name = sound.toUpper();
+    if (name == QLatin1String("OFF"))
+        return;
+    const QString event = name == QLatin1String("CHIME") ? QStringLiteral("complete")
+        : name == QLatin1String("BELL")                  ? QStringLiteral("bell")
+        : name == QLatin1String("ORTHODOX")              ? QStringLiteral("dialog-information")
+        : name == QLatin1String("HUM")                   ? QStringLiteral("audio-volume-change")
+                                                         : QStringLiteral("message");
+    QProcess::startDetached(QStringLiteral("canberra-gtk-play"), {QStringLiteral("-i"), event});
 }
 
 void Backend::setHabitSound(const QString &sound) {
@@ -1052,16 +1160,9 @@ void Backend::setHabitSound(const QString &sound) {
         settings.insert(QStringLiteral("habitSound"), name);
         auto next = m_doc;
         next.insert(QStringLiteral("settings"), settings);
-        mutate(next);
+        mutate(touchExported(next, QDateTime::currentMSecsSinceEpoch()));
     }
-    if (name == QLatin1String("OFF"))
-        return;
-    const QString event = name == QLatin1String("CHIME") ? QStringLiteral("complete")
-        : name == QLatin1String("BELL")                  ? QStringLiteral("bell")
-        : name == QLatin1String("ORTHODOX")              ? QStringLiteral("dialog-information")
-        : name == QLatin1String("HUM")                   ? QStringLiteral("audio-volume-change")
-                                                         : QStringLiteral("message");
-    QProcess::startDetached(QStringLiteral("canberra-gtk-play"), {QStringLiteral("-i"), event});
+    playHabitSound(name);
 }
 
 void Backend::notify(const QString &title, const QString &body) {

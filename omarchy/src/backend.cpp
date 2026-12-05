@@ -45,11 +45,11 @@ bool writePrivate(const QString &path, const QByteArray &bytes) {
     QSaveFile file(path);
     if (!file.open(QIODevice::WriteOnly))
         return false;
+    file.setPermissions(QFileDevice::ReadOwner | QFileDevice::WriteOwner);
     if (file.write(bytes) != bytes.size())
         return false;
     if (!file.commit())
         return false;
-    QFile::setPermissions(path, QFile::ReadOwner | QFile::WriteOwner);
     return true;
 }
 
@@ -120,6 +120,9 @@ Backend::Backend(QObject *parent) : QObject(parent), m_audio(this), m_player(thi
     m_clockTimer.setInterval(15000);
     connect(&m_clockTimer, &QTimer::timeout, this, &Backend::checkAlarms);
     m_clockTimer.start();
+    m_noteSaveTimer.setSingleShot(true);
+    m_noteSaveTimer.setInterval(500);
+    connect(&m_noteSaveTimer, &QTimer::timeout, this, &Backend::flushNoteSave);
     m_barTimer.setSingleShot(true);
     m_barTimer.setInterval(400);
     connect(&m_barTimer, &QTimer::timeout, this, &Backend::publishBar);
@@ -159,6 +162,10 @@ Backend::Backend(QObject *parent) : QObject(parent), m_audio(this), m_player(thi
     rebuild();
 }
 
+Backend::~Backend() {
+    flushNoteSave();
+}
+
 void Backend::start() {
     // main() may call loadDemo() first. A pull started in the constructor would
     // still finish and write that account over the sample. Demo also stays off
@@ -181,6 +188,9 @@ void Backend::loadDemo() {
     m_backgroundSync.stop();
     m_barPulse.stop();
     m_barTimer.stop();
+    m_noteSaveTimer.stop();
+    m_vaultPending = false;
+    m_noteUndoId.clear();
     const qint64 now = QDateTime::currentMSecsSinceEpoch();
     m_doc = emptyDoc(now);
     m_doc = addTask(m_doc, QStringLiteral("Sketch the joint"), now - 2000);
@@ -229,11 +239,19 @@ void Backend::loadLocal() {
 }
 
 void Backend::saveVault() {
+    m_noteSaveTimer.stop();
+    m_vaultPending = false;
     QJsonObject payload;
     payload.insert(QStringLiteral("document"), m_doc);
     payload.insert(QStringLiteral("revision"), m_revision);
     payload.insert(QStringLiteral("dirty"), m_dirty);
     writePrivate(dataDir() + QStringLiteral("/vault.json"), QJsonDocument(payload).toJson(QJsonDocument::Compact));
+}
+
+void Backend::flushNoteSave() {
+    if (!m_vaultPending)
+        return;
+    saveVault();
 }
 
 void Backend::saveSession() {
@@ -517,7 +535,8 @@ void Backend::handleBar(const QJsonObject &command) {
     }
     if (name != QLatin1String("open"))
         return;
-    static const QRegularExpression pageOk(QStringLiteral("^(home|tasks|notes|stocks|podcasts|articles|article|videos|weather|clock|settings)$"));
+    static const QRegularExpression pageOk(
+        QStringLiteral("^(home|tasks|habits|notes|stocks|podcasts|articles|article|videos|weather|clock|settings)$"));
     const QString page = command.value(QStringLiteral("page")).toString();
     const QString id = command.value(QStringLiteral("id")).toString();
     if (pageOk.match(page).hasMatch()) {
@@ -583,7 +602,7 @@ void Backend::showHelp() {
 void Backend::hydrate() {
     if (m_token == QLatin1String("demo"))
         return;
-    refreshWeather();
+    refreshWeather(true);
     refreshQuotes();
     refreshPodcastFeeds();
 }
@@ -776,6 +795,8 @@ void Backend::travel(int delta) {
     const int index = m_historyIndex + delta;
     if (index < 0 || index >= m_history.size())
         return;
+    m_noteUndoId.clear();
+    flushNoteSave();
     const Place place = m_history.at(index);
     m_historyIndex = index;
     // Recording this restore would drop the pages still ahead of it.
@@ -853,6 +874,7 @@ void Backend::remember() {
 }
 
 void Backend::mutate(const QJsonObject &next, const QString &hold) {
+    m_noteUndoId.clear();
     remember();
     m_doc = next;
     ++m_editGen;
@@ -909,6 +931,8 @@ void Backend::nudgeHomePane(int dx) {
 }
 
 void Backend::go(const QString &page) {
+    m_noteUndoId.clear();
+    flushNoteSave();
     ++m_searchGen;
     stopStockSearch();
     m_showPodcastHits = false;
@@ -1033,8 +1057,9 @@ void Backend::rebuild() {
         if (m_homePane == 1) {
             const qint64 now = QDateTime::currentMSecsSinceEpoch();
             add(row(QStringLiteral("graph"), habitDayLabel(m_doc, now), tr("today"), {}, QStringLiteral("label")));
+            const auto habits = m_doc.value(QStringLiteral("habits")).toArray();
             int shown = 0;
-            for (const auto &value : m_doc.value(QStringLiteral("habits")).toArray()) {
+            for (const auto &value : habits) {
                 if (shown++ >= 3)
                     break;
                 const auto habit = value.toObject();
@@ -1043,6 +1068,8 @@ void Backend::rebuild() {
                 add(row(habit.value(QStringLiteral("id")).toString(), habit.value(QStringLiteral("name")).toString(),
                         habitSchedule(habit), done ? tr("done") : tr("check"), QStringLiteral("habit")));
             }
+            add(row(QStringLiteral("habits"), tr("All habits"), tr("%n habits", "", habits.size()), {},
+                    QStringLiteral("link")));
         } else {
             int shown = 0;
             for (const auto &item : open) {
@@ -1195,8 +1222,19 @@ void Backend::rebuild() {
         }
     } else if (m_page == QLatin1String("chat")) {
         const auto chats = m_doc.value(QStringLiteral("chats")).toArray();
-        const auto thread = m_detailId.isEmpty() ? (chats.isEmpty() ? QJsonObject() : chats.last().toObject())
-                                                 : findById(chats, m_detailId);
+        QJsonObject thread = m_detailId.isEmpty() ? QJsonObject() : findById(chats, m_detailId);
+        if (thread.isEmpty() && !chats.isEmpty()) {
+            thread = chats.first().toObject();
+            double best = qMax(docNum(thread, "updatedAt"), docNum(thread, "createdAt"));
+            for (int i = 1; i < chats.size(); ++i) {
+                const auto candidate = chats.at(i).toObject();
+                const double stamp = qMax(docNum(candidate, "updatedAt"), docNum(candidate, "createdAt"));
+                if (stamp > best) {
+                    best = stamp;
+                    thread = candidate;
+                }
+            }
+        }
         if (!thread.isEmpty())
             m_detailId = thread.value(QStringLiteral("id")).toString();
         for (const auto &value : thread.value(QStringLiteral("messages")).toArray()) {

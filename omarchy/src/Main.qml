@@ -61,8 +61,8 @@ ApplicationWindow {
             backend.dirty ? quitDialog.open() : win.leave()
         }
     }
-    Shortcut { sequences: [StandardKey.Undo]; context: Qt.ApplicationShortcut; enabled: list.editingId === ""; onActivated: backend.undo() }
-    Shortcut { sequences: [StandardKey.Redo]; context: Qt.ApplicationShortcut; enabled: list.editingId === ""; onActivated: backend.redo() }
+    Shortcut { sequences: [StandardKey.Undo]; context: Qt.ApplicationShortcut; enabled: list.editingId === "" && !editor.editorFocused; onActivated: backend.undo() }
+    Shortcut { sequences: [StandardKey.Redo]; context: Qt.ApplicationShortcut; enabled: list.editingId === "" && !editor.editorFocused; onActivated: backend.redo() }
     Shortcut { sequence: "Ctrl+/"; context: Qt.ApplicationShortcut; onActivated: win.helpVisible = !win.helpVisible }
     Shortcut {
         sequence: StandardKey.Print
@@ -168,6 +168,54 @@ ApplicationWindow {
                     ToolTip.delay: 500
                 }
                 Label { text: backend.title; font.pixelSize: 22; font.bold: true; Layout.leftMargin: 6 }
+                RowLayout {
+                    visible: backend.page === "home"
+                    spacing: 4
+                    Layout.leftMargin: 10
+                    Layout.alignment: Qt.AlignVCenter
+                    AbstractButton {
+                        id: homeTasksTab
+                        hoverEnabled: true
+                        onClicked: backend.nudgeHomePane(80)
+                        Layout.preferredWidth: homeTasksLabel.implicitWidth + 16
+                        Layout.preferredHeight: 28
+                        Accessible.name: qsTr("Tasks")
+                        contentItem: Text {
+                            id: homeTasksLabel
+                            text: qsTr("Tasks")
+                            color: backend.homePane === 0 ? theme.accent : "#9a9aa3"
+                            font.pixelSize: 13
+                            font.bold: backend.homePane === 0
+                            horizontalAlignment: Text.AlignHCenter
+                            verticalAlignment: Text.AlignVCenter
+                        }
+                        background: Rectangle {
+                            color: homeTasksTab.down ? "#2a2a30" : (homeTasksTab.hovered ? "#1c1c22" : "transparent")
+                            radius: Math.min(4, theme.radius)
+                        }
+                    }
+                    AbstractButton {
+                        id: homeHabitsTab
+                        hoverEnabled: true
+                        onClicked: backend.nudgeHomePane(-80)
+                        Layout.preferredWidth: homeHabitsLabel.implicitWidth + 16
+                        Layout.preferredHeight: 28
+                        Accessible.name: qsTr("Habits")
+                        contentItem: Text {
+                            id: homeHabitsLabel
+                            text: qsTr("Habits")
+                            color: backend.homePane === 1 ? theme.accent : "#9a9aa3"
+                            font.pixelSize: 13
+                            font.bold: backend.homePane === 1
+                            horizontalAlignment: Text.AlignHCenter
+                            verticalAlignment: Text.AlignVCenter
+                        }
+                        background: Rectangle {
+                            color: homeHabitsTab.down ? "#2a2a30" : (homeHabitsTab.hovered ? "#1c1c22" : "transparent")
+                            radius: Math.min(4, theme.radius)
+                        }
+                    }
+                }
                 Item { Layout.fillWidth: true }
                 AbstractButton {
                     id: printNoteButton
@@ -697,15 +745,25 @@ ApplicationWindow {
                             wheel.accepted = true
                         }
                     }
-                    MouseArea {
-                        anchors.fill: parent
-                        propagateComposedEvents: true
-                        property real startX: 0
-                        onPressed: mouse => { startX = mouse.x; mouse.accepted = false }
-                        onReleased: mouse => {
-                            if (backend.page === "home")
-                                backend.nudgeHomePane(mouse.x - startX)
-                            mouse.accepted = false
+                    DragHandler {
+                        id: homeSwipe
+                        target: null
+                        enabled: backend.page === "home" && !backend.menuOpen && list.editingId === ""
+                        yAxis.enabled: false
+                        property real dragDx: 0
+                        onActiveChanged: {
+                            if (active) {
+                                dragDx = translation.x
+                            } else {
+                                const dx = Math.round(dragDx)
+                                dragDx = 0
+                                if (dx !== 0)
+                                    backend.nudgeHomePane(dx)
+                            }
+                        }
+                        onTranslationChanged: {
+                            if (active)
+                                dragDx = translation.x
                         }
                     }
                 }
@@ -804,6 +862,12 @@ ApplicationWindow {
                                 event.accepted = true
                             } else if ((event.key === Qt.Key_Delete || event.key === Qt.Key_Backspace) && text.length === 0) {
                                 backend.deleteSelection()
+                                event.accepted = true
+                            } else if (event.key === Qt.Key_Left && text.length === 0 && backend.page === "home" && !backend.menuOpen) {
+                                backend.nudgeHomePane(80)
+                                event.accepted = true
+                            } else if (event.key === Qt.Key_Right && text.length === 0 && backend.page === "home" && !backend.menuOpen) {
+                                backend.nudgeHomePane(-80)
                                 event.accepted = true
                             }
                         }

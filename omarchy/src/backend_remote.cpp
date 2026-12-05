@@ -8,8 +8,12 @@
 #include <QTimeZone>
 #include <QUrl>
 #include <QUrlQuery>
+#include <memory>
 
 namespace {
+
+constexpr double kOauthSkewMs = 120000.0;
+constexpr int kAiChatTimeoutMs = 100000;
 
 QString weatherCode(int code) {
     if (code == 0)
@@ -27,14 +31,69 @@ QString weatherCode(int code) {
     return QStringLiteral("storm");
 }
 
-QString chatBearer(const QJsonObject &settings) {
-    const QString access = settings.value(QStringLiteral("oauthAccess")).toString();
-    if (!access.isEmpty())
-        return access;
-    return settings.value(QStringLiteral("apiKey")).toString();
+bool isPublicHttps(const QString &raw) {
+    const QUrl url(raw.trimmed());
+    if (!url.isValid() || url.scheme().compare(QLatin1String("https"), Qt::CaseInsensitive) != 0)
+        return false;
+    if (!url.userName().isEmpty() || !url.password().isEmpty())
+        return false;
+    const QString host = url.host().toLower();
+    if (host.isEmpty() || host == QLatin1String("localhost") || host.endsWith(QLatin1String(".local")) ||
+        host == QLatin1String("metadata.google.internal") || host.contains(QLatin1Char(':')))
+        return false;
+    const QStringList parts = host.split(QLatin1Char('.'));
+    if (parts.size() == 4) {
+        bool allNum = true;
+        int nums[4] = {};
+        for (int i = 0; i < 4; ++i) {
+            bool ok = false;
+            nums[i] = parts.at(i).toInt(&ok);
+            if (!ok || nums[i] < 0 || nums[i] > 255) {
+                allNum = false;
+                break;
+            }
+        }
+        if (allNum) {
+            const int a = nums[0];
+            const int b = nums[1];
+            if (a == 10 || a == 127 || a == 0 || (a == 192 && b == 168) || (a == 172 && b >= 16 && b <= 31) ||
+                (a == 169 && b == 254))
+                return false;
+        }
+    }
+    return true;
 }
 
-QString providerBase(const QString &provider) {
+bool oauthValid(const QJsonObject &settings, qint64 now) {
+    const QString access = settings.value(QStringLiteral("oauthAccess")).toString().trimmed();
+    if (access.isEmpty())
+        return false;
+    const double expiresAt = settings.value(QStringLiteral("oauthExpiresAtEpochMs")).toDouble();
+    if (expiresAt > 0)
+        return expiresAt - kOauthSkewMs > double(now);
+    return settings.value(QStringLiteral("oauthRefresh")).toString().trimmed().isEmpty();
+}
+
+bool needsOauthRefresh(const QJsonObject &settings, const QString &provider, qint64 now) {
+    if (provider != QLatin1String("XAI"))
+        return false;
+    if (settings.value(QStringLiteral("oauthRefresh")).toString().trimmed().isEmpty())
+        return false;
+    return !oauthValid(settings, now);
+}
+
+QString chatBearer(const QJsonObject &settings, qint64 now, bool *usedOauth = nullptr) {
+    if (oauthValid(settings, now)) {
+        if (usedOauth)
+            *usedOauth = true;
+        return settings.value(QStringLiteral("oauthAccess")).toString().trimmed();
+    }
+    if (usedOauth)
+        *usedOauth = false;
+    return settings.value(QStringLiteral("apiKey")).toString().trimmed();
+}
+
+QString providerBase(const QString &provider, const QJsonObject &settings) {
     const QString key = provider.toUpper();
     if (key == QLatin1String("XAI"))
         return QStringLiteral("https://api.x.ai/v1");
@@ -42,12 +101,107 @@ QString providerBase(const QString &provider) {
         return QStringLiteral("https://api.openai.com/v1");
     if (key == QLatin1String("ANTHROPIC"))
         return QStringLiteral("https://api.anthropic.com");
+    if (key == QLatin1String("GEMINI"))
+        return QStringLiteral("https://generativelanguage.googleapis.com/v1beta/openai");
     if (key == QLatin1String("GROQ"))
         return QStringLiteral("https://api.groq.com/openai/v1");
     if (key == QLatin1String("OPENROUTER"))
         return QStringLiteral("https://openrouter.ai/api/v1");
+    if (key == QLatin1String("DEEPSEEK"))
+        return QStringLiteral("https://api.deepseek.com");
+    if (key == QLatin1String("MISTRAL"))
+        return QStringLiteral("https://api.mistral.ai/v1");
+    if (key == QLatin1String("HERMES")) {
+        const QString web = settings.value(QStringLiteral("hermesWebUrl")).toString().trimmed();
+        const QString api = settings.value(QStringLiteral("hermesBaseUrl")).toString().trimmed();
+        const QString candidate = !web.isEmpty() ? web : api;
+        return isPublicHttps(candidate) ? candidate : QString();
+    }
+    if (key == QLatin1String("GENERIC") || key == QLatin1String("LMSTUDIO") || key == QLatin1String("OLLAMA")) {
+        const QString candidate = settings.value(QStringLiteral("hermesBaseUrl")).toString().trimmed();
+        return isPublicHttps(candidate) ? candidate : QString();
+    }
     return {};
 }
+
+QString providerKind(const QString &provider) {
+    const QString key = provider.toUpper();
+    if (key == QLatin1String("ANTHROPIC"))
+        return QStringLiteral("anthropic");
+    if (key == QLatin1String("HERMES"))
+        return QStringLiteral("hermes");
+    return QStringLiteral("openai");
+}
+
+bool providerKeyOptional(const QString &provider) {
+    const QString key = provider.toUpper();
+    return key == QLatin1String("HERMES") || key == QLatin1String("LMSTUDIO") || key == QLatin1String("OLLAMA");
+}
+
+struct ChatSseParser {
+    QByteArray buffer;
+    QString doneText;
+    bool sawDone = false;
+    bool sawSse = false;
+
+    void processFrame(const QString &frame, const std::function<void(const QString &)> &onSearch) {
+        if (frame.trimmed().isEmpty())
+            return;
+        QString event = QStringLiteral("message");
+        QStringList dataLines;
+        bool hasField = false;
+        for (const QString &line : frame.split(QLatin1Char('\n'))) {
+            if (line.startsWith(QLatin1String("event:"))) {
+                event = line.mid(6).trimmed();
+                hasField = true;
+            } else if (line.startsWith(QLatin1String("data:"))) {
+                QString payload = line.mid(5);
+                if (payload.startsWith(QLatin1Char(' ')))
+                    payload.remove(0, 1);
+                dataLines.append(payload);
+                hasField = true;
+            }
+        }
+        if (!hasField)
+            return;
+        sawSse = true;
+        const QByteArray data = dataLines.join(QLatin1Char('\n')).toUtf8();
+        const auto parsed = QJsonDocument::fromJson(data).object();
+        if (event == QLatin1String("search")) {
+            QStringList lines;
+            for (const auto &value : parsed.value(QStringLiteral("lines")).toArray()) {
+                const QString text = value.toString().trimmed();
+                if (!text.isEmpty())
+                    lines.append(text);
+            }
+            if (!lines.isEmpty() && onSearch)
+                onSearch(lines.join(QStringLiteral("  ")));
+        } else if (event == QLatin1String("done")) {
+            sawDone = true;
+            doneText = parsed.value(QStringLiteral("text")).toString();
+        }
+    }
+
+    void feed(const QByteArray &chunk, const std::function<void(const QString &)> &onSearch) {
+        buffer.append(chunk);
+        buffer.replace("\r\n", "\n");
+        while (true) {
+            const int sep = buffer.indexOf("\n\n");
+            if (sep < 0)
+                break;
+            const QByteArray frameBytes = buffer.left(sep);
+            buffer.remove(0, sep + 2);
+            processFrame(QString::fromUtf8(frameBytes), onSearch);
+        }
+    }
+
+    void finish(const std::function<void(const QString &)> &onSearch) {
+        buffer.replace("\r\n", "\n");
+        if (!buffer.trimmed().isEmpty())
+            processFrame(QString::fromUtf8(buffer), onSearch);
+        buffer.clear();
+    }
+};
 
 } // namespace
 
@@ -409,24 +563,28 @@ void Backend::resolveVideo(const QString &id) {
 }
 
 void Backend::ask(const QString &question) {
+    if (m_asking)
+        return;
     if (!m_includeAi) {
         go(QStringLiteral("settings"));
         setStatus(tr("Turn on Include AI credentials in settings. The key stays out of sync until then."));
         return;
     }
+    const qint64 now = QDateTime::currentMSecsSinceEpoch();
     const auto settings = m_doc.value(QStringLiteral("settings")).toObject();
     const QString provider = settings.value(QStringLiteral("provider")).toString(QStringLiteral("XAI")).toUpper();
-    const QString base = providerBase(provider);
-    const QString bearer = chatBearer(settings);
+    const QString base = providerBase(provider, settings);
     if (base.isEmpty()) {
         setStatus(tr("The web app can only reach a public HTTPS host. A LAN box stays on the phone."));
         return;
     }
-    if (bearer.isEmpty()) {
+    const bool willRefresh = needsOauthRefresh(settings, provider, now);
+    bool usedOauth = false;
+    const QString bearer = chatBearer(settings, now, &usedOauth);
+    if (!providerKeyOptional(provider) && bearer.isEmpty() && !willRefresh) {
         setStatus(tr("Sign in to the provider on the phone, or save an API key here."));
         return;
     }
-    const qint64 now = QDateTime::currentMSecsSinceEpoch();
     QString threadId = m_detailId;
     auto chats = m_doc.value(QStringLiteral("chats")).toArray();
     QJsonObject thread = findById(chats, threadId);
@@ -444,23 +602,18 @@ void Backend::ask(const QString &question) {
     thread.insert(QStringLiteral("updatedAt"), double(now));
     thread.insert(QStringLiteral("messages"), messages);
     QJsonArray nextChats;
-    bool replaced = false;
+    nextChats.append(thread);
     for (const auto &value : chats) {
-        if (value.toObject().value(QStringLiteral("id")).toString() == threadId) {
-            nextChats.append(thread);
-            replaced = true;
-        } else {
+        if (value.toObject().value(QStringLiteral("id")).toString() != threadId)
             nextChats.append(value);
-        }
     }
-    if (!replaced)
-        nextChats.append(thread);
     auto next = m_doc;
     next.insert(QStringLiteral("chats"), nextChats);
     m_detailId = threadId;
     m_page = QStringLiteral("chat");
     m_asking = true;
     mutate(touchExported(next, now));
+    setStatus(tr("Thinking…"));
     QJsonArray turns;
     for (const auto &value : messages) {
         const auto message = value.toObject();
@@ -469,38 +622,159 @@ void Backend::ask(const QString &question) {
         turn.insert(QStringLiteral("content"), message.value(QStringLiteral("content")).toString());
         turns.append(turn);
     }
-    QJsonObject plan;
-    plan.insert(QStringLiteral("provider"), provider);
-    plan.insert(QStringLiteral("kind"), provider == QLatin1String("ANTHROPIC") ? QStringLiteral("anthropic") : QStringLiteral("openai"));
-    plan.insert(QStringLiteral("base"), base);
-    plan.insert(QStringLiteral("model"), settings.value(QStringLiteral("model")).toString());
-    plan.insert(QStringLiteral("bearer"), bearer);
-    plan.insert(QStringLiteral("oauth"), !settings.value(QStringLiteral("oauthAccess")).toString().isEmpty());
-    plan.insert(QStringLiteral("messages"), turns);
-    api(QStringLiteral("POST"), QStringLiteral("/api/ai/chat"), plan, true, [this, threadId](QJsonObject body, QString error) {
+    const auto finishReply = [this, threadId](const QString &text) {
         m_asking = false;
-        const QString text = error.isEmpty() ? body.value(QStringLiteral("text")).toString() : error;
+        const qint64 replyNow = QDateTime::currentMSecsSinceEpoch();
         auto chats = m_doc.value(QStringLiteral("chats")).toArray();
-        QJsonArray updated;
+        QJsonObject target;
+        QJsonArray rest;
         for (const auto &value : chats) {
-            auto thread = value.toObject();
-            if (thread.value(QStringLiteral("id")).toString() != threadId) {
-                updated.append(thread);
-                continue;
-            }
-            auto messages = thread.value(QStringLiteral("messages")).toArray();
+            const auto row = value.toObject();
+            if (row.value(QStringLiteral("id")).toString() == threadId)
+                target = row;
+            else
+                rest.append(row);
+        }
+        QJsonArray updated;
+        if (!target.isEmpty()) {
+            auto messages = target.value(QStringLiteral("messages")).toArray();
             QJsonObject reply;
-            reply.insert(QStringLiteral("id"), newId(QDateTime::currentMSecsSinceEpoch()));
+            reply.insert(QStringLiteral("id"), newId(replyNow));
             reply.insert(QStringLiteral("role"), QStringLiteral("assistant"));
             reply.insert(QStringLiteral("content"), text.isEmpty() ? tr("Empty reply from the model.") : text);
             messages.append(reply);
-            thread.insert(QStringLiteral("messages"), messages);
-            updated.append(thread);
+            target.insert(QStringLiteral("messages"), messages);
+            target.insert(QStringLiteral("updatedAt"), double(replyNow));
+            updated.append(target);
         }
+        for (const auto &value : rest)
+            updated.append(value);
         auto next = m_doc;
         next.insert(QStringLiteral("chats"), updated);
-        mutate(touchExported(next, QDateTime::currentMSecsSinceEpoch()));
-    });
+        setStatus({});
+        mutate(touchExported(next, replyNow));
+    };
+    auto sendChat = std::make_shared<std::function<void(const QJsonObject &, bool)>>();
+    *sendChat = [this, provider, base, turns, finishReply, sendChat](const QJsonObject &activeSettings, bool allowAuthRetry) {
+        bool oauth = false;
+        const QString tok = chatBearer(activeSettings, QDateTime::currentMSecsSinceEpoch(), &oauth);
+        if (!providerKeyOptional(provider) && tok.isEmpty()) {
+            finishReply(tr("Sign in to the provider on the phone, or save an API key here."));
+            return;
+        }
+        QJsonObject plan;
+        plan.insert(QStringLiteral("provider"), provider);
+        plan.insert(QStringLiteral("kind"), providerKind(provider));
+        plan.insert(QStringLiteral("base"), base);
+        plan.insert(QStringLiteral("model"), activeSettings.value(QStringLiteral("model")).toString());
+        plan.insert(QStringLiteral("bearer"), tok);
+        plan.insert(QStringLiteral("oauth"), oauth);
+        plan.insert(QStringLiteral("messages"), turns);
+        if (provider == QLatin1String("HERMES")) {
+            const QString webUrl = activeSettings.value(QStringLiteral("hermesWebUrl")).toString().trimmed();
+            const QString apiBase = activeSettings.value(QStringLiteral("hermesBaseUrl")).toString().trimmed();
+            if (isPublicHttps(webUrl))
+                plan.insert(QStringLiteral("webUrl"), webUrl);
+            if (isPublicHttps(apiBase))
+                plan.insert(QStringLiteral("apiBase"), apiBase);
+        }
+        if (provider == QLatin1String("OPENROUTER")) {
+            QJsonObject extra;
+            extra.insert(QStringLiteral("HTTP-Referer"), QStringLiteral("https://cdr.xyz"));
+            extra.insert(QStringLiteral("X-Title"), QStringLiteral("Builder Launcher"));
+            plan.insert(QStringLiteral("extraHeaders"), extra);
+        }
+        auto parser = std::make_shared<ChatSseParser>();
+        const auto onSearch = [this](const QString &progress) {
+            if (m_asking && !progress.isEmpty())
+                setStatus(progress);
+        };
+        m_http.request(
+            QStringLiteral("POST"), QUrl(m_api + QStringLiteral("/api/ai/chat")),
+            QJsonDocument(plan).toJson(QJsonDocument::Compact), m_token,
+            QByteArrayLiteral("text/event-stream, application/json"), kAiChatTimeoutMs,
+            [parser, onSearch](const QByteArray &chunk) { parser->feed(chunk, onSearch); },
+            [this, activeSettings, allowAuthRetry, sendChat, parser, onSearch, finishReply](
+                int status, const QString &contentType, const QByteArray &body, const QString &transport) {
+                parser->finish(onSearch);
+                if (status == 401 && allowAuthRetry && !m_refresh.isEmpty()) {
+                    refreshAuth([sendChat, activeSettings, finishReply](const QString &refreshError) {
+                        if (!refreshError.isEmpty()) {
+                            finishReply(refreshError);
+                            return;
+                        }
+                        (*sendChat)(activeSettings, false);
+                    });
+                    return;
+                }
+                if (status == 0 && !transport.isEmpty()) {
+                    finishReply(transport);
+                    return;
+                }
+                const bool isSse = contentType.contains(QLatin1String("text/event-stream"), Qt::CaseInsensitive) ||
+                                   parser->sawSse;
+                if (isSse && status >= 200 && status < 300) {
+                    finishReply(parser->sawDone ? parser->doneText : QString());
+                    return;
+                }
+                const auto obj = QJsonDocument::fromJson(body).object();
+                if (status < 200 || status >= 300) {
+                    const QString err = obj.value(QStringLiteral("error")).toString();
+                    if (!err.isEmpty())
+                        finishReply(err);
+                    else if (!transport.isEmpty())
+                        finishReply(transport);
+                    else
+                        finishReply(status == 0 ? tr("Could not reach the model.") : QStringLiteral("HTTP %1").arg(status));
+                    return;
+                }
+                const QString text = obj.value(QStringLiteral("text")).toString();
+                if (!text.isEmpty()) {
+                    finishReply(text);
+                    return;
+                }
+                const QString err = obj.value(QStringLiteral("error")).toString();
+                finishReply(err);
+            });
+    };
+    if (willRefresh) {
+        QJsonObject refreshBody;
+        refreshBody.insert(QStringLiteral("provider"), provider);
+        refreshBody.insert(QStringLiteral("refreshToken"), settings.value(QStringLiteral("oauthRefresh")).toString());
+        api(QStringLiteral("POST"), QStringLiteral("/api/ai/refresh"), refreshBody, true,
+            [this, settings, sendChat, finishReply](QJsonObject tokens, QString error) {
+                const QString access = tokens.value(QStringLiteral("accessToken")).toString().trimmed();
+                if (error.isEmpty() && !access.isEmpty()) {
+                    auto nextSettings = m_doc.value(QStringLiteral("settings")).toObject();
+                    nextSettings.insert(QStringLiteral("oauthAccess"), access);
+                    const QString nextRefresh = tokens.value(QStringLiteral("refreshToken")).toString().trimmed();
+                    if (!nextRefresh.isEmpty())
+                        nextSettings.insert(QStringLiteral("oauthRefresh"), nextRefresh);
+                    const double expiresAt = tokens.value(QStringLiteral("expiresAtEpochMs")).toDouble();
+                    if (expiresAt > 0)
+                        nextSettings.insert(QStringLiteral("oauthExpiresAtEpochMs"), expiresAt);
+                    const QString account = tokens.value(QStringLiteral("account")).toString().trimmed();
+                    if (!account.isEmpty())
+                        nextSettings.insert(QStringLiteral("oauthAccount"), account);
+                    const qint64 refreshNow = QDateTime::currentMSecsSinceEpoch();
+                    m_doc.insert(QStringLiteral("settings"), nextSettings);
+                    m_doc = touchExported(m_doc, refreshNow);
+                    ++m_editGen;
+                    m_dirty = true;
+                    saveVault();
+                    scheduleSync({});
+                    (*sendChat)(nextSettings, true);
+                    return;
+                }
+                if (!settings.value(QStringLiteral("apiKey")).toString().trimmed().isEmpty()) {
+                    (*sendChat)(settings, true);
+                    return;
+                }
+                finishReply(!error.isEmpty() ? error : tr("OAuth refresh failed"));
+            });
+        return;
+    }
+    (*sendChat)(settings, true);
 }
 
 void Backend::subscribeShow(const QString &feedUrl, const QString &title, const QString &author) {
@@ -582,25 +856,28 @@ void Backend::setWeatherPlace(const QString &query) {
         });
 }
 
-void Backend::refreshWeather() {
+void Backend::refreshWeather(bool quiet) {
     const auto settings = m_doc.value(QStringLiteral("settings")).toObject();
     const double lat = settings.value(QStringLiteral("weatherLat")).toDouble();
     const double lon = settings.value(QStringLiteral("weatherLon")).toDouble();
     if (!settings.contains(QStringLiteral("weatherLat"))) {
-        setStatus(weatherPlace().isEmpty() ? tr("Set a place in settings.") : weatherPlace());
+        if (!quiet)
+            setStatus(weatherPlace().isEmpty() ? tr("Set a place in settings.") : weatherPlace());
         return;
     }
     api(QStringLiteral("GET"), QStringLiteral("/api/weather/forecast?lat=%1&lon=%2").arg(lat).arg(lon), {}, true,
-        [this](QJsonObject body, QString error) {
+        [this, quiet](QJsonObject body, QString error) {
             if (!error.isEmpty()) {
-                setStatus(error);
+                if (!quiet)
+                    setStatus(error);
                 return;
             }
             m_forecast = body;
             const auto current = body.value(QStringLiteral("current")).toObject();
             const int temp = displayTemp(current.value(QStringLiteral("temperature_2m")).toDouble());
             const QString kind = weatherCode(current.value(QStringLiteral("weather_code")).toInt());
-            setStatus(tr("%1°  %2").arg(temp).arg(kind));
+            if (!quiet)
+                setStatus(tr("%1°  %2").arg(temp).arg(kind));
             if (m_page == QLatin1String("weather") || m_page == QLatin1String("home"))
                 rebuild();
         });

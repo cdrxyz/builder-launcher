@@ -2,14 +2,24 @@
 
 #include <QNetworkReply>
 #include <QTimer>
+#include <memory>
 
 Http::Http(QObject *parent) : QObject(parent) {}
 
 void Http::request(const QString &method, const QUrl &url, const QByteArray &body, const QString &token, Done done,
                    int timeoutMs) {
+    request(method, url, body, token, QByteArrayLiteral("application/json"), timeoutMs, nullptr,
+            [done](int status, const QString &, const QByteArray &payload, const QString &message) {
+                if (done)
+                    done(status, payload, message);
+            });
+}
+
+void Http::request(const QString &method, const QUrl &url, const QByteArray &body, const QString &token,
+                   const QByteArray &accept, int timeoutMs, Chunk onChunk, StreamDone done) {
     QNetworkRequest request(url);
     request.setHeader(QNetworkRequest::UserAgentHeader, QStringLiteral("BuilderLauncher/0.1.0"));
-    request.setRawHeader("accept", "application/json");
+    request.setRawHeader("accept", accept.isEmpty() ? QByteArrayLiteral("application/json") : accept);
     if (!body.isEmpty())
         request.setHeader(QNetworkRequest::ContentTypeHeader, QStringLiteral("application/json"));
     if (!token.isEmpty())
@@ -25,16 +35,30 @@ void Http::request(const QString &method, const QUrl &url, const QByteArray &bod
     timer->setSingleShot(true);
     QObject::connect(timer, &QTimer::timeout, reply, [reply] { reply->abort(); });
     timer->start(timeoutMs);
-    QObject::connect(reply, &QNetworkReply::finished, reply, [reply, done] {
+    auto buffer = std::make_shared<QByteArray>();
+    if (onChunk) {
+        QObject::connect(reply, &QNetworkReply::readyRead, reply, [reply, buffer, onChunk] {
+            const QByteArray chunk = reply->readAll();
+            if (chunk.isEmpty())
+                return;
+            buffer->append(chunk);
+            onChunk(chunk);
+        });
+    }
+    QObject::connect(reply, &QNetworkReply::finished, reply, [reply, buffer, done] {
         const auto error = reply->error();
         const int status = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
-        const QByteArray payload = reply->readAll();
+        const QString contentType = reply->header(QNetworkRequest::ContentTypeHeader).toString();
+        const QByteArray tail = reply->readAll();
+        if (!tail.isEmpty())
+            buffer->append(tail);
         QString message;
         if (error == QNetworkReply::OperationCanceledError)
             message = QStringLiteral("Request timed out. Try again.");
         else if (error != QNetworkReply::NoError && status == 0)
             message = reply->errorString();
-        done(status, payload, message);
+        if (done)
+            done(status, contentType, *buffer, message);
         reply->deleteLater();
     });
 }

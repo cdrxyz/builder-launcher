@@ -1,9 +1,13 @@
 #include <QDateTime>
 #include <QFile>
+#include <QFileInfo>
+#include <QHostAddress>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QSignalSpy>
 #include <QStandardPaths>
+#include <QTcpServer>
+#include <QTcpSocket>
 #include <QTemporaryDir>
 #include <QTimeZone>
 #include <QtTest>
@@ -38,6 +42,112 @@ double showCheckedAt(const QJsonObject &doc) {
         return 0;
     return shows.at(0).toObject().value(QStringLiteral("lastCheckedAt")).toDouble();
 }
+
+struct MockHttpRequest {
+    QString method;
+    QString path;
+    QHash<QString, QString> headers;
+    QByteArray body;
+};
+
+struct MockHttpResponse {
+    int status = 200;
+    QByteArray contentType = QByteArrayLiteral("application/json");
+    QByteArray body;
+    QList<QByteArray> chunks;
+};
+
+class MockHttpServer : public QObject {
+public:
+    explicit MockHttpServer(QObject *parent = nullptr) : QObject(parent) {
+        QObject::connect(&m_server, &QTcpServer::newConnection, this, [this] {
+            while (auto *socket = m_server.nextPendingConnection())
+                attach(socket);
+        });
+    }
+
+    bool listen() { return m_server.listen(QHostAddress::LocalHost, 0); }
+
+    QString url() const { return QStringLiteral("http://127.0.0.1:%1").arg(m_server.serverPort()); }
+
+    std::function<MockHttpResponse(const MockHttpRequest &)> handler;
+    QVector<MockHttpRequest> requests;
+
+private:
+    void attach(QTcpSocket *socket) {
+        auto buffer = std::make_shared<QByteArray>();
+        auto handled = std::make_shared<bool>(false);
+        QObject::connect(socket, &QTcpSocket::readyRead, socket, [this, socket, buffer, handled] {
+            if (*handled)
+                return;
+            buffer->append(socket->readAll());
+            const int headerEnd = buffer->indexOf("\r\n\r\n");
+            if (headerEnd < 0)
+                return;
+            const QByteArray head = buffer->left(headerEnd);
+            const QList<QByteArray> lines = head.split('\n');
+            if (lines.isEmpty())
+                return;
+            const QList<QByteArray> reqLine = lines.first().trimmed().split(' ');
+            MockHttpRequest req;
+            if (reqLine.size() >= 2) {
+                req.method = QString::fromLatin1(reqLine.at(0));
+                req.path = QString::fromLatin1(reqLine.at(1));
+            }
+            int contentLength = 0;
+            for (int i = 1; i < lines.size(); ++i) {
+                const QByteArray line = lines.at(i).trimmed();
+                const int colon = line.indexOf(':');
+                if (colon <= 0)
+                    continue;
+                const QString key = QString::fromLatin1(line.left(colon)).trimmed().toLower();
+                const QString val = QString::fromLatin1(line.mid(colon + 1)).trimmed();
+                req.headers.insert(key, val);
+                if (key == QLatin1String("content-length"))
+                    contentLength = val.toInt();
+            }
+            const int bodyStart = headerEnd + 4;
+            if (buffer->size() < bodyStart + contentLength)
+                return;
+            req.body = buffer->mid(bodyStart, contentLength);
+            *handled = true;
+            requests.append(req);
+
+            MockHttpResponse res = handler ? handler(req) : MockHttpResponse{};
+            const QByteArray reason = res.status == 200 ? "OK" : res.status == 401 ? "Unauthorized" : "Error";
+            if (!res.chunks.isEmpty()) {
+                QByteArray header = "HTTP/1.1 " + QByteArray::number(res.status) + " " + reason + "\r\n";
+                header += "Content-Type: " + res.contentType + "\r\n";
+                header += "Connection: close\r\n\r\n";
+                socket->write(header);
+                socket->flush();
+                const auto chunks = res.chunks;
+                for (int i = 0; i < chunks.size(); ++i) {
+                    const QByteArray piece = chunks.at(i);
+                    const bool last = (i == chunks.size() - 1);
+                    QTimer::singleShot((i + 1) * 15, socket, [socket, piece, last] {
+                        socket->write(piece);
+                        socket->flush();
+                        if (last)
+                            socket->disconnectFromHost();
+                    });
+                }
+            } else {
+                QByteArray out = "HTTP/1.1 " + QByteArray::number(res.status) + " " + reason + "\r\n";
+                out += "Content-Type: " + res.contentType + "\r\n";
+                out += "Content-Length: " + QByteArray::number(res.body.size()) + "\r\n";
+                out += "Connection: close\r\n\r\n";
+                out += res.body;
+                socket->write(out);
+                socket->flush();
+                socket->disconnectFromHost();
+            }
+        });
+        QObject::connect(socket, &QTcpSocket::disconnected, socket, &QObject::deleteLater);
+    }
+
+    QTcpServer m_server;
+};
 
 } // namespace
 
@@ -79,6 +189,10 @@ private slots:
     void stockSearchListsMatchesAndDeleteRemoves();
     void dragReordersOpenTasksNotesAndStocks();
     void editKeepsTheTaskOpenOrDone();
+    void aiChatParsesSseAndJsonAndRefreshesOauth();
+    void habitsSlashBarDraftAndReminders();
+    void authSyncSignOutRefreshQueueAndAiStrip();
+    void noteCoalescingAndFullStampUndo();
 
 private:
     static void finishRemovals(Backend &backend) {
@@ -1455,6 +1569,717 @@ void BuilderLauncherTests::editKeepsTheTaskOpenOrDone() {
     QCOMPARE(itemById(doc, sibling).value(QStringLiteral("updatedAt")).toDouble(), 0.0);
     QCOMPARE(doneTodos(doc).size(), 1);
     QCOMPARE(openTodos(doc).size(), 1);
+}
+
+void BuilderLauncherTests::aiChatParsesSseAndJsonAndRefreshesOauth() {
+    QStandardPaths::setTestModeEnabled(true);
+    MockHttpServer server;
+    QVERIFY(server.listen());
+
+    QString observedSearchStatus;
+    server.handler = [](const MockHttpRequest &req) {
+        MockHttpResponse res;
+        if (req.path == QLatin1String("/api/ai/refresh")) {
+            const auto body = QJsonDocument::fromJson(req.body).object();
+            if (body.value(QStringLiteral("provider")).toString() == QLatin1String("XAI") &&
+                body.value(QStringLiteral("refreshToken")).toString() == QLatin1String("xai-ref-1")) {
+                QJsonObject tokens;
+                tokens.insert(QStringLiteral("accessToken"), QStringLiteral("xai-access-fresh"));
+                tokens.insert(QStringLiteral("refreshToken"), QStringLiteral("xai-ref-2"));
+                tokens.insert(QStringLiteral("expiresAtEpochMs"),
+                              double(QDateTime::currentMSecsSinceEpoch() + 3600LL * 1000));
+                tokens.insert(QStringLiteral("account"), QStringLiteral("builder@x.ai"));
+                res.body = QJsonDocument(tokens).toJson(QJsonDocument::Compact);
+                return res;
+            }
+            res.status = 502;
+            res.body = QByteArrayLiteral("{\"error\":\"OAuth refresh failed\"}");
+            return res;
+        }
+        const auto plan = QJsonDocument::fromJson(req.body).object();
+        const QString provider = plan.value(QStringLiteral("provider")).toString();
+        if (provider == QLatin1String("GEMINI")) {
+            res.contentType = QByteArrayLiteral("text/event-stream; charset=utf-8");
+            res.chunks = {
+                QByteArrayLiteral("event: search\ndata: {\"lines\":[\"Searching\",\"qt6\"]}\n\n"),
+                QByteArrayLiteral("event: done\ndata: {\"text\":\"Qt 6 SSE reply\"}\n\n"),
+            };
+            return res;
+        }
+        if (provider == QLatin1String("MISTRAL")) {
+            res.contentType = QByteArrayLiteral("application/json");
+            res.body = QByteArrayLiteral("{\"text\":\"Mistral JSON reply\"}");
+            return res;
+        }
+        if (provider == QLatin1String("DEEPSEEK")) {
+            res.status = 400;
+            res.contentType = QByteArrayLiteral("application/json");
+            res.body = QByteArrayLiteral("{\"error\":\"Bad model\"}");
+            return res;
+        }
+        res.contentType = QByteArrayLiteral("text/event-stream; charset=utf-8");
+        res.body = QByteArray("event: done\ndata: {\"text\":\"Reply for ") + provider.toUtf8() + QByteArray("\"}\n\n");
+        return res;
+    };
+
+    Backend backend;
+    backend.loadDemo();
+    backend.m_api = server.url();
+    backend.m_includeAi = true;
+
+    // 1. SSE streaming with search progress + re-entrancy guard + GEMINI provider
+    QJsonObject settings;
+    settings.insert(QStringLiteral("provider"), QStringLiteral("GEMINI"));
+    settings.insert(QStringLiteral("apiKey"), QStringLiteral("gem-key"));
+    settings.insert(QStringLiteral("model"), QStringLiteral("gemini-2.5-flash"));
+    backend.m_doc.insert(QStringLiteral("settings"), settings);
+
+    QObject::connect(&backend, &Backend::changed, &backend, [&] {
+        if (backend.status().contains(QStringLiteral("Searching")))
+            observedSearchStatus = backend.status();
+    });
+
+    backend.ask(QStringLiteral("What is Qt 6?"));
+    QVERIFY(backend.asking());
+    QCOMPARE(backend.status(), QStringLiteral("Thinking…"));
+    // Re-entrancy guard must ignore concurrent ask while m_asking is true.
+    backend.ask(QStringLiteral("ignored while asking"));
+    QTRY_VERIFY_WITH_TIMEOUT(!backend.asking(), 3000);
+    QCOMPARE(server.requests.size(), 1);
+    QVERIFY(server.requests.at(0).headers.value(QStringLiteral("accept")).contains(QStringLiteral("text/event-stream")));
+    QVERIFY(server.requests.at(0).headers.value(QStringLiteral("accept")).contains(QStringLiteral("application/json")));
+    const auto geminiPlan = QJsonDocument::fromJson(server.requests.at(0).body).object();
+    QCOMPARE(geminiPlan.value(QStringLiteral("base")).toString(),
+             QStringLiteral("https://generativelanguage.googleapis.com/v1beta/openai"));
+    QCOMPARE(observedSearchStatus, QStringLiteral("Searching  qt6"));
+    QCOMPARE(backend.status(), QString());
+
+    const auto firstThread = backend.m_doc.value(QStringLiteral("chats")).toArray().first().toObject();
+    const QString firstThreadId = firstThread.value(QStringLiteral("id")).toString();
+    QCOMPARE(firstThread.value(QStringLiteral("messages")).toArray().size(), 2);
+    QCOMPARE(firstThread.value(QStringLiteral("messages")).toArray().at(1).toObject().value(QStringLiteral("content")).toString(),
+             QStringLiteral("Qt 6 SSE reply"));
+    QVERIFY(firstThread.value(QStringLiteral("updatedAt")).toDouble() >= firstThread.value(QStringLiteral("createdAt")).toDouble());
+
+    // 2. JSON fallback on MISTRAL + new thread prepended and shown by go("chat")
+    settings.insert(QStringLiteral("provider"), QStringLiteral("MISTRAL"));
+    backend.m_doc.insert(QStringLiteral("settings"), settings);
+    backend.m_detailId.clear();
+    QTest::qWait(5);
+    backend.ask(QStringLiteral("Hello Mistral"));
+    QTRY_VERIFY_WITH_TIMEOUT(!backend.asking(), 3000);
+    const auto mistralPlan = QJsonDocument::fromJson(server.requests.last().body).object();
+    QCOMPARE(mistralPlan.value(QStringLiteral("base")).toString(), QStringLiteral("https://api.mistral.ai/v1"));
+    const auto chatsAfterSecond = backend.m_doc.value(QStringLiteral("chats")).toArray();
+    QCOMPARE(chatsAfterSecond.size(), 2);
+    const QString newestThreadId = chatsAfterSecond.first().toObject().value(QStringLiteral("id")).toString();
+    QVERIFY(newestThreadId != firstThreadId);
+    QCOMPARE(chatsAfterSecond.first().toObject().value(QStringLiteral("messages")).toArray().at(1).toObject().value(QStringLiteral("content")).toString(),
+             QStringLiteral("Mistral JSON reply"));
+
+    // Navigating to chat clears m_detailId and must display the newest thread, not chats.last()!
+    backend.go(QStringLiteral("chat"));
+    QCOMPARE(backend.m_detailId, newestThreadId);
+    QCOMPARE(backend.rows().last().toMap().value(QStringLiteral("title")).toString(), QStringLiteral("Mistral JSON reply"));
+
+    // 3. DEEPSEEK provider + HTTP 400 JSON error fallback
+    settings.insert(QStringLiteral("provider"), QStringLiteral("DEEPSEEK"));
+    backend.m_doc.insert(QStringLiteral("settings"), settings);
+    backend.ask(QStringLiteral("Test error"));
+    QTRY_VERIFY_WITH_TIMEOUT(!backend.asking(), 3000);
+    const auto deepseekPlan = QJsonDocument::fromJson(server.requests.last().body).object();
+    QCOMPARE(deepseekPlan.value(QStringLiteral("base")).toString(), QStringLiteral("https://api.deepseek.com"));
+    QCOMPARE(backend.rows().last().toMap().value(QStringLiteral("title")).toString(), QStringLiteral("Bad model"));
+
+    // 4. HERMES public HTTPS vs LAN rejection + GENERIC public HTTPS
+    QJsonObject hermesLan;
+    hermesLan.insert(QStringLiteral("provider"), QStringLiteral("HERMES"));
+    hermesLan.insert(QStringLiteral("hermesWebUrl"), QStringLiteral("http://192.168.1.50:8080"));
+    backend.m_doc.insert(QStringLiteral("settings"), hermesLan);
+    const int beforeLan = server.requests.size();
+    backend.ask(QStringLiteral("LAN check"));
+    QVERIFY(!backend.asking());
+    QCOMPARE(server.requests.size(), beforeLan);
+    QVERIFY(backend.status().contains(QStringLiteral("public HTTPS")));
+
+    QJsonObject hermesPublic;
+    hermesPublic.insert(QStringLiteral("provider"), QStringLiteral("HERMES"));
+    hermesPublic.insert(QStringLiteral("hermesWebUrl"), QStringLiteral("https://hermes.example.com"));
+    backend.m_doc.insert(QStringLiteral("settings"), hermesPublic);
+    backend.ask(QStringLiteral("Hermes public"));
+    QTRY_VERIFY_WITH_TIMEOUT(!backend.asking(), 3000);
+    const auto hermesPlan = QJsonDocument::fromJson(server.requests.last().body).object();
+    QCOMPARE(hermesPlan.value(QStringLiteral("kind")).toString(), QStringLiteral("hermes"));
+    QCOMPARE(hermesPlan.value(QStringLiteral("base")).toString(), QStringLiteral("https://hermes.example.com"));
+    QCOMPARE(hermesPlan.value(QStringLiteral("webUrl")).toString(), QStringLiteral("https://hermes.example.com"));
+
+    QJsonObject genericPublic;
+    genericPublic.insert(QStringLiteral("provider"), QStringLiteral("GENERIC"));
+    genericPublic.insert(QStringLiteral("hermesBaseUrl"), QStringLiteral("https://llm.example.com/v1"));
+    genericPublic.insert(QStringLiteral("apiKey"), QStringLiteral("gen-key"));
+    backend.m_doc.insert(QStringLiteral("settings"), genericPublic);
+    backend.ask(QStringLiteral("Generic public"));
+    QTRY_VERIFY_WITH_TIMEOUT(!backend.asking(), 3000);
+    const auto genericPlan = QJsonDocument::fromJson(server.requests.last().body).object();
+    QCOMPARE(genericPlan.value(QStringLiteral("kind")).toString(), QStringLiteral("openai"));
+    QCOMPARE(genericPlan.value(QStringLiteral("base")).toString(), QStringLiteral("https://llm.example.com/v1"));
+
+    // 5. Expired XAI OAuth triggers POST /api/ai/refresh before chat and updates m_doc.settings
+    QJsonObject xaiExpired;
+    xaiExpired.insert(QStringLiteral("provider"), QStringLiteral("XAI"));
+    xaiExpired.insert(QStringLiteral("oauthAccess"), QStringLiteral("xai-old-access"));
+    xaiExpired.insert(QStringLiteral("oauthRefresh"), QStringLiteral("xai-ref-1"));
+    xaiExpired.insert(QStringLiteral("oauthExpiresAtEpochMs"), double(QDateTime::currentMSecsSinceEpoch() - 5000));
+    backend.m_doc.insert(QStringLiteral("settings"), xaiExpired);
+    const int beforeXai = server.requests.size();
+    backend.ask(QStringLiteral("Refresh me"));
+    QTRY_VERIFY_WITH_TIMEOUT(!backend.asking(), 3000);
+    QCOMPARE(server.requests.size(), beforeXai + 2);
+    QCOMPARE(server.requests.at(beforeXai).path, QStringLiteral("/api/ai/refresh"));
+    QCOMPARE(server.requests.at(beforeXai + 1).path, QStringLiteral("/api/ai/chat"));
+    const auto xaiPlan = QJsonDocument::fromJson(server.requests.at(beforeXai + 1).body).object();
+    QCOMPARE(xaiPlan.value(QStringLiteral("bearer")).toString(), QStringLiteral("xai-access-fresh"));
+    QCOMPARE(xaiPlan.value(QStringLiteral("oauth")).toBool(), true);
+    const auto savedSettings = backend.m_doc.value(QStringLiteral("settings")).toObject();
+    QCOMPARE(savedSettings.value(QStringLiteral("oauthAccess")).toString(), QStringLiteral("xai-access-fresh"));
+    QCOMPARE(savedSettings.value(QStringLiteral("oauthRefresh")).toString(), QStringLiteral("xai-ref-2"));
+    QCOMPARE(savedSettings.value(QStringLiteral("oauthAccount")).toString(), QStringLiteral("builder@x.ai"));
+}
+
+void BuilderLauncherTests::habitsSlashBarDraftAndReminders() {
+    QStandardPaths::setTestModeEnabled(true);
+    QVERIFY(slashNames().contains(QStringLiteral("habits")));
+    QCOMPARE(slashCommand(QStringLiteral("habits")), QStringLiteral("habits"));
+    QCOMPARE(slashCommand(QStringLiteral("habit")), QStringLiteral("habits"));
+    QCOMPARE(slashCommand(QStringLiteral("ha")), QStringLiteral("habits"));
+
+    // habitSchedule uses habitMinuteLabel (12pm, 8:30am and 9pm) matching habits.js
+    QCOMPARE(habitSchedule(parseHabit(QStringLiteral("daily at noon Vitamin D"))), QStringLiteral("daily at 12pm"));
+    QCOMPARE(habitSchedule(parseHabit(QStringLiteral("meds 8:30am and 9pm"))), QStringLiteral("8:30am and 9pm"));
+    QCOMPARE(habitSchedule(parseHabit(QStringLiteral("stretch daily"))), QStringLiteral("daily"));
+    QCOMPARE(habitSchedule(parseHabit(QStringLiteral("water every 4 hours"))), QStringLiteral("every 4 hours"));
+
+    Backend backend;
+    backend.loadDemo();
+
+    // handleBar accepts habits page
+    QJsonObject barCmd;
+    barCmd.insert(QStringLiteral("cmd"), QStringLiteral("open"));
+    barCmd.insert(QStringLiteral("page"), QStringLiteral("habits"));
+    backend.handleBar(barCmd);
+    QCOMPARE(backend.page(), QStringLiteral("habits"));
+
+    // Home pane 1 exposes "All habits" link row that navigates to habits
+    backend.go(QStringLiteral("home"));
+    backend.nudgeHomePane(-80);
+    QCOMPARE(backend.homePane(), 1);
+    int allHabitsIdx = -1;
+    for (int i = 0; i < backend.rows().size(); ++i) {
+        const auto row = backend.rows().at(i).toMap();
+        if (row.value(QStringLiteral("id")).toString() == QLatin1String("habits") &&
+            row.value(QStringLiteral("kind")).toString() == QLatin1String("link")) {
+            allHabitsIdx = i;
+            break;
+        }
+    }
+    QVERIFY(allHabitsIdx >= 0);
+    backend.moveSelection(allHabitsIdx - backend.selected());
+    backend.activateSelection();
+    QCOMPARE(backend.page(), QStringLiteral("habits"));
+
+    // Submitting a habit clears draft() and emits changed()
+    backend.setDraft(QStringLiteral("daily at noon Vitamin D"));
+    QSignalSpy changedSpy(&backend, &Backend::changed);
+    backend.submit();
+    QCOMPARE(backend.draft(), QString());
+    QVERIFY(changedSpy.count() > 0);
+    QCOMPARE(backend.m_doc.value(QStringLiteral("habits")).toArray().size(), 1);
+
+    // setHabitReminders and setHabitSound bump exportedAt
+    backend.m_doc.insert(QStringLiteral("exportedAt"), 100.0);
+    backend.setHabitReminders(false);
+    QVERIFY(backend.m_doc.value(QStringLiteral("exportedAt")).toDouble() > 100.0);
+    backend.m_doc.insert(QStringLiteral("exportedAt"), 200.0);
+    backend.setHabitSound(QStringLiteral("OFF"));
+    QVERIFY(backend.m_doc.value(QStringLiteral("exportedAt")).toDouble() > 200.0);
+
+    // Firing a due habit reminder NEVER mutates m_doc, m_undo, or m_dirty!
+    QJsonObject habitDoc = emptyDoc(1000);
+    QJsonObject h = parseHabit(QStringLiteral("stretch daily"));
+    h.insert(QStringLiteral("id"), QStringLiteral("h1"));
+    h.insert(QStringLiteral("createdAt"), double(QDateTime::currentMSecsSinceEpoch() - 24LL * 3600 * 1000));
+    h.insert(QStringLiteral("updatedAt"), 1000.0);
+    h.insert(QStringLiteral("enabled"), true);
+    h.insert(QStringLiteral("times"), QJsonArray{0}); // midnight = always due today
+    habitDoc.insert(QStringLiteral("habits"), QJsonArray{h});
+    // Explicitly leave settings.habitSound unset (the old bug wrote "PULSE" into m_doc!)
+    QJsonObject remSettings;
+    remSettings.insert(QStringLiteral("habitReminders"), true);
+    habitDoc.insert(QStringLiteral("settings"), remSettings);
+
+    backend.m_doc = habitDoc;
+    backend.m_undo.clear();
+    backend.m_dirty = false;
+    backend.m_habitReminded.clear();
+    backend.m_alertId.clear();
+    const QJsonObject docBefore = backend.m_doc;
+    backend.checkAlarms();
+    QVERIFY(!backend.m_habitReminded.isEmpty());
+    QCOMPARE(backend.m_doc, docBefore);
+    QVERIFY(backend.m_undo.isEmpty());
+    QVERIFY(!backend.dirty());
+
+    // Firing a due alarm updates lastFiredAt without pushing onto m_undo
+    const QDateTime oneMinAgo = QDateTime::currentDateTime().addSecs(-60);
+    QJsonObject alarm;
+    alarm.insert(QStringLiteral("id"), QStringLiteral("a1"));
+    alarm.insert(QStringLiteral("hour"), oneMinAgo.time().hour());
+    alarm.insert(QStringLiteral("minute"), oneMinAgo.time().minute());
+    alarm.insert(QStringLiteral("enabled"), true);
+    alarm.insert(QStringLiteral("label"), QStringLiteral("Stand up"));
+    alarm.insert(QStringLiteral("days"), QJsonArray{});
+    alarm.insert(QStringLiteral("snoozeUntil"), QJsonValue(QJsonValue::Null));
+    alarm.insert(QStringLiteral("lastFiredAt"), QJsonValue(QJsonValue::Null));
+    alarm.insert(QStringLiteral("updatedAt"), 1000.0);
+    QJsonObject alarmDoc = emptyDoc(1000);
+    alarmDoc.insert(QStringLiteral("alarms"), QJsonArray{alarm});
+    backend.m_doc = alarmDoc;
+    backend.m_undo.clear();
+    backend.m_alertId.clear();
+    backend.checkAlarms();
+    QCOMPARE(backend.m_alertId, QStringLiteral("a1"));
+    QVERIFY(backend.m_undo.isEmpty());
+    QVERIFY(backend.m_doc.value(QStringLiteral("alarms")).toArray().first().toObject().value(QStringLiteral("lastFiredAt")).toDouble() > 0);
+}
+
+void BuilderLauncherTests::authSyncSignOutRefreshQueueAndAiStrip() {
+    QStandardPaths::setTestModeEnabled(true);
+    MockHttpServer server;
+    QVERIFY(server.listen());
+
+    int refreshCalls = 0;
+    bool failRefreshWith401 = false;
+    bool failPushWith500 = false;
+
+    server.handler = [&](const MockHttpRequest &req) {
+        MockHttpResponse res;
+        if (req.path == QLatin1String("/api/auth/logout")) {
+            res.body = QByteArrayLiteral("{\"ok\":true}");
+            return res;
+        }
+        if (req.path == QLatin1String("/api/auth/signup")) {
+            res.body = QByteArrayLiteral("{\"email\":\"new@example.com\",\"token\":\"tok-new\",\"refreshToken\":\"ref-new\"}");
+            return res;
+        }
+        if (req.path == QLatin1String("/api/waitlist")) {
+            res.body = QByteArrayLiteral("{\"ok\":true}");
+            return res;
+        }
+        if (req.path == QLatin1String("/api/auth/refresh")) {
+            ++refreshCalls;
+            if (failRefreshWith401) {
+                res.status = 401;
+                res.body = QByteArrayLiteral("{\"error\":\"Invalid refresh token\"}");
+                return res;
+            }
+            res.body = QByteArrayLiteral("{\"token\":\"tok-fresh\",\"refreshToken\":\"ref-fresh\"}");
+            return res;
+        }
+        if (req.path == QLatin1String("/api/test1") || req.path == QLatin1String("/api/test2")) {
+            if (req.headers.value(QStringLiteral("authorization")) != QLatin1String("Bearer tok-fresh")) {
+                res.status = 401;
+                res.body = QByteArrayLiteral("{\"error\":\"Expired\"}");
+                return res;
+            }
+            res.body = QByteArrayLiteral("{\"ok\":true}");
+            return res;
+        }
+        if (req.path == QLatin1String("/api/vault") && req.method == QLatin1String("PUT")) {
+            if (failPushWith500) {
+                res.status = 500;
+                res.body = QByteArrayLiteral("{\"error\":\"Server down\"}");
+                return res;
+            }
+            const auto sent = QJsonDocument::fromJson(req.body).object().value(QStringLiteral("document")).toObject();
+            // Simulate server dropping local lastCheckedAt on shows
+            auto echoed = sent;
+            auto pods = echoed.value(QStringLiteral("podcasts")).toObject();
+            QJsonArray shows;
+            for (const auto &v : pods.value(QStringLiteral("shows")).toArray()) {
+                auto show = v.toObject();
+                show.remove(QStringLiteral("lastCheckedAt"));
+                shows.append(show);
+            }
+            pods.insert(QStringLiteral("shows"), shows);
+            echoed.insert(QStringLiteral("podcasts"), pods);
+            QJsonObject out;
+            out.insert(QStringLiteral("revision"), 42);
+            out.insert(QStringLiteral("document"), echoed);
+            res.body = QJsonDocument(out).toJson(QJsonDocument::Compact);
+            return res;
+        }
+        if (req.path == QLatin1String("/api/vault") && req.method == QLatin1String("GET")) {
+            if (req.headers.value(QStringLiteral("authorization")) != QLatin1String("Bearer tok-fresh")) {
+                res.status = 401;
+                res.body = QByteArrayLiteral("{\"error\":\"Expired\"}");
+                return res;
+            }
+            res.body = QByteArrayLiteral("{\"document\":null}");
+            return res;
+        }
+        res.body = QByteArrayLiteral("{}");
+        return res;
+    };
+
+    Backend backend;
+    backend.m_api = server.url();
+    backend.m_email = QStringLiteral("user@example.com");
+    backend.m_token = QStringLiteral("tok-old");
+    backend.m_refresh = QStringLiteral("ref-old");
+
+    // 1. signOut sends saved Bearer token to /api/auth/logout
+    backend.signOut();
+    QTRY_COMPARE_WITH_TIMEOUT(server.requests.size(), 1, 2000);
+    QCOMPARE(server.requests.last().path, QStringLiteral("/api/auth/logout"));
+    QCOMPARE(server.requests.last().headers.value(QStringLiteral("authorization")), QStringLiteral("Bearer tok-old"));
+    QCOMPARE(QJsonDocument::fromJson(server.requests.last().body).object().value(QStringLiteral("refreshToken")).toString(),
+             QStringLiteral("ref-old"));
+    QVERIFY(backend.m_token.isEmpty());
+    QVERIFY(backend.m_refresh.isEmpty());
+
+    // 2. signUp and joinWaitlist must NOT send stale m_token
+    backend.m_token = QStringLiteral("stale-token");
+    const int beforeWait = server.requests.size();
+    backend.joinWaitlist(QStringLiteral("wait@example.com"));
+    QTRY_COMPARE_WITH_TIMEOUT(server.requests.size(), beforeWait + 1, 2000);
+    QCOMPARE(server.requests.last().path, QStringLiteral("/api/waitlist"));
+    QVERIFY(!server.requests.last().headers.contains(QStringLiteral("authorization")));
+
+    const int beforeSignup = server.requests.size();
+    backend.signUp(QStringLiteral("new@example.com"), QStringLiteral("pw"), QStringLiteral("timetobuild"));
+    QTRY_VERIFY_WITH_TIMEOUT(server.requests.size() >= beforeSignup + 1, 2000);
+    QCOMPARE(server.requests.at(beforeSignup).path, QStringLiteral("/api/auth/signup"));
+    QVERIFY(!server.requests.at(beforeSignup).headers.contains(QStringLiteral("authorization")));
+    // Let any post-signup pull settle
+    QTRY_VERIFY_WITH_TIMEOUT(!backend.syncing(), 2000);
+
+    // 3. push() strips AI creds when !m_includeAi, preserves local lastCheckedAt, respects quiet flag
+    backend.m_token = QStringLiteral("tok-fresh");
+    backend.m_refresh = QStringLiteral("ref-fresh");
+    backend.m_includeAi = false;
+    backend.m_doc = vaultWithShow(9876);
+    QJsonObject settings;
+    settings.insert(QStringLiteral("weatherPlace"), QStringLiteral("Austin"));
+    settings.insert(QStringLiteral("apiKey"), QStringLiteral("secret-key"));
+    settings.insert(QStringLiteral("oauthAccess"), QStringLiteral("secret-access"));
+    settings.insert(QStringLiteral("oauthRefresh"), QStringLiteral("secret-refresh"));
+    settings.insert(QStringLiteral("oauthAccount"), QStringLiteral("a@b.com"));
+    settings.insert(QStringLiteral("oauthExpiresAtEpochMs"), 9999999.0);
+    backend.m_doc.insert(QStringLiteral("settings"), settings);
+    backend.m_status = QStringLiteral("Playing.");
+    const int beforePush = server.requests.size();
+    backend.push(true); // quiet push
+    QTRY_VERIFY_WITH_TIMEOUT(!backend.syncing(), 2000);
+    int putIndex = -1;
+    for (int i = beforePush; i < server.requests.size(); ++i) {
+        if (server.requests.at(i).path == QLatin1String("/api/vault") &&
+            server.requests.at(i).method == QLatin1String("PUT")) {
+            putIndex = i;
+            break;
+        }
+    }
+    QVERIFY(putIndex >= 0);
+    const auto uploadedSettings = QJsonDocument::fromJson(server.requests.at(putIndex).body)
+                                      .object()
+                                      .value(QStringLiteral("document"))
+                                      .toObject()
+                                      .value(QStringLiteral("settings"))
+                                      .toObject();
+    QCOMPARE(uploadedSettings.value(QStringLiteral("weatherPlace")).toString(), QStringLiteral("Austin"));
+    QVERIFY(!uploadedSettings.contains(QStringLiteral("apiKey")));
+    QVERIFY(!uploadedSettings.contains(QStringLiteral("oauthAccess")));
+    QVERIFY(!uploadedSettings.contains(QStringLiteral("oauthRefresh")));
+    QVERIFY(!uploadedSettings.contains(QStringLiteral("oauthAccount")));
+    QVERIFY(!uploadedSettings.contains(QStringLiteral("oauthExpiresAtEpochMs")));
+    // Quiet push must NOT overwrite status with "Synced." and MUST preserve lastCheckedAt
+    QCOMPARE(backend.status(), QStringLiteral("Playing."));
+    QCOMPARE(showCheckedAt(backend.m_doc), 9876.0);
+
+    // Non-quiet push with m_includeAi = true includes apiKey and sets "Synced."
+    backend.m_includeAi = true;
+    backend.m_doc.insert(QStringLiteral("settings"), settings);
+    const int beforePush2 = server.requests.size();
+    backend.push(false);
+    QTRY_VERIFY_WITH_TIMEOUT(!backend.syncing(), 2000);
+    int putIndex2 = -1;
+    for (int i = beforePush2; i < server.requests.size(); ++i) {
+        if (server.requests.at(i).path == QLatin1String("/api/vault") &&
+            server.requests.at(i).method == QLatin1String("PUT")) {
+            putIndex2 = i;
+            break;
+        }
+    }
+    QVERIFY(putIndex2 >= 0);
+    const auto uploadedSettings2 = QJsonDocument::fromJson(server.requests.at(putIndex2).body)
+                                       .object()
+                                       .value(QStringLiteral("document"))
+                                       .toObject()
+                                       .value(QStringLiteral("settings"))
+                                       .toObject();
+    QCOMPARE(uploadedSettings2.value(QStringLiteral("apiKey")).toString(), QStringLiteral("secret-key"));
+    QCOMPARE(backend.status(), QStringLiteral("Synced."));
+
+    // 4. applyRemote() sets m_dirty = true and saves vault BEFORE push(quiet), and guards "Synced." on quiet pull
+    failPushWith500 = true;
+    backend.m_doc = addTask(emptyDoc(100), QStringLiteral("local task"), 200);
+    backend.m_dirty = false;
+    const auto remoteDifferent = addTask(emptyDoc(100), QStringLiteral("remote task"), 300);
+    backend.applyRemote(remoteDifferent, true, true);
+    QVERIFY(backend.dirty());
+    QTRY_VERIFY_WITH_TIMEOUT(!backend.syncing(), 2000);
+    {
+        QFile vaultFile(deskDataDir() + QStringLiteral("/vault.json"));
+        QVERIFY(vaultFile.open(QIODevice::ReadOnly));
+        const auto stored = QJsonDocument::fromJson(vaultFile.readAll()).object();
+        QCOMPARE(stored.value(QStringLiteral("dirty")).toBool(), true);
+        QCOMPARE(stored.value(QStringLiteral("document")).toObject().value(QStringLiteral("items")).toArray().size(), 2);
+        // writePrivate() sets owner-only permissions
+        const auto perms = QFileInfo(vaultFile).permissions();
+        QVERIFY(perms.testFlag(QFileDevice::ReadOwner));
+        QVERIFY(perms.testFlag(QFileDevice::WriteOwner));
+        QVERIFY(!perms.testFlag(QFileDevice::ReadGroup));
+        QVERIFY(!perms.testFlag(QFileDevice::WriteGroup));
+        QVERIFY(!perms.testFlag(QFileDevice::ReadOther));
+        QVERIFY(!perms.testFlag(QFileDevice::WriteOther));
+    }
+    failPushWith500 = false;
+
+    // Quiet applyRemote with remote changes must NOT overwrite status with "Synced."
+    backend.m_doc = emptyDoc(100);
+    backend.m_dirty = false;
+    backend.m_status = QStringLiteral("Playing.");
+    backend.applyRemote(remoteDifferent, true, true);
+    QCOMPARE(backend.status(), QStringLiteral("Playing."));
+
+    // 5. Concurrent 401 refresh race: two requests fail 401, only ONE refresh fires, both replay and succeed!
+    refreshCalls = 0;
+    backend.m_token = QStringLiteral("tok-expired");
+    backend.m_refresh = QStringLiteral("ref-valid");
+    int done1 = 0;
+    int done2 = 0;
+    QString err1, err2;
+    backend.api(QStringLiteral("GET"), QStringLiteral("/api/test1"), {}, true, [&](QJsonObject body, QString err) {
+        err1 = err;
+        done1 = body.value(QStringLiteral("ok")).toBool() ? 1 : -1;
+    });
+    backend.api(QStringLiteral("GET"), QStringLiteral("/api/test2"), {}, true, [&](QJsonObject body, QString err) {
+        err2 = err;
+        done2 = body.value(QStringLiteral("ok")).toBool() ? 1 : -1;
+    });
+    QTRY_VERIFY_WITH_TIMEOUT(done1 != 0 && done2 != 0, 3000);
+    QCOMPARE(err1, QString());
+    QCOMPARE(err2, QString());
+    QCOMPARE(done1, 1);
+    QCOMPARE(done2, 1);
+    QCOMPARE(refreshCalls, 1);
+    QCOMPARE(backend.m_token, QStringLiteral("tok-fresh"));
+    QCOMPARE(backend.m_refresh, QStringLiteral("ref-fresh"));
+
+    // 6. Refresh returning 401 clears token & refresh, keeps email, saves session, surfaces expiry message
+    failRefreshWith401 = true;
+    backend.m_email = QStringLiteral("keepme@example.com");
+    backend.m_token = QStringLiteral("tok-expired");
+    backend.m_refresh = QStringLiteral("ref-dead");
+    QString expiredErr;
+    backend.api(QStringLiteral("GET"), QStringLiteral("/api/vault"), {}, true, [&](QJsonObject, QString err) {
+        expiredErr = err;
+    });
+    QTRY_VERIFY_WITH_TIMEOUT(!expiredErr.isEmpty(), 3000);
+    QCOMPARE(expiredErr, QStringLiteral("Session expired. Sign in again."));
+    QCOMPARE(backend.status(), QStringLiteral("Session expired. Sign in again."));
+    QVERIFY(backend.m_token.isEmpty());
+    QVERIFY(backend.m_refresh.isEmpty());
+    QCOMPARE(backend.email(), QStringLiteral("keepme@example.com"));
+    {
+        QFile sessionFile(deskDataDir() + QStringLiteral("/session.json"));
+        QVERIFY(sessionFile.open(QIODevice::ReadOnly));
+        const auto saved = QJsonDocument::fromJson(sessionFile.readAll()).object();
+        QCOMPARE(saved.value(QStringLiteral("email")).toString(), QStringLiteral("keepme@example.com"));
+        QCOMPARE(saved.value(QStringLiteral("token")).toString(), QString());
+        QCOMPARE(saved.value(QStringLiteral("refreshToken")).toString(), QString());
+        const auto perms = QFileInfo(sessionFile).permissions();
+        QVERIFY(!perms.testFlag(QFileDevice::ReadGroup));
+        QVERIFY(!perms.testFlag(QFileDevice::ReadOther));
+    }
+}
+
+void BuilderLauncherTests::noteCoalescingAndFullStampUndo() {
+    QStandardPaths::setTestModeEnabled(true);
+    Backend backend;
+    backend.loadDemo();
+    const auto notes = notesOf(backend.m_doc);
+    QVERIFY(!notes.isEmpty());
+    const QString noteId = notes.first().value(QStringLiteral("id")).toString();
+    const QString initialText = notes.first().value(QStringLiteral("text")).toString();
+
+    backend.m_page = QStringLiteral("note");
+    backend.m_detailId = noteId;
+    backend.m_detail = initialText;
+    backend.saveVault();
+    backend.m_undo.clear();
+    backend.setComposing(true);
+
+    // 5 consecutive keystrokes coalesce into 1 undo entry and debounce disk writes
+    const QStringList steps = {initialText + QStringLiteral("\na"), initialText + QStringLiteral("\nab"),
+                               initialText + QStringLiteral("\nabc"), initialText + QStringLiteral("\nabcd"),
+                               initialText + QStringLiteral("\nabcde")};
+    for (const QString &step : steps)
+        backend.saveDetail(step);
+    QCOMPARE(backend.m_undo.size(), 1);
+    QVERIFY(backend.m_noteSaveTimer.isActive());
+    QVERIFY(backend.m_vaultPending);
+    {
+        // Disk still has the pre-edit snapshot until debounce or focus loss flushes it
+        QFile vaultFile(deskDataDir() + QStringLiteral("/vault.json"));
+        QVERIFY(vaultFile.open(QIODevice::ReadOnly));
+        const auto stored = QJsonDocument::fromJson(vaultFile.readAll()).object().value(QStringLiteral("document")).toObject();
+        QCOMPARE(findById(stored.value(QStringLiteral("items")).toArray(), noteId).value(QStringLiteral("text")).toString(),
+                 initialText);
+    }
+
+    // Leaving focus flushes the pending disk save and closes the coalescing burst
+    backend.setComposing(false);
+    QVERIFY(!backend.m_vaultPending);
+    QVERIFY(!backend.m_noteSaveTimer.isActive());
+    {
+        QFile vaultFile(deskDataDir() + QStringLiteral("/vault.json"));
+        QVERIFY(vaultFile.open(QIODevice::ReadOnly));
+        const auto stored = QJsonDocument::fromJson(vaultFile.readAll()).object().value(QStringLiteral("document")).toObject();
+        QCOMPARE(findById(stored.value(QStringLiteral("items")).toArray(), noteId).value(QStringLiteral("text")).toString(),
+                 steps.last());
+    }
+
+    // Single undo restores the pre-edit text
+    backend.undo();
+    QCOMPARE(findById(backend.m_doc.value(QStringLiteral("items")).toArray(), noteId).value(QStringLiteral("text")).toString(),
+             initialText);
+
+    // stampUndo() full entity & tombstone coverage across sync merges
+    // 1. Alarms: toggle undo + add undo
+    QJsonObject base = emptyDoc(100);
+    base = addAlarms(base, parseAlarmInputs(QStringLiteral("7:30 stand up")), 200);
+    const QString alarmId = base.value(QStringLiteral("alarms")).toArray().first().toObject().value(QStringLiteral("id")).toString();
+    const QJsonObject toggledAlarm = toggleAlarm(base, alarmId, 300);
+    const QJsonObject undoneAlarm = stampUndo(toggledAlarm, base, 300);
+    QVERIFY(undoneAlarm.value(QStringLiteral("exportedAt")).toDouble() > 300.0);
+    for (const auto &merged : {mergeDocs(undoneAlarm, toggledAlarm), mergeDocs(toggledAlarm, undoneAlarm)})
+        QCOMPARE(findById(merged.value(QStringLiteral("alarms")).toArray(), alarmId).value(QStringLiteral("enabled")).toBool(), true);
+
+    const QJsonObject addedAlarm = addAlarms(base, parseAlarmInputs(QStringLiteral("9:00 stretch")), 400);
+    const QJsonObject undoneAddAlarm = stampUndo(addedAlarm, base, 400);
+    for (const auto &merged : {mergeDocs(undoneAddAlarm, addedAlarm), mergeDocs(addedAlarm, undoneAddAlarm)})
+        QCOMPARE(merged.value(QStringLiteral("alarms")).toArray().size(), 1);
+
+    // 2. Habits & habitMarks: edit undo + first check undo + add undo
+    QJsonObject withHabit = addHabit(emptyDoc(100), parseHabit(QStringLiteral("stretch daily")), 200);
+    const QString habitId = withHabit.value(QStringLiteral("habits")).toArray().first().toObject().value(QStringLiteral("id")).toString();
+    const QJsonObject editedHabit = updateHabit(withHabit, habitId, parseHabit(QStringLiteral("stretch daily at 9pm")), 300);
+    const QJsonObject undoneHabitEdit = stampUndo(editedHabit, withHabit, 300);
+    for (const auto &merged : {mergeDocs(undoneHabitEdit, editedHabit), mergeDocs(editedHabit, undoneHabitEdit)})
+        QCOMPARE(findById(merged.value(QStringLiteral("habits")).toArray(), habitId).value(QStringLiteral("times")).toArray().first().toInt(),
+                 8 * 60);
+
+    const qint64 slot = 1700000000000LL;
+    const QJsonObject checkedHabit = toggleHabit(withHabit, habitId, slot, 400);
+    QVERIFY(habitDone(checkedHabit, habitId, slot));
+    const QJsonObject undoneHabitCheck = stampUndo(checkedHabit, withHabit, 400);
+    for (const auto &merged : {mergeDocs(undoneHabitCheck, checkedHabit), mergeDocs(checkedHabit, undoneHabitCheck)})
+        QVERIFY(!habitDone(merged, habitId, slot));
+
+    const QJsonObject addedHabit = addHabit(withHabit, parseHabit(QStringLiteral("walk daily")), 500);
+    const QJsonObject undoneAddHabit = stampUndo(addedHabit, withHabit, 500);
+    for (const auto &merged : {mergeDocs(undoneAddHabit, addedHabit), mergeDocs(addedHabit, undoneAddHabit)})
+        QCOMPARE(merged.value(QStringLiteral("habits")).toArray().size(), 1);
+
+    // 3. Watchlist: delete undo & add undo via deletedWatchAt
+    QJsonObject watchDoc = emptyDoc(100);
+    QJsonObject aapl;
+    aapl.insert(QStringLiteral("symbol"), QStringLiteral("AAPL"));
+    aapl.insert(QStringLiteral("name"), QStringLiteral("Apple"));
+    aapl.insert(QStringLiteral("addedAt"), 200.0);
+    watchDoc.insert(QStringLiteral("watchlist"), QJsonArray{aapl});
+    QJsonObject watchRemoved = watchDoc;
+    watchRemoved.insert(QStringLiteral("watchlist"), QJsonArray{});
+    watchRemoved.insert(QStringLiteral("deletedWatchAt"), QJsonObject{{QStringLiteral("AAPL"), 300.0}});
+    watchRemoved = touchExported(watchRemoved, 300);
+    const QJsonObject undoneWatchDelete = stampUndo(watchRemoved, watchDoc, 300);
+    for (const auto &merged : {mergeDocs(undoneWatchDelete, watchRemoved), mergeDocs(watchRemoved, undoneWatchDelete)})
+        QCOMPARE(merged.value(QStringLiteral("watchlist")).toArray().size(), 1);
+
+    const QJsonObject undoneWatchAdd = stampUndo(watchDoc, emptyDoc(100), 400);
+    for (const auto &merged : {mergeDocs(undoneWatchAdd, watchDoc), mergeDocs(watchDoc, undoneWatchAdd)})
+        QCOMPARE(merged.value(QStringLiteral("watchlist")).toArray().size(), 0);
+
+    // 4. Podcasts: unsubscribe undo & subscribe undo via podcasts.deletedShowAt
+    QJsonObject showDoc = vaultWithShow(0);
+    QJsonObject showRemoved = showDoc;
+    auto podsRemoved = showRemoved.value(QStringLiteral("podcasts")).toObject();
+    podsRemoved.insert(QStringLiteral("shows"), QJsonArray{});
+    podsRemoved.insert(QStringLiteral("deletedShowAt"), QJsonObject{{QStringLiteral("https://example.com/a"), 2000.0}});
+    showRemoved.insert(QStringLiteral("podcasts"), podsRemoved);
+    showRemoved = touchExported(showRemoved, 2000);
+    const QJsonObject undoneShowDelete = stampUndo(showRemoved, showDoc, 2000);
+    for (const auto &merged : {mergeDocs(undoneShowDelete, showRemoved), mergeDocs(showRemoved, undoneShowDelete)})
+        QCOMPARE(merged.value(QStringLiteral("podcasts")).toObject().value(QStringLiteral("shows")).toArray().size(), 1);
+
+    const QJsonObject undoneShowAdd = stampUndo(showDoc, emptyDoc(100), 2100);
+    for (const auto &merged : {mergeDocs(undoneShowAdd, showDoc), mergeDocs(showDoc, undoneShowAdd)})
+        QCOMPARE(merged.value(QStringLiteral("podcasts")).toObject().value(QStringLiteral("shows")).toArray().size(), 0);
+
+    // 5. Reads & Videos: delete undo & add undo via deletedAt
+    QJsonObject readDoc = emptyDoc(100);
+    auto reads = readDoc.value(QStringLiteral("reads")).toObject();
+    reads.insert(QStringLiteral("articles"),
+                 QJsonArray{QJsonObject{{QStringLiteral("id"), QStringLiteral("r1")},
+                                        {QStringLiteral("title"), QStringLiteral("Post")},
+                                        {QStringLiteral("addedAt"), 200.0}}});
+    readDoc.insert(QStringLiteral("reads"), reads);
+    QJsonObject readRemoved = readDoc;
+    auto readsDel = readRemoved.value(QStringLiteral("reads")).toObject();
+    readsDel.insert(QStringLiteral("articles"), QJsonArray{});
+    readsDel.insert(QStringLiteral("deletedAt"), QJsonObject{{QStringLiteral("r1"), 300.0}});
+    readsDel.insert(QStringLiteral("deletedIds"), QJsonArray{QStringLiteral("r1")});
+    readRemoved.insert(QStringLiteral("reads"), readsDel);
+    const QJsonObject undoneReadDelete = stampUndo(readRemoved, readDoc, 300);
+    for (const auto &merged : {mergeDocs(undoneReadDelete, readRemoved), mergeDocs(readRemoved, undoneReadDelete)})
+        QCOMPARE(merged.value(QStringLiteral("reads")).toObject().value(QStringLiteral("articles")).toArray().size(), 1);
+
+    const QJsonObject undoneReadAdd = stampUndo(readDoc, emptyDoc(100), 400);
+    for (const auto &merged : {mergeDocs(undoneReadAdd, readDoc), mergeDocs(readDoc, undoneReadAdd)})
+        QCOMPARE(merged.value(QStringLiteral("reads")).toObject().value(QStringLiteral("articles")).toArray().size(), 0);
+
+    QJsonObject videoDoc = emptyDoc(100);
+    auto videos = videoDoc.value(QStringLiteral("videos")).toObject();
+    videos.insert(QStringLiteral("videos"),
+                  QJsonArray{QJsonObject{{QStringLiteral("id"), QStringLiteral("v1")},
+                                         {QStringLiteral("title"), QStringLiteral("Clip")},
+                                         {QStringLiteral("addedAt"), 200.0}}});
+    videoDoc.insert(QStringLiteral("videos"), videos);
+    const QJsonObject undoneVideoAdd = stampUndo(videoDoc, emptyDoc(100), 400);
+    for (const auto &merged : {mergeDocs(undoneVideoAdd, videoDoc), mergeDocs(videoDoc, undoneVideoAdd)})
+        QCOMPARE(merged.value(QStringLiteral("videos")).toObject().value(QStringLiteral("videos")).toArray().size(), 0);
+
+    // 6. Chats & Zones: add undo via deletedChatIds & deletedZoneIds
+    QJsonObject chatZoneDoc = emptyDoc(100);
+    chatZoneDoc.insert(QStringLiteral("chats"),
+                       QJsonArray{QJsonObject{{QStringLiteral("id"), QStringLiteral("c1")}, {QStringLiteral("updatedAt"), 200.0}}});
+    chatZoneDoc.insert(QStringLiteral("zones"),
+                       QJsonArray{QJsonObject{{QStringLiteral("id"), QStringLiteral("z1")}, {QStringLiteral("updatedAt"), 200.0}}});
+    const QJsonObject undoneChatZone = stampUndo(chatZoneDoc, emptyDoc(100), 300);
+    for (const auto &merged : {mergeDocs(undoneChatZone, chatZoneDoc), mergeDocs(chatZoneDoc, undoneChatZone)}) {
+        QCOMPARE(merged.value(QStringLiteral("chats")).toArray().size(), 0);
+        QCOMPARE(merged.value(QStringLiteral("zones")).toArray().size(), 0);
+    }
 }
 
 QTEST_MAIN(BuilderLauncherTests)
