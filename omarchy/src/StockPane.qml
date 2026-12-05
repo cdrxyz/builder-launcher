@@ -59,6 +59,27 @@ Flickable {
         }
     }
 
+    ScrollBar.vertical: ScrollBar {
+        policy: ScrollBar.AsNeeded
+    }
+
+    Keys.onPressed: event => {
+        if (event.key >= Qt.Key_1 && event.key <= Qt.Key_6) {
+            const ranges = backend.stockRanges
+            const idx = event.key - Qt.Key_1
+            if (idx >= 0 && idx < ranges.length) {
+                backend.setStockRange(ranges[idx])
+                event.accepted = true
+            }
+        } else if (event.key === Qt.Key_Left) {
+            backend.stepStockScrub(-1)
+            event.accepted = true
+        } else if (event.key === Qt.Key_Right) {
+            backend.stepStockScrub(1)
+            event.accepted = true
+        }
+    }
+
     ColumnLayout {
         id: column
         width: pane.width

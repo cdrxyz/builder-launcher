@@ -2,6 +2,7 @@
 
 #include "merge.h"
 
+#include <QCoreApplication>
 #include <QDateTime>
 #include <QDir>
 #include <QFile>
@@ -17,6 +18,8 @@
 #include <QTimeZone>
 #include <QUrl>
 #include <QUrlQuery>
+#include <QVariantList>
+#include <QVariantMap>
 #include <QXmlStreamReader>
 #include <QtMath>
 #include <algorithm>
@@ -633,7 +636,7 @@ QJsonObject moveWatch(QJsonObject doc, int from, int to, qint64 now) {
 
 QString noteTitle(const QString &text) {
     const QString line = text.split('\n').value(0).trimmed().remove(QRegularExpression(QStringLiteral("^#+\\s*")));
-    return line.isEmpty() ? QStringLiteral("untitled") : line;
+    return line.isEmpty() ? QCoreApplication::translate("Backend", "untitled") : line;
 }
 
 void prepareNoteDocument(QTextDocument &document, const QString &markdown) {
@@ -820,13 +823,14 @@ TimeHit findTime(const QString &text) {
 }
 
 QVector<int> extractDays(QString &text) {
-    const QString lower = text.toLower();
     QVector<int> days;
     auto take = [&](const QString &word, const QVector<int> &set) {
-        const int at = lower.indexOf(word);
-        if (at < 0)
+        const QRegularExpression re(QStringLiteral("\\b") + word + QStringLiteral("\\b"),
+                                    QRegularExpression::CaseInsensitiveOption);
+        const auto match = re.match(text);
+        if (!match.hasMatch())
             return false;
-        text.remove(at, word.size());
+        text.remove(match.capturedStart(), match.capturedLength());
         days = set;
         return true;
     };
@@ -866,7 +870,7 @@ QVector<ParsedAlarm> parseAlarmInputs(const QString &raw) {
         everyMinutes = hours ? count * 60 : count;
         text.remove(intervalMatch.capturedStart(), intervalMatch.capturedLength());
         text = text.simplified();
-        if (everyMinutes <= 0 || 24 * 60 % everyMinutes != 0 || (24 * 60 / everyMinutes) > 24)
+        if (everyMinutes <= 0 || 24 * 60 % everyMinutes != 0 || (24 * 60 / everyMinutes) > 96)
             return {};
     }
     const auto days = extractDays(text);
@@ -891,6 +895,194 @@ QVector<ParsedAlarm> parseAlarmInputs(const QString &raw) {
     return out;
 }
 
+ParsedTimer parseTimerInput(const QString &raw) {
+    QString text = raw.trimmed();
+    if (text.isEmpty())
+        return {};
+    static const QRegularExpression clockShape(QStringLiteral("(?i)(?:^|\\s)\\d{1,2}:\\d{2}\\b|(?:^|\\s)\\d{1,2}\\s*(?:am|pm)\\b"));
+    const bool explicitTimer = text.startsWith(QLatin1String("timer "), Qt::CaseInsensitive);
+    if (!explicitTimer && clockShape.match(text).hasMatch())
+        return {};
+    if (explicitTimer)
+        text = text.mid(6).trimmed();
+    static const QRegularExpression token(
+        QStringLiteral("(?i)(?<![A-Za-z0-9])(\\d+)\\s*(hours?|hrs?|h|minutes?|mins?|m|seconds?|secs?|s)\\b"));
+    auto it = token.globalMatch(text);
+    qint64 totalSec = 0;
+    QVector<QPair<int, int>> spans;
+    while (it.hasNext()) {
+        const auto m = it.next();
+        const qint64 value = m.captured(1).toLongLong();
+        const QString unit = m.captured(2).toLower();
+        if (value <= 0)
+            continue;
+        if (unit.startsWith(QLatin1Char('h')))
+            totalSec += value * 3600;
+        else if (unit.startsWith(QLatin1Char('m')))
+            totalSec += value * 60;
+        else
+            totalSec += value;
+        spans.append({static_cast<int>(m.capturedStart()), static_cast<int>(m.capturedLength())});
+    }
+    if (spans.isEmpty() || totalSec <= 0 || totalSec > 24LL * 3600)
+        return {};
+    QString label = text;
+    for (int i = spans.size() - 1; i >= 0; --i)
+        label.remove(spans.at(i).first, spans.at(i).second);
+    label.remove(QRegularExpression(QStringLiteral("(?i)^\\s*for\\b")));
+    label = label.simplified();
+    return ParsedTimer{static_cast<int>(totalSec), label};
+}
+
+QString resolveTimeZoneId(const QString &query, QString *labelOut) {
+    QString text = query.trimmed();
+    if (text.isEmpty())
+        return {};
+    const auto setLabel = [&](const QString &iana, const QString &preferred) {
+        if (!labelOut)
+            return;
+        if (!preferred.isEmpty()) {
+            *labelOut = preferred;
+            return;
+        }
+        const int slash = iana.lastIndexOf(QLatin1Char('/'));
+        QString city = slash >= 0 ? iana.mid(slash + 1) : iana;
+        city.replace(QLatin1Char('_'), QLatin1Char(' '));
+        *labelOut = city;
+    };
+    const QByteArray rawBytes = text.toUtf8();
+    if (QTimeZone::isTimeZoneIdAvailable(rawBytes)) {
+        const QString canonical = QString::fromUtf8(QTimeZone(rawBytes).id());
+        setLabel(canonical, {});
+        return canonical;
+    }
+    const QString key = text.toLower().simplified();
+    static const QHash<QString, QPair<QString, QString>> aliases = {
+        {QStringLiteral("utc"), {QStringLiteral("UTC"), QStringLiteral("UTC")}},
+        {QStringLiteral("gmt"), {QStringLiteral("Etc/GMT"), QStringLiteral("GMT")}},
+        {QStringLiteral("new york"), {QStringLiteral("America/New_York"), QStringLiteral("New York")}},
+        {QStringLiteral("nyc"), {QStringLiteral("America/New_York"), QStringLiteral("New York")}},
+        {QStringLiteral("est"), {QStringLiteral("America/New_York"), QStringLiteral("New York")}},
+        {QStringLiteral("edt"), {QStringLiteral("America/New_York"), QStringLiteral("New York")}},
+        {QStringLiteral("boston"), {QStringLiteral("America/New_York"), QStringLiteral("Boston")}},
+        {QStringLiteral("miami"), {QStringLiteral("America/New_York"), QStringLiteral("Miami")}},
+        {QStringLiteral("chicago"), {QStringLiteral("America/Chicago"), QStringLiteral("Chicago")}},
+        {QStringLiteral("cst"), {QStringLiteral("America/Chicago"), QStringLiteral("Chicago")}},
+        {QStringLiteral("denver"), {QStringLiteral("America/Denver"), QStringLiteral("Denver")}},
+        {QStringLiteral("mst"), {QStringLiteral("America/Denver"), QStringLiteral("Denver")}},
+        {QStringLiteral("phoenix"), {QStringLiteral("America/Phoenix"), QStringLiteral("Phoenix")}},
+        {QStringLiteral("los angeles"), {QStringLiteral("America/Los_Angeles"), QStringLiteral("Los Angeles")}},
+        {QStringLiteral("la"), {QStringLiteral("America/Los_Angeles"), QStringLiteral("Los Angeles")}},
+        {QStringLiteral("san francisco"), {QStringLiteral("America/Los_Angeles"), QStringLiteral("San Francisco")}},
+        {QStringLiteral("sf"), {QStringLiteral("America/Los_Angeles"), QStringLiteral("San Francisco")}},
+        {QStringLiteral("seattle"), {QStringLiteral("America/Los_Angeles"), QStringLiteral("Seattle")}},
+        {QStringLiteral("pst"), {QStringLiteral("America/Los_Angeles"), QStringLiteral("Los Angeles")}},
+        {QStringLiteral("pdt"), {QStringLiteral("America/Los_Angeles"), QStringLiteral("Los Angeles")}},
+        {QStringLiteral("toronto"), {QStringLiteral("America/Toronto"), QStringLiteral("Toronto")}},
+        {QStringLiteral("vancouver"), {QStringLiteral("America/Vancouver"), QStringLiteral("Vancouver")}},
+        {QStringLiteral("london"), {QStringLiteral("Europe/London"), QStringLiteral("London")}},
+        {QStringLiteral("dublin"), {QStringLiteral("Europe/Dublin"), QStringLiteral("Dublin")}},
+        {QStringLiteral("lisbon"), {QStringLiteral("Europe/Lisbon"), QStringLiteral("Lisbon")}},
+        {QStringLiteral("paris"), {QStringLiteral("Europe/Paris"), QStringLiteral("Paris")}},
+        {QStringLiteral("berlin"), {QStringLiteral("Europe/Berlin"), QStringLiteral("Berlin")}},
+        {QStringLiteral("copenhagen"), {QStringLiteral("Europe/Copenhagen"), QStringLiteral("Copenhagen")}},
+        {QStringLiteral("amsterdam"), {QStringLiteral("Europe/Amsterdam"), QStringLiteral("Amsterdam")}},
+        {QStringLiteral("stockholm"), {QStringLiteral("Europe/Stockholm"), QStringLiteral("Stockholm")}},
+        {QStringLiteral("oslo"), {QStringLiteral("Europe/Oslo"), QStringLiteral("Oslo")}},
+        {QStringLiteral("zurich"), {QStringLiteral("Europe/Zurich"), QStringLiteral("Zurich")}},
+        {QStringLiteral("madrid"), {QStringLiteral("Europe/Madrid"), QStringLiteral("Madrid")}},
+        {QStringLiteral("rome"), {QStringLiteral("Europe/Rome"), QStringLiteral("Rome")}},
+        {QStringLiteral("cet"), {QStringLiteral("Europe/Berlin"), QStringLiteral("CET")}},
+        {QStringLiteral("dubai"), {QStringLiteral("Asia/Dubai"), QStringLiteral("Dubai")}},
+        {QStringLiteral("mumbai"), {QStringLiteral("Asia/Kolkata"), QStringLiteral("Mumbai")}},
+        {QStringLiteral("delhi"), {QStringLiteral("Asia/Kolkata"), QStringLiteral("Delhi")}},
+        {QStringLiteral("kolkata"), {QStringLiteral("Asia/Kolkata"), QStringLiteral("Kolkata")}},
+        {QStringLiteral("bangkok"), {QStringLiteral("Asia/Bangkok"), QStringLiteral("Bangkok")}},
+        {QStringLiteral("singapore"), {QStringLiteral("Asia/Singapore"), QStringLiteral("Singapore")}},
+        {QStringLiteral("hong kong"), {QStringLiteral("Asia/Hong_Kong"), QStringLiteral("Hong Kong")}},
+        {QStringLiteral("shanghai"), {QStringLiteral("Asia/Shanghai"), QStringLiteral("Shanghai")}},
+        {QStringLiteral("beijing"), {QStringLiteral("Asia/Shanghai"), QStringLiteral("Beijing")}},
+        {QStringLiteral("taipei"), {QStringLiteral("Asia/Taipei"), QStringLiteral("Taipei")}},
+        {QStringLiteral("seoul"), {QStringLiteral("Asia/Seoul"), QStringLiteral("Seoul")}},
+        {QStringLiteral("tokyo"), {QStringLiteral("Asia/Tokyo"), QStringLiteral("Tokyo")}},
+        {QStringLiteral("sydney"), {QStringLiteral("Australia/Sydney"), QStringLiteral("Sydney")}},
+        {QStringLiteral("melbourne"), {QStringLiteral("Australia/Melbourne"), QStringLiteral("Melbourne")}},
+        {QStringLiteral("auckland"), {QStringLiteral("Pacific/Auckland"), QStringLiteral("Auckland")}},
+        {QStringLiteral("honolulu"), {QStringLiteral("Pacific/Honolulu"), QStringLiteral("Honolulu")}},
+        {QStringLiteral("sao paulo"), {QStringLiteral("America/Sao_Paulo"), QStringLiteral("São Paulo")}},
+        {QStringLiteral("mexico city"), {QStringLiteral("America/Mexico_City"), QStringLiteral("Mexico City")}}};
+    const auto aliased = aliases.constFind(key);
+    if (aliased != aliases.constEnd() && QTimeZone::isTimeZoneIdAvailable(aliased->first.toUtf8())) {
+        setLabel(aliased->first, aliased->second);
+        return aliased->first;
+    }
+    const QString underscored = key;
+    for (const QByteArray &idBytes : QTimeZone::availableTimeZoneIds()) {
+        const QString id = QString::fromUtf8(idBytes);
+        if (id.compare(text, Qt::CaseInsensitive) == 0) {
+            setLabel(id, {});
+            return id;
+        }
+        const int slash = id.lastIndexOf(QLatin1Char('/'));
+        if (slash >= 0) {
+            QString city = id.mid(slash + 1).toLower();
+            city.replace(QLatin1Char('_'), QLatin1Char(' '));
+            if (city == underscored) {
+                setLabel(id, {});
+                return id;
+            }
+        }
+    }
+    return {};
+}
+
+QJsonObject addZone(QJsonObject doc, const QString &zoneId, const QString &label, qint64 now) {
+    if (zoneId.isEmpty())
+        return doc;
+    const QString cleanLabel = label.trimmed().isEmpty() ? zoneId : label.trimmed();
+    QJsonArray list = doc.value(QStringLiteral("zones")).toArray();
+    for (int i = 0; i < list.size(); ++i) {
+        auto existing = list.at(i).toObject();
+        if (existing.value(QStringLiteral("zoneId")).toString().compare(zoneId, Qt::CaseInsensitive) == 0) {
+            existing.insert(QStringLiteral("label"), cleanLabel);
+            existing.insert(QStringLiteral("updatedAt"), double(now));
+            list[i] = existing;
+            doc.insert(QStringLiteral("zones"), list);
+            return touchExported(doc, now);
+        }
+    }
+    QJsonObject row;
+    row.insert(QStringLiteral("id"), newId(now));
+    row.insert(QStringLiteral("label"), cleanLabel);
+    row.insert(QStringLiteral("zoneId"), zoneId);
+    row.insert(QStringLiteral("createdAt"), double(now));
+    row.insert(QStringLiteral("updatedAt"), double(now));
+    list.append(row);
+    doc.insert(QStringLiteral("zones"), list);
+    return touchExported(doc, now);
+}
+
+QJsonObject deleteZone(QJsonObject doc, const QString &id, qint64 now) {
+    if (id.isEmpty())
+        return doc;
+    QJsonArray list;
+    for (const auto &value : doc.value(QStringLiteral("zones")).toArray()) {
+        if (itemId(value.toObject()) != id)
+            list.append(value);
+    }
+    auto deleted = doc.value(QStringLiteral("deletedZoneIds")).toArray();
+    bool seen = false;
+    for (const auto &value : deleted) {
+        if (value.toString() == id)
+            seen = true;
+    }
+    if (!seen)
+        deleted.append(id);
+    doc.insert(QStringLiteral("zones"), list);
+    doc.insert(QStringLiteral("deletedZoneIds"), deleted);
+    return touchExported(doc, now);
+}
+
 QString formatAlarmTime(int hour, int minute) {
     return QStringLiteral("%1:%2").arg(hour, 2, 10, QLatin1Char('0')).arg(minute, 2, 10, QLatin1Char('0'));
 }
@@ -905,16 +1097,15 @@ QString formatAlarmDays(const QVector<int> &days) {
     if (wanted.isEmpty())
         return {};
     if (wanted.size() == 7)
-        return QStringLiteral("daily");
+        return QCoreApplication::translate("Backend", "daily");
     if (wanted == QVector<int>({1, 2, 3, 4, 5}))
-        return QStringLiteral("weekdays");
+        return QCoreApplication::translate("Backend", "weekdays");
     if (wanted == QVector<int>({6, 7}))
-        return QStringLiteral("weekends");
-    const QStringList names = {QString(), QStringLiteral("Mon"), QStringLiteral("Tue"), QStringLiteral("Wed"),
-                               QStringLiteral("Thu"), QStringLiteral("Fri"), QStringLiteral("Sat"), QStringLiteral("Sun")};
+        return QCoreApplication::translate("Backend", "weekends");
+    const QLocale locale;
     QStringList parts;
     for (int day : wanted)
-        parts.append(names.at(day));
+        parts.append(locale.dayName(day, QLocale::ShortFormat));
     return parts.join(' ');
 }
 
@@ -1176,18 +1367,18 @@ QString evaluateMath(const QString &text) {
 
 QString weatherCode(int code) {
     if (code == 0)
-        return QStringLiteral("clear");
+        return QCoreApplication::translate("Backend", "clear");
     if (code <= 3)
-        return QStringLiteral("cloud");
+        return QCoreApplication::translate("Backend", "cloud");
     if (code <= 48)
-        return QStringLiteral("fog");
+        return QCoreApplication::translate("Backend", "fog");
     if (code <= 67)
-        return QStringLiteral("rain");
+        return QCoreApplication::translate("Backend", "rain");
     if (code <= 77)
-        return QStringLiteral("snow");
+        return QCoreApplication::translate("Backend", "snow");
     if (code <= 82)
-        return QStringLiteral("showers");
-    return QStringLiteral("storm");
+        return QCoreApplication::translate("Backend", "showers");
+    return QCoreApplication::translate("Backend", "storm");
 }
 
 QString articleIdForUrl(const QString &raw) {
@@ -1287,9 +1478,12 @@ QJsonArray parseFeedEpisodes(const QByteArray &xml, const QString &feedUrl) {
     QString enclosure;
     QString guid;
     QString pubDate;
+    QString updatedDate;
     QString duration;
+    QString description;
     bool inItem = false;
     QJsonArray episodes;
+    static const QRegularExpression htmlTags(QStringLiteral("<[^>]+>"));
     while (!reader.atEnd()) {
         reader.readNext();
         if (reader.isStartElement()) {
@@ -1300,17 +1494,40 @@ QJsonArray parseFeedEpisodes(const QByteArray &xml, const QString &feedUrl) {
                 enclosure.clear();
                 guid.clear();
                 pubDate.clear();
+                updatedDate.clear();
                 duration.clear();
+                description.clear();
             } else if (inItem && name == QLatin1String("title")) {
                 itemTitle = reader.readElementText(QXmlStreamReader::IncludeChildElements).trimmed();
             } else if (inItem && (name == QLatin1String("guid") || name == QLatin1String("id"))) {
                 guid = reader.readElementText().trimmed();
             } else if (inItem && (name == QLatin1String("pubDate") || name == QLatin1String("published"))) {
                 pubDate = reader.readElementText().trimmed();
+            } else if (inItem && name == QLatin1String("updated")) {
+                updatedDate = reader.readElementText().trimmed();
             } else if (inItem && name == QLatin1String("duration")) {
                 duration = reader.readElementText().trimmed();
+            } else if (inItem && (name == QLatin1String("description") || name == QLatin1String("summary") ||
+                                  name == QLatin1String("content"))) {
+                const QString rawDesc = reader.readElementText(QXmlStreamReader::IncludeChildElements);
+                if (description.isEmpty() || name == QLatin1String("summary") || name == QLatin1String("description")) {
+                    QString plain = rawDesc;
+                    plain.remove(htmlTags);
+                    plain = plain.simplified();
+                    if (!plain.isEmpty())
+                        description = plain.left(320);
+                }
             } else if (inItem && name == QLatin1String("enclosure")) {
-                enclosure = reader.attributes().value(QStringLiteral("url")).toString();
+                const QString url = reader.attributes().value(QStringLiteral("url")).toString().trimmed();
+                if (!url.isEmpty())
+                    enclosure = url;
+            } else if (inItem && name == QLatin1String("link")) {
+                const auto attrs = reader.attributes();
+                if (attrs.value(QStringLiteral("rel")).toString().compare(QLatin1String("enclosure"), Qt::CaseInsensitive) == 0) {
+                    const QString href = attrs.value(QStringLiteral("href")).toString().trimmed();
+                    if (!href.isEmpty())
+                        enclosure = href;
+                }
             }
         } else if (reader.isEndElement() && (reader.name() == QLatin1String("item") || reader.name() == QLatin1String("entry"))) {
             inItem = false;
@@ -1321,9 +1538,16 @@ QJsonArray parseFeedEpisodes(const QByteArray &xml, const QString &feedUrl) {
             episode.insert(QStringLiteral("showId"), feedUrl);
             episode.insert(QStringLiteral("title"), itemTitle);
             episode.insert(QStringLiteral("enclosureUrl"), enclosure);
-            const QDateTime when = QDateTime::fromString(pubDate, Qt::RFC2822Date);
+            const QString rawDate = pubDate.isEmpty() ? updatedDate : pubDate;
+            QDateTime when = QDateTime::fromString(rawDate, Qt::RFC2822Date);
+            if (!when.isValid())
+                when = QDateTime::fromString(rawDate, Qt::ISODate);
+            if (!when.isValid())
+                when = QDateTime::fromString(rawDate, Qt::ISODateWithMs);
             episode.insert(QStringLiteral("pubDate"), when.isValid() ? double(when.toMSecsSinceEpoch()) : 0);
             episode.insert(QStringLiteral("durationMs"), double(feedDurationMs(duration)));
+            if (!description.isEmpty())
+                episode.insert(QStringLiteral("description"), description);
             episodes.append(episode);
             if (episodes.size() >= 40)
                 break;
@@ -1399,6 +1623,26 @@ double articleReadingFraction(const QJsonObject &doc, const QString &articleId) 
     if (duration <= 0)
         return 0;
     return std::clamp(double(articlePositionMs(doc, articleId)) / double(duration), 0.0, 1.0);
+}
+
+QJsonObject saveArticleProgress(QJsonObject doc, const QString &articleId, qint64 positionMs, qint64 now) {
+    if (articleId.isEmpty())
+        return doc;
+    auto reads = doc.value(QStringLiteral("reads")).toObject();
+    QJsonArray kept;
+    for (const auto &value : reads.value(QStringLiteral("progress")).toArray()) {
+        const auto row = value.toObject();
+        if (row.value(QStringLiteral("articleId")).toString() != articleId)
+            kept.append(value);
+    }
+    QJsonObject next;
+    next.insert(QStringLiteral("articleId"), articleId);
+    next.insert(QStringLiteral("positionMs"), double(qMax<qint64>(0, positionMs)));
+    next.insert(QStringLiteral("updatedAt"), double(now));
+    kept.append(next);
+    reads.insert(QStringLiteral("progress"), kept);
+    doc.insert(QStringLiteral("reads"), reads);
+    return touchExported(doc, now);
 }
 
 QString youtubeIdOf(const QString &raw) {
@@ -1842,10 +2086,12 @@ QJsonObject saveEpisodeProgress(QJsonObject doc, const QString &episodeId, qint6
     next.insert(QStringLiteral("lastPlayedAt"), double(now));
     next.insert(QStringLiteral("finished"), ended || playbackFinished(pos, dur));
     next.insert(QStringLiteral("skipped"), false);
+    if (prev.contains(QStringLiteral("savedAt")) && prev.value(QStringLiteral("savedAt")).toDouble() > 0)
+        next.insert(QStringLiteral("savedAt"), prev.value(QStringLiteral("savedAt")));
     kept.append(next);
     pods.insert(QStringLiteral("progress"), kept);
     doc.insert(QStringLiteral("podcasts"), pods);
-    return doc;
+    return touchExported(doc, now);
 }
 
 constexpr int kDefaultMinute = 8 * 60;
@@ -2065,18 +2311,20 @@ QString habitSchedule(const QJsonObject &habit) {
     if (kind == QLatin1String("daily")) {
         const auto times = habit.value(QStringLiteral("times")).toArray();
         const int minute = times.isEmpty() ? kDefaultMinute : times.first().toInt();
-        return minute == kDefaultMinute ? QStringLiteral("daily") : QStringLiteral("daily at %1").arg(habitMinuteLabel(minute));
+        return minute == kDefaultMinute ? QCoreApplication::translate("Backend", "daily")
+                                        : QCoreApplication::translate("Backend", "daily at %1").arg(habitMinuteLabel(minute));
     }
     if (kind == QLatin1String("interval")) {
         const int every = habit.value(QStringLiteral("everyMinutes")).toInt();
-        return every % 60 == 0 ? QStringLiteral("every %1 hours").arg(every / 60) : QStringLiteral("every %1 minutes").arg(every);
+        return every % 60 == 0 ? QCoreApplication::translate("Backend", "every %1 hours").arg(every / 60)
+                               : QCoreApplication::translate("Backend", "every %1 minutes").arg(every);
     }
     QStringList labels;
     for (const auto &value : habit.value(QStringLiteral("times")).toArray()) {
         const int minute = value.toInt();
         labels.append(habitMinuteLabel(minute));
     }
-    return labels.join(QStringLiteral(" and "));
+    return labels.join(QCoreApplication::translate("Backend", " and "));
 }
 
 qint64 openHabitSlot(const QJsonObject &habit, qint64 now) {
@@ -2227,7 +2475,37 @@ QString habitDayLabel(const QJsonObject &doc, qint64 now) {
         }
     }
     const int percent = due == 0 ? 0 : (completed * 100) / due;
-    return QStringLiteral("%1 of %2 · %3%").arg(completed).arg(due).arg(percent);
+    return QCoreApplication::translate("Backend", "%1 of %2 · %3%").arg(completed).arg(due).arg(percent);
+}
+
+QVariantList habitHistory14(const QJsonObject &doc, qint64 now, const QLocale &locale) {
+    const qint64 todayStart = dayStartMs(now);
+    const auto habits = doc.value(QStringLiteral("habits")).toArray();
+    QVariantList out;
+    for (int offset = -13; offset <= 0; ++offset) {
+        const qint64 start = plusDaysMs(todayStart, offset);
+        const QDate date = QDateTime::fromMSecsSinceEpoch(start).date();
+        int due = 0;
+        int completed = 0;
+        for (const auto &value : habits) {
+            const auto habit = value.toObject();
+            for (qint64 slot : slotsOnDay(habit, start)) {
+                due += 1;
+                if (habitDone(doc, habit.value(QStringLiteral("id")).toString(), slot))
+                    completed += 1;
+            }
+        }
+        const double ratio = due > 0 ? double(completed) / double(due) : 0.0;
+        const QString shortDay = locale.dayName(date.dayOfWeek(), QLocale::ShortFormat);
+        out.append(QVariantMap{{QStringLiteral("label"), shortDay.left(1).toUpper()},
+                               {QStringLiteral("day"), shortDay},
+                               {QStringLiteral("date"), date.toString(Qt::ISODate)},
+                               {QStringLiteral("completed"), completed},
+                               {QStringLiteral("due"), due},
+                               {QStringLiteral("ratio"), ratio},
+                               {QStringLiteral("isToday"), offset == 0}});
+    }
+    return out;
 }
 
 QJsonObject dueHabit(const QJsonObject &doc, qint64 now, const QSet<QString> &reminded) {

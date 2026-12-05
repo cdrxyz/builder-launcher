@@ -95,12 +95,8 @@ ApplicationWindow {
                 quitDialog.close()
             else if (win.helpVisible)
                 win.helpVisible = false
-            else if (backend.page === "note")
-                backend.go("notes")
-            else if (backend.page === "video")
-                backend.go("videos")
             else
-                backend.go("home")
+                backend.navigateUp()
         }
     }
 
@@ -220,6 +216,61 @@ ApplicationWindow {
                     }
                 }
                 Item { Layout.fillWidth: true }
+                RowLayout {
+                    visible: backend.page === "clock"
+                    spacing: 4
+                    Layout.alignment: Qt.AlignVCenter
+                    Repeater {
+                        model: [
+                            { label: "+1m", secs: 60 },
+                            { label: "+5m", secs: 300 },
+                            { label: "+10m", secs: 600 },
+                            { label: "+25m", secs: 1500 }
+                        ]
+                        AbstractButton {
+                            id: timerPreset
+                            required property var modelData
+                            hoverEnabled: true
+                            onClicked: backend.startTimer(modelData.secs)
+                            Layout.preferredWidth: presetLabel.implicitWidth + 14
+                            Layout.preferredHeight: 28
+                            contentItem: Text {
+                                id: presetLabel
+                                text: timerPreset.modelData.label
+                                color: "#d7d7de"
+                                font.pixelSize: 12
+                                horizontalAlignment: Text.AlignHCenter
+                                verticalAlignment: Text.AlignVCenter
+                            }
+                            background: Rectangle {
+                                color: timerPreset.down ? "#2a2a30" : (timerPreset.hovered ? "#1c1c22" : "#16161a")
+                                radius: Math.min(4, theme.radius)
+                            }
+                        }
+                    }
+                }
+                AbstractButton {
+                    id: showOrderButton
+                    visible: backend.page === "show"
+                    hoverEnabled: true
+                    onClicked: backend.toggleShowEpisodeOrder()
+                    Layout.preferredWidth: showOrderLabel.implicitWidth + 16
+                    Layout.preferredHeight: 32
+                    Layout.alignment: Qt.AlignVCenter
+                    Accessible.name: qsTr("Episode order")
+                    contentItem: Text {
+                        id: showOrderLabel
+                        text: backend.showEpisodeOrder === "OLDEST" ? qsTr("Oldest first") : qsTr("Newest first")
+                        color: "#d7d7de"
+                        font.pixelSize: 13
+                        horizontalAlignment: Text.AlignHCenter
+                        verticalAlignment: Text.AlignVCenter
+                    }
+                    background: Rectangle {
+                        color: showOrderButton.down ? "#2a2a30" : (showOrderButton.hovered ? "#1c1c22" : "transparent")
+                        radius: Math.min(4, theme.radius)
+                    }
+                }
                 AbstractButton {
                     id: printNoteButton
                     visible: backend.page === "note"
@@ -285,11 +336,69 @@ ApplicationWindow {
                 Layout.fillHeight: true
                 currentIndex: backend.page === "settings" ? 1 : backend.page === "note" || backend.page === "article" ? 2 : backend.page === "stock" ? 3 : backend.page === "video" ? 4 : 0
 
+                ColumnLayout {
+                    spacing: 8
+                    Rectangle {
+                        visible: backend.page === "habits" && !backend.menuOpen && backend.habitGraph.length > 0
+                        Layout.fillWidth: true
+                        implicitHeight: 92
+                        radius: win.pad
+                        color: "#16161a"
+                        RowLayout {
+                            anchors.fill: parent
+                            anchors.margins: 10
+                            spacing: 6
+                            Repeater {
+                                model: backend.habitGraph
+                                ColumnLayout {
+                                    required property var modelData
+                                    Layout.fillWidth: true
+                                    Layout.fillHeight: true
+                                    spacing: 4
+                                    Item {
+                                        Layout.fillWidth: true
+                                        Layout.fillHeight: true
+                                        Rectangle {
+                                            anchors.fill: parent
+                                            radius: Math.min(3, theme.radius)
+                                            color: "#222228"
+                                        }
+                                        Rectangle {
+                                            anchors.left: parent.left
+                                            anchors.right: parent.right
+                                            anchors.bottom: parent.bottom
+                                            height: modelData.due > 0 ? Math.max(modelData.completed > 0 ? 4 : 0, Math.round(parent.height * modelData.ratio)) : 0
+                                            radius: Math.min(3, theme.radius)
+                                            color: modelData.isToday ? theme.accent : "#3DDC97"
+                                            opacity: modelData.isToday ? 1.0 : 0.78
+                                        }
+                                        ToolTip.visible: barHover.hovered
+                                        ToolTip.text: modelData.day + " · " + modelData.completed + "/" + modelData.due
+                                        HoverHandler { id: barHover }
+                                    }
+                                    Label {
+                                        text: modelData.label
+                                        color: modelData.isToday ? theme.accent : "#9a9aa3"
+                                        font.pixelSize: 11
+                                        font.bold: modelData.isToday
+                                        Layout.alignment: Qt.AlignHCenter
+                                    }
+                                }
+                            }
+                        }
+                    }
+
                 ListView {
                     id: list
+                    Layout.fillWidth: true
+                    Layout.fillHeight: true
                     clip: true
                     spacing: 4
                     reuseItems: true
+                    ScrollBar.vertical: ScrollBar {
+                        policy: ScrollBar.AsNeeded
+                        minimumSize: 0.1
+                    }
                     model: backend.menuOpen ? backend.menu : backend.rows
                     // A press on a list that can be reordered is a drag, not a flick.
                     interactive: backend.reorderCount < 2
@@ -438,12 +547,30 @@ ApplicationWindow {
                         readonly property string phase: backend.taskSettleTick >= 0 ? backend.taskPhase(modelData.id) : ""
                         readonly property bool marked: phase === "hold" || phase === "leave" || modelData.kind === "done"
                         readonly property int fullHeight: Math.max(52, row.implicitHeight + 16)
+                        property bool animateShown: false
+                        property string boundId: modelData.id
                         property real shown: phase === "leave" ? 0 : 1
+                        onBoundIdChanged: {
+                            animateShown = false
+                            shown = phase === "leave" ? 0 : 1
+                            Qt.callLater(function() { animateShown = true })
+                        }
+                        ListView.onPooled: {
+                            animateShown = false
+                            shown = 1
+                        }
+                        ListView.onReused: {
+                            animateShown = false
+                            shown = phase === "leave" ? 0 : 1
+                            Qt.callLater(function() { animateShown = true })
+                        }
+                        Component.onCompleted: animateShown = true
                         implicitHeight: fullHeight * shown
                         height: implicitHeight
                         opacity: shown
                         clip: true
                         Behavior on shown {
+                            enabled: taskRow.animateShown
                             NumberAnimation { duration: backend.taskLeaveMs; easing.type: Easing.InOutQuad }
                         }
                         z: list.dragging && index === list.dragFrom ? 2 : 0
@@ -770,6 +897,7 @@ ApplicationWindow {
                         }
                     }
                 }
+                }
 
                 SettingsForm { }
                 DetailPane { id: editor }
@@ -823,18 +951,147 @@ ApplicationWindow {
             Rectangle {
                 visible: backend.nowPlaying.length > 0
                 Layout.fillWidth: true
-                height: 36
+                implicitHeight: playerCol.implicitHeight + 12
                 radius: win.pad
                 color: "#16161a"
-                RowLayout {
-                    anchors.fill: parent
-                    anchors.leftMargin: 12
-                    anchors.rightMargin: 12
-                    Label { text: backend.playing ? "▶" : "❚❚"; color: theme.accent }
-                    Label { text: backend.nowPlaying; elide: Text.ElideRight; Layout.fillWidth: true }
-                    Label { text: backend.positionLabel; color: "#9a9aa3" }
+                ColumnLayout {
+                    id: playerCol
+                    anchors.left: parent.left
+                    anchors.right: parent.right
+                    anchors.verticalCenter: parent.verticalCenter
+                    anchors.leftMargin: 10
+                    anchors.rightMargin: 10
+                    spacing: 2
+                    RowLayout {
+                        Layout.fillWidth: true
+                        spacing: 4
+                        AbstractButton {
+                            id: skipBackBtn
+                            hoverEnabled: true
+                            onClicked: backend.skipPlayback(-15000)
+                            Layout.preferredWidth: 36
+                            Layout.preferredHeight: 28
+                            Accessible.name: qsTr("Back 15 seconds")
+                            contentItem: Text {
+                                text: "-15s"
+                                color: "#d7d7de"
+                                font.pixelSize: 12
+                                horizontalAlignment: Text.AlignHCenter
+                                verticalAlignment: Text.AlignVCenter
+                            }
+                            background: Rectangle {
+                                color: skipBackBtn.down ? "#2a2a30" : (skipBackBtn.hovered ? "#222228" : "transparent")
+                                radius: Math.min(4, theme.radius)
+                            }
+                            ToolTip.visible: skipBackBtn.hovered
+                            ToolTip.text: qsTr("Back 15 seconds")
+                            ToolTip.delay: 500
+                        }
+                        AbstractButton {
+                            id: playPauseBtn
+                            hoverEnabled: true
+                            onClicked: backend.playPause()
+                            Layout.preferredWidth: 32
+                            Layout.preferredHeight: 28
+                            Accessible.name: backend.playing ? qsTr("Pause") : qsTr("Play")
+                            contentItem: Text {
+                                text: backend.playing ? "❚❚" : "▶"
+                                color: theme.accent
+                                font.pixelSize: 14
+                                horizontalAlignment: Text.AlignHCenter
+                                verticalAlignment: Text.AlignVCenter
+                            }
+                            background: Rectangle {
+                                color: playPauseBtn.down ? "#2a2a30" : (playPauseBtn.hovered ? "#222228" : "transparent")
+                                radius: Math.min(4, theme.radius)
+                            }
+                            ToolTip.visible: playPauseBtn.hovered
+                            ToolTip.text: backend.playing ? qsTr("Pause") : qsTr("Play")
+                            ToolTip.delay: 500
+                        }
+                        AbstractButton {
+                            id: skipFwdBtn
+                            hoverEnabled: true
+                            onClicked: backend.skipPlayback(30000)
+                            Layout.preferredWidth: 38
+                            Layout.preferredHeight: 28
+                            Accessible.name: qsTr("Forward 30 seconds")
+                            contentItem: Text {
+                                text: "+30s"
+                                color: "#d7d7de"
+                                font.pixelSize: 12
+                                horizontalAlignment: Text.AlignHCenter
+                                verticalAlignment: Text.AlignVCenter
+                            }
+                            background: Rectangle {
+                                color: skipFwdBtn.down ? "#2a2a30" : (skipFwdBtn.hovered ? "#222228" : "transparent")
+                                radius: Math.min(4, theme.radius)
+                            }
+                            ToolTip.visible: skipFwdBtn.hovered
+                            ToolTip.text: qsTr("Forward 30 seconds")
+                            ToolTip.delay: 500
+                        }
+                        Label {
+                            text: backend.nowPlaying
+                            elide: Text.ElideRight
+                            Layout.fillWidth: true
+                            Layout.leftMargin: 4
+                        }
+                        Label { text: backend.positionLabel; color: "#9a9aa3"; font.pixelSize: 12 }
+                        AbstractButton {
+                            id: speedBtn
+                            hoverEnabled: true
+                            onClicked: speedMenu.open()
+                            Layout.preferredWidth: speedLabel.implicitWidth + 14
+                            Layout.preferredHeight: 28
+                            Accessible.name: qsTr("Playback speed")
+                            contentItem: Text {
+                                id: speedLabel
+                                text: (Math.round(backend.playbackRate * 10) / 10) + "×"
+                                color: theme.accent
+                                font.pixelSize: 12
+                                horizontalAlignment: Text.AlignHCenter
+                                verticalAlignment: Text.AlignVCenter
+                            }
+                            background: Rectangle {
+                                color: speedBtn.down ? "#2a2a30" : (speedBtn.hovered ? "#222228" : "transparent")
+                                radius: Math.min(4, theme.radius)
+                            }
+                            ToolTip.visible: speedBtn.hovered
+                            ToolTip.text: qsTr("Playback speed")
+                            ToolTip.delay: 500
+                            Menu {
+                                id: speedMenu
+                                y: -height
+                                Repeater {
+                                    model: [0.8, 1.0, 1.2, 1.5, 1.8, 2.0]
+                                    MenuItem {
+                                        required property real modelData
+                                        text: (Math.round(modelData * 10) / 10) + "×"
+                                        highlighted: Math.abs(backend.playbackRate - modelData) < 0.05
+                                        onTriggered: backend.setPlaybackRate(modelData)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    Slider {
+                        id: seekSlider
+                        visible: backend.playbackSeekable
+                        Layout.fillWidth: true
+                        implicitHeight: 20
+                        from: 0.0
+                        to: 1.0
+                        Material.accent: theme.accent
+                        onMoved: backend.seekPlayback(value)
+                        Binding {
+                            target: seekSlider
+                            property: "value"
+                            value: backend.playbackPosition
+                            when: !seekSlider.pressed
+                        }
+                    }
                 }
-                MouseArea { anchors.fill: parent; onClicked: backend.playPause() }
             }
 
             RowLayout {
@@ -901,6 +1158,19 @@ ApplicationWindow {
                             } else if (event.key === Qt.Key_Right && text.length === 0 && backend.page === "home" && !backend.menuOpen) {
                                 backend.nudgeHomePane(-80)
                                 event.accepted = true
+                            } else if (text.length === 0 && backend.page === "stock" && !backend.menuOpen && event.key >= Qt.Key_1 && event.key <= Qt.Key_6) {
+                                const ranges = backend.stockRanges
+                                const idx = event.key - Qt.Key_1
+                                if (idx >= 0 && idx < ranges.length) {
+                                    backend.setStockRange(ranges[idx])
+                                    event.accepted = true
+                                }
+                            } else if (text.length === 0 && backend.page === "stock" && !backend.menuOpen && event.key === Qt.Key_Left) {
+                                backend.stepStockScrub(-1)
+                                event.accepted = true
+                            } else if (text.length === 0 && backend.page === "stock" && !backend.menuOpen && event.key === Qt.Key_Right) {
+                                backend.stepStockScrub(1)
+                                event.accepted = true
                             }
                         }
                         Component.onCompleted: forceActiveFocus()
@@ -938,29 +1208,54 @@ ApplicationWindow {
             color: "#cc0e0e10"
             MouseArea {
                 anchors.fill: parent
-                onClicked: win.helpVisible = false
+                onClicked: if (backend.alert.length === 0) win.helpVisible = false
             }
-            Column {
+            Flickable {
+                id: overlayScroll
                 anchors.centerIn: parent
-                spacing: 8
                 width: Math.min(480, parent.width - 48)
-                Label {
-                    text: backend.alert.length > 0 ? backend.alert : qsTr("Shortcuts")
-                    font.pixelSize: 22
-                    color: theme.accent
-                    width: parent.width
-                    wrapMode: Text.WordWrap
+                height: Math.min(overlayCol.implicitHeight, parent.height - 48)
+                contentWidth: width
+                contentHeight: overlayCol.implicitHeight
+                clip: true
+                boundsBehavior: Flickable.StopAtBounds
+                flickableDirection: Flickable.VerticalFlick
+                ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
+                WheelHandler {
+                    blocking: true
+                    onWheel: wheel => {
+                        const notch = Math.max(1, Application.styleHints.wheelScrollLines) * 24 * 4
+                        const dy = wheel.angleDelta.y !== 0 ? wheel.angleDelta.y / 120 * notch : wheel.pixelDelta.y * 4
+                        if (dy !== 0) {
+                            overlayScroll.cancelFlick()
+                            const bottom = Math.max(0, overlayScroll.contentHeight - overlayScroll.height)
+                            overlayScroll.contentY = Math.max(0, Math.min(bottom, overlayScroll.contentY - dy))
+                        }
+                        wheel.accepted = true
+                    }
                 }
-                Label { text: backend.alertTime; visible: backend.alert.length > 0; font.pixelSize: 28 }
-                Repeater {
-                    model: backend.alert.length > 0 ? [] : backend.shortcutRows()
-                    Label { required property string modelData; text: modelData; color: "#d7d7de"; width: parent.width; wrapMode: Text.WordWrap }
-                }
-                Row {
+                Column {
+                    id: overlayCol
+                    width: overlayScroll.width - 12
                     spacing: 8
-                    visible: backend.alert.length > 0
-                    Button { text: qsTr("Snooze"); onClicked: backend.snoozeAlert(); Material.accent: theme.accent }
-                    Button { text: qsTr("Dismiss"); onClicked: backend.dismissAlert() }
+                    Label {
+                        text: backend.alert.length > 0 ? backend.alert : qsTr("Shortcuts")
+                        font.pixelSize: 22
+                        color: theme.accent
+                        width: parent.width
+                        wrapMode: Text.WordWrap
+                    }
+                    Label { text: backend.alertTime; visible: backend.alert.length > 0; font.pixelSize: 28 }
+                    Repeater {
+                        model: backend.alert.length > 0 ? [] : backend.shortcutRows()
+                        Label { required property string modelData; text: modelData; color: "#d7d7de"; width: parent.width; wrapMode: Text.WordWrap }
+                    }
+                    Row {
+                        spacing: 8
+                        visible: backend.alert.length > 0
+                        Button { text: qsTr("Snooze"); onClicked: backend.snoozeAlert(); Material.accent: theme.accent }
+                        Button { text: qsTr("Dismiss"); onClicked: backend.dismissAlert() }
+                    }
                 }
             }
         }

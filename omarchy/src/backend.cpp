@@ -20,6 +20,8 @@
 #include <QUrlQuery>
 #include <QVideoSink>
 #include <QXmlStreamReader>
+#include <algorithm>
+#include <cmath>
 
 namespace {
 
@@ -81,7 +83,23 @@ QString leadingPrompt(const QString &draft) {
 
 QString clockText(qint64 ms) {
     const qint64 seconds = qMax<qint64>(0, ms) / 1000;
+    if (seconds >= 3600) {
+        return QStringLiteral("%1:%2:%3")
+            .arg(seconds / 3600)
+            .arg((seconds % 3600) / 60, 2, 10, QLatin1Char('0'))
+            .arg(seconds % 60, 2, 10, QLatin1Char('0'));
+    }
     return QStringLiteral("%1:%2").arg(seconds / 60).arg(seconds % 60, 2, 10, QLatin1Char('0'));
+}
+
+QString aqiCategory(int aqi) {
+    if (aqi <= 50)
+        return QCoreApplication::translate("Backend", "Good");
+    if (aqi <= 100)
+        return QCoreApplication::translate("Backend", "Moderate");
+    if (aqi <= 150)
+        return QCoreApplication::translate("Backend", "Sensitive");
+    return QCoreApplication::translate("Backend", "Unhealthy");
 }
 
 } // namespace
@@ -95,6 +113,10 @@ Backend::Backend(QObject *parent) : QObject(parent), m_audio(this), m_player(thi
     m_clockTimer.setInterval(15000);
     connect(&m_clockTimer, &QTimer::timeout, this, &Backend::checkAlarms);
     m_clockTimer.start();
+    m_secondTimer.setInterval(1000);
+    connect(&m_secondTimer, &QTimer::timeout, this, &Backend::tickTimers);
+    m_alarmSoundTimer.setInterval(4000);
+    connect(&m_alarmSoundTimer, &QTimer::timeout, this, &Backend::playAlarmChime);
     m_noteSaveTimer.setSingleShot(true);
     m_noteSaveTimer.setInterval(500);
     connect(&m_noteSaveTimer, &QTimer::timeout, this, &Backend::flushNoteSave);
@@ -138,6 +160,8 @@ Backend::Backend(QObject *parent) : QObject(parent), m_audio(this), m_player(thi
 }
 
 Backend::~Backend() {
+    stopAlarmSound();
+    m_secondTimer.stop();
     flushNoteSave();
     m_player.stop();
     m_player.setVideoSink(nullptr);
@@ -154,8 +178,13 @@ void Backend::setVideoSink(QObject *sink) {
 }
 
 void Backend::refreshLocale() {
-    m_locale = deskLocale();
+    m_locale = QLocale();
     rebuild();
+    if (m_page == QLatin1String("stock")) {
+        refreshStockView();
+        emit stockChanged();
+    }
+    emit playbackChanged();
     publishBar();
 }
 
@@ -528,13 +557,7 @@ bool Backend::handleBar(const QJsonObject &command) {
         if (m_nowPlaying.isEmpty())
             return false;
         const int delta = qBound(-300000, command.value(QStringLiteral("ms")).toInt(), 300000);
-        qint64 next = m_player.position() + delta;
-        if (next < 0)
-            next = 0;
-        const qint64 dur = m_player.duration();
-        if (dur > 0 && next > dur)
-            next = dur;
-        m_player.setPosition(next);
+        skipPlayback(delta);
         return true;
     }
     if (name == QLatin1String("toggle")) {
@@ -644,9 +667,39 @@ double Backend::readingFraction() const {
 }
 
 int Backend::displayTemp(double celsius) const {
-    const QString units = m_doc.value(QStringLiteral("settings")).toObject().value(QStringLiteral("weatherUnits")).toString().toUpper();
-    const double value = units == QLatin1String("IMPERIAL") ? celsius * 9.0 / 5.0 + 32.0 : celsius;
+    const double value = weatherUnits() == QLatin1String("IMPERIAL") ? celsius * 9.0 / 5.0 + 32.0 : celsius;
     return qRound(value);
+}
+
+QString Backend::weatherUnits() const {
+    const QString units = m_doc.value(QStringLiteral("settings")).toObject().value(QStringLiteral("weatherUnits")).toString().toUpper();
+    return units == QLatin1String("IMPERIAL") ? QStringLiteral("IMPERIAL") : QStringLiteral("METRIC");
+}
+
+QString Backend::formatWind(double kmh) const {
+    if (weatherUnits() == QLatin1String("IMPERIAL"))
+        return tr("%1 mph").arg(qRound(kmh * 0.621371));
+    return tr("%1 km/h").arg(qRound(kmh));
+}
+
+QString Backend::showEpisodeOrder() const {
+    if (m_page != QLatin1String("show") || m_detailId.isEmpty())
+        return QStringLiteral("NEWEST");
+    for (const auto &value : m_doc.value(QStringLiteral("podcasts")).toObject().value(QStringLiteral("shows")).toArray()) {
+        const auto show = value.toObject();
+        if (show.value(QStringLiteral("feedUrl")).toString().compare(m_detailId, Qt::CaseInsensitive) == 0) {
+            const QString order = show.value(QStringLiteral("episodeOrder")).toString().toUpper();
+            return order == QLatin1String("OLDEST") ? QStringLiteral("OLDEST") : QStringLiteral("NEWEST");
+        }
+    }
+    return QStringLiteral("NEWEST");
+}
+
+double Backend::playbackPosition() const {
+    const qint64 dur = m_player.duration();
+    if (dur <= 0)
+        return 0.0;
+    return std::clamp(double(m_player.position()) / double(dur), 0.0, 1.0);
 }
 
 QString Backend::placeLabel(qint64 positionMs, qint64 durationMs) const {
@@ -718,8 +771,11 @@ QString Backend::weatherPlace() const {
 }
 
 QString Backend::commandHint() const {
-    if (m_prompt == QLatin1String("-"))
+    if (m_prompt == QLatin1String("-")) {
+        if (m_page == QLatin1String("clock"))
+            return tr("7:30 alarm · 5m timer · zone Tokyo");
         return tr("Add a task");
+    }
     if (m_prompt == QLatin1String("+"))
         return tr("New note");
     if (m_prompt == QLatin1String("$"))
@@ -755,7 +811,8 @@ QStringList Backend::shortcutRows() const {
             tr("/keybindings shows these shortcuts. /keys and /shortcuts do too. Ctrl+/ toggles them"),
             tr("? in the bar asks. On the list, ? toggles these shortcuts"),
             tr("Cmd+[ or Alt+Left goes back. Cmd+] or Alt+Right goes forward."),
-            tr("Esc closes the shortcuts, leaves a note, or goes home. Ctrl+Q quits"),
+            tr("Esc steps up one level or closes overlays. Ctrl+Q quits"),
+            tr("On a stock chart, 1–6 switch range and Left/Right scrub points"),
             tr("Drag a row on Tasks, Notes, or Stocks to reorder it. The circle completes or restores a task. A click renames a task or opens the row"),
             tr("The × on a note or a podcast holds the row, then removes it. Press it again to keep the row"),
             tr("Ctrl+P prints the open note, with headings, lists, and emphasis")};
@@ -960,6 +1017,39 @@ void Backend::nudgeHomePane(int dx) {
     rebuild();
 }
 
+void Backend::navigateUp() {
+    if (menuOpen()) {
+        setPrompt(QStringLiteral("-"));
+        return;
+    }
+    if (m_page == QLatin1String("stock") && m_stockScrub >= 0) {
+        clearStockScrub();
+        return;
+    }
+    if (m_page == QLatin1String("note")) {
+        go(QStringLiteral("notes"));
+        return;
+    }
+    if (m_page == QLatin1String("article")) {
+        go(QStringLiteral("articles"));
+        return;
+    }
+    if (m_page == QLatin1String("stock")) {
+        go(QStringLiteral("stocks"));
+        return;
+    }
+    if (m_page == QLatin1String("show")) {
+        go(QStringLiteral("podcasts"));
+        return;
+    }
+    if (m_page == QLatin1String("video")) {
+        go(QStringLiteral("videos"));
+        return;
+    }
+    if (m_page != QLatin1String("home"))
+        go(QStringLiteral("home"));
+}
+
 void Backend::go(const QString &page) {
     m_noteUndoId.clear();
     flushNoteSave();
@@ -1064,6 +1154,7 @@ void Backend::rebuild() {
     pruneSettling();
     m_rows.clear();
     m_menu.clear();
+    m_habitGraph.clear();
     const auto add = [this](const QVariantMap &entry) { m_rows.append(entry); };
     if (m_prompt == QLatin1String("/")) {
         const QString query = m_draft.trimmed().toLower();
@@ -1143,6 +1234,7 @@ void Backend::rebuild() {
                     QStringLiteral("done")));
     } else if (m_page == QLatin1String("habits")) {
         const qint64 now = QDateTime::currentMSecsSinceEpoch();
+        m_habitGraph = habitHistory14(m_doc, now, m_locale);
         const auto settings = m_doc.value(QStringLiteral("settings")).toObject();
         const bool reminders = !settings.contains(QStringLiteral("habitReminders")) || settings.value(QStringLiteral("habitReminders")).toBool();
         const QString sound = settings.value(QStringLiteral("habitSound")).toString(QStringLiteral("PULSE")).toUpper();
@@ -1169,6 +1261,12 @@ void Backend::rebuild() {
         if (!m_composing)
             m_detail = item.value(QStringLiteral("text")).toString();
     } else if (m_page == QLatin1String("clock")) {
+        const qint64 now = QDateTime::currentMSecsSinceEpoch();
+        for (const auto &timer : m_timers) {
+            const qint64 left = timer.running ? qMax<qint64>(0, timer.endAtMs - now) : timer.remainingMs;
+            const QString label = timer.label.isEmpty() ? tr("Timer") : timer.label;
+            add(row(timer.id, clockText(left), label, timer.running ? tr("running") : tr("paused"), QStringLiteral("timer")));
+        }
         for (const auto &value : m_doc.value(QStringLiteral("alarms")).toArray()) {
             const auto alarm = value.toObject();
             const bool on = !alarm.value(QStringLiteral("enabled")).isBool() || alarm.value(QStringLiteral("enabled")).toBool();
@@ -1199,12 +1297,89 @@ void Backend::rebuild() {
         }
     } else if (m_page == QLatin1String("weather")) {
         const auto current = m_forecast.value(QStringLiteral("current")).toObject();
+        const auto daily = m_forecast.value(QStringLiteral("daily")).toObject();
+        const auto hourly = m_forecast.value(QStringLiteral("hourly")).toObject();
         if (current.contains(QStringLiteral("temperature_2m"))) {
             const int code = current.value(QStringLiteral("weather_code")).toInt();
             add(row(QStringLiteral("now"), tr("%1°").arg(displayTemp(current.value(QStringLiteral("temperature_2m")).toDouble())),
                     weatherCode(code), weatherPlace(), QStringLiteral("forecast")));
         }
-        const auto daily = m_forecast.value(QStringLiteral("daily")).toObject();
+        QStringList detailLeft;
+        QStringList detailRight;
+        if (current.contains(QStringLiteral("apparent_temperature")))
+            detailLeft.append(tr("Feels like %1°").arg(displayTemp(current.value(QStringLiteral("apparent_temperature")).toDouble())));
+        if (current.contains(QStringLiteral("relative_humidity_2m")))
+            detailRight.append(tr("Humidity %1%").arg(qRound(current.value(QStringLiteral("relative_humidity_2m")).toDouble())));
+        if (!detailLeft.isEmpty() || !detailRight.isEmpty()) {
+            add(row(QStringLiteral("weather-feels"), detailLeft.join(QStringLiteral(" · ")),
+                    detailRight.join(QStringLiteral(" · ")), {}, QStringLiteral("forecast")));
+        }
+        QString windText;
+        if (current.contains(QStringLiteral("wind_speed_10m")))
+            windText = tr("Wind %1").arg(formatWind(current.value(QStringLiteral("wind_speed_10m")).toDouble()));
+        QString uvText;
+        const auto uvMax = daily.value(QStringLiteral("uv_index_max")).toArray();
+        if (current.contains(QStringLiteral("uv_index")))
+            uvText = tr("UV %1").arg(QString::number(current.value(QStringLiteral("uv_index")).toDouble(), 'f', 1));
+        else if (!uvMax.isEmpty() && uvMax.first().isDouble())
+            uvText = tr("UV %1").arg(QString::number(uvMax.first().toDouble(), 'f', 1));
+        if (!windText.isEmpty() || !uvText.isEmpty()) {
+            add(row(QStringLiteral("weather-wind"), windText.isEmpty() ? uvText : windText,
+                    windText.isEmpty() ? QString() : uvText, {}, QStringLiteral("forecast")));
+        }
+        const auto sunrises = daily.value(QStringLiteral("sunrise")).toArray();
+        const auto sunsets = daily.value(QStringLiteral("sunset")).toArray();
+        if (!sunrises.isEmpty() || !sunsets.isEmpty()) {
+            const auto fmtSun = [](const QString &iso) -> QString {
+                const QDateTime dt = QDateTime::fromString(iso, Qt::ISODate);
+                return dt.isValid() ? dt.toString(QStringLiteral("HH:mm")) : iso;
+            };
+            const QString rise = !sunrises.isEmpty() ? fmtSun(sunrises.first().toString()) : QString();
+            const QString set = !sunsets.isEmpty() ? fmtSun(sunsets.first().toString()) : QString();
+            if (!rise.isEmpty() || !set.isEmpty()) {
+                add(row(QStringLiteral("weather-sun"), rise.isEmpty() ? QString() : tr("Sunrise %1").arg(rise), {},
+                        set.isEmpty() ? QString() : tr("Sunset %1").arg(set), QStringLiteral("forecast")));
+            }
+        }
+        const auto airCurrent = m_airQuality.value(QStringLiteral("current")).toObject();
+        double aqiVal = -1;
+        if (airCurrent.contains(QStringLiteral("us_aqi")) && airCurrent.value(QStringLiteral("us_aqi")).isDouble())
+            aqiVal = airCurrent.value(QStringLiteral("us_aqi")).toDouble();
+        else if (current.contains(QStringLiteral("us_aqi")) && current.value(QStringLiteral("us_aqi")).isDouble())
+            aqiVal = current.value(QStringLiteral("us_aqi")).toDouble();
+        if (aqiVal >= 0) {
+            const int aqiInt = qRound(aqiVal);
+            add(row(QStringLiteral("weather-aqi"), tr("AQI %1").arg(aqiInt), aqiCategory(aqiInt), {},
+                    QStringLiteral("forecast")));
+        }
+        const auto hTimes = hourly.value(QStringLiteral("time")).toArray();
+        const auto hTemps = hourly.value(QStringLiteral("temperature_2m")).toArray();
+        const auto hCodes = hourly.value(QStringLiteral("weather_code")).toArray();
+        const auto hPrecip = hourly.value(QStringLiteral("precipitation_probability")).toArray();
+        if (!hTimes.isEmpty()) {
+            const QDateTime nowLocal = QDateTime::currentDateTime();
+            int startIdx = 0;
+            for (int i = 0; i < hTimes.size(); ++i) {
+                const QDateTime dt = QDateTime::fromString(hTimes.at(i).toString(), Qt::ISODate);
+                if (dt.isValid() && dt >= nowLocal.addSecs(-3599)) {
+                    startIdx = i;
+                    break;
+                }
+            }
+            const int endIdx = qMin(static_cast<int>(hTimes.size()), startIdx + 8);
+            for (int i = startIdx; i < endIdx; ++i) {
+                const QString raw = hTimes.at(i).toString();
+                const QDateTime dt = QDateTime::fromString(raw, Qt::ISODate);
+                const QString clock = dt.isValid() ? dt.toString(QStringLiteral("HH:mm")) : raw;
+                QString sub = hCodes.size() > i ? weatherCode(hCodes.at(i).toInt()) : QString();
+                if (hPrecip.size() > i && hPrecip.at(i).toInt() > 0) {
+                    const QString pop = tr("%1%").arg(hPrecip.at(i).toInt());
+                    sub = sub.isEmpty() ? pop : sub + QStringLiteral(" · ") + pop;
+                }
+                const QString temp = hTemps.size() > i ? tr("%1°").arg(displayTemp(hTemps.at(i).toDouble())) : QString();
+                add(row(QStringLiteral("hour-") + raw, clock, sub, temp, QStringLiteral("forecast")));
+            }
+        }
         const auto times = daily.value(QStringLiteral("time")).toArray();
         const auto highs = daily.value(QStringLiteral("temperature_2m_max")).toArray();
         const auto lows = daily.value(QStringLiteral("temperature_2m_min")).toArray();
@@ -1212,7 +1387,7 @@ void Backend::rebuild() {
         const QDate today = QDate::currentDate();
         for (int index = 0; index < times.size() && index < 7; ++index) {
             const QDate date = QDate::fromString(times.at(index).toString(), Qt::ISODate);
-            const QString name = date == today ? tr("Today") : QLocale().dayName(date.dayOfWeek(), QLocale::ShortFormat);
+            const QString name = date == today ? tr("Today") : m_locale.dayName(date.dayOfWeek(), QLocale::ShortFormat);
             const QString high = highs.size() > index ? QString::number(displayTemp(highs.at(index).toDouble())) : QString();
             const QString low = lows.size() > index ? QString::number(displayTemp(lows.at(index).toDouble())) : QString();
             const QString kind = codes.size() > index ? weatherCode(codes.at(index).toInt()) : QString();
@@ -1227,13 +1402,23 @@ void Backend::rebuild() {
                     show.value(QStringLiteral("author")).toString(), {}, QStringLiteral("show")));
         }
     } else if (m_page == QLatin1String("show")) {
+        const bool oldestFirst = showEpisodeOrder() == QLatin1String("OLDEST");
+        QVector<QJsonObject> episodes;
         for (const auto &value : m_doc.value(QStringLiteral("podcasts")).toObject().value(QStringLiteral("episodes")).toArray()) {
             const auto episode = value.toObject();
             const QString showId = episode.value(QStringLiteral("showId")).toString(episode.value(QStringLiteral("feedUrl")).toString());
             if (showId.compare(m_detailId, Qt::CaseInsensitive) != 0)
                 continue;
-            add(row(episode.value(QStringLiteral("id")).toString(), episode.value(QStringLiteral("title")).toString(), {},
-                    episodePlace(episode), QStringLiteral("episode")));
+            episodes.append(episode);
+        }
+        std::stable_sort(episodes.begin(), episodes.end(), [oldestFirst](const QJsonObject &a, const QJsonObject &b) {
+            const double da = a.value(QStringLiteral("pubDate")).toDouble();
+            const double db = b.value(QStringLiteral("pubDate")).toDouble();
+            return oldestFirst ? da < db : da > db;
+        });
+        for (const auto &episode : episodes) {
+            add(row(episode.value(QStringLiteral("id")).toString(), episode.value(QStringLiteral("title")).toString(),
+                    episode.value(QStringLiteral("description")).toString(), episodePlace(episode), QStringLiteral("episode")));
         }
     } else if (m_page == QLatin1String("articles")) {
         for (const auto &value : m_doc.value(QStringLiteral("reads")).toObject().value(QStringLiteral("articles")).toArray()) {

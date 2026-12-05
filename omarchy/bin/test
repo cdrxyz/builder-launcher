@@ -4,6 +4,7 @@ set -eu
 ROOT="$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)"
 if command -v node >/dev/null 2>&1; then
   node "$ROOT/bin/check-merge.mjs"
+  node "$ROOT/bin/check-i18n.mjs"
 fi
 
 mkdir -p "$ROOT/build/tests"

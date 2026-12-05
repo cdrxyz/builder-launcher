@@ -1,5 +1,6 @@
 #include "http.h"
 
+#include <QCoreApplication>
 #include <QNetworkReply>
 #include <QTimer>
 #include <memory>
@@ -76,7 +77,7 @@ void Http::request(const QString &method, const QUrl &url, const QByteArray &bod
             buffer->append(tail);
         QString message;
         if (error == QNetworkReply::OperationCanceledError)
-            message = QStringLiteral("Request timed out. Try again.");
+            message = QCoreApplication::translate("Backend", "Request timed out. Try again.");
         else if (error != QNetworkReply::NoError && status == 0)
             message = reply->errorString();
         const QByteArray payload = *buffer;

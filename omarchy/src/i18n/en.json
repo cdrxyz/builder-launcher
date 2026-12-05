@@ -1,3 +1,4 @@
 {
+  "%n habits": { "one": "%n habit", "other": "%n habits" },
   "%n open tasks": { "one": "%n open task", "other": "%n open tasks" }
 }

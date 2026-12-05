@@ -19,6 +19,11 @@ struct ParsedAlarm {
     QVector<int> days;
 };
 
+struct ParsedTimer {
+    int durationSec = 0;
+    QString label;
+};
+
 QString newId(qint64 now);
 bool signupCodeOpens(const QString &code);
 
@@ -78,6 +83,10 @@ QString noteMarkdownHtml(const QString &markdown);
 bool writeNotePdf(const QString &markdown, const QString &path);
 
 QVector<ParsedAlarm> parseAlarmInputs(const QString &raw);
+ParsedTimer parseTimerInput(const QString &raw);
+QString resolveTimeZoneId(const QString &query, QString *labelOut = nullptr);
+QJsonObject addZone(QJsonObject doc, const QString &zoneId, const QString &label, qint64 now);
+QJsonObject deleteZone(QJsonObject doc, const QString &id, qint64 now);
 QString formatAlarmTime(int hour, int minute);
 QString formatAlarmDays(const QVector<int> &days);
 QJsonObject addAlarms(QJsonObject doc, const QVector<ParsedAlarm> &alarms, qint64 now);
@@ -110,6 +119,7 @@ QStringList feedsToRefresh(const QJsonObject &doc, qint64 now, const QString &op
 qint64 speechDurationMs(const QString &text);
 qint64 articlePositionMs(const QJsonObject &doc, const QString &articleId);
 double articleReadingFraction(const QJsonObject &doc, const QString &articleId);
+QJsonObject saveArticleProgress(QJsonObject doc, const QString &articleId, qint64 positionMs, qint64 now);
 
 // The page writes a playhead about every 10 seconds, or at once on pause.
 bool playbackDue(qint64 lastSavedAt, qint64 now, qint64 lastPos, qint64 pos, bool force);
@@ -240,9 +250,10 @@ QString formatStockPercent(double percent);
 QString formatStockNumber(double value, bool ok);
 QString formatStockRatio(double value, bool ok);
 QString formatStockVolume(qint64 volume, bool ok);
-QString formatStockMarketCap(double value, bool ok);
+QString formatStockMarketCap(double value, bool ok, const QString &currency = QStringLiteral("USD"));
 QString formatStockYield(double ratio, bool ok);
-QString formatStockChartTime(qint64 timeSec, const QString &range, const QTimeZone &zone);
+QString formatStockChartTime(qint64 timeSec, const QString &range, const QTimeZone &zone,
+                             const QLocale &locale = QLocale(QLocale::English, QLocale::UnitedStates));
 QString formatStockExtended(const StockChart &chart);
 QVector<StockStatRow> stockQuoteStats(const StockChart &day, const StockFundamentals &funds, bool hasBeta, double beta,
                                       bool hasAvgVolume, qint64 avgVolume);
@@ -297,5 +308,6 @@ QJsonObject updateHabit(QJsonObject doc, const QString &id, const QJsonObject &d
 QJsonObject toggleHabit(QJsonObject doc, const QString &id, qint64 slot, qint64 now);
 QJsonObject deleteHabit(QJsonObject doc, const QString &id, qint64 now);
 QString habitDayLabel(const QJsonObject &doc, qint64 now);
+QVariantList habitHistory14(const QJsonObject &doc, qint64 now, const QLocale &locale = QLocale());
 QJsonObject dueHabit(const QJsonObject &doc, qint64 now, const QSet<QString> &reminded);
 
