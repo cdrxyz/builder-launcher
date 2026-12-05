@@ -1,0 +1,391 @@
+package xyz.cdr.builderlauncher.media
+
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import android.os.Looper
+import android.os.SystemClock
+import androidx.annotation.OptIn
+import androidx.core.content.ContextCompat
+import androidx.media3.common.C
+import androidx.media3.common.ForwardingPlayer
+import androidx.media3.common.MediaMetadata
+import androidx.media3.common.Player
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.session.DefaultMediaNotificationProvider
+import androidx.media3.session.MediaSession
+import androidx.media3.session.MediaSessionService
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import xyz.cdr.builderlauncher.R
+import xyz.cdr.builderlauncher.backup.AccountSync
+import xyz.cdr.builderlauncher.podcasts.PodcastPlaybackService
+import xyz.cdr.builderlauncher.podcasts.PodcastPlayer
+import xyz.cdr.builderlauncher.podcasts.Podcasts
+import xyz.cdr.builderlauncher.read.ArticleMedia
+import xyz.cdr.builderlauncher.videos.VideoMedia
+
+@OptIn(UnstableApi::class)
+internal class BuilderForwardingPlayer(
+    delegate: Player,
+    private val callbacks: PlaybackCallbacks,
+) : ForwardingPlayer(delegate) {
+    interface PlaybackCallbacks {
+        fun onPlay() {}
+        fun onPause()
+        fun onStop(): Boolean
+        fun onSeek(positionMs: Long)
+        fun onSkip(deltaMs: Long): Boolean
+        fun currentMetadata(): ActiveMediaMetadata?
+    }
+
+    override fun play() {
+        super.play()
+        callbacks.onPlay()
+    }
+
+    override fun pause() {
+        super.pause()
+        callbacks.onPause()
+    }
+
+    override fun stop() {
+        if (!callbacks.onStop()) {
+            super.stop()
+        }
+    }
+
+    override fun seekTo(positionMs: Long) {
+        super.seekTo(positionMs)
+        callbacks.onSeek(positionMs)
+    }
+
+    override fun seekTo(mediaItemIndex: Int, positionMs: Long) {
+        super.seekTo(mediaItemIndex, positionMs)
+        callbacks.onSeek(positionMs)
+    }
+
+    override fun seekBack() {
+        skipBy(ActiveMediaRegistry.skipDeltaMs(forward = false))
+    }
+
+    override fun seekForward() {
+        skipBy(ActiveMediaRegistry.skipDeltaMs(forward = true))
+    }
+
+    override fun seekToPrevious() {
+        skipBy(ActiveMediaRegistry.skipDeltaMs(forward = false))
+    }
+
+    override fun seekToNext() {
+        skipBy(ActiveMediaRegistry.skipDeltaMs(forward = true))
+    }
+
+    override fun seekToPreviousMediaItem() {
+        skipBy(ActiveMediaRegistry.skipDeltaMs(forward = false))
+    }
+
+    override fun seekToNextMediaItem() {
+        skipBy(ActiveMediaRegistry.skipDeltaMs(forward = true))
+    }
+
+    override fun getSeekBackIncrement(): Long = ActiveMediaRegistry.SKIP_INCREMENT_MS
+
+    override fun getSeekForwardIncrement(): Long = ActiveMediaRegistry.SKIP_INCREMENT_MS
+
+    override fun getAvailableCommands(): Player.Commands {
+        return super.getAvailableCommands()
+            .buildUpon()
+            .add(Player.COMMAND_PLAY_PAUSE)
+            .add(Player.COMMAND_SEEK_IN_CURRENT_MEDIA_ITEM)
+            .add(Player.COMMAND_SEEK_BACK)
+            .add(Player.COMMAND_SEEK_FORWARD)
+            .add(Player.COMMAND_SEEK_TO_PREVIOUS)
+            .add(Player.COMMAND_SEEK_TO_NEXT)
+            .add(Player.COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM)
+            .add(Player.COMMAND_SEEK_TO_NEXT_MEDIA_ITEM)
+            .add(Player.COMMAND_STOP)
+            .build()
+    }
+
+    override fun isCommandAvailable(command: Int): Boolean {
+        return getAvailableCommands().contains(command)
+    }
+
+    override fun getMediaMetadata(): MediaMetadata {
+        val base = super.getMediaMetadata()
+        val fallback = callbacks.currentMetadata() ?: return base
+        val resolved = ActiveMediaRegistry.resolveMetadata(
+            primaryTitle = base.title?.toString(),
+            primarySubtitle = base.artist?.toString(),
+            primaryArtworkUrl = base.artworkUri?.toString(),
+            fallback = fallback,
+        )
+        return base.buildUpon()
+            .apply {
+                if (resolved.title.isNotBlank()) setTitle(resolved.title)
+                if (resolved.subtitle.isNotBlank()) {
+                    setArtist(resolved.subtitle)
+                    if (base.albumTitle.isNullOrBlank()) setAlbumTitle(resolved.subtitle)
+                }
+                if (base.artworkUri == null && resolved.artworkUrl.isNotBlank()) {
+                    setArtworkUri(Uri.parse(resolved.artworkUrl))
+                }
+            }
+            .build()
+    }
+
+    private fun skipBy(deltaMs: Long) {
+        if (callbacks.onSkip(deltaMs)) return
+        val dur = duration.takeIf { it != C.TIME_UNSET && it > 0L } ?: 0L
+        val target = ActiveMediaRegistry.clampedSeekTarget(
+            currentMs = currentPosition.coerceAtLeast(0L),
+            deltaMs = deltaMs,
+            durationMs = dur,
+        )
+        super.seekTo(target)
+        callbacks.onSeek(target)
+    }
+}
+
+@OptIn(UnstableApi::class)
+class BuilderMediaSessionService : MediaSessionService() {
+    private var mediaSession: MediaSession? = null
+    private var fallbackPlayer: ExoPlayer? = null
+    private var attachedDelegate: ExoPlayer? = null
+    private var scope: CoroutineScope? = null
+
+    private val callbacks = object : BuilderForwardingPlayer.PlaybackCallbacks {
+        override fun onPause() {
+            persistActivePlayback()
+            AccountSync.pulse()
+        }
+
+        override fun onStop(): Boolean {
+            val handled = when (ActiveMediaRegistry.activeKind) {
+                MediaKind.PODCAST -> {
+                    PodcastPlayer.stop()
+                    true
+                }
+                MediaKind.ARTICLE -> {
+                    val player = ArticleMedia.player
+                    if (player != null) {
+                        player.pause()
+                        true
+                    } else {
+                        false
+                    }
+                }
+                MediaKind.VIDEO -> {
+                    val player = VideoMedia.player
+                    if (player != null) {
+                        player.stop()
+                        true
+                    } else {
+                        false
+                    }
+                }
+                null -> false
+            }
+            AccountSync.pulse()
+            ActiveMediaRegistry.clear()
+            stopSelf()
+            return handled
+        }
+
+        override fun onSeek(positionMs: Long) {
+            persistActivePlayback()
+            AccountSync.pulse()
+        }
+
+        override fun onSkip(deltaMs: Long): Boolean {
+            val handled = when (ActiveMediaRegistry.activeKind) {
+                MediaKind.PODCAST -> {
+                    PodcastPlayer.skip(deltaMs)
+                    true
+                }
+                MediaKind.ARTICLE -> {
+                    val player = ArticleMedia.player ?: return false
+                    player.skipSession(deltaMs)
+                    true
+                }
+                MediaKind.VIDEO -> {
+                    val player = VideoMedia.player ?: return false
+                    player.skip(deltaMs)
+                    true
+                }
+                null -> false
+            }
+            if (handled) {
+                AccountSync.pulse()
+            }
+            return handled
+        }
+
+        override fun currentMetadata(): ActiveMediaMetadata? = ActiveMediaRegistry.active.value
+    }
+
+    override fun onCreate() {
+        super.onCreate()
+        AccountSync.install(this)
+        PodcastPlayer.attach(this)
+
+        val notificationProvider = DefaultMediaNotificationProvider.Builder(this)
+            .setChannelId(CHANNEL_ID)
+            .setChannelName(R.string.media_notification_channel)
+            .setNotificationId(NOTIFICATION_ID)
+            .build()
+        notificationProvider.setSmallIcon(R.drawable.ic_launcher_fg)
+        setMediaNotificationProvider(notificationProvider)
+
+        val idle = ExoPlayer.Builder(this)
+            .setLooper(Looper.getMainLooper())
+            .setSeekBackIncrementMs(ActiveMediaRegistry.SKIP_INCREMENT_MS)
+            .setSeekForwardIncrementMs(ActiveMediaRegistry.SKIP_INCREMENT_MS)
+            .build()
+        fallbackPlayer = idle
+
+        val initial = resolveActiveExoPlayer() ?: idle
+        attachedDelegate = initial
+        mediaSession = MediaSession.Builder(this, wrap(initial))
+            .setId(SESSION_ID)
+            .setSessionActivity(PodcastPlaybackService.nowPlayingIntent(this))
+            .build()
+
+        val serviceScope = CoroutineScope(Dispatchers.Main.immediate + SupervisorJob())
+        scope = serviceScope
+
+        serviceScope.launch {
+            ActiveMediaRegistry.active.collect { active ->
+                syncActivePlayer()
+                if (active == null && !isAnyMediaPlaying()) {
+                    stopSelf()
+                }
+            }
+        }
+
+        serviceScope.launch {
+            var lastUpload = 0L
+            while (isActive) {
+                delay(Podcasts.POSITION_SYNC_MS)
+                val now = SystemClock.elapsedRealtime()
+                if (!Podcasts.shouldUploadPlayback(lastUpload, now, isAnyMediaPlaying())) continue
+                lastUpload = now
+                AccountSync.pulse()
+            }
+        }
+    }
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        if (intent?.action == ACTION_STOP && ActiveMediaRegistry.active.value == null) {
+            stopSelf()
+            return START_NOT_STICKY
+        }
+        syncActivePlayer()
+        return super.onStartCommand(intent, flags, startId)
+    }
+
+    override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaSession? = mediaSession
+
+    override fun onTaskRemoved(rootIntent: Intent?) {
+        val activePlayer = mediaSession?.player
+        val keepRunning = activePlayer != null &&
+            ActiveMediaRegistry.shouldKeepRunningOnTaskRemoved(
+                isPlaying = activePlayer.isPlaying,
+                playWhenReady = activePlayer.playWhenReady,
+            )
+        if (!keepRunning) {
+            persistActivePlayback()
+            ActiveMediaRegistry.clear()
+            stopSelf()
+        }
+    }
+
+    override fun onDestroy() {
+        scope?.cancel()
+        scope = null
+        persistActivePlayback()
+        mediaSession?.release()
+        mediaSession = null
+        fallbackPlayer?.release()
+        fallbackPlayer = null
+        attachedDelegate = null
+        super.onDestroy()
+    }
+
+    private fun wrap(delegate: ExoPlayer): BuilderForwardingPlayer =
+        BuilderForwardingPlayer(delegate, callbacks)
+
+    private fun syncActivePlayer() {
+        val session = mediaSession ?: return
+        val target = resolveActiveExoPlayer() ?: fallbackPlayer ?: return
+        if (attachedDelegate === target) return
+        attachedDelegate = target
+        session.setPlayer(wrap(target))
+    }
+
+    private fun resolveActiveExoPlayer(): ExoPlayer? = when (ActiveMediaRegistry.activeKind) {
+        MediaKind.PODCAST -> PodcastPlayer.currentExoPlayer()
+        MediaKind.ARTICLE -> ArticleMedia.player?.currentExoPlayer()
+        MediaKind.VIDEO -> VideoMedia.player?.currentExoPlayer()
+        null -> null
+    }
+
+    private fun persistActivePlayback() {
+        when (ActiveMediaRegistry.activeKind) {
+            MediaKind.PODCAST -> PodcastPlayer.persist()
+            MediaKind.ARTICLE -> ArticleMedia.player?.persist()
+            MediaKind.VIDEO -> VideoMedia.player?.persist()
+            null -> {
+                PodcastPlayer.persist()
+                ArticleMedia.player?.persist()
+                VideoMedia.player?.persist()
+            }
+        }
+    }
+
+    private fun isAnyMediaPlaying(): Boolean {
+        val kind = ActiveMediaRegistry.activeKind
+        return when (kind) {
+            MediaKind.PODCAST -> PodcastPlayer.state.value.playing
+            MediaKind.ARTICLE -> ArticleMedia.player?.state?.value?.playing == true
+            MediaKind.VIDEO -> VideoMedia.player?.state?.value?.playing == true
+            null -> PodcastPlayer.state.value.playing ||
+                ArticleMedia.player?.state?.value?.playing == true ||
+                VideoMedia.player?.state?.value?.playing == true
+        }
+    }
+
+    companion object {
+        const val SESSION_ID = "builder-media"
+        const val CHANNEL_ID = "builder-media"
+        const val NOTIFICATION_ID = 44
+        const val ACTION_SYNC = "xyz.cdr.builderlauncher.media.SYNC"
+        const val ACTION_STOP = "xyz.cdr.builderlauncher.media.STOP"
+
+        fun start(context: Context) {
+            val appCtx = context.applicationContext
+            val intent = Intent(appCtx, BuilderMediaSessionService::class.java).setAction(ACTION_SYNC)
+            val started = runCatching { appCtx.startService(intent) != null }.getOrDefault(false)
+            if (!started) {
+                runCatching { ContextCompat.startForegroundService(appCtx, intent) }
+            }
+        }
+
+        fun sync(context: Context) {
+            start(context)
+        }
+
+        fun stop(context: Context) {
+            val appCtx = context.applicationContext
+            val intent = Intent(appCtx, BuilderMediaSessionService::class.java)
+            runCatching { appCtx.stopService(intent) }
+        }
+    }
+}

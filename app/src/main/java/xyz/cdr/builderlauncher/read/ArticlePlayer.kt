@@ -5,12 +5,15 @@ import android.net.Uri
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
+import androidx.annotation.OptIn
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
+import androidx.media3.common.MediaMetadata
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
+import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.exoplayer.ExoPlayer
@@ -51,6 +54,8 @@ class ArticlePlayer(context: Context) : ArticleControls {
         }
     }
 
+    internal fun currentExoPlayer(): ExoPlayer? = player
+
     fun arm(article: ReadArticle, startMs: Long, speed: Float, playing: Boolean) {
         textDuration = Reads.durationMs(article.text)
         pendingWordMs = startMs.coerceIn(0L, textDuration)
@@ -63,18 +68,23 @@ class ArticlePlayer(context: Context) : ArticleControls {
         )
     }
 
+    @OptIn(UnstableApi::class)
     fun play(article: ReadArticle, uri: Uri, headers: Map<String, String>, startMs: Long, speed: Float) {
         val rate = Podcasts.snapSpeed(speed)
         textDuration = Reads.durationMs(article.text)
         pendingWordMs = startMs.coerceIn(0L, textDuration)
         val exo = obtain() ?: return
         runCatching { exo.stop() }
+        val mediaItem = MediaItem.Builder()
+            .setUri(uri)
+            .setMediaMetadata(buildMediaMetadata(article))
+            .build()
         if (uri.scheme == "file" || uri.scheme == "content") {
-            exo.setMediaItem(MediaItem.fromUri(uri))
+            exo.setMediaItem(mediaItem)
         } else {
             val http = DefaultHttpDataSource.Factory().setDefaultRequestProperties(headers)
             val source = ProgressiveMediaSource.Factory(DefaultDataSource.Factory(app, http))
-                .createMediaSource(MediaItem.fromUri(uri))
+                .createMediaSource(mediaItem)
             exo.setMediaSource(source)
         }
         exo.prepare()
@@ -90,13 +100,18 @@ class ArticlePlayer(context: Context) : ArticleControls {
         return exo.playbackState == Player.STATE_READY && exo.playWhenReady
     }
 
+    @OptIn(UnstableApi::class)
     fun playGrowing(article: ReadArticle, file: File, startMs: Long, speed: Float, stillWriting: () -> Boolean) {
         val rate = Podcasts.snapSpeed(speed)
         textDuration = Reads.durationMs(article.text)
         pendingWordMs = startMs.coerceIn(0L, textDuration)
         val exo = obtain() ?: return
         runCatching { exo.stop() }
-        val item = MediaItem.Builder().setUri(Uri.fromFile(file)).setMimeType(androidx.media3.common.MimeTypes.AUDIO_MPEG).build()
+        val item = MediaItem.Builder()
+            .setUri(Uri.fromFile(file))
+            .setMimeType(androidx.media3.common.MimeTypes.AUDIO_MPEG)
+            .setMediaMetadata(buildMediaMetadata(article))
+            .build()
         val source = ProgressiveMediaSource.Factory(GrowingFileDataSource.Factory(file, stillWriting))
             .createMediaSource(item)
         exo.setMediaSource(source)
@@ -111,7 +126,12 @@ class ArticlePlayer(context: Context) : ArticleControls {
     fun appendGrowing(file: File) {
         val exo = player ?: return
         val pos = exo.currentPosition
-        exo.setMediaItem(MediaItem.fromUri(Uri.fromFile(file)))
+        val existingMetadata = exo.currentMediaItem?.mediaMetadata
+        val item = MediaItem.Builder()
+            .setUri(Uri.fromFile(file))
+            .apply { if (existingMetadata != null) setMediaMetadata(existingMetadata) }
+            .build()
+        exo.setMediaItem(item)
         exo.prepare()
         if (pos > 0L) exo.seekTo(pos)
         exo.playWhenReady = true
@@ -213,10 +233,25 @@ class ArticlePlayer(context: Context) : ArticleControls {
         player = null
     }
 
+    private fun buildMediaMetadata(article: ReadArticle): MediaMetadata {
+        val title = article.title.ifBlank { Reads.SAVED_ARTICLES }
+        val artist = article.publication.ifBlank { Reads.SAVED_ARTICLES }
+        return MediaMetadata.Builder()
+            .setTitle(title)
+            .setArtist(artist)
+            .setAlbumTitle(Reads.SAVED_ARTICLES)
+            .build()
+    }
+
+    @OptIn(UnstableApi::class)
     private fun obtain(): ExoPlayer? {
         player?.let { return it }
         val created = ExoPlayer.Builder(app)
+            .setLooper(Looper.getMainLooper())
             .setHandleAudioBecomingNoisy(true)
+            .setWakeMode(C.WAKE_MODE_NETWORK)
+            .setSeekBackIncrementMs(Reads.SKIP_MS)
+            .setSeekForwardIncrementMs(Reads.SKIP_MS)
             .build()
         created.setAudioAttributes(
             AudioAttributes.Builder().setUsage(C.USAGE_MEDIA).setContentType(C.AUDIO_CONTENT_TYPE_SPEECH).build(),
