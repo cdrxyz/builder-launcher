@@ -447,6 +447,17 @@ export function podcastsOf(doc) {
 /** How long an in-memory episode list may be shown before the web app rechecks the feed. */
 export const FEED_STALE_MS = 30 * 60_000;
 
+export function feedKey(url) {
+	return String(url || '').trim().toLowerCase();
+}
+
+export function clampSkipSeconds(currentSec, deltaMs, durationSec) {
+	const current = Number.isFinite(currentSec) ? currentSec : 0;
+	const target = Math.max(0, current + (Number(deltaMs) || 0) / 1000);
+	const cap = Number.isFinite(durationSec) && durationSec > 0 ? durationSec : Infinity;
+	return Math.min(target, cap);
+}
+
 /**
  * Empty shows always hydrate. Shows that already have episodes re-check when
  * lastCheckedAt is missing or older than FEED_STALE_MS. A snapshot export is
@@ -455,9 +466,9 @@ export const FEED_STALE_MS = 30 * 60_000;
  */
 export function showsNeedingFeed(bag, now = Date.now(), staleMs = FEED_STALE_MS) {
 	const shows = bag?.shows || [];
-	const have = new Set((bag?.episodes || []).map((ep) => String(ep.showId || '').toLowerCase()));
+	const have = new Set((bag?.episodes || []).map((ep) => feedKey(ep.showId)));
 	return shows.filter((show) => {
-		const feedUrl = String(show.feedUrl || '').toLowerCase();
+		const feedUrl = feedKey(show.feedUrl);
 		if (!have.has(feedUrl)) return true;
 		const last = Number(show.lastCheckedAt) || 0;
 		return !last || now - last >= staleMs;
@@ -466,17 +477,17 @@ export function showsNeedingFeed(bag, now = Date.now(), staleMs = FEED_STALE_MS)
 
 /** Open show first, so that screen fills before the rest of the library. */
 export function showsInFeedOrder(stale, showId) {
-	const id = String(showId || '').toLowerCase();
+	const id = feedKey(showId);
 	if (!id) return stale || [];
 	return [...(stale || [])].sort((a, b) => {
-		const rank = (show) => (String(show?.feedUrl || '').toLowerCase() === id ? 0 : 1);
+		const rank = (show) => (feedKey(show?.feedUrl) === id ? 0 : 1);
 		return rank(a) - rank(b);
 	});
 }
 
 export function compactEpisode(episode) {
 	if (!episode?.id || !episode.showId) return null;
-	const description = stripTags(episode.description || '').replace(/\s+/g, ' ').trim().slice(0, CATALOG_NOTE_CHARS);
+	const description = decode(stripTags(episode.description || '')).replace(/\s+/g, ' ').trim().slice(0, CATALOG_NOTE_CHARS);
 	return {
 		id: String(episode.id),
 		showId: episode.showId,
@@ -494,7 +505,7 @@ export function compactCatalog(episodes, perShow = CATALOG_PER_SHOW) {
 	for (const episode of episodes || []) {
 		const compact = compactEpisode(episode);
 		if (!compact) continue;
-		const key = String(compact.showId).toLowerCase();
+		const key = feedKey(compact.showId);
 		const list = byShow.get(key) || [];
 		list.push(compact);
 		byShow.set(key, list);
@@ -514,10 +525,10 @@ export function compactCatalog(episodes, perShow = CATALOG_PER_SHOW) {
 export function restoreCatalog(doc, cached) {
 	if (!doc) return doc;
 	const pods = podcastsOf(doc);
-	const feeds = new Set(pods.shows.map((show) => String(show.feedUrl || '').toLowerCase()));
+	const feeds = new Set(pods.shows.map((show) => feedKey(show.feedUrl)));
 	const byId = new Map();
 	for (const episode of cached || []) {
-		if (!episode?.id || !feeds.has(String(episode.showId || '').toLowerCase())) continue;
+		if (!episode?.id || !feeds.has(feedKey(episode.showId))) continue;
 		byId.set(String(episode.id), episode);
 	}
 	for (const episode of pods.episodes) {
@@ -594,24 +605,24 @@ export function savedProgress(previous, episodeId, durationMs, now) {
 }
 
 export function recentEpisodes(shows, episodes, progress) {
-	const feeds = new Set((shows || []).map((show) => String(show.feedUrl || '').toLowerCase()));
+	const feeds = new Set((shows || []).map((show) => feedKey(show.feedUrl)));
 	const byId = new Map((episodes || []).map((episode) => [episode.id, episode]));
 	return [...(progress || [])]
 		.filter((row) => inRecent(row))
 		.sort((a, b) => recentAt(b) - recentAt(a))
 		.map((row) => byId.get(row.episodeId))
-		.filter((episode) => episode && feeds.has(String(episode.showId || '').toLowerCase()));
+		.filter((episode) => episode && feeds.has(feedKey(episode.showId)));
 }
 
 export function catalogEpisodes(shows, episodes) {
-	const feeds = new Set((shows || []).map((show) => String(show.feedUrl || '').toLowerCase()));
+	const feeds = new Set((shows || []).map((show) => feedKey(show.feedUrl)));
 	return [...(episodes || [])]
-		.filter((episode) => feeds.has(String(episode.showId || '').toLowerCase()))
+		.filter((episode) => feeds.has(feedKey(episode.showId)))
 		.sort((a, b) => (b.pubDate || 0) - (a.pubDate || 0));
 }
 
 export function homeRows(shows, episodes, progress, currentEpisodeId = null) {
-	const showById = new Map((shows || []).map((show) => [show.feedUrl, show]));
+	const showById = new Map((shows || []).map((show) => [feedKey(show.feedUrl), show]));
 	const byId = progressMap(progress);
 	const currentId = currentEpisodeId || null;
 	const continueRows = [...byId.values()]
@@ -619,7 +630,7 @@ export function homeRows(shows, episodes, progress, currentEpisodeId = null) {
 		.sort((a, b) => recentAt(b) - recentAt(a))
 		.map((row) => {
 			const episode = (episodes || []).find((item) => item.id === row.episodeId);
-			const show = episode ? showById.get(episode.showId) : null;
+			const show = episode ? showById.get(feedKey(episode.showId)) : null;
 			if (!episode || !show) return null;
 			return { kind: 'continue', episode, show, progress: row };
 		})
@@ -633,7 +644,7 @@ export function homeRows(shows, episodes, progress, currentEpisodeId = null) {
 			if (skipIds.has(episode.id)) return null;
 			const p = byId.get(episode.id);
 			if (finished(p) || skipped(p)) return null;
-			const show = showById.get(episode.showId);
+			const show = showById.get(feedKey(episode.showId));
 			if (!show) return null;
 			return { kind: 'fresh', episode, show };
 		})
@@ -672,14 +683,13 @@ export function formatDuration(ms) {
 export function parseDuration(raw) {
 	const t = String(raw || '').trim();
 	if (!t) return 0;
-	if (/^\d+$/.test(t)) {
-		const n = Number(t);
-		return n > 1000 ? n : n * 1000;
+	if (/^\d+(?:\.\d+)?$/.test(t)) {
+		return Math.round(Number(t) * 1000);
 	}
 	const parts = t.split(':').map((p) => Number(p));
 	if (parts.some((n) => Number.isNaN(n))) return 0;
-	if (parts.length === 3) return ((parts[0] * 3600 + parts[1] * 60 + parts[2]) * 1000);
-	if (parts.length === 2) return ((parts[0] * 60 + parts[1]) * 1000);
+	if (parts.length === 3) return Math.round((parts[0] * 3600 + parts[1] * 60 + parts[2]) * 1000);
+	if (parts.length === 2) return Math.round((parts[0] * 60 + parts[1]) * 1000);
 	return 0;
 }
 
@@ -765,7 +775,8 @@ export function looksLikeFeedUrl(raw) {
 
 export function mergeFeed(existingShows, existingEpisodes, feed) {
 	const shows = [...(existingShows || [])];
-	const idx = shows.findIndex((show) => show.feedUrl === feed.show.feedUrl);
+	const targetKey = feedKey(feed.show.feedUrl);
+	const idx = shows.findIndex((show) => feedKey(show.feedUrl) === targetKey);
 	const mergedShow = {
 		...(idx >= 0 ? shows[idx] : {}),
 		...feed.show,
@@ -774,7 +785,7 @@ export function mergeFeed(existingShows, existingEpisodes, feed) {
 	};
 	if (idx >= 0) shows[idx] = mergedShow;
 	else shows.push(mergedShow);
-	const kept = (existingEpisodes || []).filter((episode) => episode.showId !== feed.show.feedUrl);
+	const kept = (existingEpisodes || []).filter((episode) => feedKey(episode.showId) !== targetKey);
 	return { shows, episodes: [...kept, ...feed.episodes] };
 }
 
@@ -791,20 +802,21 @@ export function applyCheckedFeeds(shows, episodes, parsed, checkedAt) {
 		const merged = mergeFeed(nextShows, nextEpisodes, row.feed);
 		nextShows = merged.shows;
 		nextEpisodes = merged.episodes;
-		const feedUrl = row.feed.show?.feedUrl;
-		const index = nextShows.findIndex((show) => show.feedUrl === feedUrl);
+		const key = feedKey(row.feed.show?.feedUrl);
+		const index = nextShows.findIndex((show) => feedKey(show.feedUrl) === key);
 		if (index >= 0) nextShows[index] = { ...nextShows[index], lastCheckedAt: checkedAt };
 	}
 	return { shows: nextShows, episodes: nextEpisodes, failed };
 }
 
 export function unsubscribe(shows, episodes, progress, feedUrl) {
+	const key = feedKey(feedUrl);
 	return {
-		shows: (shows || []).filter((show) => show.feedUrl !== feedUrl),
-		episodes: (episodes || []).filter((episode) => episode.showId !== feedUrl),
+		shows: (shows || []).filter((show) => feedKey(show.feedUrl) !== key),
+		episodes: (episodes || []).filter((episode) => feedKey(episode.showId) !== key),
 		progress: (progress || []).filter((row) => {
 			const ep = (episodes || []).find((item) => item.id === row.episodeId);
-			return ep && ep.showId !== feedUrl;
+			return ep && feedKey(ep.showId) !== key;
 		}),
 	};
 }
@@ -845,13 +857,34 @@ function stripTags(value) {
 		.replace(/<[^>]+>/g, '');
 }
 
-function decode(value) {
-	return String(value || '')
-		.replace(/&amp;/g, '&')
-		.replace(/&lt;/g, '<')
-		.replace(/&gt;/g, '>')
-		.replace(/&quot;/g, '"')
-		.replace(/&#39;/g, "'");
+const NAMED_ENTITIES = {
+	amp: '&',
+	lt: '<',
+	gt: '>',
+	quot: '"',
+	apos: "'",
+	nbsp: ' ',
+	mdash: '—',
+	ndash: '–',
+	rsquo: '’',
+	lsquo: '‘',
+	rdquo: '”',
+	ldquo: '“',
+	hellip: '…',
+};
+
+export function decode(value) {
+	return String(value || '').replace(/&(#x?[0-9a-fA-F]+|[a-zA-Z]+);/g, (all, token) => {
+		if (token[0] === '#') {
+			const code = token[1] === 'x' || token[1] === 'X'
+				? Number.parseInt(token.slice(2), 16)
+				: Number.parseInt(token.slice(1), 10);
+			if (!Number.isFinite(code) || code < 1 || code > 0x10ffff) return all;
+			return String.fromCodePoint(code);
+		}
+		const mapped = NAMED_ENTITIES[token.toLowerCase()];
+		return mapped !== undefined ? mapped : all;
+	});
 }
 
 function escapeRe(value) {

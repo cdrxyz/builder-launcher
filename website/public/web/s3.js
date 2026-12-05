@@ -1,5 +1,7 @@
 /** Path-style SigV4, matching S3Signer.kt */
 
+import { apiFetch } from './account.js';
+
 export const OBJECT_KEY = 'builder-launcher/backup.enc';
 const UNRESERVED = new Set('ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~');
 const text = new TextEncoder();
@@ -86,12 +88,10 @@ export async function s3Put(creds, body, now = new Date()) {
 }
 
 async function proxyGet(creds) {
-	const headers = { 'content-type': 'application/json' };
-	if (creds.authToken) headers.authorization = `Bearer ${creds.authToken}`;
-	const res = await fetch('/api/s3/get', {
+	const res = await apiFetch('/api/s3/get', {
 		method: 'POST',
-		headers,
-		credentials: 'include',
+		headers: { 'content-type': 'application/json' },
+		token: creds.authToken || '',
 		body: JSON.stringify({
 			endpoint: creds.endpoint,
 			bucket: creds.bucket,
@@ -105,12 +105,10 @@ async function proxyGet(creds) {
 }
 
 async function proxyPut(creds, body) {
-	const headers = { 'content-type': 'application/json' };
-	if (creds.authToken) headers.authorization = `Bearer ${creds.authToken}`;
-	const res = await fetch('/api/s3/put', {
+	const res = await apiFetch('/api/s3/put', {
 		method: 'POST',
-		headers,
-		credentials: 'include',
+		headers: { 'content-type': 'application/json' },
+		token: creds.authToken || '',
 		body: JSON.stringify({
 			endpoint: creds.endpoint,
 			bucket: creds.bucket,
