@@ -15,7 +15,9 @@ export function webPrefixes() {
 }
 
 export const SLASH = [
+	{ name: 'ai', label: 'ask AI' },
 	{ name: 'articles', label: 'saved articles' },
+	{ name: 'clock', label: 'alarms & timers' },
 	{ name: 'habits', label: 'habit tracker' },
 	{ name: 'help', label: 'commands' },
 	{ name: 'home', label: 'home' },
@@ -68,6 +70,8 @@ export function builtinPage(query) {
 		.trim()
 		.toLowerCase();
 	if (!q) return null;
+	if (q === 'ai' || q === 'chat' || q === 'chats') return 'chat';
+	if (q === 'clock' || q === 'alarm' || q === 'alarms' || q === 'timer' || q === 'timers') return 'clock';
 	if (q === 'notes' || q === 'note') return 'notes';
 	if (q === 'stocks' || q === 'stock') return 'stocks';
 	if (q === 'podcasts' || q === 'podcast' || q === 'pods') return 'pods';
@@ -96,5 +100,6 @@ export function pagePrompt(tab) {
 	if (tab === 'read' || tab === 'articles' || tab === 'article') return '>';
 	if (tab === 'videos' || tab === 'video') return '>';
 	if (tab === 'chat' || tab === 'chats') return '?';
+	if (tab === 'clock') return '>';
 	return DEFAULT_PROMPT;
 }

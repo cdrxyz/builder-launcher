@@ -428,10 +428,14 @@ test('prefix typeMode and slash match the phone', () => {
 	assert.equal(pagePrompt('chat'), '?');
 	assert.equal(pagePrompt('chats'), '?');
 	assert.equal(slashResolve('set').name, 'settings');
+	assert.equal(slashResolve('cl').name, 'clock');
+	assert.equal(slashResolve('ai').name, 'ai');
 	assert.deepEqual(
 		slashMatches('').map((row) => row.name),
-		['articles', 'habits', 'help', 'home', 'notes', 'podcasts', 'pull', 'push', 'settings', 'stocks', 'tasks', 'videos', 'weather'],
+		['ai', 'articles', 'clock', 'habits', 'help', 'home', 'notes', 'podcasts', 'pull', 'push', 'settings', 'stocks', 'tasks', 'videos', 'weather'],
 	);
+	assert.equal(builtinPage('ai'), 'chat');
+	assert.equal(builtinPage('clock'), 'clock');
 	assert.equal(builtinPage('notes'), 'notes');
 	assert.equal(builtinPage('weather'), 'weather');
 	assert.equal(builtinPage('articles'), 'read');
@@ -1027,7 +1031,7 @@ test('command dock keeps extra bottom space on iPhone standalone PWA', async () 
 		css,
 		/@media \(display-mode: standalone\) \{\s*\.command-dock \{\s*padding-bottom:\s*max\(3\.5rem, calc\(2\.25rem \+ env\(safe-area-inset-bottom, 0px\)\)\)/s,
 	);
-	assert.match(sw, /builder-launcher-web-v68/);
+	assert.match(sw, /builder-launcher-web-v69/);
 	assert.doesNotMatch(sw, /\/api\/articles\/live/);
 	assert.doesNotMatch(sw, /liveStreams/);
 });
@@ -1101,7 +1105,9 @@ test('PWA chrome uses a gear, auto-sync, now playing, and Android-style tasks', 
 	assert.match(css, /--screen-pad-top:\s*1\.5rem/);
 	assert.match(css, /--tap:\s*3\.25rem/);
 	assert.match(css, /header\.app-bar > \.ghost:first-child::before/);
-	assert.match(css, /\.podcast-mark::before \{[^}]*position:\s*fixed/s);
+	assert.match(css, /\.podcast-mark::before \{[^}]*position:\s*absolute/s);
+	assert.doesNotMatch(css, /\.podcast-mark::before \{[^}]*position:\s*fixed/s);
+	assert.doesNotMatch(css, /header\.app-bar > \.ghost:first-child::before[\s\S]{0,160}position:\s*fixed/);
 	assert.match(css, /--screen-pad-bottom:\s*2\.5rem/);
 	assert.match(css, /padding:\s*var\(--screen-pad-top\) var\(--chrome-inset\) var\(--screen-pad-bottom\)/);
 	assert.match(css, /\.speed-menu \{[^}]*position:\s*fixed/s);
@@ -1562,4 +1568,264 @@ test('podcast parseDuration, skip clamp, case-insensitive feeds, entity decode, 
 	assert.match(js, /savedAt:\s*prev\?\.savedAt \|\| 0/);
 	assert.match(js, /clampSkipSeconds\(audio\.currentTime, deltaMs, audio\.duration\)/);
 	assert.match(js, /decodeHtml\(episode\.description\.replace\(\/<\[\^>\]\+>\/g, ''\)\)/);
+});
+
+test('clock module parses alarms, timers, and world zones accurately (#276)', async () => {
+	const {
+		parseAlarmInput,
+		formatAlarmTime,
+		formatAlarmDays,
+		parseTimerInput,
+		formatTimer,
+		remainingTimerMs,
+		startTimerState,
+		pauseTimerState,
+		resetTimerState,
+		resolveZoneInput,
+		formatZoneTime,
+		sortAlarms,
+	} = await import('../public/web/clock.js');
+
+	// Alarm parsing & formatting
+	assert.deepEqual(parseAlarmInput('7:30 weekdays gym'), { hour: 7, minute: 30, days: [1, 2, 3, 4, 5], label: 'gym' });
+	assert.deepEqual(parseAlarmInput('10:15pm daily stretch'), { hour: 22, minute: 15, days: [1, 2, 3, 4, 5, 6, 7], label: 'stretch' });
+	assert.deepEqual(parseAlarmInput('6:05am mon wed fri run'), { hour: 6, minute: 5, days: [1, 3, 5], label: 'run' });
+	assert.equal(parseAlarmInput('not an alarm'), null);
+	assert.equal(formatAlarmTime(7, 5), '07:05');
+	assert.equal(formatAlarmDays([]), 'once');
+	assert.equal(formatAlarmDays([1, 2, 3, 4, 5]), 'weekdays');
+	assert.equal(formatAlarmDays([6, 7]), 'weekends');
+	assert.equal(formatAlarmDays([1, 2, 3, 4, 5, 6, 7]), 'daily');
+	assert.equal(formatAlarmDays([1, 3, 5]), 'Mon, Wed, Fri');
+	assert.deepEqual(
+		sortAlarms([{ id: 'b', hour: 9, minute: 0 }, { id: 'a', hour: 7, minute: 30 }]).map((a) => a.id),
+		['a', 'b'],
+	);
+
+	// Timer parsing & state transitions
+	assert.deepEqual(parseTimerInput('5m tea'), { durationMs: 300_000, label: 'tea' });
+	assert.deepEqual(parseTimerInput('1h 30m bake'), { durationMs: 5_400_000, label: 'bake' });
+	assert.deepEqual(parseTimerInput('90s'), { durationMs: 90_000, label: '' });
+	assert.deepEqual(parseTimerInput('2:30 pasta'), { durationMs: 150_000, label: 'pasta' });
+	assert.equal(formatTimer(65_000), '1:05');
+	assert.equal(formatTimer(3_661_000), '1:01:01');
+	const t0 = startTimerState({ id: 't1', durationMs: 60_000, remainingMs: 60_000, running: false, endsAt: null }, 1000);
+	assert.equal(t0.running, true);
+	assert.equal(t0.endsAt, 61_000);
+	assert.equal(remainingTimerMs(t0, 21_000), 40_000);
+	const t1 = pauseTimerState(t0, 21_000);
+	assert.equal(t1.running, false);
+	assert.equal(t1.remainingMs, 40_000);
+	const t2 = resetTimerState(t1);
+	assert.equal(t2.remainingMs, 60_000);
+
+	// World clock zones
+	assert.deepEqual(resolveZoneInput('Tokyo'), { label: 'Tokyo', zoneId: 'Asia/Tokyo' });
+	assert.deepEqual(resolveZoneInput('America/New_York'), { label: 'New York', zoneId: 'America/New_York' });
+	assert.equal(resolveZoneInput('Mars/Olympus'), null);
+	assert.match(formatZoneTime('UTC', Date.UTC(2026, 0, 1, 14, 35)), /^14:35$/);
+
+	// App wiring for /clock, alarms, timers, zones, and tombstones
+	const js = await readFile(new URL('../public/web/app.js', import.meta.url), 'utf8');
+	assert.match(js, /else if \(state\.tab === 'clock'\) el\.append\(clockScreen\(\)\)/);
+	assert.match(js, /if \(key === 'clock'\) \{\s*go\('clock'\);/);
+	assert.match(js, /deletedAlarmIds:\s*\[\.\.\.new Set/);
+	assert.match(js, /deletedZoneIds:\s*\[\.\.\.new Set/);
+});
+
+test('AI settings support provider/model/base URL, /ai command, chat provider nav, and new chat (#276)', async () => {
+	const { WEB_PROVIDERS, effectiveProvider, defaultModelOf, providerNeedsBaseUrl, chatPlan } = await import('../public/web/ai.js');
+	assert.deepEqual(WEB_PROVIDERS, ['XAI', 'OPENAI', 'ANTHROPIC', 'GEMINI', 'GROQ', 'OPENROUTER', 'DEEPSEEK', 'MISTRAL', 'HERMES', 'GENERIC']);
+	// New web-only user with an API key should not break on default HERMES
+	assert.equal(effectiveProvider({ apiKey: 'sk-123' }), 'XAI');
+	assert.equal(effectiveProvider({ provider: 'OPENAI', apiKey: 'sk-123' }), 'OPENAI');
+	assert.equal(effectiveProvider({ hermesWebUrl: 'https://hermes.example.com' }), 'HERMES');
+	assert.equal(defaultModelOf('OPENAI'), 'gpt-4o');
+	assert.equal(providerNeedsBaseUrl('HERMES'), true);
+	assert.equal(providerNeedsBaseUrl('GENERIC'), true);
+	assert.equal(providerNeedsBaseUrl('XAI'), false);
+	const plan = chatPlan({ provider: 'GENERIC', hermesBaseUrl: 'https://api.example.com', model: 'my-model', apiKey: 'sk-1' }, [{ role: 'user', content: 'hi' }], 1000);
+	assert.equal(plan.provider, 'GENERIC');
+	assert.equal(plan.model, 'my-model');
+	assert.equal(plan.base, 'https://api.example.com');
+
+	const js = await readFile(new URL('../public/web/app.js', import.meta.url), 'utf8');
+	assert.match(js, /const provider = button\(providerLabel\(effectiveProvider\(view\)\), \(\) => go\('settings'\), 'ghost'\)/);
+	assert.match(js, /button\('new', \(\) => startNewChat\(\), 'ghost'\)/);
+	assert.match(js, /if \(key === 'ai'\) \{\s*go\('chat', '\?'\);/);
+	const aiCard = js.slice(js.indexOf('function aiAccessCard('), js.indexOf('function startNewChat('));
+	assert.match(aiCard, /for \(const id of WEB_PROVIDERS\)/);
+	assert.match(aiCard, /field\('Model', 'model'/);
+	assert.match(aiCard, /field\('Base URL/);
+	assert.match(aiCard, /hermesWebUrl/);
+	assert.match(aiCard, /hermesBaseUrl/);
+});
+
+test('theme, light tone, accent hex, clock face, and homeTodoCount settings work (#276)', async () => {
+	const { resolveThemeSettings, normalizeAccentHex, clampHomeTodoCount } = await import('../public/web/theme.js');
+	assert.deepEqual(resolveThemeSettings({}), {
+		theme: 'CYBERPUNK',
+		tone: 'DARK',
+		accentHex: '',
+		clockFace: 'ANALOG',
+		homeTodoCount: 3,
+	});
+	assert.deepEqual(
+		resolveThemeSettings({ uiTheme: 'ios', uiTone: 'light', accentHex: '007aff', clockFace: 'digital', homeTodoCount: 5 }),
+		{ theme: 'IOS', tone: 'LIGHT', accentHex: '#007AFF', clockFace: 'DIGITAL', homeTodoCount: 5 },
+	);
+	assert.equal(normalizeAccentHex('not-a-color'), '');
+	assert.equal(clampHomeTodoCount(0), 0);
+	assert.equal(clampHomeTodoCount(99), 5);
+	assert.equal(clampHomeTodoCount(-3), 0);
+
+	const css = await readFile(new URL('../public/web/app.css', import.meta.url), 'utf8');
+	const js = await readFile(new URL('../public/web/app.js', import.meta.url), 'utf8');
+	assert.match(css, /:root\[data-tone='light'\]/);
+	assert.match(css, /color-scheme:\s*light/);
+	assert.match(js, /function applyTheme\(\)/);
+	assert.match(js, /root\.dataset\.tone = resolved\.tone\.toLowerCase\(\)/);
+	assert.match(js, /root\.style\.setProperty\('--accent', resolved\.accentHex\)/);
+	assert.match(js, /theme\.clockFace !== 'DIGITAL'/);
+	assert.match(js, /const limit = theme\.homeTodoCount/);
+});
+
+test('notes, stocks, podcasts explicit delete/reorder, settings drawers, and JSON backup export (#276)', async () => {
+	const { moveNotes } = await import('../public/web/items.js');
+	const { moveTicker, watchlistToCsv, parseWatchlistCsv } = await import('../public/web/media.js');
+
+	// Note reorder preserves orderedAt/order ranks
+	const notes = [
+		{ id: 'n1', kind: 'note', text: '# First', createdAt: 30, updatedAt: 30 },
+		{ id: 'n2', kind: 'note', text: '# Second', createdAt: 20, updatedAt: 20 },
+		{ id: 't1', kind: 'todo', text: 'keep todo', createdAt: 10 },
+	];
+	const movedNotes = moveNotes(notes, 0, 1, 100);
+	assert.deepEqual(notesByEdited(movedNotes).map((n) => n.id), ['n2', 'n1']);
+	assert.equal(movedNotes.find((n) => n.id === 'n1').orderedAt, 100);
+	assert.equal(movedNotes.find((n) => n.id === 't1').text, 'keep todo');
+
+	// Stock insert TOP vs BOTTOM, reorder, and CSV helpers
+	const topList = addTicker([{ symbol: 'AAPL', addedAt: 1 }], { symbol: 'MSFT', addedAt: 2 }, 'TOP');
+	assert.deepEqual(topList.map((s) => s.symbol), ['MSFT', 'AAPL']);
+	const botList = addTicker([{ symbol: 'AAPL', addedAt: 1 }], { symbol: 'MSFT', addedAt: 2 }, 'BOTTOM');
+	assert.deepEqual(botList.map((s) => s.symbol), ['AAPL', 'MSFT']);
+	assert.deepEqual(moveTicker(botList, 1, 0).map((s) => s.symbol), ['MSFT', 'AAPL']);
+	assert.equal(watchlistToCsv(botList), 'AAPL, MSFT');
+	assert.deepEqual(parseWatchlistCsv('aapl, msft\nnvda; invalid symbol!').map((s) => s.symbol), ['AAPL', 'MSFT', 'NVDA']);
+
+	const js = await readFile(new URL('../public/web/app.js', import.meta.url), 'utf8');
+	// Notes explicit delete + reorder
+	assert.match(js, /function confirmDeleteNote\(/);
+	assert.match(js, /iconButton\('delete note'/);
+	assert.match(js, /function attachNoteDrag\(/);
+	assert.match(js, /noteMoveButtons\(/);
+	// Stocks explicit delete + settings drawer
+	assert.match(js, /iconButton\('remove ticker'/);
+	assert.match(js, /function stockSettingsDrawer\(/);
+	assert.match(js, /stockInsert:\s*opt/);
+	// Podcasts explicit unsubscribe + episodeOrder toggle
+	assert.match(js, /iconButton\('unsubscribe show'/);
+	assert.match(js, /function setShowEpisodeOrder\(/);
+	assert.match(js, /button\('unsubscribe', \(\) => unsubscribeShow\(show\)/);
+	// JSON backup export
+	assert.match(js, /function exportBackupJson\(\)/);
+	assert.match(js, /builder-launcher-backup\.json/);
+});
+
+test('stock chart race guard, SVG scrub crosshair, pointercancel, and chunked quote batching (#277)', async () => {
+	const { chunkList } = await import('../public/web/media.js');
+	const items100 = Array.from({ length: 100 }, (_, i) => i);
+	const chunks = chunkList(items100, 40);
+	assert.deepEqual(chunks.map((c) => c.length), [40, 40, 20]);
+
+	const js = await readFile(new URL('../public/web/app.js', import.meta.url), 'utf8');
+	assert.match(js, /if \(state\.stockSymbol !== symbol \|\| state\.stockRange !== range\.label\) return;/);
+	assert.match(js, /hairline\.id = 'stock-scrub-line'/);
+	assert.match(js, /dot\.id = 'stock-scrub-dot'/);
+	const paintBody = js.slice(js.indexOf('function paintStockScrub('), js.indexOf('function fileInput('));
+	assert.match(paintBody, /stock-scrub-line/);
+	assert.match(paintBody, /stock-scrub-dot/);
+	assert.match(paintBody, /hairline\.setAttribute\('x1'/);
+	assert.match(paintBody, /dot\.setAttribute\('cx'/);
+	assert.match(js, /box\.addEventListener\('pointercancel', endScrub\)/);
+	const refreshBody = js.slice(js.indexOf('async function refreshQuotes('), js.indexOf('async function searchOrSubscribe('));
+	assert.match(refreshBody, /chunkList\(list, 40\)/);
+	assert.doesNotMatch(refreshBody, /list\.slice\(0, 40\)/);
+});
+
+test('render drafts/caret, edit UX, observer cleanup, drag capture, CSS.escape, weather debounce, history, shortcuts, accessibility (#277)', async () => {
+	const js = await readFile(new URL('../public/web/app.js', import.meta.url), 'utf8');
+	const css = await readFile(new URL('../public/web/app.css', import.meta.url), 'utf8');
+	const html = await readFile(new URL('../public/web/index.html', import.meta.url), 'utf8');
+	const manifest = JSON.parse(await readFile(new URL('../public/web/manifest.webmanifest', import.meta.url), 'utf8'));
+
+	// Settings form draft preservation & command-input caret preservation
+	assert.match(js, /function captureFormDrafts\(/);
+	assert.match(js, /function restoreFormDrafts\(/);
+	assert.match(js, /input\.setSelectionRange\(Math\.min\(cmdCaret\.start, len\), Math\.min\(cmdCaret\.end, len\)\)/);
+
+	// Todo/Habit edit visual indicator, Escape cancel, clear on empty
+	assert.match(js, /className = 'edit-banner'/);
+	assert.match(js, /function cancelEdit\(\)/);
+	assert.match(js, /if \(!state\.draft\.trim\(\) && \(state\.editTodoId \|\| state\.editHabitId\)\)/);
+	assert.match(css, /\.row\.editing \{/);
+
+	// IntersectionObserver root: null + cleanup on render()
+	assert.match(js, /function disconnectObservers\(\)/);
+	const appendWinBody = js.slice(js.indexOf('function appendWindow('), js.indexOf('function dismissEpisode('));
+	assert.match(appendWinBody, /root:\s*null/);
+	assert.match(appendWinBody, /activeObservers\.push\(io\)/);
+
+	// setPointerCapture wrapped in try/catch + cleanup
+	const dragBody = js.slice(js.indexOf('function attachTaskDrag('), js.indexOf('function taskCheckButton('));
+	assert.match(dragBody, /try \{\s*row\.setPointerCapture\(pointerId\);\s*\} catch/);
+	assert.match(dragBody, /lostpointercapture/);
+
+	// CSS.escape in beginCompleteAnim
+	assert.match(js, /\[data-todo-id="\$\{CSS\.escape\(String\(id\)\)\}"\]/);
+
+	// Weather search debounce 300ms + min length 2
+	const weatherCardBody = js.slice(js.indexOf('function weatherCard('), js.indexOf('function weatherScreen('));
+	assert.match(weatherCardBody, /q\.length < 2/);
+	assert.match(weatherCardBody, /setTimeout\(\(\) => searchWeatherPlaces\(q\), 300\)/);
+
+	// Browser history & global keyboard shortcuts
+	assert.match(js, /history\.pushState\(/);
+	assert.match(js, /window\.addEventListener\('popstate'/);
+	assert.match(js, /function onGlobalKeydown\(/);
+	assert.match(js, /event\.key === 'ArrowLeft' \|\| event\.key === 'ArrowRight'/);
+
+	// Home swipe vertical scroll guard + desktop clickable toggle
+	assert.match(js, /Math\.abs\(dx\) <= Math\.abs\(dy\) \* 1\.2/);
+	assert.match(js, /className = 'home-pane-toggle'/);
+
+	// Viewport meta allows pinch-to-zoom
+	assert.doesNotMatch(html, /maximum-scale=1/);
+	assert.doesNotMatch(html, /user-scalable=no/);
+
+	// statRow uses DOM nodes instead of innerHTML
+	const statRowBody = js.slice(js.indexOf('function statRow('), js.indexOf('function stockChartCoords('));
+	assert.doesNotMatch(statRowBody, /innerHTML/);
+	assert.match(statRowBody, /textContent/);
+
+	// fileInput confirms overwrite and hydrates media
+	const fileInputBody = js.slice(js.indexOf('function fileInput('), js.indexOf('const videoAudio'));
+	assert.match(fileInputBody, /confirmOverwriteLocal\(\)/);
+	assert.match(fileInputBody, /hydrateMedia\(\)/);
+
+	// Stale copy updated
+	assert.doesNotMatch(js, /Pull from S3 or type/);
+	assert.match(manifest.description, /habits/i);
+	assert.match(manifest.description, /clock/i);
+
+	// sw.js SHELL lists EVERY .js file in website/public/web except sw.js
+	const webDir = new URL('../public/web/', import.meta.url);
+	const allJs = (await readdir(webDir)).filter((name) => name.endsWith('.js') && name !== 'sw.js');
+	const sw = await readFile(new URL('sw.js', webDir), 'utf8');
+	const shellMatch = sw.match(/const SHELL = \[([\s\S]*?)\];/);
+	const shellEntries = new Set([...shellMatch[1].matchAll(/['"]([^'"]+)['"]/g)].map((m) => m[1]));
+	for (const name of allJs) {
+		assert.ok(shellEntries.has(`./${name}`), `sw.js SHELL must include ./${name}`);
+	}
 });
