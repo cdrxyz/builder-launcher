@@ -1,8 +1,47 @@
-import { currentUser, rateLimit } from './auth';
-import { jsonError } from './safe';
-import { pageStreamUrl, pickStreams, playerAttempts, publicVideoError, streamHostAllowed, youtubeId } from '../../website/public/web/videos.js';
+import { currentUser, rateLimit } from './auth.ts';
+import { isSafeHttpsUrl, jsonError, safeFetch } from './safe.ts';
+import {
+	PLAYER_UA,
+	pageStreamUrl,
+	parsePipedSearch,
+	parsePipedStreams,
+	parseSearchResults,
+	pickStreams,
+	playerAttempts,
+	publicVideoError,
+	searchRequest,
+	streamHostAllowed,
+	youtubeId,
+} from '../../website/public/web/videos.js';
 
 export type VideosEnv = { DB?: D1Database; VAULT?: R2Bucket; STREAM_SECRET?: string };
+
+type QualityStream = {
+	label: string;
+	height: number;
+	videoUrl: string;
+	audioUrl: string;
+	muxed: boolean;
+	videoType: string;
+	audioType: string;
+};
+
+type PickedOk = {
+	ok: true;
+	id: string;
+	title: string;
+	author: string;
+	durationMs: number;
+	description?: string;
+	thumbnailUrl?: string;
+	chapters?: Array<{ title: string; startMs: number }>;
+	audioUrl: string;
+	audioType: string;
+	videoUrl: string;
+	videoType: string;
+	muxed: boolean;
+	qualities?: QualityStream[];
+};
 
 const STREAM_TTL_SEC = 6 * 60 * 60;
 const STREAM_SECRET_KEY = 'stream-auth/secret.txt';
@@ -67,17 +106,66 @@ async function signedPageStreamUrl(env: VideosEnv, kind: string, id: string, ups
 	return `${base}&exp=${exp}&sig=${sig}`;
 }
 
+async function formatStreamUrl(env: VideosEnv, kind: string, id: string, upstream: string): Promise<string> {
+	if (!upstream) return '';
+	if (streamHostAllowed(upstream)) return signedPageStreamUrl(env, kind, id, upstream);
+	return isSafeHttpsUrl(upstream) ? upstream : '';
+}
+
+async function signPickedStreams(env: VideosEnv, id: string, picked: PickedOk): Promise<PickedOk> {
+	const audioUrl = await formatStreamUrl(env, 'audio', id, picked.audioUrl);
+	const videoUrl = await formatStreamUrl(env, 'video', id, picked.videoUrl);
+	const rawQualities = Array.isArray(picked.qualities) ? picked.qualities : [];
+	const signedQualities = await Promise.all(
+		rawQualities.map(async (q) => ({
+			...q,
+			videoUrl: await formatStreamUrl(env, 'video', id, q.videoUrl),
+			audioUrl: await formatStreamUrl(env, 'audio', id, q.audioUrl),
+		})),
+	);
+	return {
+		...picked,
+		audioUrl,
+		videoUrl,
+		qualities: signedQualities.filter((q) => Boolean(q.videoUrl)),
+	};
+}
+
+function safeResolverBase(raw: string | null): string {
+	const text = String(raw || '').trim();
+	if (!text) return '';
+	const parsed = isSafeHttpsUrl(text);
+	if (!parsed) return '';
+	parsed.hash = '';
+	parsed.search = '';
+	return parsed.toString().replace(/\/+$/, '');
+}
+
+async function gateVideosUser(request: Request, env: VideosEnv): Promise<Response | null> {
+	if (!env.DB) return null;
+	const user = await currentUser(request, { DB: env.DB });
+	if (!user) return jsonError('Not signed in', 401);
+	return rateLimit(env.DB, `videos:${user.id}`, 60, 60 * 60);
+}
+
 export async function handleVideos(request: Request, url: URL, env: VideosEnv = {}): Promise<Response | null> {
 	if (url.pathname === '/api/videos/stream' && request.method === 'GET') return streamVideo(request, url, env);
-	if (url.pathname !== '/api/videos/resolve' || request.method !== 'GET') return null;
-	if (env.DB) {
-		const user = await currentUser(request, { DB: env.DB });
-		if (!user) return jsonError('Not signed in', 401);
-		const limited = await rateLimit(env.DB, `videos:${user.id}`, 60, 60 * 60);
-		if (limited) return limited;
-	}
+	if (url.pathname === '/api/videos/resolve' && request.method === 'GET') return resolveVideo(request, url, env);
+	if (url.pathname === '/api/videos/search' && request.method === 'GET') return searchVideos(request, url, env);
+	return null;
+}
+
+async function resolveVideo(request: Request, url: URL, env: VideosEnv): Promise<Response> {
+	const gated = await gateVideosUser(request, env);
+	if (gated) return gated;
 	const id = youtubeId(url.searchParams.get('url') || url.searchParams.get('id') || '');
 	if (!id) return jsonError('Paste a YouTube URL.');
+	const rawResolver = (url.searchParams.get('resolver') || '').trim();
+	let resolverBase = '';
+	if (rawResolver) {
+		resolverBase = safeResolverBase(rawResolver);
+		if (!resolverBase) return jsonError('Resolver URL must be https on a public host', 400);
+	}
 	let last = 'Could not play that video.';
 	for (const call of playerAttempts(id)) {
 		let player: unknown;
@@ -99,13 +187,91 @@ export async function handleVideos(request: Request, url: URL, env: VideosEnv = 
 			last = publicVideoError(picked.reason);
 			continue;
 		}
-		return Response.json({
-			...picked,
-			audioUrl: await signedPageStreamUrl(env, 'audio', id, picked.audioUrl),
-			videoUrl: await signedPageStreamUrl(env, 'video', id, picked.videoUrl),
+		return Response.json(await signPickedStreams(env, id, picked as PickedOk), {
+			headers: { 'cache-control': 'no-store' },
 		});
 	}
+	if (resolverBase) {
+		try {
+			const { response: res } = await safeFetch(
+				`${resolverBase}/streams/${encodeURIComponent(id)}`,
+				{
+					headers: { accept: 'application/json' },
+					signal: AbortSignal.timeout(15_000),
+				},
+				isSafeHttpsUrl,
+				3,
+			);
+			if (res.ok) {
+				const data = await res.json();
+				const picked = parsePipedStreams(id, data);
+				if (picked.ok) {
+					return Response.json(await signPickedStreams(env, id, picked as PickedOk), {
+						headers: { 'cache-control': 'no-store' },
+					});
+				}
+				if (picked.reason) last = publicVideoError(picked.reason);
+			}
+		} catch {
+			// Fall through to returning last error.
+		}
+	}
 	return jsonError(last, last === 'Could not reach YouTube.' ? 502 : 422);
+}
+
+async function searchVideos(request: Request, url: URL, env: VideosEnv): Promise<Response> {
+	const gated = await gateVideosUser(request, env);
+	if (gated) return gated;
+	const q = (url.searchParams.get('q') || '').trim().slice(0, 120);
+	if (!q) return jsonError('q is required', 400);
+	const rawResolver = (url.searchParams.get('resolver') || '').trim();
+	let resolverBase = '';
+	if (rawResolver) {
+		resolverBase = safeResolverBase(rawResolver);
+		if (!resolverBase) return jsonError('Resolver URL must be https on a public host', 400);
+	}
+	let innerTubeOk = false;
+	try {
+		const call = searchRequest(q);
+		const res = await fetch(call.url, {
+			method: 'POST',
+			headers: call.headers,
+			body: call.body,
+			signal: AbortSignal.timeout(15_000),
+		});
+		if (res.ok) {
+			const data = await res.json();
+			const results = parseSearchResults(data);
+			innerTubeOk = true;
+			if (results.length > 0 || !resolverBase) {
+				return Response.json({ results }, { headers: { 'cache-control': 'no-store' } });
+			}
+		}
+	} catch {
+		// Fall through to optional Piped resolver fallback.
+	}
+	if (resolverBase) {
+		try {
+			const { response: res } = await safeFetch(
+				`${resolverBase}/search?q=${encodeURIComponent(q)}&filter=videos`,
+				{
+					headers: { accept: 'application/json' },
+					signal: AbortSignal.timeout(15_000),
+				},
+				isSafeHttpsUrl,
+				3,
+			);
+			if (res.ok) {
+				const data = await res.json();
+				const results = parsePipedSearch(data);
+				return Response.json({ results }, { headers: { 'cache-control': 'no-store' } });
+			}
+		} catch {
+			// Fall through.
+		}
+	}
+	if (innerTubeOk) return Response.json({ results: [] }, { headers: { 'cache-control': 'no-store' } });
+	return jsonError('Could not search videos.', 502);
 }
 
 async function streamAuthorized(request: Request, url: URL, env: VideosEnv): Promise<boolean> {
@@ -129,7 +295,7 @@ async function streamVideo(request: Request, url: URL, env: VideosEnv): Promise<
 	const headers = new Headers();
 	const range = request.headers.get('range');
 	if (range) headers.set('range', range);
-	headers.set('user-agent', 'com.google.android.youtube/20.10.38 (Linux; U; Android 14) gzip');
+	headers.set('user-agent', PLAYER_UA);
 	let current = src;
 	let upstream: Response | null = null;
 	try {

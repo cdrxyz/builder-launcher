@@ -33,6 +33,7 @@ import xyz.cdr.builderlauncher.read.ReadProgress
 import xyz.cdr.builderlauncher.stocks.WatchItem
 import xyz.cdr.builderlauncher.videos.SavedVideo
 import xyz.cdr.builderlauncher.videos.VideoBackup
+import xyz.cdr.builderlauncher.videos.VideoProgress
 import java.security.SecureRandom
 
 class BackupCryptoTest {
@@ -1183,5 +1184,50 @@ class BackupMergeTest {
             restored = BackupSettings(provider = LlmProvider.ANTHROPIC, apiKey = "anth-cloud"),
         )
         assertEquals("anth-cloud", restoredAnthropicWithKey.apiKey)
+    }
+
+    @Test
+    fun backupSettingsAndVideoProgressRoundTripAndMerge() {
+        val local = BackupDocument(
+            exportedAt = 300L,
+            videos = VideoBackup(
+                videos = listOf(SavedVideo("vKeep", "https://www.youtube.com/watch?v=aaaaaaaaaaa", "Keep", addedAt = 50L)),
+                progress = listOf(VideoProgress("vKeep", positionMs = 45_000L, durationMs = 120_000L, lastPlayedAt = 280L)),
+                deletedIds = listOf("vDrop"),
+                deletedAt = mapOf("vDrop" to 200L),
+            ),
+            settings = BackupSettings.from(
+                xyz.cdr.builderlauncher.data.BuilderSettings(videoResolverUrl = "https://piped.example.com"),
+                includeApiKey = false,
+            ),
+        )
+        val remote = BackupDocument(
+            exportedAt = 100L,
+            videos = VideoBackup(
+                videos = listOf(
+                    SavedVideo("vKeep", "https://www.youtube.com/watch?v=aaaaaaaaaaa", "Keep", addedAt = 50L),
+                    SavedVideo("vDrop", "https://www.youtube.com/watch?v=bbbbbbbbbbb", "Drop", addedAt = 50L),
+                ),
+                progress = listOf(
+                    VideoProgress("vKeep", positionMs = 12_000L, durationMs = 120_000L, lastPlayedAt = 150L),
+                    VideoProgress("vDrop", positionMs = 20_000L, durationMs = 60_000L, lastPlayedAt = 90L),
+                ),
+            ),
+            settings = BackupSettings(videoResolverUrl = "https://old.example.com"),
+        )
+        for (merged in listOf(BackupMerge.merge(local, remote), BackupMerge.merge(remote, local))) {
+            assertEquals("https://piped.example.com", merged.settings.videoResolverUrl)
+            assertEquals(1, merged.videos.progress.size)
+            assertEquals("vKeep", merged.videos.progress.single().videoId)
+            assertEquals(45_000L, merged.videos.progress.single().positionMs)
+            assertEquals(120_000L, merged.videos.progress.single().durationMs)
+            assertEquals(280L, merged.videos.progress.single().lastPlayedAt)
+        }
+        val applied = xyz.cdr.builderlauncher.data.SettingsRepository.applyBackupSettings(
+            accounts = emptyMap(),
+            current = xyz.cdr.builderlauncher.data.BuilderSettings(),
+            restored = local.settings,
+        )
+        assertEquals("https://piped.example.com", applied.videoResolverUrl)
     }
 }

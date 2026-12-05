@@ -364,6 +364,17 @@ void BuilderLauncherTests::playbackProgressRoundTrips() {
     QCOMPARE(again.value(QStringLiteral("podcasts")).toObject().value(QStringLiteral("progress")).toArray().size(), 1);
     QVERIFY(again.value(QStringLiteral("podcasts")).toObject().value(QStringLiteral("progress")).toArray().first().toObject().value(QStringLiteral("finished")).toBool());
     QCOMPARE(savedResumeMs(again, QStringLiteral("ep")), 0);
+
+    const auto videoSaved = saveVideoProgress(emptyDoc(1), QStringLiteral("vdQw4w9WgXcQ"), 12000, 60000, 70);
+    QCOMPARE(videoResumeMs(videoSaved, QStringLiteral("vdQw4w9WgXcQ")), 12000);
+    const auto vRow = videoSaved.value(QStringLiteral("videos")).toObject().value(QStringLiteral("progress")).toArray().first().toObject();
+    QCOMPARE(vRow.value(QStringLiteral("videoId")).toString(), QStringLiteral("vdQw4w9WgXcQ"));
+    QCOMPARE(vRow.value(QStringLiteral("positionMs")).toDouble(), 12000.0);
+    QCOMPARE(vRow.value(QStringLiteral("durationMs")).toDouble(), 60000.0);
+    QCOMPARE(vRow.value(QStringLiteral("lastPlayedAt")).toDouble(), 70.0);
+    const auto videoDone = saveVideoProgress(videoSaved, QStringLiteral("vdQw4w9WgXcQ"), 59000, 60000, 80);
+    QCOMPARE(videoDone.value(QStringLiteral("videos")).toObject().value(QStringLiteral("progress")).toArray().size(), 1);
+    QCOMPARE(videoResumeMs(videoDone, QStringLiteral("vdQw4w9WgXcQ")), 0);
 }
 
 void BuilderLauncherTests::feedsRefreshEmptyShowsFirst() {

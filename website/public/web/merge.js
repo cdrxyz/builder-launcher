@@ -1,7 +1,9 @@
 import { alignOpenOrder } from './items.js';
 import { mergeHabits, mergeMarks } from './habits.js';
 import { mergeReads } from './reads.js';
-import { mergeVideos } from './videos.js';
+import { mergeVideoProgress, mergeVideos } from './videos.js';
+
+export { mergeVideoProgress };
 
 function restoredArticleIds(doc) {
 	const bag = doc?.reads || {};
@@ -382,6 +384,7 @@ export function slimDoc(doc) {
 		},
 		videos: {
 			videos: videos.videos || [],
+			progress: videos.progress || [],
 			deletedIds: videos.deletedIds || [],
 			deletedAt: videos.deletedAt && typeof videos.deletedAt === 'object' ? videos.deletedAt : {},
 		},
@@ -536,7 +539,7 @@ export function emptyDoc(now = Date.now()) {
 		watchlist: [],
 		podcasts: { shows: [], episodes: [], progress: [], deletedShowAt: {} },
 		reads: { articles: [], progress: [], deletedIds: [], deletedAt: {} },
-		videos: { videos: [], deletedIds: [], deletedAt: {} },
+		videos: { videos: [], progress: [], deletedIds: [], deletedAt: {} },
 		habits: [],
 		habitMarks: [],
 		deletedHabitIds: [],

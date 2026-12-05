@@ -5,6 +5,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
@@ -25,20 +26,29 @@ class VideosRepository(
     private val json = Json { ignoreUnknownKeys = true; prettyPrint = true }
     private val _videos = MutableStateFlow<List<SavedVideo>>(emptyList())
     val videos: StateFlow<List<SavedVideo>> = _videos.asStateFlow()
+    private val _progress = MutableStateFlow<Map<String, VideoProgress>>(emptyMap())
+    val progress: StateFlow<Map<String, VideoProgress>> = _progress.asStateFlow()
     private var deletedIds: List<String> = emptyList()
     private var deletedAt: Map<String, Long> = emptyMap()
 
     init {
         val stored = load()
         _videos.value = Videos.sorted(stored.videos)
+        _progress.value = stored.progress.associateBy { it.videoId }
         deletedIds = stored.deletedIds
         deletedAt = stored.deletedAt
     }
 
-    fun exportBackup(): VideoBackup = VideoBackup(_videos.value, deletedIds, deletedAt)
+    fun exportBackup(): VideoBackup = VideoBackup(
+        videos = _videos.value,
+        progress = _progress.value.values.toList(),
+        deletedIds = deletedIds,
+        deletedAt = deletedAt,
+    )
 
     fun importBackup(backup: VideoBackup) {
         _videos.value = Videos.sorted(backup.videos)
+        _progress.value = backup.progress.associateBy { it.videoId }
         deletedIds = backup.deletedIds
         deletedAt = backup.deletedAt
         persist()
@@ -47,6 +57,9 @@ class VideosRepository(
     fun remember(video: SavedVideo, now: Long = System.currentTimeMillis()) {
         val (next, dropped) = Videos.addWithDropped(_videos.value, video, now)
         _videos.value = next
+        if (dropped.isNotEmpty()) {
+            _progress.update { map -> map.filterKeys { it !in dropped.toSet() } }
+        }
         deletedIds = Videos.deletedIdsAfterAdd(deletedIds, video.id, dropped)
         deletedAt = Videos.deletedAtAfterAdd(deletedAt, video.id, dropped, now)
         persist()
@@ -54,8 +67,31 @@ class VideosRepository(
 
     fun remove(id: String, now: Long = System.currentTimeMillis()) {
         _videos.value = _videos.value.filterNot { it.id == id }
+        _progress.update { it - id }
         deletedIds = (deletedIds + id).distinct()
         deletedAt = deletedAt + (id to now)
+        persist()
+    }
+
+    fun saveProgress(
+        videoId: String,
+        positionMs: Long,
+        durationMs: Long = 0L,
+        now: Long = System.currentTimeMillis(),
+    ) {
+        if (videoId.isBlank()) return
+        _progress.update { current ->
+            val prev = current[videoId]
+            val dur = if (durationMs > 0L) durationMs else prev?.durationMs ?: 0L
+            current + (
+                videoId to VideoProgress(
+                    videoId = videoId,
+                    positionMs = positionMs.coerceAtLeast(0L),
+                    durationMs = dur.coerceAtLeast(0L),
+                    lastPlayedAt = now,
+                )
+            )
+        }
         persist()
     }
 

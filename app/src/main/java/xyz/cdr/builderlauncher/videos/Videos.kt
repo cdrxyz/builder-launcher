@@ -22,8 +22,17 @@ data class SavedVideo(
 )
 
 @Serializable
+data class VideoProgress(
+    val videoId: String,
+    val positionMs: Long = 0L,
+    val durationMs: Long = 0L,
+    val lastPlayedAt: Long = 0L,
+)
+
+@Serializable
 data class VideoBackup(
     val videos: List<SavedVideo> = emptyList(),
+    val progress: List<VideoProgress> = emptyList(),
     val deletedIds: List<String> = emptyList(),
     val deletedAt: Map<String, Long> = emptyMap(),
 )
@@ -196,11 +205,27 @@ object Videos {
         for (id in rawLegacy) {
             if (id !in videos && id !in restoredIds) deletedSet += id
         }
+        val progress = LinkedHashMap<String, VideoProgress>()
+        (a.progress + b.progress).forEach { row ->
+            if (row.videoId.isBlank() || row.videoId !in videos) return@forEach
+            progress[row.videoId] = mergeProgress(progress[row.videoId], row)
+        }
         return VideoBackup(
             videos = sorted(videos.values.toList()),
+            progress = progress.values.toList(),
             deletedIds = deletedSet.toList(),
             deletedAt = deletedAt,
         )
+    }
+
+    private fun mergeProgress(prev: VideoProgress?, row: VideoProgress): VideoProgress {
+        if (prev == null) return row
+        return when {
+            row.lastPlayedAt > prev.lastPlayedAt -> row
+            row.lastPlayedAt < prev.lastPlayedAt -> prev
+            row.positionMs > prev.positionMs -> row
+            else -> prev
+        }
     }
 
     private fun best(formats: List<JsonObject>, test: (JsonObject) -> Boolean): JsonObject? =

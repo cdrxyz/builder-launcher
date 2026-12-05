@@ -68,6 +68,7 @@ data class BuilderSettings(
     val calendarIds: Set<Long> = emptySet(),
     val hubRestrict: Boolean = false,
     val hubPackages: Set<String> = emptySet(),
+    val videoResolverUrl: String = "",
 ) {
     val signedIn: Boolean get() = oauthAccess.isNotBlank() || oauthRefresh.isNotBlank()
 
@@ -262,6 +263,7 @@ class SettingsRepository(context: Context) {
             calendarIds = calendar.ids,
             hubRestrict = hubApps.restrict,
             hubPackages = hubApps.packages,
+            videoResolverUrl = prefs.getString(KEY_VIDEO_RESOLVER_URL, "") ?: "",
         )
     }
 
@@ -335,6 +337,7 @@ class SettingsRepository(context: Context) {
                 KEY_HUB_PACKAGES,
                 HubAppSelection.encodePackages(HubAppSelection(next.hubRestrict, next.hubPackages)),
             )
+            .putString(KEY_VIDEO_RESOLVER_URL, next.videoResolverUrl)
             .putString(KEY_ACCOUNTS, json.encodeToString(accounts))
             .apply()
     }
@@ -378,6 +381,7 @@ class SettingsRepository(context: Context) {
                 pinUsage = restored.pinUsage,
                 clockFace = restored.clockFace,
                 homeTodoCount = HomeTodos.clampPreview(restored.homeTodoCount),
+                videoResolverUrl = restored.videoResolverUrl,
             )
         }
 
@@ -426,6 +430,7 @@ class SettingsRepository(context: Context) {
         private const val KEY_CALENDAR_IDS = "calendar_ids"
         private const val KEY_HUB_RESTRICT = "hub_restrict"
         private const val KEY_HUB_PACKAGES = "hub_packages"
+        private const val KEY_VIDEO_RESOLVER_URL = "video_resolver_url"
         private const val KEY_ACCOUNTS = "provider_accounts"
 
         private fun createPrefs(context: Context): SharedPreferences {
