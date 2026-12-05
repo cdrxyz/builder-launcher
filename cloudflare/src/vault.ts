@@ -10,6 +10,21 @@ export const MAX_DOC = 25_000_000;
 const MAX_D1_DOC = 1_800_000;
 const MAX_CONFLICT_RETRIES = 3;
 
+/**
+ * R2's `etag` is the raw value used by `onlyIf.etagMatches`; `httpEtag` is the
+ * same value wrapped in quotes for HTTP headers. workerd throws a TypeError
+ * when a quoted etag is passed to a conditional, so normalize to the raw form.
+ */
+function rawEtag(value: string | null | undefined): string | null {
+	const trimmed = String(value || '').trim().replace(/^W\//i, '');
+	if (!trimmed) return null;
+	const bare =
+		trimmed.length >= 2 && trimmed.startsWith('"') && trimmed.endsWith('"')
+			? trimmed.slice(1, -1)
+			: trimmed;
+	return bare || null;
+}
+
 export async function handleVault(request: Request, url: URL, env: VaultEnv): Promise<Response | null> {
 	if (url.pathname !== '/api/vault') return null;
 	const user = await currentUser(request, env);
@@ -80,10 +95,12 @@ async function loadDocument(
 	if (env.VAULT) {
 		const obj = await env.VAULT.get(r2Key(userId));
 		if (obj) {
+			// `httpEtag` is quoted for HTTP headers; onlyIf.etagMatches needs the raw etag.
+			const etag = rawEtag(obj.etag || obj.httpEtag);
 			try {
-				return { doc: JSON.parse(await obj.text()), etag: obj.httpEtag || obj.etag || null };
+				return { doc: JSON.parse(await obj.text()), etag };
 			} catch {
-				return { doc: null, etag: obj.httpEtag || obj.etag || null };
+				return { doc: null, etag };
 			}
 		}
 	}
@@ -112,8 +129,11 @@ async function storeDocument(
 			});
 			if (putResult === null) return false;
 		} catch (err) {
+			// A genuine R2 precondition failure returns null above. A TypeError (for
+			// example a quoted etag) is a caller bug, not a transient conflict.
+			if (err instanceof TypeError) throw err;
 			const msg = err instanceof Error ? err.message : '';
-			if (/precondition|412|etag/i.test(msg)) return false;
+			if (/precondition|412/i.test(msg)) return false;
 			throw err;
 		}
 	}
