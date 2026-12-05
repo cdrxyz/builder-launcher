@@ -1031,7 +1031,7 @@ test('command dock keeps extra bottom space on iPhone standalone PWA', async () 
 		css,
 		/@media \(display-mode: standalone\) \{\s*\.command-dock \{\s*padding-bottom:\s*max\(3\.5rem, calc\(2\.25rem \+ env\(safe-area-inset-bottom, 0px\)\)\)/s,
 	);
-	assert.match(sw, /builder-launcher-web-v70/);
+	assert.match(sw, /builder-launcher-web-v71/);
 	assert.doesNotMatch(sw, /\/api\/articles\/live/);
 	assert.doesNotMatch(sw, /liveStreams/);
 });
@@ -1828,4 +1828,77 @@ test('render drafts/caret, edit UX, observer cleanup, drag capture, CSS.escape, 
 	for (const name of allJs) {
 		assert.ok(shellEntries.has(`./${name}`), `sw.js SHELL must include ./${name}`);
 	}
+});
+
+test('offline-sync helpers, reconnect auto-flush, offline/error banner, and article audio retry & voice switch', async () => {
+	const { bindOfflineListeners, offlineBannerState, shouldFlushOnReconnect } = await import('../public/web/offline-sync.js');
+	const js = await readFile(new URL('../public/web/app.js', import.meta.url), 'utf8');
+	const css = await readFile(new URL('../public/web/app.css', import.meta.url), 'utf8');
+
+	// Offline banner states
+	assert.deepEqual(
+		offlineBannerState({ online: false, dirty: false, busy: false, lastError: '', hasSync: true }),
+		{ visible: true, kind: 'offline', text: 'Offline', canRetry: false },
+	);
+	assert.deepEqual(
+		offlineBannerState({ online: false, dirty: true, busy: false, lastError: '', hasSync: true }),
+		{ visible: true, kind: 'offline', text: 'Offline · changes queued locally', canRetry: false },
+	);
+	assert.deepEqual(
+		offlineBannerState({ online: true, dirty: true, busy: false, lastError: 'Network error', hasSync: true }),
+		{ visible: true, kind: 'error', text: 'Sync paused · Network error', canRetry: true },
+	);
+	assert.deepEqual(
+		offlineBannerState({ online: true, dirty: true, busy: true, lastError: 'Network error', hasSync: true }),
+		{ visible: true, kind: 'error', text: 'Sync paused · Network error', canRetry: false },
+	);
+	assert.deepEqual(
+		offlineBannerState({ online: true, dirty: false, busy: false, lastError: 'Old error', hasSync: true }),
+		{ visible: false, kind: 'none', text: '', canRetry: false },
+	);
+	assert.deepEqual(
+		offlineBannerState({ online: true, dirty: true, busy: false, lastError: 'Err', hasSync: false }),
+		{ visible: false, kind: 'none', text: '', canRetry: false },
+	);
+
+	// Reconnect auto-flush gating
+	assert.equal(shouldFlushOnReconnect({ wasOnline: false, isOnline: true, dirty: true, busy: false, hasSync: true }), true);
+	assert.equal(shouldFlushOnReconnect({ wasOnline: true, isOnline: true, dirty: true, busy: false, hasSync: true }), false);
+	assert.equal(shouldFlushOnReconnect({ wasOnline: false, isOnline: true, dirty: false, busy: false, hasSync: true }), false);
+	assert.equal(shouldFlushOnReconnect({ wasOnline: false, isOnline: true, dirty: true, busy: true, hasSync: true }), false);
+	assert.equal(shouldFlushOnReconnect({ wasOnline: false, isOnline: true, dirty: true, busy: false, hasSync: false }), false);
+
+	// bindOfflineListeners wires online/offline and cleans up
+	const listeners = new Map();
+	const fakeWin = {
+		addEventListener(name, fn) { listeners.set(name, fn); },
+		removeEventListener(name, fn) { if (listeners.get(name) === fn) listeners.delete(name); },
+	};
+	const events = [];
+	const unbind = bindOfflineListeners(fakeWin, { onChange: (online) => events.push(online) });
+	listeners.get('offline')();
+	listeners.get('online')();
+	assert.deepEqual(events, [false, true]);
+	unbind();
+	assert.equal(listeners.size, 0);
+
+	// App wiring for offline banner, reconnect push, and CSS
+	assert.match(js, /online:\s*typeof navigator !== 'undefined' \? navigator\.onLine !== false : true/);
+	assert.match(js, /bindOfflineListeners\(window/);
+	assert.match(js, /shouldFlushOnReconnect\(/);
+	assert.match(js, /function mountOfflineBanner\(/);
+	assert.match(css, /\.offline-banner \{/);
+	assert.match(css, /\.offline-banner\.sync-error \{/);
+
+	// Article audio retry button + clean voice switch
+	assert.match(js, /function retryArticleAudio\(/);
+	const fillAudioBody = js.slice(js.indexOf('function fillAudioState('), js.indexOf('function paintAudio('));
+	assert.match(fillAudioBody, /job\?\.status === 'failed'/);
+	assert.match(fillAudioBody, /className = 'ghost audio-retry'/);
+	assert.match(fillAudioBody, /retryArticleAudio\(article\)/);
+	const setVoiceBody = js.slice(js.indexOf('function setVoice('), js.indexOf('function loadSpeed('));
+	assert.match(setVoiceBody, /audioProbes\.delete\(key\)/);
+	assert.match(setVoiceBody, /paintAudio\(open\.id\)/);
+	assert.match(setVoiceBody, /prepareArticleAudio\(open\)/);
+	assert.match(css, /\.audio-retry \{/);
 });
