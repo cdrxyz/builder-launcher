@@ -141,6 +141,98 @@ class HabitsTest {
         assertNull(Habits.dueReminder(listOf(water), marks, eight, emptySet(), zone))
     }
 
+    @Test
+    fun nextReminderAtSkipsAlreadyRemindedSlot() {
+        val water = habit(Habits.parse("water every 4 hours starting at 8am", morning)!!, createdAt = morning - 86_400_000L)
+        val eight = day.atTime(8, 0).atZone(zone).toInstant().toEpochMilli()
+        val noon = day.atTime(12, 0).atZone(zone).toInstant().toEpochMilli()
+        val atEight = eight + 5_000L
+        assertEquals(atEight, Habits.nextReminderAt(listOf(water), emptyList(), atEight, zone))
+        assertEquals(
+            noon,
+            Habits.nextReminderAt(listOf(water), emptyList(), atEight, zone, setOf(Habits.markId(water.id, eight))),
+        )
+
+        val stretch = habit(Habits.parse("stretch daily", morning)!!, id = "stretch", createdAt = morning - 86_400_000L)
+        val todaySlot = Habits.dayStart(morning, zone)
+        val tomorrowEight = day.plusDays(1).atTime(8, 0).atZone(zone).toInstant().toEpochMilli()
+        assertEquals(
+            tomorrowEight,
+            Habits.nextReminderAt(listOf(stretch), emptyList(), atEight, zone, setOf(Habits.markId(stretch.id, todaySlot))),
+        )
+    }
+
+    @Test
+    fun dueRemindersReturnsAllDueHabitsAtOnce() {
+        val stretch = habit(Habits.parse("stretch daily", morning)!!, id = "h1", createdAt = morning - 86_400_000L)
+        val vitamins = habit(Habits.parse("vitamins daily at 8am", morning)!!, id = "h2", createdAt = morning - 86_400_000L)
+        val meds = habit(Habits.parse("meds daily at 9am", morning)!!, id = "h3", createdAt = morning - 86_400_000L)
+        val eight = day.atTime(8, 0).atZone(zone).toInstant().toEpochMilli()
+        val due = Habits.dueReminders(listOf(stretch, vitamins, meds), emptyList(), eight, emptySet(), zone)
+        assertEquals(listOf("h1", "h2"), due.map { it.habitId })
+        val remaining = Habits.dueReminders(
+            listOf(stretch, vitamins, meds),
+            emptyList(),
+            eight,
+            setOf(Habits.markId("h1", due[0].slotAt)),
+            zone,
+        )
+        assertEquals(listOf("h2"), remaining.map { it.habitId })
+    }
+
+    @Test
+    fun pruneRemindedDropsEntriesOlderThanSevenDays() {
+        val now = day.atTime(12, 0).atZone(zone).toInstant().toEpochMilli()
+        val recent = Habits.markId("h1", now - 6L * 24 * 60 * 60 * 1_000L)
+        val boundary = Habits.markId("h2", now - Habits.REMINDED_MAX_AGE_MS)
+        val stale = Habits.markId("h3", now - Habits.REMINDED_MAX_AGE_MS - 1L)
+        val kept = Habits.pruneReminded(setOf(recent, boundary, stale, "broken"), now)
+        assertEquals(setOf(recent, boundary), kept)
+    }
+
+    @Test
+    fun dstTransitionsKeepWallClockReminderAndSlotTimes() {
+        val springForward = LocalDate.of(2026, 3, 8)
+        val springStart = springForward.atStartOfDay(zone).toInstant().toEpochMilli()
+        val stretchSpring = habit(Habits.parse("stretch daily at 8am", springStart)!!, id = "ss", createdAt = springStart - 86_400_000L)
+        val medsSpring = habit(Habits.parse("meds 7am and 7pm", springStart)!!, id = "ms", createdAt = springStart - 86_400_000L)
+        assertEquals(
+            springForward.atTime(8, 0).atZone(zone).toInstant().toEpochMilli(),
+            Habits.reminderAt(stretchSpring, springStart, zone),
+        )
+        assertEquals(
+            listOf(
+                springForward.atTime(7, 0).atZone(zone).toInstant().toEpochMilli(),
+                springForward.atTime(19, 0).atZone(zone).toInstant().toEpochMilli(),
+            ),
+            Habits.slotsOnDay(medsSpring, springStart, zone),
+        )
+        assertEquals(
+            springForward.plusDays(1).atStartOfDay(zone).toInstant().toEpochMilli(),
+            Habits.plusDays(springStart, 1, zone),
+        )
+
+        val fallBack = LocalDate.of(2026, 11, 1)
+        val fallStart = fallBack.atStartOfDay(zone).toInstant().toEpochMilli()
+        val stretchFall = habit(Habits.parse("stretch daily at 8am", fallStart)!!, id = "sf", createdAt = fallStart - 86_400_000L)
+        val medsFall = habit(Habits.parse("meds 7am and 7pm", fallStart)!!, id = "mf", createdAt = fallStart - 86_400_000L)
+        assertEquals(
+            fallBack.atTime(8, 0).atZone(zone).toInstant().toEpochMilli(),
+            Habits.reminderAt(stretchFall, fallStart, zone),
+        )
+        assertEquals(
+            listOf(
+                fallBack.atTime(7, 0).atZone(zone).toInstant().toEpochMilli(),
+                fallBack.atTime(19, 0).atZone(zone).toInstant().toEpochMilli(),
+            ),
+            Habits.slotsOnDay(medsFall, fallStart, zone),
+        )
+        assertEquals(
+            fallBack.plusDays(1).atStartOfDay(zone).toInstant().toEpochMilli(),
+            Habits.plusDays(fallStart, 1, zone),
+        )
+    }
+
     private fun habit(draft: HabitDraft, id: String = "h", createdAt: Long = morning) = Habit(
         id = id,
         name = draft.name,

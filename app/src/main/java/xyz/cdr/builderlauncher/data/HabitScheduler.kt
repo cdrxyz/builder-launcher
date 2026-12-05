@@ -9,9 +9,9 @@ import android.content.Context
 import android.content.Intent
 import android.os.Build
 import androidx.core.app.NotificationCompat
+import xyz.cdr.builderlauncher.backup.AccountSync
 import xyz.cdr.builderlauncher.clock.ClockSound
 import xyz.cdr.builderlauncher.clock.ClockSoundPlayer
-import xyz.cdr.builderlauncher.data.SettingsRepository
 import xyz.cdr.builderlauncher.MainActivity
 import xyz.cdr.builderlauncher.R
 import java.time.ZoneId
@@ -25,8 +25,12 @@ object HabitScheduler {
     private const val REQUEST = 0x4AB17000
     private const val PREFS = "habit-reminders"
 
-    fun reconcile(context: Context, store: HabitStore, now: Long = System.currentTimeMillis()) {
-        val settings = SettingsRepository(context).settings.value
+    fun reconcile(
+        context: Context,
+        store: HabitStore = AccountSync.stores(context).habits,
+        now: Long = System.currentTimeMillis(),
+    ) {
+        val settings = AccountSync.stores(context).settings.settings.value
         if (!settings.habitReminders) {
             val am = context.getSystemService(Context.ALARM_SERVICE) as AlarmManager
             am.cancel(pending(context, ACTION_REMIND, REQUEST))
@@ -35,7 +39,13 @@ object HabitScheduler {
         showDue(context, store, settings.habitSound, now)
         val am = context.getSystemService(Context.ALARM_SERVICE) as AlarmManager
         val request = pending(context, ACTION_REMIND, REQUEST)
-        val at = Habits.nextReminderAt(store.state.value.habits, store.state.value.marks, now, ZoneId.systemDefault())
+        val at = Habits.nextReminderAt(
+            store.state.value.habits,
+            store.state.value.marks,
+            now,
+            ZoneId.systemDefault(),
+            reminded(context),
+        )
         if (at == null) {
             am.cancel(request)
             return
@@ -46,29 +56,38 @@ object HabitScheduler {
 
     fun showDue(context: Context, store: HabitStore, sound: ClockSound, now: Long = System.currentTimeMillis()) {
         val zone = ZoneId.systemDefault()
-        val reminded = reminded(context)
-        val due = Habits.dueReminder(store.state.value.habits, store.state.value.marks, now, reminded, zone) ?: return
+        val rawReminded = reminded(context)
+        val pruned = Habits.pruneReminded(rawReminded, now)
+        if (pruned.size != rawReminded.size) {
+            saveReminded(context, pruned)
+        }
+        val dueList = Habits.dueReminders(store.state.value.habits, store.state.value.marks, now, pruned, zone)
+        if (dueList.isEmpty()) return
         ensureChannel(context)
         val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-        val habit = store.state.value.habits.find { it.id == due.habitId }
-        val body = habit?.let { Habits.scheduleLabel(it) } ?: "due"
         val open = Intent(context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        val check = Intent(context, HabitReceiver::class.java)
-            .setAction(ACTION_CHECK)
-            .putExtra(EXTRA_HABIT_ID, due.habitId)
-            .putExtra(EXTRA_SLOT, due.slotAt)
-        val notification = NotificationCompat.Builder(context, CHANNEL)
-            .setSmallIcon(R.mipmap.ic_launcher)
-            .setContentTitle(due.name)
-            .setContentText(body)
-            .setAutoCancel(true)
-            .setCategory(NotificationCompat.CATEGORY_REMINDER)
-            .setPriority(NotificationCompat.PRIORITY_HIGH)
-            .setContentIntent(PendingIntent.getActivity(context, 0, open, PendingIntent.FLAG_IMMUTABLE))
-            .addAction(0, "check", pendingBroadcast(context, check, due.habitId.hashCode()))
-            .build()
-        nm.notify(due.habitId.hashCode(), notification)
-        remember(context, Habits.markId(due.habitId, due.slotAt))
+        val nextReminded = pruned.toMutableSet()
+        for (due in dueList) {
+            val habit = store.state.value.habits.find { it.id == due.habitId }
+            val body = habit?.let { Habits.scheduleLabel(it) } ?: "due"
+            val check = Intent(context, HabitReceiver::class.java)
+                .setAction(ACTION_CHECK)
+                .putExtra(EXTRA_HABIT_ID, due.habitId)
+                .putExtra(EXTRA_SLOT, due.slotAt)
+            val notification = NotificationCompat.Builder(context, CHANNEL)
+                .setSmallIcon(R.mipmap.ic_launcher)
+                .setContentTitle(due.name)
+                .setContentText(body)
+                .setAutoCancel(true)
+                .setCategory(NotificationCompat.CATEGORY_REMINDER)
+                .setPriority(NotificationCompat.PRIORITY_HIGH)
+                .setContentIntent(PendingIntent.getActivity(context, 0, open, PendingIntent.FLAG_IMMUTABLE))
+                .addAction(0, "check", pendingBroadcast(context, check, due.habitId.hashCode()))
+                .build()
+            nm.notify(due.habitId.hashCode(), notification)
+            nextReminded += Habits.markId(due.habitId, due.slotAt)
+        }
+        saveReminded(context, nextReminded)
         if (!sound.silent) ClockSoundPlayer.preview(context, sound)
     }
 
@@ -101,27 +120,32 @@ object HabitScheduler {
     private fun reminded(context: Context): Set<String> =
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getStringSet("shown", emptySet()).orEmpty()
 
-    private fun remember(context: Context, key: String) {
+    private fun saveReminded(context: Context, keys: Set<String>) {
         val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-        prefs.edit().putStringSet("shown", reminded(context) + key).apply()
+        prefs.edit().putStringSet("shown", HashSet(keys)).apply()
     }
 }
 
 class HabitReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
-        val store = HabitStore(context)
+        val stores = AccountSync.stores(context)
+        val store = stores.habits
         when (intent.action) {
             Intent.ACTION_BOOT_COMPLETED, Intent.ACTION_LOCKED_BOOT_COMPLETED -> {
                 HabitScheduler.reconcile(context, store)
             }
             HabitScheduler.ACTION_REMIND -> {
-                val settings = SettingsRepository(context).settings.value
+                val settings = stores.settings.settings.value
                 if (settings.habitReminders) HabitScheduler.reconcile(context, store)
             }
             HabitScheduler.ACTION_CHECK -> {
                 val id = intent.getStringExtra(HabitScheduler.EXTRA_HABIT_ID) ?: return
                 val slot = intent.getLongExtra(HabitScheduler.EXTRA_SLOT, 0L)
-                if (slot != 0L) store.complete(id, slot)
+                if (slot != 0L) {
+                    store.complete(id, slot)
+                    AccountSync.install(context)
+                    AccountSync.pulse()
+                }
                 val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
                 nm.cancel(id.hashCode())
                 HabitScheduler.reconcile(context, store)

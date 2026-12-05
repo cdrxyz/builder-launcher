@@ -220,4 +220,39 @@ class HomeTodosTest {
         assertEquals(7, HomeTodos.recentDayStarts(now = start + 3_600_000L, zone = java.time.ZoneOffset.UTC).size)
         assertEquals(start, HomeTodos.recentDayStarts(now = start + 3_600_000L, zone = java.time.ZoneOffset.UTC).last())
     }
+
+    @Test
+    fun dstDayBoundariesStayAtLocalMidnight() {
+        val zone = java.time.ZoneId.of("America/Toronto")
+        val springDay = java.time.LocalDate.of(2026, 3, 8)
+        val springStart = springDay.atStartOfDay(zone).toInstant().toEpochMilli()
+        val nextStart = springDay.plusDays(1).atStartOfDay(zone).toInstant().toEpochMilli()
+        assertEquals(23L * 3_600_000L, nextStart - springStart)
+        val springItems = listOf(
+            todo("late", completedAt = nextStart - 1_000L),
+            todo("next", completedAt = nextStart + 1_000L),
+        )
+        assertEquals(1, HomeTodos.completedToday(springItems, now = springStart + 12 * 3_600_000L, zone = zone))
+
+        val starts = HomeTodos.recentDayStarts(now = nextStart + 3_600_000L, count = 3, zone = zone)
+        assertEquals(
+            listOf(
+                springDay.minusDays(1).atStartOfDay(zone).toInstant().toEpochMilli(),
+                springStart,
+                nextStart,
+            ),
+            starts,
+        )
+        assertEquals(listOf(0, 1, 1), HomeTodos.completedByDays(springItems, starts, zone = zone))
+
+        val fallDay = java.time.LocalDate.of(2026, 11, 1)
+        val fallStart = fallDay.atStartOfDay(zone).toInstant().toEpochMilli()
+        val afterFall = fallDay.plusDays(1).atStartOfDay(zone).toInstant().toEpochMilli()
+        assertEquals(25L * 3_600_000L, afterFall - fallStart)
+        val fallItems = listOf(
+            todo("late-25th-hour", completedAt = afterFall - 1_000L),
+            todo("after", completedAt = afterFall),
+        )
+        assertEquals(1, HomeTodos.completedToday(fallItems, now = fallStart + 12 * 3_600_000L, zone = zone))
+    }
 }

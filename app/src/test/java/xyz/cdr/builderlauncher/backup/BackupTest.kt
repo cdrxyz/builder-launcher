@@ -1086,4 +1086,102 @@ class BackupMergeTest {
         assertEquals(1794951762423L, doc.items.single().updatedAt)
         assertEquals(201L, doc.deletedWatchAt["AAPL"])
     }
+
+    @Test
+    fun mergeSettingsNeverCopiesCredentialsAcrossDifferentProviders() {
+        val olderXai = BackupDocument(
+            exportedAt = 10,
+            settings = BackupSettings(
+                provider = LlmProvider.XAI,
+                apiKey = "xai-secret",
+                oauthAccess = "xai-access",
+                oauthRefresh = "xai-refresh",
+                oauthExpiresAtEpochMs = 99_000L,
+                oauthAccount = "xai@example.com",
+            ),
+        )
+        val newerOpenAi = BackupDocument(
+            exportedAt = 20,
+            settings = BackupSettings(provider = LlmProvider.OPENAI),
+        )
+        for (merged in listOf(BackupMerge.merge(newerOpenAi, olderXai), BackupMerge.merge(olderXai, newerOpenAi))) {
+            assertEquals(LlmProvider.OPENAI, merged.settings.provider)
+            assertNull(merged.settings.apiKey)
+            assertNull(merged.settings.oauthAccess)
+            assertNull(merged.settings.oauthRefresh)
+            assertNull(merged.settings.oauthExpiresAtEpochMs)
+            assertNull(merged.settings.oauthAccount)
+        }
+    }
+
+    @Test
+    fun mergeSettingsStillPreservesCredentialsForSameProvider() {
+        val older = BackupDocument(
+            exportedAt = 10,
+            settings = BackupSettings(
+                provider = LlmProvider.XAI,
+                apiKey = "xai-secret",
+                oauthAccess = "xai-access",
+                oauthRefresh = "xai-refresh",
+                oauthExpiresAtEpochMs = 99_000L,
+                oauthAccount = "xai@example.com",
+            ),
+        )
+        val newerWithoutCreds = BackupDocument(
+            exportedAt = 20,
+            settings = BackupSettings(provider = LlmProvider.XAI),
+        )
+        for (merged in listOf(BackupMerge.merge(newerWithoutCreds, older), BackupMerge.merge(older, newerWithoutCreds))) {
+            assertEquals(LlmProvider.XAI, merged.settings.provider)
+            assertEquals("xai-secret", merged.settings.apiKey)
+            assertEquals("xai-access", merged.settings.oauthAccess)
+            assertEquals("xai-refresh", merged.settings.oauthRefresh)
+            assertEquals(99_000L, merged.settings.oauthExpiresAtEpochMs)
+            assertEquals("xai@example.com", merged.settings.oauthAccount)
+        }
+    }
+
+    @Test
+    fun applyBackupSettingsSwitchesProviderBeforeApplyingCredentials() {
+        val current = xyz.cdr.builderlauncher.data.BuilderSettings(
+            provider = LlmProvider.XAI,
+            apiKey = "xai-secret",
+            oauthAccess = "xai-access",
+            oauthRefresh = "xai-refresh",
+            oauthExpiresAtEpochMs = 99_000L,
+            oauthAccount = "xai@example.com",
+        )
+        val accounts = mapOf(
+            LlmProvider.XAI.name to xyz.cdr.builderlauncher.data.ProviderAccount.of(current),
+            LlmProvider.ANTHROPIC.name to xyz.cdr.builderlauncher.data.ProviderAccount(apiKey = "anth-local"),
+        )
+
+        val restoredOpenAi = xyz.cdr.builderlauncher.data.SettingsRepository.applyBackupSettings(
+            accounts = accounts,
+            current = current,
+            restored = BackupSettings(provider = LlmProvider.OPENAI),
+        )
+        assertEquals(LlmProvider.OPENAI, restoredOpenAi.provider)
+        assertEquals("", restoredOpenAi.apiKey)
+        assertEquals("", restoredOpenAi.oauthAccess)
+        assertEquals("", restoredOpenAi.oauthRefresh)
+        assertEquals(0L, restoredOpenAi.oauthExpiresAtEpochMs)
+        assertEquals("", restoredOpenAi.oauthAccount)
+
+        val restoredAnthropic = xyz.cdr.builderlauncher.data.SettingsRepository.applyBackupSettings(
+            accounts = accounts,
+            current = current,
+            restored = BackupSettings(provider = LlmProvider.ANTHROPIC),
+        )
+        assertEquals(LlmProvider.ANTHROPIC, restoredAnthropic.provider)
+        assertEquals("anth-local", restoredAnthropic.apiKey)
+        assertEquals("", restoredAnthropic.oauthAccess)
+
+        val restoredAnthropicWithKey = xyz.cdr.builderlauncher.data.SettingsRepository.applyBackupSettings(
+            accounts = accounts,
+            current = current,
+            restored = BackupSettings(provider = LlmProvider.ANTHROPIC, apiKey = "anth-cloud"),
+        )
+        assertEquals("anth-cloud", restoredAnthropicWithKey.apiKey)
+    }
 }

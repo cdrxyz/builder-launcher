@@ -151,35 +151,8 @@ class SettingsRepository(context: Context) {
 
     fun applyBackup(restored: BackupSettings) {
         update { current ->
-            current.copy(
-                provider = restored.provider,
-                hermesBaseUrl = restored.hermesBaseUrl,
-                hermesOpenInHermex = restored.hermesOpenInHermex,
-                hermesWebUrl = restored.hermesWebUrl,
-                apiKey = restored.apiKey ?: current.apiKey,
-                oauthAccess = restored.oauthAccess ?: current.oauthAccess,
-                oauthRefresh = restored.oauthRefresh ?: current.oauthRefresh,
-                oauthExpiresAtEpochMs = restored.oauthExpiresAtEpochMs ?: current.oauthExpiresAtEpochMs,
-                oauthAccount = restored.oauthAccount ?: current.oauthAccount,
-                model = restored.model,
-                keyboardMode = restored.keyboardMode,
-                weatherPlace = restored.weatherPlace,
-                weatherLat = restored.weatherLat,
-                weatherLon = restored.weatherLon,
-                weatherUnits = restored.weatherUnits,
-                accentHex = restored.accentHex.ifBlank { current.accentHex },
-                uiTheme = restored.uiTheme,
-                uiTone = restored.uiTone,
-                stockInsert = restored.stockInsert,
-                clockSound = restored.clockSound,
-                clockVolume = Clock.volumePercent(restored.clockVolume),
-                habitReminders = restored.habitReminders,
-                habitSound = restored.habitSound,
-                appIcons = restored.appIcons,
-                pinUsage = restored.pinUsage,
-                clockFace = restored.clockFace,
-                homeTodoCount = HomeTodos.clampPreview(restored.homeTodoCount),
-            )
+            accounts = ProviderAccounts.remember(accounts, current)
+            applyBackupSettings(accounts, current, restored)
         }
     }
 
@@ -347,6 +320,47 @@ class SettingsRepository(context: Context) {
     }
 
     companion object {
+        internal fun applyBackupSettings(
+            accounts: Map<String, ProviderAccount>,
+            current: BuilderSettings,
+            restored: BackupSettings,
+        ): BuilderSettings {
+            val base = if (restored.provider != current.provider) {
+                ProviderAccounts.view(accounts, current, restored.provider)
+            } else {
+                current
+            }
+            return base.copy(
+                provider = restored.provider,
+                hermesBaseUrl = restored.hermesBaseUrl,
+                hermesOpenInHermex = restored.hermesOpenInHermex,
+                hermesWebUrl = restored.hermesWebUrl,
+                apiKey = restored.apiKey ?: base.apiKey,
+                oauthAccess = restored.oauthAccess ?: base.oauthAccess,
+                oauthRefresh = restored.oauthRefresh ?: base.oauthRefresh,
+                oauthExpiresAtEpochMs = restored.oauthExpiresAtEpochMs ?: base.oauthExpiresAtEpochMs,
+                oauthAccount = restored.oauthAccount ?: base.oauthAccount,
+                model = restored.model,
+                keyboardMode = restored.keyboardMode,
+                weatherPlace = restored.weatherPlace,
+                weatherLat = restored.weatherLat,
+                weatherLon = restored.weatherLon,
+                weatherUnits = restored.weatherUnits,
+                accentHex = restored.accentHex.ifBlank { base.accentHex },
+                uiTheme = restored.uiTheme,
+                uiTone = restored.uiTone,
+                stockInsert = restored.stockInsert,
+                clockSound = restored.clockSound,
+                clockVolume = Clock.volumePercent(restored.clockVolume),
+                habitReminders = restored.habitReminders,
+                habitSound = restored.habitSound,
+                appIcons = restored.appIcons,
+                pinUsage = restored.pinUsage,
+                clockFace = restored.clockFace,
+                homeTodoCount = HomeTodos.clampPreview(restored.homeTodoCount),
+            )
+        }
+
         private const val PREFS = "builder.secure"
         private const val KEY_PROVIDER = "provider"
         private const val KEY_HERMES = "hermes_base"

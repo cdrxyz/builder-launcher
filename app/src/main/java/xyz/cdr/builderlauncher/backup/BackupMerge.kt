@@ -69,6 +69,7 @@ object BackupMerge {
     private fun mergeSettings(a: BackupSettings, b: BackupSettings, preferA: Boolean): BackupSettings {
         val newer = if (preferA) a else b
         val older = if (preferA) b else a
+        if (newer.provider != older.provider) return newer
         val exp = newer.oauthExpiresAtEpochMs?.takeIf { it != 0L } ?: older.oauthExpiresAtEpochMs
         return newer.copy(
             apiKey = newer.apiKey?.takeIf { it.isNotEmpty() } ?: older.apiKey,
