@@ -223,6 +223,7 @@ import xyz.cdr.builderlauncher.videos.SavedVideo
 import xyz.cdr.builderlauncher.videos.VideoMedia
 import xyz.cdr.builderlauncher.videos.VideoPlayback
 import xyz.cdr.builderlauncher.videos.VideoPlaybackService
+import xyz.cdr.builderlauncher.videos.VideoSearchHit
 import xyz.cdr.builderlauncher.videos.Videos
 import xyz.cdr.builderlauncher.podcasts.PodcastEpisode
 import xyz.cdr.builderlauncher.podcasts.Podcasts
@@ -274,6 +275,8 @@ fun BuilderRoot(
     backup: BackupService,
     homePresses: StateFlow<Int> = MutableStateFlow(0),
     nowPlayingRequests: StateFlow<Int> = MutableStateFlow(0),
+    inPictureInPicture: StateFlow<Boolean> = MutableStateFlow(false),
+    onEnterPip: () -> Boolean = { false },
     onRequestHome: () -> Unit = {},
 ) {
     val settings by settingsRepo.settings.collectAsState()
@@ -308,6 +311,7 @@ fun BuilderRoot(
     val upcoming by calendar.current.collectAsState()
     val homePressCount by homePresses.collectAsState()
     val nowPlayingRequestCount by nowPlayingRequests.collectAsState()
+    val inPip by inPictureInPicture.collectAsState()
     var page by remember { mutableStateOf(lastPage) }
     var prompt by remember { mutableStateOf(PrefixCommands.DEFAULT_PROMPT) }
     var actionMenuOpen by remember { mutableStateOf(false) }
@@ -355,6 +359,13 @@ fun BuilderRoot(
     var podcastEpisodeId by remember { mutableStateOf<String?>(null) }
     var readArticleId by remember { mutableStateOf<String?>(null) }
     var videoId by remember { mutableStateOf<String?>(null) }
+    var videoSearchHits by remember { mutableStateOf<List<VideoSearchHit>>(emptyList()) }
+    var videoSearchBusy by remember { mutableStateOf(false) }
+    var videoSearchQuery by remember { mutableStateOf("") }
+    var videoFullscreen by remember { mutableStateOf(false) }
+    var floatingDismissed by remember { mutableStateOf(false) }
+    var lastFloatingVideoId by remember { mutableStateOf<String?>(null) }
+    var videoReturnPage by remember { mutableStateOf(Page.Home) }
     var readBusy by remember { mutableStateOf(false) }
     var articleAudio by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
     var clockTab by remember { mutableStateOf(ClockTab.Timer) }
@@ -444,6 +455,21 @@ fun BuilderRoot(
         }
         if (page != Page.Todos) editingTodoId = null
         if (page != Page.Habits) editingHabitId = null
+        if (page != Page.VideoPlayer) videoFullscreen = false
+    }
+    LaunchedEffect(videoPlayback.videoId) {
+        if (videoPlayback.videoId != null && videoPlayback.videoId != lastFloatingVideoId) {
+            floatingDismissed = false
+            lastFloatingVideoId = videoPlayback.videoId
+        }
+    }
+    DisposableEffect(Unit) {
+        val player = VideoMedia.player
+        val videosRepo = VideoMedia.videos
+        if (player != null && videosRepo != null) {
+            player.onProgress = { id, pos, dur -> videosRepo.saveProgress(id, pos, dur) }
+        }
+        onDispose { }
     }
     LaunchedEffect(page, usagePeriod, appsEpoch) {
         if (page == Page.Usage) {
@@ -461,6 +487,10 @@ fun BuilderRoot(
     }
 
     BackHandler {
+        if (page == Page.VideoPlayer && videoFullscreen) {
+            videoFullscreen = false
+            return@BackHandler
+        }
         when (
             BackPress.result(
                 onHome = page == Page.Home,
@@ -778,7 +808,9 @@ fun BuilderRoot(
     }
 
     fun openVideo(id: String) {
+        if (page != Page.VideoPlayer) videoReturnPage = page
         videoId = id
+        videoFullscreen = false
         prompt = PrefixCommands.DEFAULT_PROMPT
         input = ""
         choices = emptyList()
@@ -1376,9 +1408,42 @@ fun BuilderRoot(
         if (PromptRouting.screenOwns(PrefixCommands.DEFAULT_PROMPT, prompt) &&
             (page == Page.Videos || page == Page.VideoPlayer)
         ) {
-            submitSavedVideo(scope, ctx, line) { id ->
+            val raw = line.trim()
+            if (raw.isEmpty()) {
                 input = ""
-                openVideo(id)
+                if (page == Page.Videos) {
+                    videoSearchHits = emptyList()
+                    videoSearchQuery = ""
+                    videoSearchBusy = false
+                }
+                return
+            }
+            if (Videos.youtubeId(raw).isNotBlank()) {
+                videoSearchHits = emptyList()
+                videoSearchQuery = ""
+                videoSearchBusy = false
+                submitSavedVideo(scope, ctx, raw, resolverUrl = settings.videoResolverUrl) { id ->
+                    input = ""
+                    openVideo(id)
+                }
+            } else {
+                input = ""
+                if (page == Page.VideoPlayer) {
+                    videoFullscreen = false
+                    page = Page.Videos
+                }
+                val repo = VideoMedia.videos
+                if (repo != null) {
+                    videoSearchQuery = raw
+                    videoSearchBusy = true
+                    scope.launch {
+                        val hits = repo.search(raw, settings.videoResolverUrl)
+                        if (videoSearchQuery == raw) {
+                            videoSearchHits = hits
+                            videoSearchBusy = false
+                        }
+                    }
+                }
             }
             return
         }
@@ -1753,7 +1818,21 @@ fun BuilderRoot(
                             player.resume()
                             VideoPlaybackService.start(ctx, current.title)
                         } else {
-                            scope.launch { playSaved(ctx, videosRepo, player, current, audioOnly = true) }
+                            val startMs = Videos.resumePositionMs(
+                                videosRepo.progress.value[current.id]?.positionMs ?: 0L,
+                                current.durationMs,
+                            )
+                            scope.launch {
+                                playSaved(
+                                    context = ctx,
+                                    videos = videosRepo,
+                                    player = player,
+                                    video = current,
+                                    audioOnly = true,
+                                    startMs = startMs,
+                                    resolverUrl = settings.videoResolverUrl,
+                                )
+                            }
                         }
                     },
                     onOpenArticle = { articleNow?.let { openReadArticle(it.id) } },
@@ -3386,24 +3465,65 @@ fun BuilderRoot(
                     VideosHost(
                         openId = if (page == Page.VideoPlayer) videoId else null,
                         onOpen = { openVideo(it) },
-                        onBack = { if (page == Page.VideoPlayer) openVideoList() else page = Page.Home },
+                        onBack = {
+                            if (page == Page.VideoPlayer) {
+                                videoFullscreen = false
+                                openVideoList()
+                            } else {
+                                page = Page.Home
+                            }
+                        },
+                        searchHits = videoSearchHits,
+                        searchBusy = videoSearchBusy,
+                        searchQuery = videoSearchQuery,
+                        onPickSearchHit = { hit ->
+                            playSearchHit(scope, ctx, hit, resolverUrl = settings.videoResolverUrl) { id ->
+                                videoSearchHits = emptyList()
+                                videoSearchQuery = ""
+                                videoSearchBusy = false
+                                input = ""
+                                openVideo(id)
+                            }
+                        },
+                        onClearSearch = {
+                            videoSearchHits = emptyList()
+                            videoSearchQuery = ""
+                            videoSearchBusy = false
+                        },
+                        onFloat = {
+                            floatingDismissed = false
+                            videoFullscreen = false
+                            page = if (videoReturnPage == Page.VideoPlayer) Page.Home else videoReturnPage
+                        },
+                        onEnterPip = { onEnterPip() },
+                        resolverUrl = settings.videoResolverUrl,
+                        fullscreen = videoFullscreen,
+                        onToggleFullscreen = { videoFullscreen = !videoFullscreen },
                     )
                 }
-                Spacer(Modifier.height(8.dp))
-                CommandBar(
-                    prompt = prompt,
-                    value = input,
-                    hardware = hardware,
-                    onValue = { applyMode(PrefixCommands.type(mode(), it)) },
-                    onPick = { applyMode(PrefixCommands.pick(mode(), it)) },
-                    onClearMode = { applyMode(PrefixCommands.clearMode(mode())) },
-                    onSubmit = { runCommand() },
-                    onSlash = { pickSlash(it) },
-                    onHub = { openHub() },
-                )
+                if (!(page == Page.VideoPlayer && videoFullscreen)) {
+                    Spacer(Modifier.height(8.dp))
+                    CommandBar(
+                        prompt = prompt,
+                        value = input,
+                        hardware = hardware,
+                        onValue = { applyMode(PrefixCommands.type(mode(), it)) },
+                        onPick = { applyMode(PrefixCommands.pick(mode(), it)) },
+                        onClearMode = { applyMode(PrefixCommands.clearMode(mode())) },
+                        onSubmit = { runCommand() },
+                        onSlash = { pickSlash(it) },
+                        onHub = { openHub() },
+                    )
+                }
             }
                 else -> Unit
             }
+    }
+
+    val activeVideoPlayer = VideoMedia.player
+    if (inPip && activeVideoPlayer != null) {
+        PipVideoSurface(player = activeVideoPlayer)
+        return
     }
 
     Box(Modifier.fillMaxSize()) {
@@ -3443,6 +3563,31 @@ fun BuilderRoot(
             }
         }
     }
+        if (activeVideoPlayer != null &&
+            FloatingVideoLogic.shouldShowFloating(inPip, page, videoPlayback, floatingDismissed)
+        ) {
+            FloatingVideoOverlay(
+                player = activeVideoPlayer,
+                playback = videoPlayback,
+                onTogglePlay = {
+                    if (videoPlayback.playing) {
+                        activeVideoPlayer.pause()
+                    } else {
+                        pauseOtherMedia(ctx)
+                        activeVideoPlayer.resume()
+                        VideoPlaybackService.start(ctx, videoPlayback.title.ifBlank { Videos.TITLE })
+                    }
+                },
+                onExpand = {
+                    videoPlayback.videoId?.let { openVideo(it) }
+                },
+                onPip = { onEnterPip() },
+                onClose = {
+                    floatingDismissed = true
+                    activeVideoPlayer.pause()
+                },
+            )
+        }
         clockState.alert?.let { alert ->
             ClockAlertScreen(
                 alert = alert,

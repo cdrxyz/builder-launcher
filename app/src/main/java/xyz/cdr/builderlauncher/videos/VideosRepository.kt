@@ -16,6 +16,7 @@ import okhttp3.RequestBody.Companion.toRequestBody
 import xyz.cdr.builderlauncher.data.AtomicFileWrite
 import xyz.cdr.builderlauncher.net.HttpClients
 import java.io.File
+import java.net.URLEncoder
 
 class VideosRepository(
     context: Context,
@@ -95,30 +96,72 @@ class VideosRepository(
         persist()
     }
 
-    suspend fun resolve(raw: String): PickedVideo? = withContext(Dispatchers.IO) {
+    suspend fun resolve(raw: String, resolverUrl: String = ""): PickedVideo? = withContext(Dispatchers.IO) {
         val id = Videos.youtubeId(raw)
         if (id.isBlank()) return@withContext null
         val proof = runCatching { VideoProofWeb.mint(appContext, id, http) }.getOrNull()
         if (proof != null) {
-            val proved = post(Videos.playerUrl(), VideoProofs.WEB_UA, VideoProofs.webPlayerBody(id, proof))
+            val proved = postPlayer(Videos.playerUrl(), VideoProofs.WEB_UA, VideoProofs.webPlayerBody(id, proof))
             if (proved != null) return@withContext VideoProofs.apply(proved, proof.streamingPot)
         }
         for ((ua, body) in Videos.playerAttempts(id)) {
-            post(Videos.playerUrl(), ua, body)?.let { return@withContext it }
+            postPlayer(Videos.playerUrl(), ua, body)?.let { return@withContext it }
+        }
+        val base = VideoSearch.safeResolverBase(resolverUrl)
+        if (base.isNotEmpty()) {
+            val encoded = URLEncoder.encode(id, Charsets.UTF_8.name())
+            val body = getJson("$base/streams/$encoded")
+            if (body != null) {
+                VideoSearch.parsePipedStreams(id, body)?.let { return@withContext it }
+            }
         }
         return@withContext null
     }
 
-    private fun post(url: String, ua: String, body: String): PickedVideo? {
+    suspend fun search(query: String, resolverUrl: String = ""): List<VideoSearchHit> = withContext(Dispatchers.IO) {
+        val q = query.trim().take(120)
+        if (q.isEmpty()) return@withContext emptyList()
+        val base = VideoSearch.safeResolverBase(resolverUrl)
+        val innerBody = postJson(VideoSearch.searchUrl(), VideoProofs.WEB_UA, VideoSearch.searchBody(q))
+        if (innerBody != null) {
+            val hits = VideoSearch.parseSearchResults(innerBody)
+            if (hits.isNotEmpty() || base.isEmpty()) return@withContext hits
+        }
+        if (base.isNotEmpty()) {
+            val encoded = URLEncoder.encode(q, Charsets.UTF_8.name())
+            val pipedBody = getJson("$base/search?q=$encoded&filter=videos")
+            if (pipedBody != null) {
+                return@withContext VideoSearch.parsePipedSearch(pipedBody)
+            }
+        }
+        return@withContext emptyList()
+    }
+
+    private fun postPlayer(url: String, ua: String, body: String): PickedVideo? {
+        val text = postJson(url, ua, body) ?: return null
+        return Videos.pick(text)
+    }
+
+    private fun postJson(url: String, ua: String, body: String): String? {
         val request = Request.Builder()
             .url(url)
             .header("User-Agent", ua)
             .post(body.toRequestBody("application/json".toMediaType()))
             .build()
-        val text = runCatching {
+        return runCatching {
             http.newCall(request).execute().use { if (it.isSuccessful) it.body?.string() else null }
-        }.getOrNull() ?: return null
-        return Videos.pick(text)
+        }.getOrNull()
+    }
+
+    private fun getJson(url: String): String? {
+        val request = Request.Builder()
+            .url(url)
+            .header("Accept", "application/json")
+            .get()
+            .build()
+        return runCatching {
+            http.newCall(request).execute().use { if (it.isSuccessful) it.body?.string() else null }
+        }.getOrNull()
     }
 
     private fun load(): VideoBackup {
