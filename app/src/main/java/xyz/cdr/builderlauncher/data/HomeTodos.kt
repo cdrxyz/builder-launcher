@@ -154,6 +154,23 @@ object HomeTodos {
         }
     }
 
+    fun mapDisplayMoveToOpen(
+        displayed: List<LocalItem>,
+        from: Int,
+        to: Int,
+        pendingIds: Set<String>,
+    ): Pair<Int, Int>? {
+        if (from !in displayed.indices || to !in displayed.indices || from == to) return null
+        val dragged = displayed[from]
+        if (dragged.done || dragged.id in pendingIds) return null
+        val before = displayed.filterNot { it.done || it.id in pendingIds }
+        val after = ListReorder.move(displayed, from, to).filterNot { it.done || it.id in pendingIds }
+        val openFrom = before.indexOfFirst { it.id == dragged.id }
+        val openTo = after.indexOfFirst { it.id == dragged.id }
+        if (openFrom < 0 || openTo < 0 || openFrom == openTo) return null
+        return openFrom to openTo
+    }
+
     /**
      * Keep a pre-rank manual layout. Skipped when the list is already newest-first,
      * so a fresh add still sorts by createdAt and lands above this block after sync.

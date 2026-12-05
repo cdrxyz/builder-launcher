@@ -3,6 +3,7 @@ package xyz.cdr.builderlauncher.data
 import kotlinx.serialization.Serializable
 import xyz.cdr.builderlauncher.ai.AiPlatforms
 import xyz.cdr.builderlauncher.ai.oauth.CredentialResolver
+import xyz.cdr.builderlauncher.ai.oauth.OAuthTokens
 
 @Serializable
 data class ProviderAccount(
@@ -49,6 +50,32 @@ object ProviderAccounts {
         accounts: Map<String, ProviderAccount>,
         settings: BuilderSettings,
     ): Map<String, ProviderAccount> = accounts + (settings.provider.name to ProviderAccount.of(settings))
+
+    fun saveOAuth(
+        accounts: Map<String, ProviderAccount>,
+        current: BuilderSettings,
+        provider: LlmProvider,
+        tokens: OAuthTokens,
+    ): Pair<Map<String, ProviderAccount>, BuilderSettings> {
+        if (current.provider == provider) {
+            val nextSettings = current.copy(
+                oauthAccess = tokens.accessToken,
+                oauthRefresh = tokens.refreshToken.ifBlank { current.oauthRefresh },
+                oauthExpiresAtEpochMs = tokens.expiresAtEpochMs,
+                oauthAccount = tokens.account.ifBlank { current.oauthAccount },
+            )
+            return remember(accounts, nextSettings) to nextSettings
+        }
+        val existing = accounts[provider.name] ?: ProviderAccount()
+        val updated = existing.copy(
+            oauthAccess = tokens.accessToken,
+            oauthRefresh = tokens.refreshToken.ifBlank { existing.oauthRefresh },
+            oauthExpiresAtEpochMs = tokens.expiresAtEpochMs,
+            oauthAccount = tokens.account.ifBlank { existing.oauthAccount },
+        )
+        val nextAccounts = remember(accounts, current) + (provider.name to updated)
+        return nextAccounts to current
+    }
 
     fun view(
         accounts: Map<String, ProviderAccount>,

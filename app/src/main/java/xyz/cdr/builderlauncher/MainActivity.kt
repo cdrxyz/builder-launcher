@@ -2,6 +2,7 @@ package xyz.cdr.builderlauncher
 
 import android.Manifest
 import android.content.pm.PackageManager
+import android.os.Build
 import android.os.Bundle
 import android.content.Intent
 import androidx.activity.ComponentActivity
@@ -50,16 +51,22 @@ class MainActivity : ComponentActivity() {
     private var stopped = true
     private var speaker: ReadSpeaker? = null
     private var articlePlayer: ArticlePlayer? = null
+    private var videoPlayer: VideoPlayer? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         WindowCompat.getInsetsController(window, window.decorView).isAppearanceLightStatusBars = false
-        val needed = listOf(
-            Manifest.permission.READ_CONTACTS,
-            Manifest.permission.READ_CALENDAR,
-            Manifest.permission.POST_NOTIFICATIONS,
-        ).filter { ContextCompat.checkSelfPermission(this, it) != PackageManager.PERMISSION_GRANTED }
+        val requested = buildList {
+            add(Manifest.permission.READ_CONTACTS)
+            add(Manifest.permission.READ_CALENDAR)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                add(Manifest.permission.POST_NOTIFICATIONS)
+            }
+        }
+        val needed = requested.filter {
+            ContextCompat.checkSelfPermission(this, it) != PackageManager.PERMISSION_GRANTED
+        }
         if (needed.isNotEmpty()) {
             ActivityCompat.requestPermissions(this, needed.toTypedArray(), 1)
         }
@@ -82,11 +89,12 @@ class MainActivity : ComponentActivity() {
         val reader = ReadSpeaker(this)
         val grok = ArticlePlayer(this)
         val picture = VideoPlayer(this)
-        ArticleMedia.bind(grok)
+        ArticleMedia.bind(grok, reader)
         VideoMedia.bind(picture)
         VideoMedia.videos = videos
         speaker = reader
         articlePlayer = grok
+        videoPlayer = picture
         stores.articlePlayer = grok
         val calendar = CalendarRepository(this)
         val clock = ClockStore.get(this)
@@ -142,6 +150,10 @@ class MainActivity : ComponentActivity() {
     override fun onDestroy() {
         speaker?.shutdown()
         articlePlayer?.release()
+        videoPlayer?.release()
+        if (VideoMedia.player === videoPlayer) VideoMedia.player = null
+        if (ArticleMedia.player === articlePlayer) ArticleMedia.player = null
+        if (ArticleMedia.speaker === speaker) ArticleMedia.speaker = null
         super.onDestroy()
     }
 

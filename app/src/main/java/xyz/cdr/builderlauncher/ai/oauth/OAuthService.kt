@@ -33,7 +33,7 @@ class OAuthService(
             val oauth = spec(provider) as? OAuthSpec.PkcePaste
                 ?: throw IllegalStateException("This provider does not use paste sign-in")
             val tokens = PkcePasteFlow.complete(poster, oauth, session, pasted, now())
-            settings.saveOAuth(tokens)
+            settings.saveOAuth(provider, tokens)
         }
 
     suspend fun pollUntilAuthorized(provider: LlmProvider, pending: DevicePending): OAuthTokens =
@@ -48,7 +48,7 @@ class OAuthService(
                     PollResult.Pending -> Unit
                     is PollResult.SlowDown -> intervalMs += result.extraSeconds * 1000L
                     is PollResult.Success -> {
-                        settings.saveOAuth(result.tokens)
+                        settings.saveOAuth(provider, result.tokens)
                         return@withContext result.tokens
                     }
                     is PollResult.Failed -> throw IllegalStateException(result.message)
@@ -57,19 +57,19 @@ class OAuthService(
             throw IllegalStateException("Sign-in timed out. Start again.")
         }
 
-    fun refreshIfNeeded() {
-        val s = settings.settings.value
-        val oauth = spec(s.provider) ?: return
+    fun refreshIfNeeded(provider: LlmProvider = settings.settings.value.provider) {
+        val s = settings.viewAs(provider)
+        val oauth = spec(provider) ?: return
         if (!CredentialResolver.needsRefresh(s, now())) return
         val refresh = s.oauthRefresh
         if (refresh.isBlank()) return
         val tokens = DeviceCodeFlow.refresh(poster, oauth, refresh, now())
-        settings.saveOAuth(tokens)
+        settings.saveOAuth(provider, tokens)
     }
 
-    fun bearer(): String? {
-        runCatching { refreshIfNeeded() }
-        return CredentialResolver.bearer(settings.settings.value, now())
+    fun bearer(provider: LlmProvider = settings.settings.value.provider): String? {
+        runCatching { refreshIfNeeded(provider) }
+        return CredentialResolver.bearer(settings.viewAs(provider), now())
     }
 
     fun signOut() {

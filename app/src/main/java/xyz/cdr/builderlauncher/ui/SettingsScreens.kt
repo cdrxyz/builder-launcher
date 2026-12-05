@@ -966,7 +966,9 @@ internal fun BackupSettingsPage(
                                 backupMsg = runCatching {
                                     withContext(Dispatchers.IO) {
                                         val created = backup.signup(accountEmail, accountPassword, signupCode)
-                                        created + ". " + backup.mergeAccount()
+                                        val merged = backup.mergeAccount()
+                                        backup.hydrateMedia()
+                                        "$created. $merged"
                                     }
                                 }.fold(
                                     onSuccess = {
@@ -1011,7 +1013,9 @@ internal fun BackupSettingsPage(
                             backupMsg = runCatching {
                                 withContext(Dispatchers.IO) {
                                     val signed = backup.login(accountEmail, accountPassword)
-                                    signed + ". " + backup.mergeAccount()
+                                    val merged = backup.mergeAccount()
+                                    backup.hydrateMedia()
+                                    "$signed. $merged"
                                 }
                             }.fold(
                                 onSuccess = {
@@ -1153,10 +1157,16 @@ internal fun BackupSettingsPage(
             "Share unencrypted JSON",
             color = Paper,
             modifier = Modifier
-                .clickable {
+                .clickable(enabled = !backupBusy) {
                     confirmRestore = false
-                    runCatching { backup.shareUnencrypted() }
-                        .onFailure { backupMsg = it.message ?: "Share failed" }
+                    backupBusy = true
+                    scope.launch {
+                        runCatching {
+                            val chooser = withContext(Dispatchers.IO) { backup.buildUnencryptedShareIntent() }
+                            ctx.startActivity(chooser)
+                        }.onFailure { backupMsg = it.message ?: "Share failed" }
+                        backupBusy = false
+                    }
                 }
                 .padding(vertical = 8.dp),
         )
@@ -1228,10 +1238,14 @@ internal fun AiProvidersPage(
     }
 
     fun openHttps(url: String) {
-        ctx.startActivity(
-            android.content.Intent(android.content.Intent.ACTION_VIEW, Uri.parse(url))
-                .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK),
-        )
+        try {
+            ctx.startActivity(
+                android.content.Intent(android.content.Intent.ACTION_VIEW, Uri.parse(url))
+                    .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK),
+            )
+        } catch (_: ActivityNotFoundException) {
+            oauthMsg = "No browser app available."
+        }
     }
 
     Column(modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {

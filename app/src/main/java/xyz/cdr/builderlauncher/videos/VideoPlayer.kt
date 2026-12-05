@@ -55,10 +55,15 @@ class VideoPlayer(context: Context) {
         if (current.videoId != null) _state.value = current.copy(playing = false, positionMs = player?.currentPosition ?: current.positionMs)
     }
 
+    fun canResume(): Boolean = player != null && _state.value.videoId != null
+
     fun resume() {
         val current = _state.value
+        val exo = player ?: return
         if (current.videoId == null) return
-        player?.play()
+        if (exo.playbackState == Player.STATE_ENDED) exo.seekTo(0L)
+        exo.playWhenReady = true
+        exo.play()
         _state.value = current.copy(playing = true)
     }
 
@@ -68,6 +73,14 @@ class VideoPlayer(context: Context) {
 
     fun stop() {
         player?.stop()
+        _state.value = VideoPlayback()
+    }
+
+    fun release() {
+        surface = null
+        player?.clearVideoSurface()
+        player?.release()
+        player = null
         _state.value = VideoPlayback()
     }
 

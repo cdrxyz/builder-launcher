@@ -41,6 +41,7 @@ object VideoProofWeb {
         val web: WebView,
         val snapshot: kotlinx.coroutines.CompletableDeferred<String?>,
     ) {
+        @Volatile
         var token = kotlinx.coroutines.CompletableDeferred<String?>()
 
         suspend fun mint(integrity: String, binding: String): String? = withContext(Dispatchers.Main) {

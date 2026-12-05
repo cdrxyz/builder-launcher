@@ -22,6 +22,7 @@ object AiTools {
     const val SYSTEM =
         "You are a concise assistant on a builder's phone. Prefer short answers they can act on. Use markdown when it helps: headings, lists, tables, and fenced code. Skip preamble. You can search the web, open a public page, and calculate. Use those for current facts and arithmetic. Do not invent sources."
     const val MAX_ROUNDS = 2
+    const val MAX_TOOL_CALLS = 4
     const val SEARCH_UA = "BuilderLauncher/0.1 (+https://cdr.xyz)"
 
     private val json = Json { ignoreUnknownKeys = true }
@@ -299,6 +300,18 @@ object AiTools {
         return source
     }
 
+    fun rawBodyFallback(raw: String): String {
+        val trimmed = raw.trim()
+        if (trimmed.isEmpty()) return ""
+        val lower = trimmed.lowercase()
+        if (lower.contains("<html") || lower.contains("<!doctype")) return "Could not reach the model."
+        if (trimmed.startsWith("{") && trimmed.length > 400) return "Could not reach the model."
+        return trimmed.take(400)
+    }
+
+    fun trimToolCalls(turn: Turn, limit: Int = MAX_TOOL_CALLS): Turn =
+        if (turn.calls.size <= limit) turn else turn.copy(calls = turn.calls.take(limit))
+
     fun searchUrl(query: String): String? {
         val q = query.trim().take(200)
         if (q.isEmpty()) return null
@@ -335,11 +348,7 @@ object AiTools {
     }
 
     private fun isDump(text: String): Boolean {
-        val lower = text.lowercase()
-        if (lower.contains("<html") || lower.contains("<!doctype")) return true
-        if (text.startsWith("LLM error") && text.length > 160) return true
-        if (text.startsWith("{") && text.length > 400) return true
-        return text.length > 12_000
+        return text.startsWith("LLM error") && text.length > 160
     }
 
     private fun looksLikeSearchDump(text: String): Boolean {
@@ -347,10 +356,45 @@ object AiTools {
         return lower.contains("<html") || lower.contains("<!doctype") || lower.contains("duckduckgo") || lower.contains("search failed")
     }
 
+    internal fun looksLikeBlockPage(body: String): Boolean {
+        val trimmed = body.trimStart()
+        if (trimmed.startsWith("{") || trimmed.startsWith("[")) return false
+        val lower = trimmed.lowercase()
+        val isHtml = lower.contains("<html") || lower.contains("<!doctype") || lower.contains("<head") || lower.contains("<body")
+        if (!isHtml) return false
+        if (
+            lower.contains("cf-browser-verification") ||
+            lower.contains("challenge-platform") ||
+            lower.contains("attention required! | cloudflare") ||
+            lower.contains("<title>just a moment") ||
+            lower.contains("<title>access denied") ||
+            lower.contains("<title>403 forbidden") ||
+            lower.contains("checking your browser before accessing") ||
+            lower.contains("verify you are human") ||
+            lower.contains("please verify you are a human")
+        ) {
+            return true
+        }
+        val plain = stripHtml(trimmed).lowercase()
+        if (plain.length < 1_500) {
+            if (plain.contains("captcha") || plain.contains("access denied")) return true
+            if (plain.contains("cloudflare") && (
+                plain.contains("ray id") ||
+                    plain.contains("blocked") ||
+                    plain.contains("challenge") ||
+                    plain.contains("just a moment")
+                )
+            ) {
+                return true
+            }
+        }
+        return false
+    }
+
     private fun fetchPage(raw: String, get: (String) -> String?): String {
         val url = publicPageUrl(raw) ?: return "Only public HTTPS pages."
         val body = get(url) ?: return "Page could not be read."
-        if (looksLikeErrorPage(body)) return "Page could not be read."
+        if (looksLikeBlockPage(body)) return "Page could not be read."
         val plain = if (body.trimStart().startsWith("{") || body.trimStart().startsWith("[")) body else stripHtml(body)
         return plain.replace(Regex("\\s+"), " ").trim().take(6000).ifBlank { "Page was empty." }
     }

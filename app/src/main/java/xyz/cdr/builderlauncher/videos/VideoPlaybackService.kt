@@ -19,15 +19,26 @@ class VideoPlaybackService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        if (intent?.action == ACTION_STOP) {
+        val activeState = VideoMedia.player?.state?.value
+        val hasActiveVideo = activeState != null && !activeState.videoId.isNullOrBlank()
+        if (intent == null) {
+            if (!hasActiveVideo) {
+                stopSelf()
+                return START_NOT_STICKY
+            }
+            val title = activeState?.title.orEmpty().ifBlank { "Saved Videos" }
+            startInForeground(title)
+            return START_NOT_STICKY
+        }
+        if (intent.action == ACTION_STOP || !hasActiveVideo) {
             startInForeground("Saved Videos")
             stopForeground(STOP_FOREGROUND_REMOVE)
             stopSelf()
             return START_NOT_STICKY
         }
-        val title = intent?.getStringExtra(EXTRA_TITLE).orEmpty().ifBlank { "Saved Videos" }
+        val title = intent.getStringExtra(EXTRA_TITLE).orEmpty().ifBlank { "Saved Videos" }
         startInForeground(title)
-        return START_STICKY
+        return START_NOT_STICKY
     }
 
     private fun startInForeground(title: String) {

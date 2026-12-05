@@ -137,7 +137,7 @@ class CommandExecutor(
                 }
             }
             ContactAction.Call -> {
-                val intent = Intent(Intent.ACTION_DIAL, Uri.parse("tel:${contact.number}"))
+                val intent = Intent(Intent.ACTION_DIAL, Uri.parse("tel:${Uri.encode(contact.number)}"))
                     .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                 startOrToast(intent, "Cannot dial")
                 ExecResult.None
