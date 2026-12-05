@@ -1,16 +1,22 @@
 import { currentUser, rateLimit } from './auth.ts';
-import { isSafeHttpsUrl, jsonError, safeFetch } from './safe.ts';
+import { isSafeHttpsUrl, jsonError, readBoundedBytes, safeFetch } from './safe.ts';
 import {
 	PLAYER_UA,
+	WEB_UA,
+	captionHostAllowed,
+	channelFeedUrl,
 	pageStreamUrl,
 	parsePipedSearch,
 	parsePipedStreams,
 	parseSearchResults,
+	parseSponsorBlockSegments,
+	parseYouTubeChannelFeed,
 	pickStreams,
 	playerAttempts,
 	publicVideoError,
 	searchRequest,
 	streamHostAllowed,
+	timedTextToVtt,
 	youtubeId,
 } from '../../website/public/web/videos.js';
 
@@ -26,15 +32,24 @@ type QualityStream = {
 	audioType: string;
 };
 
+type CaptionTrack = {
+	languageCode: string;
+	name: string;
+	url: string;
+	isAuto: boolean;
+};
+
 type PickedOk = {
 	ok: true;
 	id: string;
 	title: string;
 	author: string;
+	channelId?: string;
 	durationMs: number;
 	description?: string;
 	thumbnailUrl?: string;
 	chapters?: Array<{ title: string; startMs: number }>;
+	captionTracks?: CaptionTrack[];
 	audioUrl: string;
 	audioType: string;
 	videoUrl: string;
@@ -141,17 +156,20 @@ function safeResolverBase(raw: string | null): string {
 	return parsed.toString().replace(/\/+$/, '');
 }
 
-async function gateVideosUser(request: Request, env: VideosEnv): Promise<Response | null> {
+async function gateVideosUser(request: Request, env: VideosEnv, bucket = 'videos', max = 60): Promise<Response | null> {
 	if (!env.DB) return null;
 	const user = await currentUser(request, { DB: env.DB });
 	if (!user) return jsonError('Not signed in', 401);
-	return rateLimit(env.DB, `videos:${user.id}`, 60, 60 * 60);
+	return rateLimit(env.DB, `${bucket}:${user.id}`, max, 60 * 60);
 }
 
 export async function handleVideos(request: Request, url: URL, env: VideosEnv = {}): Promise<Response | null> {
 	if (url.pathname === '/api/videos/stream' && request.method === 'GET') return streamVideo(request, url, env);
 	if (url.pathname === '/api/videos/resolve' && request.method === 'GET') return resolveVideo(request, url, env);
 	if (url.pathname === '/api/videos/search' && request.method === 'GET') return searchVideos(request, url, env);
+	if (url.pathname === '/api/videos/captions' && request.method === 'GET') return fetchCaptions(request, url, env);
+	if (url.pathname === '/api/videos/sponsorblock' && request.method === 'GET') return fetchSponsorBlock(request, url, env);
+	if (url.pathname === '/api/videos/channel' && request.method === 'GET') return fetchChannel(request, url, env);
 	return null;
 }
 
@@ -333,4 +351,209 @@ async function streamVideo(request: Request, url: URL, env: VideosEnv): Promise<
 	}
 	out.set('cache-control', 'no-store');
 	return new Response(upstream.body, { status: upstream.status, headers: out });
+}
+
+const CHANNEL_ID_RE = /^UC[A-Za-z0-9_-]{1,64}$/;
+const MAX_CAPTION_BYTES = 2_000_000;
+const MAX_CHANNEL_HTML_BYTES = 2_500_000;
+const MAX_CHANNEL_FEED_BYTES = 2_000_000;
+
+async function fetchCaptions(request: Request, url: URL, env: VideosEnv): Promise<Response> {
+	const gated = await gateVideosUser(request, env, 'videos-aux', 240);
+	if (gated) return gated;
+	const rawUrl = (url.searchParams.get('url') || '').trim();
+	if (!rawUrl) return jsonError('Caption url is required', 400);
+	const rawResolver = (url.searchParams.get('resolver') || '').trim();
+	let resolverOrigin = '';
+	if (rawResolver) {
+		const resolverBase = safeResolverBase(rawResolver);
+		if (!resolverBase) return jsonError('Resolver URL must be https on a public host', 400);
+		resolverOrigin = new URL(resolverBase).origin;
+	}
+	const validateCaptionUrl = (candidate: string): URL | null => {
+		if (!captionHostAllowed(candidate, resolverOrigin)) return null;
+		return isSafeHttpsUrl(candidate);
+	};
+	if (!validateCaptionUrl(rawUrl)) return jsonError('Caption URL host refused.', 403);
+	try {
+		const { response: res } = await safeFetch(
+			rawUrl,
+			{
+				headers: {
+					'user-agent': WEB_UA,
+					accept: 'text/vtt, application/xml, text/xml, */*',
+				},
+				signal: AbortSignal.timeout(12_000),
+			},
+			validateCaptionUrl,
+			3,
+		);
+		if (!res.ok) return jsonError('Could not load captions.', 502);
+		const buf = await readBoundedBytes(res, MAX_CAPTION_BYTES);
+		if (!buf) return jsonError('Captions too large.', 413);
+		const raw = new TextDecoder().decode(buf);
+		const vtt = timedTextToVtt(raw);
+		return new Response(vtt, {
+			status: 200,
+			headers: {
+				'content-type': 'text/vtt; charset=utf-8',
+				'cache-control': 'public, max-age=3600',
+			},
+		});
+	} catch {
+		return jsonError('Could not load captions.', 502);
+	}
+}
+
+async function fetchSponsorBlock(request: Request, url: URL, env: VideosEnv): Promise<Response> {
+	const gated = await gateVideosUser(request, env, 'videos-aux', 240);
+	if (gated) return gated;
+	const id = youtubeId(url.searchParams.get('id') || url.searchParams.get('url') || '');
+	if (!id) return jsonError('Valid YouTube video id is required', 400);
+	const categories = '%5B%22sponsor%22%2C%22selfpromo%22%2C%22interaction%22%2C%22intro%22%2C%22outro%22%5D';
+	const target = `https://sponsor.ajay.app/api/skipSegments?videoID=${encodeURIComponent(id)}&categories=${categories}`;
+	try {
+		const res = await fetch(target, {
+			headers: { accept: 'application/json' },
+			signal: AbortSignal.timeout(4_000),
+		});
+		if (!res.ok) {
+			return Response.json({ ok: true, segments: [] }, { headers: { 'cache-control': 'public, max-age=300' } });
+		}
+		const text = await res.text();
+		const segments = parseSponsorBlockSegments(text);
+		return Response.json({ ok: true, segments }, { headers: { 'cache-control': 'public, max-age=300' } });
+	} catch {
+		return Response.json({ ok: true, segments: [] }, { headers: { 'cache-control': 'public, max-age=60' } });
+	}
+}
+
+function isAllowedYouTubeChannelHost(raw: string): URL | null {
+	const parsed = isSafeHttpsUrl(raw);
+	if (!parsed) return null;
+	const host = parsed.hostname.toLowerCase();
+	if (host === 'www.youtube.com' || host === 'm.youtube.com') return parsed;
+	return null;
+}
+
+function extractChannelIdFromHtml(html: string): string {
+	const patterns = [
+		/"externalId"\s*:\s*"(UC[A-Za-z0-9_-]{1,64})"/,
+		/channel_id=(UC[A-Za-z0-9_-]{1,64})/,
+		/"channelId"\s*:\s*"(UC[A-Za-z0-9_-]{1,64})"/,
+		/<link[^>]+rel=["']canonical["'][^>]+href=["']https?:\/\/www\.youtube\.com\/channel\/(UC[A-Za-z0-9_-]{1,64})["']/i,
+	];
+	for (const re of patterns) {
+		const m = html.match(re);
+		if (m && CHANNEL_ID_RE.test(m[1])) return m[1];
+	}
+	return '';
+}
+
+async function resolveChannelIdFromUrl(rawUrl: string): Promise<{ channelId?: string; error?: string; status?: number }> {
+	const text = rawUrl.trim();
+	if (CHANNEL_ID_RE.test(text)) return { channelId: text };
+	const withScheme = text.includes('://') ? text : `https://${text}`;
+	let parsed: URL;
+	try {
+		parsed = new URL(withScheme);
+	} catch {
+		return { error: 'Invalid channel URL.', status: 400 };
+	}
+	if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
+		return { error: 'Channel URL must be on youtube.com.', status: 400 };
+	}
+	const host = parsed.hostname.toLowerCase();
+	if (host === 'youtu.be') {
+		const vid = youtubeId(parsed.toString());
+		if (!vid) return { error: 'Invalid YouTube URL.', status: 400 };
+		parsed = new URL(`https://www.youtube.com/watch?v=${vid}`);
+	} else if (host === 'youtube.com') {
+		parsed.hostname = 'www.youtube.com';
+		parsed.protocol = 'https:';
+	} else if (host === 'www.youtube.com' || host === 'm.youtube.com') {
+		parsed.protocol = 'https:';
+	} else {
+		return { error: 'Channel URL must be on youtube.com.', status: 400 };
+	}
+
+	const pathMatch = parsed.pathname.match(/\/channel\/(UC[A-Za-z0-9_-]{1,64})/);
+	if (pathMatch) return { channelId: pathMatch[1] };
+	const queryChan = parsed.searchParams.get('channel_id') || '';
+	if (CHANNEL_ID_RE.test(queryChan)) return { channelId: queryChan };
+
+	const pageUrl = parsed.toString();
+	if (!isAllowedYouTubeChannelHost(pageUrl)) {
+		return { error: 'Channel URL must be on youtube.com.', status: 400 };
+	}
+	try {
+		const { response: res } = await safeFetch(
+			pageUrl,
+			{
+				headers: {
+					'user-agent': WEB_UA,
+					accept: 'text/html,application/xhtml+xml',
+					'accept-language': 'en-US,en;q=0.9',
+				},
+				signal: AbortSignal.timeout(12_000),
+			},
+			isAllowedYouTubeChannelHost,
+			3,
+		);
+		if (!res.ok) return { error: 'Could not load YouTube channel page.', status: res.status === 404 ? 404 : 502 };
+		const buf = await readBoundedBytes(res, MAX_CHANNEL_HTML_BYTES);
+		if (!buf) return { error: 'Channel page too large.', status: 413 };
+		const html = new TextDecoder().decode(buf);
+		const found = extractChannelIdFromHtml(html);
+		if (!found) return { error: 'Could not find channel ID.', status: 404 };
+		return { channelId: found };
+	} catch {
+		return { error: 'Could not reach YouTube.', status: 502 };
+	}
+}
+
+async function fetchChannel(request: Request, url: URL, env: VideosEnv): Promise<Response> {
+	const gated = await gateVideosUser(request, env, 'videos-aux', 240);
+	if (gated) return gated;
+	const rawId = (url.searchParams.get('id') || '').trim();
+	const rawUrl = (url.searchParams.get('url') || '').trim();
+	let channelId = '';
+	if (rawId) {
+		if (!CHANNEL_ID_RE.test(rawId)) return jsonError('Invalid channel id.', 400);
+		channelId = rawId;
+	} else if (rawUrl) {
+		const resolved = await resolveChannelIdFromUrl(rawUrl);
+		if (!resolved.channelId) return jsonError(resolved.error || 'Could not resolve channel.', resolved.status || 400);
+		channelId = resolved.channelId;
+	} else {
+		return jsonError('Channel id or url is required.', 400);
+	}
+
+	const feedUrl = channelFeedUrl(channelId);
+	try {
+		const res = await fetch(feedUrl, {
+			headers: {
+				'user-agent': WEB_UA,
+				accept: 'application/atom+xml, application/xml, text/xml',
+			},
+			signal: AbortSignal.timeout(12_000),
+		});
+		if (!res.ok) return jsonError('Could not load channel feed.', res.status === 404 ? 404 : 502);
+		const buf = await readBoundedBytes(res, MAX_CHANNEL_FEED_BYTES);
+		if (!buf) return jsonError('Channel feed too large.', 413);
+		const xml = new TextDecoder().decode(buf);
+		const parsed = parseYouTubeChannelFeed(xml);
+		return Response.json(
+			{
+				ok: true,
+				channelId: parsed.channelId || channelId,
+				title: parsed.title,
+				feedUrl: parsed.feedUrl || feedUrl,
+				videos: parsed.videos,
+			},
+			{ headers: { 'cache-control': 'public, max-age=300' } },
+		);
+	} catch {
+		return jsonError('Could not reach YouTube.', 502);
+	}
 }

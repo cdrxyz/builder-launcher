@@ -198,4 +198,72 @@ class VideosTest {
         )
         assertEquals(60_000L, tieSamePos.progress.single().durationMs)
     }
+
+    @Test
+    fun channelFeedUrlAndAtomParserExtractChannelAndVideos() {
+        assertEquals(
+            "https://www.youtube.com/feeds/videos.xml?channel_id=UC_x5XG1OV2P6uZZ5FSM9Ttw",
+            Videos.channelFeedUrl("UC_x5XG1OV2P6uZZ5FSM9Ttw"),
+        )
+        assertEquals("", Videos.channelFeedUrl("   "))
+
+        val xml = """
+            <?xml version="1.0" encoding="UTF-8"?>
+            <feed xmlns:yt="http://www.youtube.com/xml/schemas/2015" xmlns:media="http://search.yahoo.com/mrss/" xmlns="http://www.w3.org/2005/Atom">
+              <yt:channelId>UC_x5XG1OV2P6uZZ5FSM9Ttw</yt:channelId>
+              <title>Cedar &amp; Oak</title>
+              <entry>
+                <id>yt:video:dQw4w9WgXcQ</id>
+                <yt:videoId>dQw4w9WgXcQ</yt:videoId>
+                <title>Joinery &quot;Basics&quot; &amp; More &#39;26</title>
+                <link rel="alternate" href="https://www.youtube.com/watch?v=dQw4w9WgXcQ"/>
+                <author><name>Cedar &amp; Oak</name></author>
+                <published>2026-01-15T12:00:00+00:00</published>
+                <media:group>
+                  <media:thumbnail url="https://i4.ytimg.com/vi/dQw4w9WgXcQ/hqdefault.jpg" width="480" height="360"/>
+                </media:group>
+              </entry>
+            </feed>
+        """.trimIndent()
+        val feed = Videos.parseYouTubeChannelFeed(xml)
+        assertEquals("UC_x5XG1OV2P6uZZ5FSM9Ttw", feed.channelId)
+        assertEquals("Cedar & Oak", feed.title)
+        assertEquals("https://www.youtube.com/feeds/videos.xml?channel_id=UC_x5XG1OV2P6uZZ5FSM9Ttw", feed.feedUrl)
+        assertEquals(1, feed.videos.size)
+        val first = feed.videos.single()
+        assertEquals("dQw4w9WgXcQ", first.id)
+        assertEquals("https://www.youtube.com/watch?v=dQw4w9WgXcQ", first.url)
+        assertEquals("Joinery \"Basics\" & More '26", first.title)
+        assertEquals("Cedar & Oak", first.author)
+        assertEquals(1768478400000L, first.publishedAt)
+        assertEquals("https://i4.ytimg.com/vi/dQw4w9WgXcQ/hqdefault.jpg", first.thumbnailUrl)
+    }
+
+    @Test
+    fun mergingChannelsDeduplicatesTombstonesRevivesAndSorts() {
+        val chA = SavedChannel("UC_A", "Alpha", Videos.channelFeedUrl("UC_A"), subscribedAt = 200L, lastCheckedAt = 210L)
+        val chBOld = SavedChannel("UC_B", "Beta Old", Videos.channelFeedUrl("UC_B"), subscribedAt = 150L, lastCheckedAt = 310L)
+        val chBNew = SavedChannel("UC_B", "Beta New", Videos.channelFeedUrl("UC_B"), subscribedAt = 200L, lastCheckedAt = 250L)
+        val chGone = SavedChannel("UC_GONE", "Gone", Videos.channelFeedUrl("UC_GONE"), subscribedAt = 100L)
+        val chRevive = SavedChannel("UC_REVIVE", "Revived", Videos.channelFeedUrl("UC_REVIVE"), subscribedAt = 350L, lastCheckedAt = 360L)
+
+        val a = VideoBackup(
+            channels = listOf(chBNew, chA, chRevive),
+            deletedChannelIds = listOf("UC_GONE"),
+            deletedChannelsAt = mapOf("UC_GONE" to 200L),
+        )
+        val b = VideoBackup(
+            channels = listOf(chBOld, chGone),
+            deletedChannelIds = listOf("UC_REVIVE", "UC_Z"),
+            deletedChannelsAt = mapOf("UC_REVIVE" to 250L, "UC_Z" to 260L),
+        )
+
+        val merged = Videos.mergeBackup(a, b)
+        assertEquals(listOf("UC_REVIVE", "UC_A", "UC_B"), merged.channels.map { it.channelId })
+        val mergedB = merged.channels.first { it.channelId == "UC_B" }
+        assertEquals("Beta New", mergedB.title)
+        assertEquals(310L, mergedB.lastCheckedAt)
+        assertEquals(listOf("UC_GONE", "UC_Z"), merged.deletedChannelIds)
+        assertFalse(merged.deletedChannelsAt.containsKey("UC_REVIVE"))
+    }
 }

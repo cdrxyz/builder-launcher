@@ -196,6 +196,12 @@ qint64 newerEditStamp(const QJsonObject &current, qint64 now) {
     for (const auto &value : videos.value(QStringLiteral("videos")).toArray())
         latest = std::max(latest, qint64(docNum(value.toObject(), "addedAt")));
     scanStampMap(videos.value(QStringLiteral("deletedAt")).toObject(), latest);
+    for (const auto &value : videos.value(QStringLiteral("channels")).toArray()) {
+        const auto ch = value.toObject();
+        latest = std::max(latest, qint64(docNum(ch, "subscribedAt")));
+        latest = std::max(latest, qint64(docNum(ch, "lastCheckedAt")));
+    }
+    scanStampMap(videos.value(QStringLiteral("deletedChannelsAt")).toObject(), latest);
     return std::max(now, latest + 1);
 }
 
@@ -524,10 +530,61 @@ QJsonObject stampUndo(const QJsonObject &current, QJsonObject restored, qint64 n
     }
 
     if (current.contains(QStringLiteral("videos")) || restored.contains(QStringLiteral("videos"))) {
-        restored.insert(QStringLiteral("videos"),
-                        stampTimedBag(current.value(QStringLiteral("videos")).toObject(),
-                                      restored.value(QStringLiteral("videos")).toObject(),
-                                      QStringLiteral("videos"), at));
+        const auto currentVideos = current.value(QStringLiteral("videos")).toObject();
+        auto restoredVideos = stampTimedBag(currentVideos, restored.value(QStringLiteral("videos")).toObject(),
+                                            QStringLiteral("videos"), at);
+        QSet<QString> liveChannels;
+        QStringList liveChannelOrder;
+        for (const auto &value : currentVideos.value(QStringLiteral("channels")).toArray()) {
+            const QString id = value.toObject().value(QStringLiteral("channelId")).toString().trimmed();
+            if (!id.isEmpty() && !liveChannels.contains(id)) {
+                liveChannels.insert(id);
+                liveChannelOrder.append(id);
+            }
+        }
+        QSet<QString> restoredChannels;
+        auto deletedChannelsAt = restoredVideos.value(QStringLiteral("deletedChannelsAt")).toObject();
+        QJsonArray channels;
+        for (const auto &value : restoredVideos.value(QStringLiteral("channels")).toArray()) {
+            auto ch = value.toObject();
+            const QString id = ch.value(QStringLiteral("channelId")).toString().trimmed();
+            if (!id.isEmpty()) {
+                restoredChannels.insert(id);
+                if (!liveChannels.contains(id)) {
+                    deletedChannelsAt.remove(id);
+                    ch.insert(QStringLiteral("subscribedAt"), double(at));
+                }
+            }
+            channels.append(ch);
+        }
+        for (const auto &id : liveChannelOrder) {
+            if (!restoredChannels.contains(id))
+                deletedChannelsAt.insert(id, double(at));
+        }
+        QStringList deletedChannelList;
+        QSet<QString> seenChDel;
+        for (const auto &value : restoredVideos.value(QStringLiteral("deletedChannelIds")).toArray()) {
+            const QString id = value.toString();
+            if (id.isEmpty() || restoredChannels.contains(id) || seenChDel.contains(id))
+                continue;
+            seenChDel.insert(id);
+            deletedChannelList.append(id);
+        }
+        for (auto it = deletedChannelsAt.begin(); it != deletedChannelsAt.end(); ++it) {
+            const QString id = it.key();
+            if (id.isEmpty() || restoredChannels.contains(id) || seenChDel.contains(id))
+                continue;
+            seenChDel.insert(id);
+            deletedChannelList.append(id);
+        }
+        std::sort(deletedChannelList.begin(), deletedChannelList.end());
+        QJsonArray deletedChannelIds;
+        for (const auto &id : deletedChannelList)
+            deletedChannelIds.append(id);
+        restoredVideos.insert(QStringLiteral("channels"), channels);
+        restoredVideos.insert(QStringLiteral("deletedChannelIds"), deletedChannelIds);
+        restoredVideos.insert(QStringLiteral("deletedChannelsAt"), deletedChannelsAt);
+        restored.insert(QStringLiteral("videos"), restoredVideos);
     }
 
     return touchExported(restored, at);
@@ -2186,6 +2243,130 @@ QJsonObject saveVideoProgress(QJsonObject doc, const QString &videoId, qint64 po
     next.insert(QStringLiteral("lastPlayedAt"), double(now));
     kept.append(next);
     videos.insert(QStringLiteral("progress"), kept);
+    doc.insert(QStringLiteral("videos"), videos);
+    return touchExported(doc, now);
+}
+
+QString videoChannelFeedUrl(const QString &channelId) {
+    const QString id = channelId.trimmed();
+    if (id.isEmpty())
+        return {};
+    return QStringLiteral("https://www.youtube.com/feeds/videos.xml?channel_id=") +
+           QString::fromUtf8(QUrl::toPercentEncoding(id));
+}
+
+QJsonObject upsertVideoChannel(QJsonObject doc, const QString &channelId, const QString &title,
+                               const QString &feedUrl, qint64 now, qint64 lastCheckedAt) {
+    const QString id = channelId.trimmed();
+    if (id.isEmpty())
+        return doc;
+    auto videos = doc.value(QStringLiteral("videos")).toObject();
+    QVector<QJsonObject> kept;
+    QJsonObject prev;
+    for (const auto &value : videos.value(QStringLiteral("channels")).toArray()) {
+        if (!value.isObject())
+            continue;
+        const auto row = value.toObject();
+        if (row.value(QStringLiteral("channelId")).toString().trimmed() == id)
+            prev = row;
+        else
+            kept.append(row);
+    }
+    const QString cleanTitle = title.trimmed().isEmpty()
+                                   ? prev.value(QStringLiteral("title")).toString().trimmed()
+                                   : title.trimmed();
+    const QString cleanFeed = feedUrl.trimmed().isEmpty()
+                                  ? prev.value(QStringLiteral("feedUrl")).toString().trimmed()
+                                  : feedUrl.trimmed();
+    const qint64 prevChecked = qint64(docNum(prev, "lastCheckedAt"));
+    const qint64 checked = std::max(prevChecked, lastCheckedAt);
+    QJsonObject next;
+    next.insert(QStringLiteral("channelId"), id);
+    next.insert(QStringLiteral("title"), cleanTitle.isEmpty() ? id : cleanTitle);
+    next.insert(QStringLiteral("feedUrl"), cleanFeed.isEmpty() ? videoChannelFeedUrl(id) : cleanFeed);
+    next.insert(QStringLiteral("subscribedAt"), double(now));
+    if (checked > 0)
+        next.insert(QStringLiteral("lastCheckedAt"), double(checked));
+    kept.prepend(next);
+    std::stable_sort(kept.begin(), kept.end(), [](const QJsonObject &a, const QJsonObject &b) {
+        const double sa = docNum(a, "subscribedAt");
+        const double sb = docNum(b, "subscribedAt");
+        if (sa != sb)
+            return sa > sb;
+        return a.value(QStringLiteral("channelId")).toString() < b.value(QStringLiteral("channelId")).toString();
+    });
+    QJsonArray channelArr;
+    for (const auto &row : kept)
+        channelArr.append(row);
+
+    QStringList delList;
+    QSet<QString> seenDel;
+    for (const auto &value : videos.value(QStringLiteral("deletedChannelIds")).toArray()) {
+        const QString item = value.toString();
+        if (item.isEmpty() || item == id || seenDel.contains(item))
+            continue;
+        seenDel.insert(item);
+        delList.append(item);
+    }
+    std::sort(delList.begin(), delList.end());
+    QJsonArray delArr;
+    for (const auto &item : delList)
+        delArr.append(item);
+    auto delAt = videos.value(QStringLiteral("deletedChannelsAt")).toObject();
+    delAt.remove(id);
+
+    videos.insert(QStringLiteral("channels"), channelArr);
+    videos.insert(QStringLiteral("deletedChannelIds"), delArr);
+    videos.insert(QStringLiteral("deletedChannelsAt"), delAt);
+    doc.insert(QStringLiteral("videos"), videos);
+    return touchExported(doc, now);
+}
+
+QJsonObject deleteVideoChannel(QJsonObject doc, const QString &channelId, qint64 now) {
+    const QString id = channelId.trimmed();
+    if (id.isEmpty())
+        return doc;
+    auto videos = doc.value(QStringLiteral("videos")).toObject();
+    QVector<QJsonObject> kept;
+    for (const auto &value : videos.value(QStringLiteral("channels")).toArray()) {
+        if (!value.isObject())
+            continue;
+        const auto row = value.toObject();
+        if (row.value(QStringLiteral("channelId")).toString().trimmed() != id)
+            kept.append(row);
+    }
+    std::stable_sort(kept.begin(), kept.end(), [](const QJsonObject &a, const QJsonObject &b) {
+        const double sa = docNum(a, "subscribedAt");
+        const double sb = docNum(b, "subscribedAt");
+        if (sa != sb)
+            return sa > sb;
+        return a.value(QStringLiteral("channelId")).toString() < b.value(QStringLiteral("channelId")).toString();
+    });
+    QJsonArray channelArr;
+    for (const auto &row : kept)
+        channelArr.append(row);
+
+    QStringList delList;
+    QSet<QString> seenDel;
+    for (const auto &value : videos.value(QStringLiteral("deletedChannelIds")).toArray()) {
+        const QString item = value.toString();
+        if (item.isEmpty() || seenDel.contains(item))
+            continue;
+        seenDel.insert(item);
+        delList.append(item);
+    }
+    if (!seenDel.contains(id))
+        delList.append(id);
+    std::sort(delList.begin(), delList.end());
+    QJsonArray delArr;
+    for (const auto &item : delList)
+        delArr.append(item);
+    auto delAt = videos.value(QStringLiteral("deletedChannelsAt")).toObject();
+    delAt.insert(id, double(now));
+
+    videos.insert(QStringLiteral("channels"), channelArr);
+    videos.insert(QStringLiteral("deletedChannelIds"), delArr);
+    videos.insert(QStringLiteral("deletedChannelsAt"), delAt);
     doc.insert(QStringLiteral("videos"), videos);
     return touchExported(doc, now);
 }

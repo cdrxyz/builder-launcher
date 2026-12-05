@@ -11,6 +11,9 @@ import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.longOrNull
 import xyz.cdr.builderlauncher.podcasts.PodcastShow
+import java.net.URLEncoder
+import java.time.Instant
+import java.time.OffsetDateTime
 import java.util.Locale
 
 @Serializable
@@ -32,11 +35,39 @@ data class VideoProgress(
 )
 
 @Serializable
+data class SavedChannel(
+    val channelId: String,
+    val title: String,
+    val feedUrl: String,
+    val subscribedAt: Long = 0L,
+    val lastCheckedAt: Long = 0L,
+)
+
+@Serializable
 data class VideoBackup(
     val videos: List<SavedVideo> = emptyList(),
     val progress: List<VideoProgress> = emptyList(),
     val deletedIds: List<String> = emptyList(),
     val deletedAt: Map<String, Long> = emptyMap(),
+    val channels: List<SavedChannel> = emptyList(),
+    val deletedChannelIds: List<String> = emptyList(),
+    val deletedChannelsAt: Map<String, Long> = emptyMap(),
+)
+
+data class ChannelFeedVideo(
+    val id: String,
+    val url: String,
+    val title: String,
+    val author: String = "",
+    val publishedAt: Long = 0L,
+    val thumbnailUrl: String = "",
+)
+
+data class ChannelFeed(
+    val channelId: String,
+    val title: String,
+    val feedUrl: String,
+    val videos: List<ChannelFeedVideo>,
 )
 
 data class VideoQuality(
@@ -103,6 +134,13 @@ object Videos {
     private val chapterTrailing = Regex("""^\s*(?:[-–—•*]|\d+[.)])?\s*(.+?)\s*(?:[-–—:|]\s*(?:\[|\()?(\d{1,2}:\d{2}(?::\d{2})?)(?:\]|\))?|(?:\[|\()(\d{1,2}:\d{2}(?::\d{2})?)(?:\]|\)))\s*$""")
     private val trimLeadTitle = Regex("""^[-–—:|•*\s]+""")
     private val trimTrailTitle = Regex("""[-–—:|\s]+$""")
+    private val xmlEntity = Regex("""&(#x[0-9a-fA-F]+|#\d+|amp|lt|gt|quot|apos);""")
+    private val xmlTag = Regex("""<[^>]+>""")
+    private val entryStart = Regex("""<entry\b""", RegexOption.IGNORE_CASE)
+    private val entryPattern = Regex("""<entry\b[^>]*>([\s\S]*?)</entry>""", RegexOption.IGNORE_CASE)
+    private val authorBlockPattern = Regex("""<author\b[^>]*>([\s\S]*?)</author>""", RegexOption.IGNORE_CASE)
+    private val linkHrefPattern = Regex("""<link\b[^>]*\bhref\s*=\s*(?:"([^"]*)"|'([^']*)')""", RegexOption.IGNORE_CASE)
+    private val thumbUrlPattern = Regex("""<media:thumbnail\b[^>]*\burl\s*=\s*(?:"([^"]*)"|'([^']*)')""", RegexOption.IGNORE_CASE)
     private val json = Json { ignoreUnknownKeys = true }
 
     fun youtubeId(raw: String): String {
@@ -133,6 +171,97 @@ object Videos {
 
     fun canonicalUrl(youtubeId: String): String =
         if (idPattern.matches(youtubeId)) "https://www.youtube.com/watch?v=$youtubeId" else ""
+
+    fun channelFeedUrl(channelId: String): String {
+        val clean = channelId.trim()
+        if (clean.isEmpty()) return ""
+        return "https://www.youtube.com/feeds/videos.xml?channel_id=${URLEncoder.encode(clean, Charsets.UTF_8.name())}"
+    }
+
+    fun parseYouTubeChannelFeed(xml: String): ChannelFeed {
+        if (xml.isBlank()) return ChannelFeed(channelId = "", title = "", feedUrl = "", videos = emptyList())
+        val firstEntry = entryStart.find(xml)?.range?.first ?: -1
+        val header = if (firstEntry >= 0) xml.substring(0, firstEntry) else xml
+        var channelId = xmlTagText(header, "yt:channelId")
+        val title = xmlTagText(header, "title")
+        val videos = ArrayList<ChannelFeedVideo>()
+        val seen = HashSet<String>()
+        for (match in entryPattern.findAll(xml)) {
+            val chunk = match.groupValues[1]
+            if (channelId.isEmpty()) channelId = xmlTagText(chunk, "yt:channelId")
+            var id = youtubeId(xmlTagText(chunk, "yt:videoId"))
+            if (id.isEmpty()) {
+                val linkMatch = linkHrefPattern.find(chunk)
+                val href = linkMatch?.let { decodeXmlEntities(it.groupValues[1].ifEmpty { it.groupValues[2] }) }.orEmpty()
+                id = youtubeId(href)
+            }
+            if (id.isEmpty()) {
+                val entryId = xmlTagText(chunk, "id")
+                if (entryId.startsWith("yt:video:")) id = youtubeId(entryId.removePrefix("yt:video:"))
+            }
+            if (id.isEmpty() || id in seen) continue
+            val videoTitle = xmlTagText(chunk, "title")
+            if (videoTitle.isEmpty()) continue
+            seen += id
+            val authorBlock = authorBlockPattern.find(chunk)?.groupValues?.get(1).orEmpty()
+            val author = xmlTagText(authorBlock, "name").ifEmpty { title }
+            val publishedRaw = xmlTagText(chunk, "published")
+            val publishedAt = parseIsoTimestampMs(publishedRaw)
+            val thumbMatch = thumbUrlPattern.find(chunk)
+            val thumbnailUrl = thumbMatch
+                ?.let { decodeXmlEntities(it.groupValues[1].ifEmpty { it.groupValues[2] }).trim() }
+                .orEmpty()
+                .ifEmpty { "https://i.ytimg.com/vi/$id/hqdefault.jpg" }
+            videos += ChannelFeedVideo(
+                id = id,
+                url = canonicalUrl(id),
+                title = videoTitle,
+                author = author,
+                publishedAt = publishedAt,
+                thumbnailUrl = thumbnailUrl,
+            )
+        }
+        return ChannelFeed(
+            channelId = channelId,
+            title = title,
+            feedUrl = channelFeedUrl(channelId),
+            videos = videos,
+        )
+    }
+
+    private fun decodeXmlEntities(text: String): String = xmlEntity.replace(text) { m ->
+        val ent = m.groupValues[1]
+        when {
+            ent == "amp" -> "&"
+            ent == "lt" -> "<"
+            ent == "gt" -> ">"
+            ent == "quot" -> "\""
+            ent == "apos" -> "'"
+            ent.startsWith("#x", ignoreCase = true) -> {
+                val code = ent.substring(2).toIntOrNull(16)
+                if (code != null && code in 1..0x10ffff) String(Character.toChars(code)) else m.value
+            }
+            ent.startsWith("#") -> {
+                val code = ent.substring(1).toIntOrNull(10)
+                if (code != null && code in 1..0x10ffff) String(Character.toChars(code)) else m.value
+            }
+            else -> m.value
+        }
+    }
+
+    private fun xmlTagText(xml: String, tag: String): String {
+        val re = Regex("""<${Regex.escape(tag)}\b[^>]*>([\s\S]*?)</${Regex.escape(tag)}>""", RegexOption.IGNORE_CASE)
+        val raw = re.find(xml)?.groupValues?.get(1) ?: return ""
+        return decodeXmlEntities(raw.replace(xmlTag, "")).trim()
+    }
+
+    private fun parseIsoTimestampMs(raw: String): Long {
+        if (raw.isBlank()) return 0L
+        return runCatching { OffsetDateTime.parse(raw.trim()).toInstant().toEpochMilli() }
+            .recoverCatching { Instant.parse(raw.trim()).toEpochMilli() }
+            .getOrDefault(0L)
+            .coerceAtLeast(0L)
+    }
 
     fun playerUrl(): String = "https://www.youtube.com/youtubei/v1/player?key=$PLAYER_KEY&prettyPrint=false"
 
@@ -292,7 +421,56 @@ object Videos {
         return backup.videos.map { it.id }.filter { it.isNotBlank() && it !in deleted }.toSet()
     }
 
-    fun mergeBackup(a: VideoBackup, b: VideoBackup, restoredIds: Set<String> = emptySet()): VideoBackup {
+    fun restoredChannelIds(backup: VideoBackup): Set<String> {
+        val deleted = backup.deletedChannelIds.toSet()
+        return backup.channels.map { it.channelId }.filter { it.isNotBlank() && it !in deleted }.toSet()
+    }
+
+    fun sortedChannels(channels: List<SavedChannel>): List<SavedChannel> =
+        channels.sortedWith(compareByDescending<SavedChannel> { it.subscribedAt }.thenBy { it.channelId })
+
+    fun upsertChannel(channels: List<SavedChannel>, channel: SavedChannel, now: Long): List<SavedChannel> {
+        val id = channel.channelId.trim()
+        if (id.isEmpty()) return sortedChannels(channels)
+        val existing = channels.firstOrNull { it.channelId.trim() == id }
+        val next = SavedChannel(
+            channelId = id,
+            title = channel.title.trim().ifEmpty { existing?.title?.trim().orEmpty() }.ifEmpty { id },
+            feedUrl = channel.feedUrl.trim().ifEmpty { existing?.feedUrl?.trim().orEmpty() }.ifEmpty { channelFeedUrl(id) },
+            subscribedAt = if (channel.subscribedAt > 0L) channel.subscribedAt else now,
+            lastCheckedAt = maxOf(existing?.lastCheckedAt ?: 0L, channel.lastCheckedAt),
+        )
+        return sortedChannels(listOf(next) + channels.filterNot { it.channelId.trim() == id })
+    }
+
+    fun deletedChannelIdsAfterAdd(deletedChannelIds: List<String>, channelId: String): List<String> =
+        deletedChannelIds.filterNot { it == channelId }.distinct().sorted()
+
+    fun deletedChannelsAtAfterAdd(deletedChannelsAt: Map<String, Long>, channelId: String): Map<String, Long> =
+        deletedChannelsAt - channelId
+
+    private fun mergeChannel(prev: SavedChannel?, item: SavedChannel): SavedChannel {
+        if (prev == null) return item
+        val pickItem = item.subscribedAt > prev.subscribedAt ||
+            (item.subscribedAt == prev.subscribedAt && item.lastCheckedAt >= prev.lastCheckedAt)
+        val chosen = if (pickItem) item else prev
+        val other = if (pickItem) prev else item
+        val id = chosen.channelId.ifBlank { other.channelId }
+        return SavedChannel(
+            channelId = id,
+            title = chosen.title.ifBlank { other.title },
+            feedUrl = chosen.feedUrl.ifBlank { other.feedUrl }.ifBlank { channelFeedUrl(id) },
+            subscribedAt = maxOf(prev.subscribedAt, item.subscribedAt),
+            lastCheckedAt = maxOf(prev.lastCheckedAt, item.lastCheckedAt),
+        )
+    }
+
+    fun mergeBackup(
+        a: VideoBackup,
+        b: VideoBackup,
+        restoredIds: Set<String> = emptySet(),
+        restoredChannelIds: Set<String> = emptySet(),
+    ): VideoBackup {
         val deletedAt = LinkedHashMap<String, Long>()
         for (src in listOf(a.deletedAt, b.deletedAt)) {
             for ((k, v) in src) {
@@ -337,11 +515,55 @@ object Videos {
             if (row.videoId.isBlank() || row.videoId !in videos) return@forEach
             progress[row.videoId] = mergeProgress(progress[row.videoId], row)
         }
+
+        val deletedChannelsAt = LinkedHashMap<String, Long>()
+        for (src in listOf(a.deletedChannelsAt, b.deletedChannelsAt)) {
+            for ((k, v) in src) {
+                if (k.isBlank() || v <= 0L) continue
+                val prev = deletedChannelsAt[k] ?: 0L
+                if (v > prev) deletedChannelsAt[k] = v
+            }
+        }
+        val rawLegacyChannels = LinkedHashSet<String>()
+        (a.deletedChannelIds + b.deletedChannelIds).forEach { if (it.isNotBlank()) rawLegacyChannels += it }
+
+        val channelCandidates = LinkedHashMap<String, SavedChannel>()
+        (a.channels + b.channels).forEach { item ->
+            val id = item.channelId.trim()
+            if (id.isEmpty()) return@forEach
+            channelCandidates[id] = mergeChannel(channelCandidates[id], item)
+        }
+
+        val channels = LinkedHashMap<String, SavedChannel>()
+        for ((id, item) in channelCandidates) {
+            val delAt = deletedChannelsAt[id] ?: 0L
+            if (delAt > 0L) {
+                if (item.subscribedAt > delAt) {
+                    deletedChannelsAt.remove(id)
+                    rawLegacyChannels.remove(id)
+                    channels[id] = item
+                }
+                continue
+            }
+            if (id in rawLegacyChannels && id !in restoredChannelIds) continue
+            rawLegacyChannels.remove(id)
+            channels[id] = item
+        }
+
+        val deletedChannelSet = LinkedHashSet<String>()
+        deletedChannelSet += deletedChannelsAt.keys
+        for (id in rawLegacyChannels) {
+            if (id !in channels && id !in restoredChannelIds) deletedChannelSet += id
+        }
+
         return VideoBackup(
             videos = sorted(videos.values.toList()),
             progress = progress.values.toList(),
             deletedIds = deletedSet.toList(),
             deletedAt = deletedAt,
+            channels = sortedChannels(channels.values.toList()),
+            deletedChannelIds = deletedChannelSet.sorted(),
+            deletedChannelsAt = deletedChannelsAt,
         )
     }
 

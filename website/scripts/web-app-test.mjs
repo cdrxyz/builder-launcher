@@ -1031,7 +1031,7 @@ test('command dock keeps extra bottom space on iPhone standalone PWA', async () 
 		css,
 		/@media \(display-mode: standalone\) \{\s*\.command-dock \{\s*padding-bottom:\s*max\(3\.5rem, calc\(2\.25rem \+ env\(safe-area-inset-bottom, 0px\)\)\)/s,
 	);
-	assert.match(sw, /builder-launcher-web-v71/);
+	assert.match(sw, /builder-launcher-web-v72/);
 	assert.doesNotMatch(sw, /\/api\/articles\/live/);
 	assert.doesNotMatch(sw, /liveStreams/);
 });
@@ -1901,4 +1901,48 @@ test('offline-sync helpers, reconnect auto-flush, offline/error banner, and arti
 	assert.match(setVoiceBody, /paintAudio\(open\.id\)/);
 	assert.match(setVoiceBody, /prepareArticleAudio\(open\)/);
 	assert.match(css, /\.audio-retry \{/);
+});
+
+test('hermes URL helpers map ports, build prompt URLs, and resolve webUrl/apiBase matching Android', async () => {
+	const { hermesApiBaseFromWeb, hermesWebUrlWithPrompt, hermesResolvedUrls } = await import('../public/web/ai.js');
+
+	assert.equal(hermesApiBaseFromWeb('http://192.168.1.10:9119/'), 'http://192.168.1.10:8642');
+	assert.equal(hermesApiBaseFromWeb('https://hermes.example.com:8787/sub/'), 'https://hermes.example.com:8642/sub');
+	assert.equal(hermesApiBaseFromWeb('https://hermes.example.com/api/'), 'https://hermes.example.com/api');
+	assert.equal(hermesApiBaseFromWeb('https://hermes.example.com:8443/v1'), 'https://hermes.example.com:8443/v1');
+	assert.equal(hermesApiBaseFromWeb(''), '');
+
+	assert.equal(
+		hermesWebUrlWithPrompt('https://hermes.example.com', 'hello world'),
+		'https://hermes.example.com/?q=hello+world',
+	);
+	assert.equal(
+		hermesWebUrlWithPrompt('https://hermes.example.com/chat?room=1', 'check status'),
+		'https://hermes.example.com/chat?room=1&q=check+status',
+	);
+	assert.equal(hermesWebUrlWithPrompt('https://hermes.example.com/chat', '   '), 'https://hermes.example.com/chat');
+	const longUrl = new URL(hermesWebUrlWithPrompt('https://hermes.example.com', 'x'.repeat(2500)));
+	assert.equal(longUrl.searchParams.get('q').length, 2000);
+
+	assert.deepEqual(
+		hermesResolvedUrls({ hermesWebUrl: 'http://192.168.1.10:9119', hermesBaseUrl: 'http://192.168.1.10:8642' }),
+		{ webUrl: 'http://192.168.1.10:9119', apiBase: 'http://192.168.1.10:8642' },
+	);
+	assert.deepEqual(
+		hermesResolvedUrls({ hermesWebUrl: 'http://10.0.0.8:9119' }),
+		{ webUrl: 'http://10.0.0.8:9119', apiBase: 'http://10.0.0.8:8642' },
+	);
+	assert.deepEqual(
+		hermesResolvedUrls({ hermesBaseUrl: 'http://192.168.1.10:9119' }),
+		{ webUrl: 'http://192.168.1.10:9119', apiBase: 'http://192.168.1.10:8642' },
+	);
+	assert.deepEqual(
+		hermesResolvedUrls({ hermesBaseUrl: 'http://192.168.1.10:8642' }),
+		{ webUrl: 'http://192.168.1.10:9119', apiBase: 'http://192.168.1.10:8642' },
+	);
+	assert.deepEqual(
+		hermesResolvedUrls({ hermesWebUrl: 'https://hermes.example.com' }),
+		{ webUrl: 'https://hermes.example.com', apiBase: 'https://hermes.example.com' },
+	);
+	assert.deepEqual(hermesResolvedUrls({}), { webUrl: '', apiBase: '' });
 });

@@ -9,6 +9,7 @@ import {
 	continueOpenAi,
 	droppedFields,
 	droppedLegacyParams,
+	hermesResolvedUrls,
 	isPublicHttps,
 	llmError,
 	openaiTools,
@@ -30,7 +31,7 @@ import {
 	ttsSpeed,
 	voiceId,
 } from '../../website/public/web/ai.js';
-import { isSafeHttpsUrl, jsonError, readBoundedBytes, safeFetch } from './safe.ts';
+import { isSafeHttpsUrl, isSafePublicUrl, jsonError, readBoundedBytes, safeFetch } from './safe.ts';
 
 type Turn = { role: string; content: string };
 type Plan = {
@@ -56,6 +57,7 @@ export async function handleAi(request: Request, url: URL): Promise<Response | n
 	if (url.pathname === '/api/ai/chat' && request.method === 'POST') return aiChat(request);
 	if (url.pathname === '/api/ai/refresh' && request.method === 'POST') return aiRefresh(request);
 	if (url.pathname === '/api/ai/speech' && request.method === 'POST') return aiSpeech(request);
+	if (url.pathname === '/api/ai/hermes/probe' && request.method === 'POST') return aiHermesProbe(request);
 	return null;
 }
 
@@ -534,4 +536,230 @@ async function hermesFetch(
 	} catch {
 		return null;
 	}
+}
+
+const HERMES_PROBE_TIMEOUT_MS = 8_000;
+
+type ProbeResult = {
+	ok: boolean;
+	mode: string;
+	status: number;
+	message: string;
+	webUrl: string;
+	apiBase: string;
+	error?: string;
+};
+
+function validateHermesProbeUrl(raw: string): { ok: true } | { ok: false; mode: string; message: string } {
+	let parsed: URL;
+	try {
+		parsed = new URL(raw);
+	} catch {
+		return { ok: false, mode: 'invalid', message: 'Enter a valid public https:// URL.' };
+	}
+	if (!isSafePublicUrl(raw)) {
+		return {
+			ok: false,
+			mode: 'lan',
+			message: 'LAN/private Hermes boxes are probed and reached directly from Android or Omarchy, not through the cloud Worker.',
+		};
+	}
+	if (parsed.protocol !== 'https:') {
+		return {
+			ok: false,
+			mode: 'lan',
+			message: 'Cloud Worker probes require a public HTTPS URL. HTTP or LAN Hermes boxes are reached directly from Android or Omarchy.',
+		};
+	}
+	return { ok: true };
+}
+
+async function probeFetch(
+	url: string,
+	apiKey: string,
+	body?: string,
+	accept = 'application/json',
+): Promise<{ status: number; body: string } | null> {
+	const headers: Record<string, string> = { accept };
+	if (apiKey) headers.authorization = `Bearer ${apiKey}`;
+	if (body) headers['content-type'] = 'application/json';
+	try {
+		const { response: res } = await safeFetch(
+			url,
+			{
+				method: body ? 'POST' : 'GET',
+				headers,
+				body,
+				signal: AbortSignal.timeout(HERMES_PROBE_TIMEOUT_MS),
+			},
+			isSafeHttpsUrl,
+			3,
+		);
+		const bytes = await readBoundedBytes(res, 64_000);
+		return { status: res.status, body: bytes ? new TextDecoder().decode(bytes) : '' };
+	} catch {
+		return null;
+	}
+}
+
+async function probeHermesWebUi(webUrl: string, apiKey: string, apiBase: string): Promise<ProbeResult> {
+	const root = webUrl.replace(/\/+$/, '');
+	const authRes = await probeFetch(`${root}/api/auth/status`, apiKey);
+	if (authRes && authRes.status !== 404) {
+		const authed = authRes.status >= 200 && authRes.status < 300 && /"authenticated"\s*:\s*true/.test(authRes.body);
+		const needsLogin =
+			!authed && (authRes.status === 401 || authRes.status === 403 || /"password_required"\s*:\s*true/.test(authRes.body));
+		if (authRes.status >= 200 && authRes.status < 300 && !needsLogin) {
+			return { ok: true, mode: 'webui', status: authRes.status, message: 'Hermes Web UI reachable.', webUrl, apiBase };
+		}
+		if (needsLogin) {
+			if (!apiKey) {
+				return {
+					ok: false,
+					mode: 'webui',
+					status: authRes.status,
+					message: 'Hermes Web UI needs a password in settings.',
+					webUrl,
+					apiBase,
+				};
+			}
+			const login = await probeFetch(`${root}/api/auth/login`, apiKey, JSON.stringify({ password: apiKey }));
+			if (!login) {
+				return { ok: false, mode: 'webui', status: 0, message: 'Could not reach Hermes Web UI.', webUrl, apiBase };
+			}
+			if (login.status === 401 || login.status === 403) {
+				return {
+					ok: false,
+					mode: 'webui',
+					status: login.status,
+					message: 'Hermes Web UI password was rejected.',
+					webUrl,
+					apiBase,
+				};
+			}
+			if (login.status >= 200 && login.status < 300) {
+				return { ok: true, mode: 'webui', status: login.status, message: 'Hermes Web UI signed in.', webUrl, apiBase };
+			}
+			return {
+				ok: false,
+				mode: 'webui',
+				status: login.status,
+				message: `Hermes Web UI returned HTTP ${login.status}.`,
+				webUrl,
+				apiBase,
+			};
+		}
+		return {
+			ok: false,
+			mode: 'webui',
+			status: authRes.status,
+			message: `Hermes Web UI returned HTTP ${authRes.status}.`,
+			webUrl,
+			apiBase,
+		};
+	}
+
+	const statusRes = await probeFetch(`${root}/api/status`, apiKey);
+	if (statusRes && statusRes.status >= 200 && statusRes.status < 300) {
+		return { ok: true, mode: 'webui', status: statusRes.status, message: 'Hermes Web UI reachable.', webUrl, apiBase };
+	}
+
+	const rootRes = await probeFetch(`${root}/`, apiKey, undefined, 'text/html,application/json,*/*');
+	if (rootRes) {
+		if (rootRes.status >= 200 && rootRes.status < 300) {
+			return { ok: true, mode: 'webui', status: rootRes.status, message: 'Hermes Web UI reachable.', webUrl, apiBase };
+		}
+		return {
+			ok: false,
+			mode: 'webui',
+			status: rootRes.status,
+			message: `Hermes Web UI returned HTTP ${rootRes.status}.`,
+			webUrl,
+			apiBase,
+		};
+	}
+	return { ok: false, mode: 'webui', status: 0, message: 'Could not reach Hermes Web UI.', webUrl, apiBase };
+}
+
+async function probeHermesApi(apiBase: string, apiKey: string, webUrl: string): Promise<ProbeResult> {
+	const root = chatRoot(apiBase);
+	const res = await probeFetch(`${root}/models`, apiKey);
+	if (!res) {
+		return { ok: false, mode: 'api', status: 0, message: 'Could not reach Hermes API.', webUrl, apiBase };
+	}
+	if (res.status >= 200 && res.status < 300) {
+		return { ok: true, mode: 'api', status: res.status, message: 'Hermes API reachable.', webUrl, apiBase };
+	}
+	if (res.status === 401 || res.status === 403) {
+		return {
+			ok: false,
+			mode: 'api',
+			status: res.status,
+			message: apiKey ? 'Hermes API rejected the API key.' : 'Hermes API requires an API key in settings.',
+			webUrl,
+			apiBase,
+		};
+	}
+	return {
+		ok: false,
+		mode: 'api',
+		status: res.status,
+		message: `Hermes API returned HTTP ${res.status}.`,
+		webUrl,
+		apiBase,
+	};
+}
+
+async function aiHermesProbe(request: Request): Promise<Response> {
+	const body = (await request.json().catch(() => null)) as Record<string, unknown> | null;
+	if (!body) return jsonError('Invalid JSON', 400);
+	const rawWeb = String(body.webUrl || '').trim().replace(/\/+$/, '');
+	const rawApi = String(body.apiBase || '').trim().replace(/\/+$/, '');
+	const apiKey = String(body.apiKey || '').trim();
+	if (!rawWeb && !rawApi) {
+		const message = 'Set a Hermes Web UI or API URL first.';
+		return Response.json(
+			{ ok: false, mode: 'none', status: 0, message, error: message, webUrl: '', apiBase: '' },
+			{ status: 400, headers: { 'cache-control': 'no-store' } },
+		);
+	}
+	for (const candidate of [rawWeb, rawApi].filter(Boolean)) {
+		const check = validateHermesProbeUrl(candidate);
+		if (!check.ok) {
+			return Response.json(
+				{
+					ok: false,
+					mode: check.mode,
+					status: 0,
+					message: check.message,
+					error: check.message,
+					webUrl: rawWeb,
+					apiBase: rawApi,
+				},
+				{ status: 400, headers: { 'cache-control': 'no-store' } },
+			);
+		}
+	}
+
+	const resolved = hermesResolvedUrls({ hermesWebUrl: rawWeb, hermesBaseUrl: rawApi });
+	const webUrl = resolved.webUrl;
+	const apiBase = resolved.apiBase;
+	const apiFirst = !rawWeb && Boolean(rawApi);
+
+	let result: ProbeResult;
+	if (apiFirst) {
+		result = await probeHermesApi(apiBase, apiKey, webUrl);
+		if (!result.ok && webUrl && webUrl !== apiBase && isSafeHttpsUrl(webUrl)) {
+			const fallback = await probeHermesWebUi(webUrl, apiKey, apiBase);
+			if (fallback.ok) result = fallback;
+		}
+	} else {
+		result = await probeHermesWebUi(webUrl, apiKey, apiBase);
+		if (!result.ok && apiBase && (rawApi || apiBase !== webUrl) && isSafeHttpsUrl(apiBase)) {
+			const fallback = await probeHermesApi(apiBase, apiKey, webUrl);
+			if (fallback.ok) result = fallback;
+		}
+	}
+
+	return Response.json(result, { headers: { 'cache-control': 'no-store' } });
 }
