@@ -300,13 +300,13 @@ async function toolLoop(
 		if (!turn) return 'Empty reply from the model.';
 		const step = toolStep(turn.calls, round, tools, TOOL_ROUNDS);
 		if (step === 'answer') return chatDisplay(turn.text || 'Empty reply from the model.');
-		const calls = turn.calls.slice(0, 4);
+		const calls = turn.calls.slice(0, 4) as Array<{ id: string; name: string; arguments: string }>;
 		const started = searchActivity(calls);
 		if (started.length) onProgress?.(started);
 		const sites: string[] = [];
 		let failed = false;
 		const outcomes = await Promise.all(calls.map((call) => runTool(call.name, call.arguments)));
-		const results = calls.map((call, idx) => {
+		const results = calls.map((call, idx: number) => {
 			const outcome = outcomes[idx];
 			sites.push(...outcome.sites);
 			if (outcome.failed && (call.name === 'web_search' || call.name === 'web_fetch')) failed = true;
