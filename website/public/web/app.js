@@ -6245,6 +6245,15 @@ async function loadStoredClip(article, index, plan, voice, hash) {
 	return url;
 }
 
+function xaiFallbackBearer() {
+	const settings = aiView();
+	if (effectiveProvider(settings) !== 'XAI') return '';
+	const oauth = String(settings.oauthAccess || '').trim();
+	const expires = Number(settings.oauthExpiresAtEpochMs) || 0;
+	if (oauth && (!expires || expires > Date.now() + 60_000)) return oauth;
+	return String(settings.apiKey || '').trim();
+}
+
 function requestBackendSpeech(article, index) {
 	const voice = voiceId(state.voice);
 	const hash = speechHash(article.text);
@@ -6254,6 +6263,8 @@ function requestBackendSpeech(article, index) {
 	const existing = speechInFlight.get(key);
 	if (existing) return existing;
 	const payload = { id: article.id, text: article.text, voice };
+	const fallbackBearer = xaiFallbackBearer();
+	if (fallbackBearer) payload.bearer = fallbackBearer;
 	if (Number.isInteger(index) && index >= 0) payload.index = index;
 	const promise = apiFetch('/api/articles/audio', {
 		method: 'POST',

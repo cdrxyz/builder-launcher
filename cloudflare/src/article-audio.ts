@@ -1,6 +1,6 @@
-import { currentUser, rateLimit } from './auth';
-import { jsonError } from './safe';
-import { xaiSpeechBytes } from './ai';
+import { currentUser, rateLimit } from './auth.ts';
+import { jsonError } from './safe.ts';
+import { SpeechHttpError, xaiSpeechBytes } from './ai.ts';
 import { XAI_OAUTH, parseRefresh, voiceId } from '../../website/public/web/ai.js';
 import { audioByteRange, audioContentRange, audioIsFullRead, acceptSpeechScript, speechBearer, speechHash, storedPieces, stripSpeechNoise } from '../../website/public/web/article-audio.js';
 
@@ -8,21 +8,32 @@ export type AudioEnv = { DB: D1Database; VAULT?: R2Bucket; XAI_API_KEY?: string;
 
 const ARTICLE_ID = /^r[0-9a-f]{16}$/;
 const HASH = /^[0-9a-f]{16}$/;
+const SPEECH_UA = 'BuilderLauncher/0.1 (+https://cdr.xyz)';
 
 const OAUTH_KEY = 'speech-oauth/token.json';
 let inflightSpeechRefresh: Promise<string> | null = null;
 
-export async function speechAccess(env: AudioEnv): Promise<string> {
+async function refreshViaSingleFlight(env: AudioEnv, refresh: string): Promise<string> {
+	if (!refresh) return '';
+	if (!inflightSpeechRefresh) {
+		inflightSpeechRefresh = refreshSpeechOauth(env, refresh).finally(() => {
+			inflightSpeechRefresh = null;
+		});
+	}
+	return inflightSpeechRefresh;
+}
+
+export async function speechAccess(env: AudioEnv, opts: { forceRefresh?: boolean } = {}): Promise<string> {
 	const stored = await readSpeechOauth(env.VAULT);
-	if (stored && stored.expiresAtEpochMs > Date.now() + 60_000 && stored.accessToken) return stored.accessToken;
-	const refresh = stored?.refreshToken || String(env.XAI_REFRESH_TOKEN || '').trim();
-	if (refresh) {
-		if (!inflightSpeechRefresh) {
-			inflightSpeechRefresh = refreshSpeechOauth(env, refresh).finally(() => {
-				inflightSpeechRefresh = null;
-			});
-		}
-		const token = await inflightSpeechRefresh;
+	if (!opts.forceRefresh && stored && stored.expiresAtEpochMs > Date.now() + 60_000 && stored.accessToken) {
+		return stored.accessToken;
+	}
+	const storedRefresh = String(stored?.refreshToken || '').trim();
+	const envRefresh = String(env.XAI_REFRESH_TOKEN || '').trim();
+	for (const candidate of [storedRefresh, envRefresh]) {
+		if (!candidate) continue;
+		if (candidate === envRefresh && envRefresh === storedRefresh) continue;
+		const token = await refreshViaSingleFlight(env, candidate);
 		if (token) return token;
 	}
 	return String(env.XAI_API_KEY || '').trim();
@@ -37,7 +48,11 @@ async function refreshSpeechOauth(env: AudioEnv, refresh: string): Promise<strin
 	try {
 		const res = await fetch(XAI_OAUTH.tokenUrl, {
 			method: 'POST',
-			headers: { 'content-type': 'application/x-www-form-urlencoded', accept: 'application/json' },
+			headers: {
+				'content-type': 'application/x-www-form-urlencoded',
+				accept: 'application/json',
+				'user-agent': SPEECH_UA,
+			},
 			body: form,
 			signal: AbortSignal.timeout(20_000),
 		});
@@ -155,7 +170,12 @@ async function spokenText(text: string, bearer: string): Promise<string> {
 	try {
 		const res = await fetch('https://api.x.ai/v1/chat/completions', {
 			method: 'POST',
-			headers: { authorization: `Bearer ${bearer}`, 'content-type': 'application/json', accept: 'application/json' },
+			headers: {
+				authorization: `Bearer ${bearer}`,
+				'content-type': 'application/json',
+				accept: 'application/json',
+				'user-agent': SPEECH_UA,
+			},
 			body: JSON.stringify({
 				model: 'grok-4.6',
 				temperature: 0,
@@ -178,18 +198,72 @@ async function spokenText(text: string, bearer: string): Promise<string> {
 	}
 }
 
+function isAuthStatus(err: unknown): boolean {
+	return err instanceof SpeechHttpError && (err.status === 401 || err.status === 403);
+}
+
+export async function synthesizeWithFallback(piece: string, voice: string, env: AudioEnv, suppliedBearer: string): Promise<ArrayBuffer> {
+	const tried = new Set<string>();
+	let lastErr: unknown = null;
+	let spoken: string | null = null;
+
+	const attempt = async (bearer: string): Promise<ArrayBuffer | null> => {
+		const token = String(bearer || '').trim();
+		if (!token || tried.has(token)) return null;
+		tried.add(token);
+		if (spoken === null) spoken = await spokenText(piece, token);
+		try {
+			return await xaiSpeechBytes(spoken, voice, token, 1);
+		} catch (err) {
+			if (!isAuthStatus(err)) throw err;
+			lastErr = err;
+			return null;
+		}
+	};
+
+	const primary = await speechAccess(env);
+	const first = await attempt(primary);
+	if (first) return first;
+
+	// If cached OAuth token failed with 401/403, force-refresh OAuth (trying stored then env refresh token).
+	const refreshed = await speechAccess(env, { forceRefresh: true });
+	const second = await attempt(refreshed);
+	if (second) return second;
+
+	// Clear stale cached accessToken in R2 if refresh failed so future requests do not re-try it.
+	const stale = await readSpeechOauth(env.VAULT);
+	if (stale && stale.accessToken === primary && stale.expiresAtEpochMs > Date.now()) {
+		await writeSpeechOauth(env.VAULT, { ...stale, accessToken: '', expiresAtEpochMs: 0 }).catch(() => {});
+	}
+
+	// Fall back to Worker API key, then caller-supplied xAI bearer if provided.
+	const third = await attempt(String(env.XAI_API_KEY || '').trim());
+	if (third) return third;
+
+	const fourth = await attempt(speechBearer('', suppliedBearer));
+	if (fourth) return fourth;
+
+	if (lastErr) throw lastErr;
+	throw new Error('Speech is not configured');
+}
+
 async function putAudio(request: Request, env: AudioEnv, userId: string): Promise<Response> {
 	const body = (await request.json().catch(() => null)) as Record<string, unknown> | null;
 	if (!body) return jsonError('Invalid JSON');
 	const articleId = String(body.id || '');
 	const text = String(body.text || '');
-	const bearer = (await speechAccess(env)) || speechBearer('', body.bearer);
+	const supplied = speechBearer('', body.bearer);
 	const voice = voiceId(body.voice);
 	if (!ARTICLE_ID.test(articleId)) return jsonError('Article not found', 404);
 	if (!text || text.length > 40_000) return jsonError('Nothing to speak');
-	if (!bearer) return jsonError('Speech is not configured', 503);
 	const vault = env.VAULT;
 	if (!vault) return jsonError('Audio storage is not configured', 503);
+	const hasAnyCred =
+		Boolean(String(env.XAI_API_KEY || '').trim()) ||
+		Boolean(String(env.XAI_REFRESH_TOKEN || '').trim()) ||
+		Boolean(supplied) ||
+		Boolean(await readSpeechOauth(vault));
+	if (!hasAnyCred) return jsonError('Speech is not configured', 503);
 	const pieces = storedPieces(text);
 	const hash = speechHash(text);
 	if (!pieces.length) return Response.json({ ready: true, total: 0, hash, voice });
@@ -203,8 +277,7 @@ async function putAudio(request: Request, env: AudioEnv, userId: string): Promis
 		return Response.json({ ready: true, total: pieces.length, hash, voice, index: pieces.length - 1 });
 	}
 	if (!ready.has(index)) {
-		const spoken = await spokenText(pieces[index], bearer);
-		const audio = await xaiSpeechBytes(spoken, voice, bearer, 1);
+		const audio = await synthesizeWithFallback(pieces[index], voice, env, supplied);
 		await vault.put(speechObjectKey(userId, articleId, voice, hash, index), audio, {
 			httpMetadata: { contentType: 'audio/mpeg' },
 		});
