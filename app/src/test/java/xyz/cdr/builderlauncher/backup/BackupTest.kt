@@ -17,6 +17,8 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import xyz.cdr.builderlauncher.clock.ClockAlarm
+import xyz.cdr.builderlauncher.clock.WorldClock
+import xyz.cdr.builderlauncher.data.ChatThread
 import xyz.cdr.builderlauncher.data.LlmProvider
 import xyz.cdr.builderlauncher.data.LocalItem
 import xyz.cdr.builderlauncher.data.PinChange
@@ -29,6 +31,8 @@ import xyz.cdr.builderlauncher.read.ReadArticle
 import xyz.cdr.builderlauncher.read.ReadBackup
 import xyz.cdr.builderlauncher.read.ReadProgress
 import xyz.cdr.builderlauncher.stocks.WatchItem
+import xyz.cdr.builderlauncher.videos.SavedVideo
+import xyz.cdr.builderlauncher.videos.VideoBackup
 import java.security.SecureRandom
 
 class BackupCryptoTest {
@@ -992,5 +996,94 @@ class BackupMergeTest {
     fun overwriteWarningNamesLocalData() {
         assertTrue(BackupService.OVERWRITE_WARNING.contains("overwrite any local data"))
         assertTrue(BackupService.OVERWRITE_WARNING.contains("unless the snapshot includes them"))
+    }
+
+    @Test
+    fun mergeHonorsWatchlistPodcastChatAndZoneTombstones() {
+        val deleted = BackupDocument(
+            exportedAt = 200,
+            deletedWatchAt = mapOf("AAPL" to 200L),
+            deletedChatIds = listOf("c1"),
+            deletedZoneIds = listOf("z1"),
+            podcasts = PodcastBackup(deletedShowAt = mapOf("https://ex.ample/feed" to 200L)),
+        )
+        val stale = BackupDocument(
+            exportedAt = 150,
+            watchlist = listOf(
+                WatchItem("AAPL", "Apple", addedAt = 100L),
+                WatchItem("MSFT", "Microsoft", addedAt = 100L),
+            ),
+            chats = listOf(ChatThread("c1", 100L, 100L), ChatThread("c2", 100L, 100L)),
+            zones = listOf(WorldClock("z1", "NYC", "America/New_York"), WorldClock("z2", "UTC", "UTC")),
+            podcasts = PodcastBackup(
+                shows = listOf(PodcastShow("https://EX.ample/feed", "Show", subscribedAt = 100L)),
+                episodes = listOf(PodcastEpisode(id = "ep1", showId = "https://EX.ample/feed", title = "Ep", enclosureUrl = "https://ex.ample/ep.mp3")),
+            ),
+        )
+        for (merged in listOf(BackupMerge.merge(deleted, stale), BackupMerge.merge(stale, deleted))) {
+            assertEquals(listOf("MSFT"), merged.watchlist.map { it.symbol })
+            assertEquals(200L, merged.deletedWatchAt["AAPL"])
+            assertEquals(listOf("c2"), merged.chats.map { it.id })
+            assertEquals(listOf("c1"), merged.deletedChatIds)
+            assertEquals(listOf("z2"), merged.zones.map { it.id })
+            assertEquals(listOf("z1"), merged.deletedZoneIds)
+            assertTrue(merged.podcasts.shows.isEmpty())
+            assertTrue(merged.podcasts.episodes.isEmpty())
+            assertEquals(200L, merged.podcasts.deletedShowAt["https://ex.ample/feed"])
+        }
+        val reAdded = BackupDocument(
+            exportedAt = 300,
+            watchlist = listOf(WatchItem("AAPL", "Apple", addedAt = 300L)),
+            podcasts = PodcastBackup(shows = listOf(PodcastShow("https://ex.ample/feed", "Show", subscribedAt = 300L))),
+        )
+        for (merged in listOf(BackupMerge.merge(reAdded, deleted), BackupMerge.merge(deleted, reAdded))) {
+            assertEquals(listOf("AAPL"), merged.watchlist.map { it.symbol })
+            assertFalse(merged.deletedWatchAt.containsKey("AAPL"))
+            assertEquals(1, merged.podcasts.shows.size)
+            assertFalse(merged.podcasts.deletedShowAt.containsKey("https://ex.ample/feed"))
+        }
+    }
+
+    @Test
+    fun mergeKeepsTimestampedArticleAndVideoDeletesAgainstNewerExportedAt() {
+        val deleted = BackupDocument(
+            exportedAt = 100,
+            reads = ReadBackup(deletedIds = listOf("r1"), deletedAt = mapOf("r1" to 100L)),
+            videos = VideoBackup(deletedIds = listOf("v1"), deletedAt = mapOf("v1" to 100L)),
+        )
+        val staleNewerExport = BackupDocument(
+            exportedAt = 500,
+            reads = ReadBackup(
+                articles = listOf(ReadArticle("r1", "https://ex.ample/a", "Old", "Ex", "body", addedAt = 50L)),
+            ),
+            videos = VideoBackup(
+                videos = listOf(SavedVideo("v1", "https://youtube.com/watch?v=1", "Old", addedAt = 50L)),
+            ),
+        )
+        for (merged in listOf(BackupMerge.merge(deleted, staleNewerExport), BackupMerge.merge(staleNewerExport, deleted))) {
+            assertTrue(merged.reads.articles.isEmpty())
+            assertEquals(100L, merged.reads.deletedAt["r1"])
+            assertTrue(merged.videos.videos.isEmpty())
+            assertEquals(100L, merged.videos.deletedAt["v1"])
+        }
+    }
+
+    @Test
+    fun accountClientGetVaultRoundsFractionalStamps() {
+        val body = """{"ok":true,"revision":2,"document":{"exportedAt":1794951762423.9,"items":[{"id":"t1","kind":"todo","text":"hi","createdAt":10,"updatedAt":1794951762423.4}],"deletedWatchAt":{"AAPL":200.6}}}"""
+        val http = OkHttpClient.Builder().addInterceptor {
+            Response.Builder()
+                .request(it.request())
+                .protocol(Protocol.HTTP_1_1)
+                .code(200)
+                .message("OK")
+                .body(body.toResponseBody())
+                .build()
+        }.build()
+        val env = AccountClient(http = http).getVault("tok")
+        val doc = env.document!!
+        assertEquals(1794951762424L, doc.exportedAt)
+        assertEquals(1794951762423L, doc.items.single().updatedAt)
+        assertEquals(201L, doc.deletedWatchAt["AAPL"])
     }
 }

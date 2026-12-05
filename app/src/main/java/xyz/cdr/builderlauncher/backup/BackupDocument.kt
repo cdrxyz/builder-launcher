@@ -34,14 +34,17 @@ data class BackupDocument(
     val items: List<LocalItem> = emptyList(),
     val deletedIds: List<String> = emptyList(),
     val chats: List<ChatThread> = emptyList(),
+    val deletedChatIds: List<String> = emptyList(),
     val pins: List<String> = emptyList(),
     val pinChanges: List<PinChange> = emptyList(),
     val watchlist: List<WatchItem> = emptyList(),
+    val deletedWatchAt: Map<String, Long> = emptyMap(),
     val podcasts: PodcastBackup = PodcastBackup(),
     val reads: ReadBackup = ReadBackup(),
     val videos: VideoBackup = VideoBackup(),
     val alarms: List<ClockAlarm> = emptyList(),
     val zones: List<WorldClock> = emptyList(),
+    val deletedZoneIds: List<String> = emptyList(),
     val habits: List<Habit> = emptyList(),
     val habitMarks: List<HabitMark> = emptyList(),
     val deletedHabitIds: List<String> = emptyList(),
@@ -68,6 +71,9 @@ data class PodcastBackup(
     val episodes: List<PodcastEpisode> = emptyList(),
     val progress: List<EpisodeProgress> = emptyList(),
     val cacheBytes: Long = 0L,
+    val deletedShowAt: Map<String, Long> = emptyMap(),
+    val playbackSpeed: Float? = null,
+    val skipSilence: Boolean? = null,
 )
 
 @Serializable

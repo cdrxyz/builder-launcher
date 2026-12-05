@@ -36,6 +36,7 @@ private data class PodcastStore(
     val playbackSpeed: Float = Podcasts.DEFAULT_SPEED,
     val skipSilence: Boolean = Podcasts.DEFAULT_SKIP_SILENCE,
     val downloads: List<PodcastDownload> = emptyList(),
+    val deletedShowAt: Map<String, Long> = emptyMap(),
 )
 
 @Serializable
@@ -46,6 +47,7 @@ private data class PodcastIndex(
     val playbackSpeed: Float = Podcasts.DEFAULT_SPEED,
     val skipSilence: Boolean = Podcasts.DEFAULT_SKIP_SILENCE,
     val downloads: List<PodcastDownload> = emptyList(),
+    val deletedShowAt: Map<String, Long> = emptyMap(),
 )
 
 @Serializable
@@ -94,6 +96,8 @@ class PodcastsRepository internal constructor(
     val playbackSpeed: StateFlow<Float> = _playbackSpeed.asStateFlow()
     private val _skipSilence = MutableStateFlow(Podcasts.DEFAULT_SKIP_SILENCE)
     val skipSilence: StateFlow<Boolean> = _skipSilence.asStateFlow()
+    private val _deletedShowAt = MutableStateFlow<Map<String, Long>>(emptyMap())
+    val deletedShowAt: StateFlow<Map<String, Long>> = _deletedShowAt.asStateFlow()
 
     init {
         val stored = load()
@@ -104,6 +108,7 @@ class PodcastsRepository internal constructor(
         _cacheBytes.value = stored.cacheBytes.takeIf { it > 0L } ?: Podcasts.DEFAULT_CACHE_BYTES
         _playbackSpeed.value = Podcasts.snapSpeed(stored.playbackSpeed)
         _skipSilence.value = stored.skipSilence
+        _deletedShowAt.value = stored.deletedShowAt
         cacheDir.mkdirs()
     }
 
@@ -115,6 +120,9 @@ class PodcastsRepository internal constructor(
             episodes = _episodes.value,
             progress = _progress.value.values.toList(),
             cacheBytes = _cacheBytes.value,
+            deletedShowAt = _deletedShowAt.value,
+            playbackSpeed = _playbackSpeed.value,
+            skipSilence = _skipSilence.value,
         )
 
     fun importBackup(backup: PodcastBackup) {
@@ -127,6 +135,9 @@ class PodcastsRepository internal constructor(
         }
         _progress.value = backup.progress.associateBy { it.episodeId }
         if (backup.cacheBytes > 0L) _cacheBytes.value = backup.cacheBytes
+        _deletedShowAt.value = backup.deletedShowAt
+        backup.playbackSpeed?.let { _playbackSpeed.value = Podcasts.snapSpeed(it) }
+        backup.skipSilence?.let { _skipSilence.value = it }
         persist(replaceCatalogs = true)
     }
 
@@ -208,16 +219,18 @@ class PodcastsRepository internal constructor(
             subscribedAt = System.currentTimeMillis(),
         )
         _shows.value = _shows.value + placeholder
+        _deletedShowAt.value = _deletedShowAt.value - url.lowercase()
         persist()
         refreshShow(url)
         return show(url) ?: placeholder
     }
 
-    fun unsubscribe(feedUrl: String) {
+    fun unsubscribe(feedUrl: String, now: Long = System.currentTimeMillis()) {
         val next = Podcasts.withoutShow(_shows.value, _episodes.value, _progress.value, feedUrl)
         _shows.value = next.shows
         _episodes.value = next.episodes
         _progress.value = next.progress
+        _deletedShowAt.value = _deletedShowAt.value + (feedUrl.lowercase() to now)
         _downloads.value = _downloads.value.filterKeys { it !in next.removedIds }
         if (next.removedIds.isNotEmpty()) {
             _downloadProgress.update { it - next.removedIds }
@@ -517,6 +530,7 @@ class PodcastsRepository internal constructor(
         playbackSpeed = _playbackSpeed.value,
         skipSilence = _skipSilence.value,
         downloads = _downloads.value.values.toList(),
+        deletedShowAt = _deletedShowAt.value,
     )
 
     /**
@@ -565,6 +579,7 @@ class PodcastsRepository internal constructor(
             playbackSpeed = stored.playbackSpeed,
             skipSilence = stored.skipSilence,
             downloads = stored.downloads,
+            deletedShowAt = stored.deletedShowAt,
         )
         writeAtomic(file, json.encodeToString(index))
     }

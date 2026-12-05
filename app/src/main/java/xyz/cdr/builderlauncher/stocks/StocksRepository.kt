@@ -36,9 +36,12 @@ class StocksRepository(
     private val http: OkHttpClient = HttpClients.shared,
 ) {
     private val file = File(context.applicationContext.filesDir, "watchlist.json")
+    private val deletedFile = File(context.applicationContext.filesDir, "watchlist-deleted.json")
     private val json = Json { ignoreUnknownKeys = true; prettyPrint = true }
     private val _watch = MutableStateFlow(load())
     val watch: StateFlow<List<WatchItem>> = _watch.asStateFlow()
+    private val _deletedWatchAt = MutableStateFlow(loadDeleted())
+    val deletedWatchAt: StateFlow<Map<String, Long>> = _deletedWatchAt.asStateFlow()
     private val _quotes = MutableStateFlow<Map<String, StockQuote>>(emptyMap())
     val quotes: StateFlow<Map<String, StockQuote>> = _quotes.asStateFlow()
     private val _details = MutableStateFlow<Map<String, StockDetails>>(emptyMap())
@@ -79,6 +82,7 @@ class StocksRepository(
             return current.first { it.symbol.equals(symbol, ignoreCase = true) }
         }
         val item = WatchItem(symbol = symbol, name = hit?.name ?: symbol, exchange = hit?.exchange.orEmpty())
+        clearDeleted(listOf(symbol))
         persist(Stocks.place(current, item, insert))
         refreshOne(symbol)
         return item
@@ -101,6 +105,7 @@ class StocksRepository(
             )
         }
         if (added.isEmpty()) return 0
+        clearDeleted(added.map { it.symbol })
         persist(Stocks.placeAll(current, added, insert))
         return added.size
     }
@@ -109,7 +114,8 @@ class StocksRepository(
         persist(Stocks.move(_watch.value, from, to))
     }
 
-    fun replaceAll(next: List<WatchItem>) {
+    fun replaceAll(next: List<WatchItem>, deletedAt: Map<String, Long> = _deletedWatchAt.value) {
+        persistDeleted(deletedAt)
         persist(next)
     }
 
@@ -123,15 +129,25 @@ class StocksRepository(
                 exchange = hit.exchange,
             )
         }.distinctBy { it.symbol }.take(Stocks.MAX)
-        persist(next)
         val keep = next.map { it.symbol }.toSet()
+        val now = System.currentTimeMillis()
+        val updatedDeleted = LinkedHashMap(_deletedWatchAt.value)
+        _watch.value.forEach { old ->
+            val sym = old.symbol.uppercase()
+            if (sym !in keep) updatedDeleted[sym] = now
+        }
+        keep.forEach { updatedDeleted.remove(it) }
+        persistDeleted(updatedDeleted)
+        persist(next)
         _quotes.value = _quotes.value.filterKeys { it in keep }
         return next.size
     }
 
-    fun remove(symbol: String) {
+    fun remove(symbol: String, now: Long = System.currentTimeMillis()) {
+        val sym = symbol.uppercase()
+        persistDeleted(_deletedWatchAt.value + (sym to now))
         persist(_watch.value.filterNot { it.symbol.equals(symbol, ignoreCase = true) })
-        _quotes.value = _quotes.value - symbol.uppercase()
+        _quotes.value = _quotes.value - sym
     }
 
     suspend fun refreshQuotes() {
@@ -265,6 +281,24 @@ class StocksRepository(
             .header("Accept", "application/json")
             .get()
             .build()
+
+    private fun clearDeleted(symbols: Collection<String>) {
+        val keys = symbols.map { it.uppercase() }.toSet()
+        if (_deletedWatchAt.value.keys.none { it in keys }) return
+        persistDeleted(_deletedWatchAt.value - keys)
+    }
+
+    private fun persistDeleted(next: Map<String, Long>) {
+        _deletedWatchAt.value = next
+        deletedFile.writeText(json.encodeToString(next))
+    }
+
+    private fun loadDeleted(): Map<String, Long> {
+        if (!deletedFile.exists()) return emptyMap()
+        return runCatching {
+            json.decodeFromString<Map<String, Long>>(deletedFile.readText())
+        }.getOrDefault(emptyMap())
+    }
 
     private fun persist(next: List<WatchItem>) {
         _watch.value = next

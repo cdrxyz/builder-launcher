@@ -36,10 +36,6 @@ double orNum(const QJsonObject &object, const char *key, double fallback = 0) {
     return orNum(object.value(key), fallback);
 }
 
-QString str(const QJsonValue &value) {
-    return value.isString() ? value.toString() : QString();
-}
-
 bool isFalse(const QJsonValue &value) {
     return value.isBool() && !value.toBool();
 }
@@ -64,7 +60,6 @@ double stamp(const QJsonObject &item) {
 
 QHash<QString, QJsonObject> byId(const QJsonArray &list, const char *key = "id") {
     QHash<QString, QJsonObject> map;
-    QStringList order;
     for (const auto &value : list) {
         if (!value.isObject())
             continue;
@@ -73,11 +68,7 @@ QHash<QString, QJsonObject> byId(const QJsonArray &list, const char *key = "id")
         if (id.isEmpty() || map.contains(id))
             continue;
         map.insert(id, item);
-        order.append(id);
     }
-    map.insert(QStringLiteral("\x1eorder"), QJsonObject());
-    // Order is kept separately so a hash cannot reshuffle the union.
-    Q_UNUSED(order);
     return map;
 }
 
@@ -258,9 +249,10 @@ QJsonObject mergeAlarm(const QJsonObject &x, const QJsonObject &y) {
                               ? 0
                               : sx != sy ? orNum(base, "snoozeUntil")
                                          : std::max(orNum(x, "snoozeUntil"), orNum(y, "snoozeUntil"));
+    const double fired = std::max({last, sx, sy});
     QJsonObject out = base;
     out.insert(QStringLiteral("lastFiredAt"), last == 0 ? QJsonValue(QJsonValue::Null) : QJsonValue(last));
-    out.insert(QStringLiteral("snoozeUntil"), snooze > last ? QJsonValue(snooze) : QJsonValue(QJsonValue::Null));
+    out.insert(QStringLiteral("snoozeUntil"), snooze > fired ? QJsonValue(snooze) : QJsonValue(QJsonValue::Null));
     return out;
 }
 
@@ -294,9 +286,36 @@ QJsonArray mergeById(const QJsonArray &a, const QJsonArray &b) {
     return out;
 }
 
-QJsonArray mergeWatch(const QJsonArray &a, const QJsonArray &b, bool preferA) {
-    QJsonArray out;
-    QSet<QString> seen;
+QJsonObject mergeStampMap(const QJsonValue &a, const QJsonValue &b, bool upper = false, bool lower = false) {
+    QJsonObject out;
+    const QJsonObject objs[2] = {obj(a), obj(b)};
+    for (const auto &src : objs) {
+        for (auto it = src.begin(); it != src.end(); ++it) {
+            QString key = it.key();
+            if (upper)
+                key = key.toUpper();
+            else if (lower)
+                key = key.toLower();
+            const double val = orNum(it.value());
+            if (key.isEmpty() || !std::isfinite(val) || val <= 0)
+                continue;
+            const double prev = orNum(out.value(key));
+            if (val > prev)
+                out.insert(key, val);
+        }
+    }
+    return out;
+}
+
+struct WatchMerge {
+    QJsonArray watchlist;
+    QJsonObject deletedWatchAt;
+};
+
+WatchMerge mergeWatch(const QJsonArray &a, const QJsonArray &b, bool preferA, const QJsonValue &aDel, const QJsonValue &bDel) {
+    QJsonObject deletedWatchAt = mergeStampMap(aDel, bDel, true, false);
+    QStringList order;
+    QHash<QString, QJsonObject> bySymbol;
     const QJsonArray lists[2] = {preferA ? a : b, preferA ? b : a};
     for (const auto &list : lists) {
         for (const auto &value : list) {
@@ -304,16 +323,40 @@ QJsonArray mergeWatch(const QJsonArray &a, const QJsonArray &b, bool preferA) {
                 continue;
             const auto item = value.toObject();
             const QString symbol = item.value(QStringLiteral("symbol")).toString().toUpper();
-            if (symbol.isEmpty() || seen.contains(symbol))
+            if (symbol.isEmpty())
                 continue;
-            seen.insert(symbol);
-            out.append(item);
+            if (!bySymbol.contains(symbol)) {
+                order.append(symbol);
+                bySymbol.insert(symbol, item);
+            } else if (orNum(item, "addedAt") > orNum(bySymbol.value(symbol), "addedAt")) {
+                bySymbol.insert(symbol, item);
+            }
         }
     }
-    return out;
+    QJsonArray out;
+    for (const auto &symbol : order) {
+        const auto item = bySymbol.value(symbol);
+        const double delAt = orNum(deletedWatchAt.value(symbol));
+        if (delAt > 0) {
+            if (orNum(item, "addedAt") > delAt) {
+                deletedWatchAt.remove(symbol);
+                out.append(item);
+            }
+            continue;
+        }
+        out.append(item);
+    }
+    return {out, deletedWatchAt};
 }
 
-QJsonArray mergeShows(const QJsonArray &a, const QJsonArray &b) {
+struct ShowMerge {
+    QJsonArray shows;
+    QJsonObject deletedShowAt;
+    QSet<QString> droppedShows;
+};
+
+ShowMerge mergeShows(const QJsonArray &a, const QJsonArray &b, const QJsonValue &aDel, const QJsonValue &bDel) {
+    QJsonObject deletedShowAt = mergeStampMap(aDel, bDel, false, true);
     QStringList order;
     QHash<QString, QJsonObject> map;
     for (const auto &value : concat(a, b)) {
@@ -331,9 +374,24 @@ QJsonArray mergeShows(const QJsonArray &a, const QJsonArray &b) {
             order.append(key);
     }
     QJsonArray out;
-    for (const auto &key : order)
-        out.append(map.value(key));
-    return out;
+    QSet<QString> dropped;
+    for (const auto &key : order) {
+        const auto show = map.value(key);
+        const double delAt = orNum(deletedShowAt.value(key));
+        if (delAt > 0) {
+            if (orNum(show, "subscribedAt") > delAt) {
+                deletedShowAt.remove(key);
+                out.append(show);
+            } else {
+                dropped.insert(key);
+            }
+            continue;
+        }
+        out.append(show);
+    }
+    for (auto it = deletedShowAt.begin(); it != deletedShowAt.end(); ++it)
+        dropped.insert(it.key());
+    return {out, deletedShowAt, dropped};
 }
 
 QJsonObject mergeProgressRow(const QJsonObject &prev, const QJsonObject &row) {
@@ -410,16 +468,38 @@ QJsonArray mergeEpisodes(const QJsonArray &a, const QJsonArray &b) {
     return out;
 }
 
-QJsonObject mergePods(const QJsonValue &a, const QJsonValue &b) {
+QJsonObject mergePods(const QJsonValue &a, const QJsonValue &b, bool preferA = true) {
     const auto left = obj(a);
     const auto right = obj(b);
+    const auto newer = preferA ? left : right;
+    const auto older = preferA ? right : left;
+    const auto showMerge = mergeShows(arr(left.value(QStringLiteral("shows"))), arr(right.value(QStringLiteral("shows"))),
+                                      left.value(QStringLiteral("deletedShowAt")), right.value(QStringLiteral("deletedShowAt")));
+    QJsonArray episodes;
+    for (const auto &value : mergeEpisodes(arr(left.value(QStringLiteral("episodes"))), arr(right.value(QStringLiteral("episodes"))))) {
+        const auto ep = value.toObject();
+        const QString key = ep.value(QStringLiteral("showId")).toString(ep.value(QStringLiteral("feedUrl")).toString()).toLower();
+        if (!key.isEmpty() && showMerge.droppedShows.contains(key))
+            continue;
+        episodes.append(ep);
+    }
     QJsonObject out;
-    out.insert(QStringLiteral("shows"), mergeShows(arr(left.value(QStringLiteral("shows"))), arr(right.value(QStringLiteral("shows")))));
-    out.insert(QStringLiteral("episodes"),
-               mergeEpisodes(arr(left.value(QStringLiteral("episodes"))), arr(right.value(QStringLiteral("episodes")))));
+    out.insert(QStringLiteral("shows"), showMerge.shows);
+    out.insert(QStringLiteral("episodes"), episodes);
     out.insert(QStringLiteral("progress"),
                mergeProgress(arr(left.value(QStringLiteral("progress"))), arr(right.value(QStringLiteral("progress")))));
     out.insert(QStringLiteral("cacheBytes"), std::max(orNum(left, "cacheBytes"), orNum(right, "cacheBytes")));
+    out.insert(QStringLiteral("deletedShowAt"), showMerge.deletedShowAt);
+    const auto speedVal = !newer.value(QStringLiteral("playbackSpeed")).isUndefined() && !newer.value(QStringLiteral("playbackSpeed")).isNull()
+                              ? newer.value(QStringLiteral("playbackSpeed"))
+                              : older.value(QStringLiteral("playbackSpeed"));
+    if (!speedVal.isUndefined() && !speedVal.isNull())
+        out.insert(QStringLiteral("playbackSpeed"), speedVal);
+    const auto skipVal = !newer.value(QStringLiteral("skipSilence")).isUndefined() && !newer.value(QStringLiteral("skipSilence")).isNull()
+                             ? newer.value(QStringLiteral("skipSilence"))
+                             : older.value(QStringLiteral("skipSilence"));
+    if (!skipVal.isUndefined() && !skipVal.isNull())
+        out.insert(QStringLiteral("skipSilence"), skipVal);
     return out;
 }
 
@@ -469,35 +549,81 @@ QStringList restoredIds(const QJsonObject &doc) {
     return ids;
 }
 
-QJsonObject mergeReads(const QJsonValue &a, const QJsonValue &b, const QSet<QString> &restored) {
+QJsonObject mergeReads(const QJsonValue &a, const QJsonValue &b, const QSet<QString> &restored, bool preferA = true) {
     const auto left = obj(a);
     const auto right = obj(b);
-    QStringList deletedIds;
-    QSet<QString> seenDelete;
+    QJsonObject deletedAt = mergeStampMap(left.value(QStringLiteral("deletedAt")), right.value(QStringLiteral("deletedAt")));
+    QStringList rawLegacyOrder;
+    QSet<QString> rawLegacy;
     for (const auto &value : concat(arr(left.value(QStringLiteral("deletedIds"))), arr(right.value(QStringLiteral("deletedIds"))))) {
         const QString id = value.isString() ? value.toString() : value.toVariant().toString();
-        if (id.isEmpty() || seenDelete.contains(id) || restored.contains(id))
+        if (id.isEmpty() || rawLegacy.contains(id))
             continue;
-        seenDelete.insert(id);
-        deletedIds.append(id);
+        rawLegacy.insert(id);
+        rawLegacyOrder.append(id);
     }
-    QStringList articleOrder;
-    QHash<QString, QJsonObject> articles;
+
+    QStringList candOrder;
+    QHash<QString, QJsonObject> candidates;
     for (const auto &value : concat(arr(left.value(QStringLiteral("articles"))), arr(right.value(QStringLiteral("articles"))))) {
         if (!value.isObject())
             continue;
         const auto item = value.toObject();
         const QString id = idOf(item);
-        if (id.isEmpty() || seenDelete.contains(id))
+        if (id.isEmpty())
             continue;
-        const bool known = articles.contains(id);
-        articles.insert(id, mergeArticle(articles.value(id), item, known));
+        const bool known = candidates.contains(id);
+        candidates.insert(id, mergeArticle(candidates.value(id), item, known));
         if (!known)
-            articleOrder.append(id);
+            candOrder.append(id);
     }
+
+    QStringList articleOrder;
+    QHash<QString, QJsonObject> articles;
+    QSet<QString> drop;
+    for (const auto &id : candOrder) {
+        const auto item = candidates.value(id);
+        const double delAt = orNum(deletedAt.value(id));
+        if (delAt > 0) {
+            if (orNum(item, "addedAt") > delAt) {
+                deletedAt.remove(id);
+                rawLegacy.remove(id);
+                articles.insert(id, item);
+                articleOrder.append(id);
+            } else {
+                drop.insert(id);
+            }
+            continue;
+        }
+        if (rawLegacy.contains(id) && !restored.contains(id)) {
+            drop.insert(id);
+            continue;
+        }
+        rawLegacy.remove(id);
+        articles.insert(id, item);
+        articleOrder.append(id);
+    }
+
     std::stable_sort(articleOrder.begin(), articleOrder.end(), [&](const QString &x, const QString &y) {
         return orNum(articles.value(x), "addedAt") > orNum(articles.value(y), "addedAt");
     });
+
+    QStringList deletedIds;
+    QSet<QString> seenDelete;
+    for (auto it = deletedAt.begin(); it != deletedAt.end(); ++it) {
+        if (!seenDelete.contains(it.key())) {
+            seenDelete.insert(it.key());
+            deletedIds.append(it.key());
+            drop.insert(it.key());
+        }
+    }
+    for (const auto &id : rawLegacyOrder) {
+        if (rawLegacy.contains(id) && !articles.contains(id) && !restored.contains(id) && !seenDelete.contains(id)) {
+            seenDelete.insert(id);
+            deletedIds.append(id);
+            drop.insert(id);
+        }
+    }
 
     QStringList progressOrder;
     QHash<QString, QJsonObject> progress;
@@ -506,7 +632,7 @@ QJsonObject mergeReads(const QJsonValue &a, const QJsonValue &b, const QSet<QStr
             continue;
         const auto row = value.toObject();
         const QString id = idOf(row, "articleId");
-        if (id.isEmpty() || seenDelete.contains(id) || !articles.contains(id))
+        if (id.isEmpty() || drop.contains(id) || !articles.contains(id))
             continue;
         const bool known = progress.contains(id);
         progress.insert(id, mergeReadProgress(progress.value(id), row, known));
@@ -527,6 +653,19 @@ QJsonObject mergeReads(const QJsonValue &a, const QJsonValue &b, const QSet<QStr
     out.insert(QStringLiteral("articles"), articleList);
     out.insert(QStringLiteral("progress"), progressList);
     out.insert(QStringLiteral("deletedIds"), deleted);
+    out.insert(QStringLiteral("deletedAt"), deletedAt);
+    const auto newerReads = preferA ? left : right;
+    const auto olderReads = preferA ? right : left;
+    const auto rSpeed = !newerReads.value(QStringLiteral("speed")).isUndefined() && !newerReads.value(QStringLiteral("speed")).isNull()
+                            ? newerReads.value(QStringLiteral("speed"))
+                            : olderReads.value(QStringLiteral("speed"));
+    if (!rSpeed.isUndefined() && !rSpeed.isNull())
+        out.insert(QStringLiteral("speed"), rSpeed);
+    const auto rVoice = !newerReads.value(QStringLiteral("voice")).isUndefined() && !newerReads.value(QStringLiteral("voice")).isNull()
+                            ? newerReads.value(QStringLiteral("voice"))
+                            : olderReads.value(QStringLiteral("voice"));
+    if (!rVoice.isUndefined() && !rVoice.isNull())
+        out.insert(QStringLiteral("voice"), rVoice);
     return out;
 }
 
@@ -534,33 +673,72 @@ QJsonObject mergeVideos(const QJsonValue &a, const QJsonValue &b, const QStringL
     QSet<QString> restored(restoredList.begin(), restoredList.end());
     const auto left = obj(a);
     const auto right = obj(b);
-    QStringList deletedIds;
-    QSet<QString> seenDelete;
+    QJsonObject deletedAt = mergeStampMap(left.value(QStringLiteral("deletedAt")), right.value(QStringLiteral("deletedAt")));
+    QStringList rawLegacyOrder;
+    QSet<QString> rawLegacy;
     for (const auto &value : concat(arr(left.value(QStringLiteral("deletedIds"))), arr(right.value(QStringLiteral("deletedIds"))))) {
         const QString id = value.toString();
-        if (id.isEmpty() || seenDelete.contains(id) || restored.contains(id))
+        if (id.isEmpty() || rawLegacy.contains(id))
             continue;
-        seenDelete.insert(id);
-        deletedIds.append(id);
+        rawLegacy.insert(id);
+        rawLegacyOrder.append(id);
     }
-    QStringList order;
-    QHash<QString, QJsonObject> videos;
+
+    QStringList candOrder;
+    QHash<QString, QJsonObject> candidates;
     for (const auto &value : concat(arr(left.value(QStringLiteral("videos"))), arr(right.value(QStringLiteral("videos"))))) {
         if (!value.isObject())
             continue;
         const auto item = value.toObject();
         const QString id = idOf(item);
-        if (id.isEmpty() || seenDelete.contains(id))
+        if (id.isEmpty())
             continue;
-        const bool known = videos.contains(id);
-        if (!known || orNum(item, "addedAt") >= orNum(videos.value(id), "addedAt"))
-            videos.insert(id, item);
+        const bool known = candidates.contains(id);
+        if (!known || orNum(item, "addedAt") >= orNum(candidates.value(id), "addedAt"))
+            candidates.insert(id, item);
         if (!known)
-            order.append(id);
+            candOrder.append(id);
+    }
+
+    QStringList order;
+    QHash<QString, QJsonObject> videos;
+    for (const auto &id : candOrder) {
+        const auto item = candidates.value(id);
+        const double delAt = orNum(deletedAt.value(id));
+        if (delAt > 0) {
+            if (orNum(item, "addedAt") > delAt) {
+                deletedAt.remove(id);
+                rawLegacy.remove(id);
+                videos.insert(id, item);
+                order.append(id);
+            }
+            continue;
+        }
+        if (rawLegacy.contains(id) && !restored.contains(id))
+            continue;
+        rawLegacy.remove(id);
+        videos.insert(id, item);
+        order.append(id);
     }
     std::stable_sort(order.begin(), order.end(), [&](const QString &x, const QString &y) {
         return orNum(videos.value(x), "addedAt") > orNum(videos.value(y), "addedAt");
     });
+
+    QStringList deletedIds;
+    QSet<QString> seenDelete;
+    for (auto it = deletedAt.begin(); it != deletedAt.end(); ++it) {
+        if (!seenDelete.contains(it.key())) {
+            seenDelete.insert(it.key());
+            deletedIds.append(it.key());
+        }
+    }
+    for (const auto &id : rawLegacyOrder) {
+        if (rawLegacy.contains(id) && !videos.contains(id) && !restored.contains(id) && !seenDelete.contains(id)) {
+            seenDelete.insert(id);
+            deletedIds.append(id);
+        }
+    }
+
     QJsonArray list;
     for (const auto &id : order)
         list.append(videos.value(id));
@@ -571,6 +749,7 @@ QJsonObject mergeVideos(const QJsonValue &a, const QJsonValue &b, const QStringL
     out.insert(QStringLiteral("videos"), list);
     out.insert(QStringLiteral("progress"), QJsonArray());
     out.insert(QStringLiteral("deletedIds"), deleted);
+    out.insert(QStringLiteral("deletedAt"), deletedAt);
     return out;
 }
 
@@ -659,7 +838,8 @@ QJsonObject mergeSettings(const QJsonValue &olderValue, const QJsonValue &newerV
     for (const auto &key : keys) {
         const auto incomingValue = incoming.value(key);
         const bool blank = incomingValue.isUndefined() || incomingValue.isNull() ||
-                           (incomingValue.isString() && incomingValue.toString().isEmpty());
+                           (incomingValue.isString() && incomingValue.toString().isEmpty()) ||
+                           (key == QLatin1String("oauthExpiresAtEpochMs") && incomingValue.isDouble() && incomingValue.toDouble() == 0);
         if (!blank)
             continue;
         const auto kept = previous.value(key);
@@ -693,13 +873,65 @@ QJsonArray slimWatch(const QJsonArray &list) {
 }
 
 QStringList videoIds(const QJsonObject &doc) {
+    const auto bag = obj(doc.value(QStringLiteral("videos")));
+    QSet<QString> deleted;
+    for (const auto &value : arr(bag.value(QStringLiteral("deletedIds"))))
+        deleted.insert(value.toString());
     QStringList ids;
-    for (const auto &value : arr(obj(doc.value(QStringLiteral("videos"))).value(QStringLiteral("videos")))) {
+    for (const auto &value : arr(bag.value(QStringLiteral("videos")))) {
         const QString id = idOf(value.toObject());
-        if (!id.isEmpty())
+        if (!id.isEmpty() && !deleted.contains(id))
             ids.append(id);
     }
     return ids;
+}
+
+bool isStampKey(const QString &key) {
+    return key == QLatin1String("at") || key.endsWith(QLatin1String("At")) || key.endsWith(QLatin1String("Ms"));
+}
+
+double roundJs(double v) {
+    if (!std::isfinite(v) || std::floor(v) == v)
+        return v;
+    return std::floor(v + 0.5);
+}
+
+QJsonObject roundStampMapValue(const QJsonObject &map) {
+    QJsonObject out;
+    for (auto it = map.begin(); it != map.end(); ++it) {
+        if (it.value().isDouble())
+            out.insert(it.key(), roundJs(it.value().toDouble()));
+        else
+            out.insert(it.key(), it.value());
+    }
+    return out;
+}
+
+QJsonValue roundStampsValue(const QJsonValue &value) {
+    if (value.isArray()) {
+        QJsonArray out;
+        for (const auto &item : value.toArray())
+            out.append(roundStampsValue(item));
+        return out;
+    }
+    if (value.isObject()) {
+        const auto object = value.toObject();
+        QJsonObject out;
+        for (auto it = object.begin(); it != object.end(); ++it) {
+            const QString key = it.key();
+            const QJsonValue val = it.value();
+            if (isStampKey(key) && val.isDouble())
+                out.insert(key, roundJs(val.toDouble()));
+            else if (isStampKey(key) && val.isObject())
+                out.insert(key, roundStampMapValue(val.toObject()));
+            else if (val.isObject() || val.isArray())
+                out.insert(key, roundStampsValue(val));
+            else
+                out.insert(key, val);
+        }
+        return out;
+    }
+    return value;
 }
 
 } // namespace
@@ -714,21 +946,30 @@ QJsonObject emptyDoc(qint64 now) {
     doc.insert(QStringLiteral("exportedAt"), double(now));
     doc.insert(QStringLiteral("items"), QJsonArray());
     doc.insert(QStringLiteral("deletedIds"), QJsonArray());
+    doc.insert(QStringLiteral("deletedChatIds"), QJsonArray());
+    doc.insert(QStringLiteral("deletedWatchAt"), QJsonObject());
+    doc.insert(QStringLiteral("deletedZoneIds"), QJsonArray());
     doc.insert(QStringLiteral("watchlist"), QJsonArray());
     QJsonObject pods;
     pods.insert(QStringLiteral("shows"), QJsonArray());
     pods.insert(QStringLiteral("episodes"), QJsonArray());
     pods.insert(QStringLiteral("progress"), QJsonArray());
+    pods.insert(QStringLiteral("deletedShowAt"), QJsonObject());
     doc.insert(QStringLiteral("podcasts"), pods);
     QJsonObject reads;
     reads.insert(QStringLiteral("articles"), QJsonArray());
     reads.insert(QStringLiteral("progress"), QJsonArray());
     reads.insert(QStringLiteral("deletedIds"), QJsonArray());
+    reads.insert(QStringLiteral("deletedAt"), QJsonObject());
     doc.insert(QStringLiteral("reads"), reads);
     QJsonObject videos;
     videos.insert(QStringLiteral("videos"), QJsonArray());
     videos.insert(QStringLiteral("deletedIds"), QJsonArray());
+    videos.insert(QStringLiteral("deletedAt"), QJsonObject());
     doc.insert(QStringLiteral("videos"), videos);
+    doc.insert(QStringLiteral("habits"), QJsonArray());
+    doc.insert(QStringLiteral("habitMarks"), QJsonArray());
+    doc.insert(QStringLiteral("deletedHabitIds"), QJsonArray());
     return doc;
 }
 
@@ -737,6 +978,7 @@ QJsonObject slimDoc(const QJsonObject &doc) {
         return doc;
     const auto pods = obj(doc.value(QStringLiteral("podcasts")));
     const auto reads = obj(doc.value(QStringLiteral("reads")));
+    const auto videos = obj(doc.value(QStringLiteral("videos")));
     QJsonArray progress;
     for (const auto &value : arr(pods.value(QStringLiteral("progress")))) {
         if (!value.isObject())
@@ -749,24 +991,33 @@ QJsonObject slimDoc(const QJsonObject &doc) {
     slimPods.insert(QStringLiteral("shows"), arr(pods.value(QStringLiteral("shows"))));
     slimPods.insert(QStringLiteral("episodes"), QJsonArray());
     slimPods.insert(QStringLiteral("progress"), progress);
+    slimPods.insert(QStringLiteral("deletedShowAt"), obj(pods.value(QStringLiteral("deletedShowAt"))));
+    if (!pods.value(QStringLiteral("playbackSpeed")).isUndefined() && !pods.value(QStringLiteral("playbackSpeed")).isNull())
+        slimPods.insert(QStringLiteral("playbackSpeed"), pods.value(QStringLiteral("playbackSpeed")));
+    if (!pods.value(QStringLiteral("skipSilence")).isUndefined() && !pods.value(QStringLiteral("skipSilence")).isNull())
+        slimPods.insert(QStringLiteral("skipSilence"), pods.value(QStringLiteral("skipSilence")));
     QJsonObject slimReads;
     slimReads.insert(QStringLiteral("articles"), arr(reads.value(QStringLiteral("articles"))));
     slimReads.insert(QStringLiteral("progress"), arr(reads.value(QStringLiteral("progress"))));
     slimReads.insert(QStringLiteral("deletedIds"), arr(reads.value(QStringLiteral("deletedIds"))));
+    slimReads.insert(QStringLiteral("deletedAt"), obj(reads.value(QStringLiteral("deletedAt"))));
+    if (!reads.value(QStringLiteral("speed")).isUndefined() && !reads.value(QStringLiteral("speed")).isNull())
+        slimReads.insert(QStringLiteral("speed"), reads.value(QStringLiteral("speed")));
+    if (!reads.value(QStringLiteral("voice")).isUndefined() && !reads.value(QStringLiteral("voice")).isNull())
+        slimReads.insert(QStringLiteral("voice"), reads.value(QStringLiteral("voice")));
+    QJsonObject slimVideos;
+    slimVideos.insert(QStringLiteral("videos"), arr(videos.value(QStringLiteral("videos"))));
+    slimVideos.insert(QStringLiteral("deletedIds"), arr(videos.value(QStringLiteral("deletedIds"))));
+    slimVideos.insert(QStringLiteral("deletedAt"), obj(videos.value(QStringLiteral("deletedAt"))));
     QJsonObject out = doc;
     out.insert(QStringLiteral("watchlist"), slimWatch(arr(doc.value(QStringLiteral("watchlist")))));
+    out.insert(QStringLiteral("deletedWatchAt"), obj(doc.value(QStringLiteral("deletedWatchAt"))));
+    out.insert(QStringLiteral("deletedChatIds"), arr(doc.value(QStringLiteral("deletedChatIds"))));
+    out.insert(QStringLiteral("deletedZoneIds"), arr(doc.value(QStringLiteral("deletedZoneIds"))));
     out.insert(QStringLiteral("podcasts"), slimPods);
     out.insert(QStringLiteral("reads"), slimReads);
-    const auto videos = doc.value(QStringLiteral("videos"));
-    if (videos.isObject())
-        out.insert(QStringLiteral("videos"), videos);
-    else {
-        QJsonObject emptyVideos;
-        emptyVideos.insert(QStringLiteral("videos"), QJsonArray());
-        emptyVideos.insert(QStringLiteral("deletedIds"), QJsonArray());
-        out.insert(QStringLiteral("videos"), emptyVideos);
-    }
-    return out;
+    out.insert(QStringLiteral("videos"), slimVideos);
+    return roundStampsValue(out).toObject();
 }
 
 QJsonObject mergeHabit(const QJsonObject &a, const QJsonObject &b) {
@@ -849,12 +1100,34 @@ QJsonObject mergeDocs(const QJsonObject &a, const QJsonObject &b) {
     QSet<QString> dropHabits;
     for (const auto &value : deletedHabitIds)
         dropHabits.insert(value.toVariant().toString());
+    const QJsonArray deletedChatIds =
+        uniqueValues(concat(arr(a.value(QStringLiteral("deletedChatIds"))), arr(b.value(QStringLiteral("deletedChatIds")))));
+    QSet<QString> dropChats;
+    for (const auto &value : deletedChatIds)
+        dropChats.insert(value.toVariant().toString());
+    const QJsonArray deletedZoneIds =
+        uniqueValues(concat(arr(a.value(QStringLiteral("deletedZoneIds"))), arr(b.value(QStringLiteral("deletedZoneIds")))));
+    QSet<QString> dropZones;
+    for (const auto &value : deletedZoneIds)
+        dropZones.insert(value.toVariant().toString());
     const auto pinMerge = mergePins(arr(a.value(QStringLiteral("pins"))), arr(b.value(QStringLiteral("pins"))),
                                     arr(a.value(QStringLiteral("pinChanges"))), arr(b.value(QStringLiteral("pinChanges"))));
+    const auto watchMerge = mergeWatch(arr(a.value(QStringLiteral("watchlist"))), arr(b.value(QStringLiteral("watchlist"))), preferA,
+                                       a.value(QStringLiteral("deletedWatchAt")), b.value(QStringLiteral("deletedWatchAt")));
     QJsonArray alarms;
     for (const auto &value : mergeAlarms(arr(a.value(QStringLiteral("alarms"))), arr(b.value(QStringLiteral("alarms"))))) {
         if (!dropAlarms.contains(idOf(value.toObject())))
             alarms.append(value);
+    }
+    QJsonArray chats;
+    for (const auto &value : mergeById(arr(a.value(QStringLiteral("chats"))), arr(b.value(QStringLiteral("chats"))))) {
+        if (!dropChats.contains(idOf(value.toObject())))
+            chats.append(value);
+    }
+    QJsonArray zones;
+    for (const auto &value : mergeById(arr(a.value(QStringLiteral("zones"))), arr(b.value(QStringLiteral("zones"))))) {
+        if (!dropZones.contains(idOf(value.toObject())))
+            zones.append(value);
     }
     QSet<QString> restored;
     for (const auto &id : restoredIds(newer))
@@ -866,15 +1139,18 @@ QJsonObject mergeDocs(const QJsonObject &a, const QJsonObject &b) {
     out.insert(QStringLiteral("exportedAt"), std::max(orNum(a, "exportedAt"), orNum(b, "exportedAt")));
     out.insert(QStringLiteral("items"), items);
     out.insert(QStringLiteral("deletedIds"), deletedIds);
-    out.insert(QStringLiteral("chats"), mergeById(arr(a.value(QStringLiteral("chats"))), arr(b.value(QStringLiteral("chats")))));
+    out.insert(QStringLiteral("chats"), chats);
+    out.insert(QStringLiteral("deletedChatIds"), deletedChatIds);
     out.insert(QStringLiteral("pins"), pinMerge.pins);
     out.insert(QStringLiteral("pinChanges"), pinMerge.pinChanges);
-    out.insert(QStringLiteral("watchlist"), mergeWatch(arr(a.value(QStringLiteral("watchlist"))), arr(b.value(QStringLiteral("watchlist"))), preferA));
-    out.insert(QStringLiteral("podcasts"), mergePods(a.value(QStringLiteral("podcasts")), b.value(QStringLiteral("podcasts"))));
-    out.insert(QStringLiteral("reads"), mergeReads(a.value(QStringLiteral("reads")), b.value(QStringLiteral("reads")), restored));
+    out.insert(QStringLiteral("watchlist"), watchMerge.watchlist);
+    out.insert(QStringLiteral("deletedWatchAt"), watchMerge.deletedWatchAt);
+    out.insert(QStringLiteral("podcasts"), mergePods(a.value(QStringLiteral("podcasts")), b.value(QStringLiteral("podcasts")), preferA));
+    out.insert(QStringLiteral("reads"), mergeReads(a.value(QStringLiteral("reads")), b.value(QStringLiteral("reads")), restored, preferA));
     out.insert(QStringLiteral("videos"), mergeVideos(a.value(QStringLiteral("videos")), b.value(QStringLiteral("videos")), videoIds(newer)));
     out.insert(QStringLiteral("alarms"), alarms);
-    out.insert(QStringLiteral("zones"), mergeById(arr(a.value(QStringLiteral("zones"))), arr(b.value(QStringLiteral("zones")))));
+    out.insert(QStringLiteral("zones"), zones);
+    out.insert(QStringLiteral("deletedZoneIds"), deletedZoneIds);
     QJsonArray habits;
     for (const auto &value : mergeHabitList(arr(a.value(QStringLiteral("habits"))), arr(b.value(QStringLiteral("habits"))))) {
         if (!dropHabits.contains(idOf(value.toObject())))

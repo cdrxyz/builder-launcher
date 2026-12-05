@@ -47,14 +47,17 @@ class AccountClient(
 
     fun getVault(token: String): VaultEnvelope {
         val raw = get("/api/vault", token)
-        return json.decodeFromString(VaultEnvelope.serializer(), raw)
+        return decodeVaultEnvelope(raw)
     }
 
     fun putVault(token: String, document: BackupDocument): VaultEnvelope {
         val body = json.encodeToString(VaultPut.serializer(), VaultPut(document.slimForAccount()))
         val raw = put("/api/vault", body, token)
-        return json.decodeFromString(VaultEnvelope.serializer(), raw)
+        return decodeVaultEnvelope(raw)
     }
+
+    private fun decodeVaultEnvelope(raw: String): VaultEnvelope =
+        json.decodeFromJsonElement(VaultEnvelope.serializer(), BackupStamps.roundStamps(json.parseToJsonElement(raw)))
 
     fun prepareArticleAudio(token: String, articleId: String, text: String, voice: String, bearer: String): ArticleAudioStatus {
         val body = json.encodeToString(

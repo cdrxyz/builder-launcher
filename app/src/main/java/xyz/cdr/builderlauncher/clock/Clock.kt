@@ -677,4 +677,5 @@ data class ClockSnapshot(
     val zones: List<WorldClock> = emptyList(),
     val alert: ClockAlert? = null,
     val deletedAlarmIds: List<String> = emptyList(),
+    val deletedZoneIds: List<String> = emptyList(),
 )

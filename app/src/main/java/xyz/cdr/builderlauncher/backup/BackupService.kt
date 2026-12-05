@@ -64,15 +64,18 @@ class BackupService(
             exportedAt = nowMs,
             items = lists.items.value.filterNot { it.id in lists.deletedIds.value.toSet() },
             deletedIds = lists.deletedIds.value,
-            chats = chats.threads.value,
+            chats = chats.threads.value.filterNot { it.id in chats.deletedIds.value.toSet() },
+            deletedChatIds = chats.deletedIds.value,
             pins = pins.packages.value,
             pinChanges = pins.changes.value,
             watchlist = stocks.watch.value,
+            deletedWatchAt = stocks.deletedWatchAt.value,
             podcasts = podcasts.exportBackup(),
             reads = reads.exportBackup(),
             videos = videos.exportBackup(),
             alarms = snap.alarms.filterNot { it.id in snap.deletedAlarmIds.toSet() },
-            zones = snap.zones,
+            zones = snap.zones.filterNot { it.id in snap.deletedZoneIds.toSet() },
+            deletedZoneIds = snap.deletedZoneIds,
             habits = habits.state.value.habits,
             habitMarks = habits.state.value.marks,
             deletedHabitIds = habits.state.value.deletedIds,
@@ -200,20 +203,23 @@ class BackupService(
         try {
             val dropItems = doc.deletedIds.toSet()
             lists.replaceAll(doc.items.filterNot { it.id in dropItems }, doc.deletedIds)
-            chats.replaceAll(doc.chats)
+            val dropChats = doc.deletedChatIds.toSet()
+            chats.replaceAll(doc.chats.filterNot { it.id in dropChats }, doc.deletedChatIds)
             pins.replaceAll(doc.pins, doc.pinChanges)
-            stocks.replaceAll(doc.watchlist)
+            stocks.replaceAll(doc.watchlist, doc.deletedWatchAt)
             podcasts.importBackup(doc.podcasts)
             reads.importBackup(doc.reads)
             videos.importBackup(doc.videos)
             val drop = doc.deletedAlarmIds.toSet()
+            val dropZones = doc.deletedZoneIds.toSet()
             clock.replaceFromBackup(
                 Clock.keepLocalTimers(
                     clock.snapshot(),
                     ClockSnapshot(
                         alarms = doc.alarms.filterNot { it.id in drop },
-                        zones = doc.zones,
+                        zones = doc.zones.filterNot { it.id in dropZones },
                         deletedAlarmIds = doc.deletedAlarmIds,
+                        deletedZoneIds = doc.deletedZoneIds,
                     ),
                 ),
             )
@@ -235,10 +241,13 @@ class BackupService(
         lists.items.map { },
         lists.deletedIds.map { },
         chats.threads.map { },
+        chats.deletedIds.map { },
         pins.packages.map { },
         pins.changes.map { },
         stocks.watch.map { },
+        stocks.deletedWatchAt.map { },
         podcasts.shows.map { },
+        podcasts.deletedShowAt.map { },
         podcasts.progress.map { },
         reads.articles.map { },
         reads.progress.map { },
@@ -436,6 +445,7 @@ class BackupService(
             if (doc.watchlist.isNotEmpty()) parts += "${doc.watchlist.size} tickers"
             if (doc.podcasts.shows.isNotEmpty()) parts += "${doc.podcasts.shows.size} podcasts"
             if (doc.reads.articles.isNotEmpty()) parts += "${doc.reads.articles.size} articles"
+            if (doc.videos.videos.isNotEmpty()) parts += "${doc.videos.videos.size} videos"
             if (doc.alarms.isNotEmpty()) parts += "${doc.alarms.size} alarms"
             if (doc.habits.isNotEmpty()) parts += "${doc.habits.size} habits"
             if (parts.isEmpty()) return "settings"

@@ -25,30 +25,36 @@ class VideosRepository(
     private val _videos = MutableStateFlow<List<SavedVideo>>(emptyList())
     val videos: StateFlow<List<SavedVideo>> = _videos.asStateFlow()
     private var deletedIds: List<String> = emptyList()
+    private var deletedAt: Map<String, Long> = emptyMap()
 
     init {
         val stored = load()
         _videos.value = Videos.sorted(stored.videos)
         deletedIds = stored.deletedIds
+        deletedAt = stored.deletedAt
     }
 
-    fun exportBackup(): VideoBackup = VideoBackup(_videos.value, deletedIds)
+    fun exportBackup(): VideoBackup = VideoBackup(_videos.value, deletedIds, deletedAt)
 
     fun importBackup(backup: VideoBackup) {
         _videos.value = Videos.sorted(backup.videos)
         deletedIds = backup.deletedIds
+        deletedAt = backup.deletedAt
         persist()
     }
 
     fun remember(video: SavedVideo, now: Long = System.currentTimeMillis()) {
-        _videos.value = Videos.add(_videos.value, video, now)
-        deletedIds = Videos.deletedIdsAfterAdd(deletedIds, video.id)
+        val (next, dropped) = Videos.addWithDropped(_videos.value, video, now)
+        _videos.value = next
+        deletedIds = Videos.deletedIdsAfterAdd(deletedIds, video.id, dropped)
+        deletedAt = Videos.deletedAtAfterAdd(deletedAt, video.id, dropped, now)
         persist()
     }
 
-    fun remove(id: String) {
+    fun remove(id: String, now: Long = System.currentTimeMillis()) {
         _videos.value = _videos.value.filterNot { it.id == id }
         deletedIds = (deletedIds + id).distinct()
+        deletedAt = deletedAt + (id to now)
         persist()
     }
 

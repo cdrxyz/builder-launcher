@@ -134,6 +134,7 @@ export function videosOf(doc) {
 		videos: Array.isArray(bag.videos) ? bag.videos : [],
 		progress: Array.isArray(bag.progress) ? bag.progress : [],
 		deletedIds: Array.isArray(bag.deletedIds) ? bag.deletedIds : [],
+		deletedAt: bag.deletedAt && typeof bag.deletedAt === 'object' ? bag.deletedAt : {},
 	};
 }
 
@@ -158,19 +159,64 @@ export function deletedIdsAfterAdd(deletedIds, id) {
 	return (deletedIds || []).filter((item) => item !== id);
 }
 
+export function deletedAtAfterAdd(deletedAt, id) {
+	const out = { ...(deletedAt && typeof deletedAt === 'object' ? deletedAt : {}) };
+	if (id) delete out[String(id)];
+	return out;
+}
+
+function mergeStampMap(a, b) {
+	const out = {};
+	for (const src of [a, b]) {
+		if (!src || typeof src !== 'object') continue;
+		for (const [rawKey, rawVal] of Object.entries(src)) {
+			const key = String(rawKey || '');
+			const val = Number(rawVal || 0);
+			if (!key || !Number.isFinite(val) || val <= 0) continue;
+			out[key] = Math.max(out[key] || 0, val);
+		}
+	}
+	return out;
+}
+
 export function mergeVideos(a, b, restoredIds = []) {
 	const restored = new Set(restoredIds.map(String));
-	const deleted = [...new Set([...(a?.deletedIds || []), ...(b?.deletedIds || [])])].filter((id) => !restored.has(String(id)));
-	const drop = new Set(deleted.map(String));
-	const videos = new Map();
+	const deletedAt = mergeStampMap(a?.deletedAt, b?.deletedAt);
+	const rawLegacy = new Set([...(a?.deletedIds || []), ...(b?.deletedIds || [])].map(String));
+
+	const candidates = new Map();
 	for (const item of [...(a?.videos || []), ...(b?.videos || [])]) {
-		if (!item?.id || drop.has(String(item.id))) continue;
-		const prev = videos.get(item.id);
-		videos.set(item.id, !prev || (item.addedAt || 0) >= (prev.addedAt || 0) ? item : prev);
+		if (!item?.id) continue;
+		const id = String(item.id);
+		const prev = candidates.get(id);
+		candidates.set(id, !prev || (item.addedAt || 0) >= (prev.addedAt || 0) ? item : prev);
+	}
+
+	const videos = new Map();
+	for (const [id, item] of candidates) {
+		const delAt = deletedAt[id] || 0;
+		if (delAt > 0) {
+			if ((item.addedAt || 0) > delAt) {
+				delete deletedAt[id];
+				rawLegacy.delete(id);
+				videos.set(id, item);
+			}
+			continue;
+		}
+		if (rawLegacy.has(id) && !restored.has(id)) continue;
+		rawLegacy.delete(id);
+		videos.set(id, item);
+	}
+
+	const deletedSet = new Set();
+	for (const id of Object.keys(deletedAt)) deletedSet.add(id);
+	for (const id of rawLegacy) {
+		if (!videos.has(id) && !restored.has(id)) deletedSet.add(id);
 	}
 	return {
 		videos: sortedVideos([...videos.values()]),
 		progress: [],
-		deletedIds: deleted,
+		deletedIds: [...deletedSet],
+		deletedAt,
 	};
 }

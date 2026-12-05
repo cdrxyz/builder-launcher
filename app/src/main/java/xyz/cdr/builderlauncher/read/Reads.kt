@@ -27,6 +27,9 @@ data class ReadBackup(
     val articles: List<ReadArticle> = emptyList(),
     val progress: List<ReadProgress> = emptyList(),
     val deletedIds: List<String> = emptyList(),
+    val deletedAt: Map<String, Long> = emptyMap(),
+    val speed: Float? = null,
+    val voice: String? = null,
 )
 
 data class ReadChunk(val start: Int, val end: Int, val startMs: Long, val endMs: Long)
@@ -469,28 +472,91 @@ object Reads {
     fun deletedIdsAfterAdd(deletedIds: List<String>, articleId: String, dropped: List<String> = emptyList()): List<String> =
         (deletedIds + dropped).distinct().filter { it != articleId }
 
+    fun deletedAtAfterAdd(
+        deletedAt: Map<String, Long>,
+        articleId: String,
+        dropped: List<String> = emptyList(),
+        now: Long = System.currentTimeMillis(),
+    ): Map<String, Long> {
+        val out = LinkedHashMap(deletedAt)
+        out.remove(articleId)
+        for (drop in dropped) {
+            if (drop.isNotBlank()) out[drop] = maxOf(out[drop] ?: 0L, now)
+        }
+        return out
+    }
+
     fun restoredIds(backup: ReadBackup): Set<String> {
         val deleted = backup.deletedIds.toSet()
         return backup.articles.map { it.id }.filter { it.isNotBlank() && it !in deleted }.toSet()
     }
 
-    fun mergeBackup(a: ReadBackup, b: ReadBackup, restoredIds: Set<String> = emptySet()): ReadBackup {
-        val deleted = (a.deletedIds + b.deletedIds).distinct().filter { it !in restoredIds }
-        val drop = deleted.toSet()
-        val articles = LinkedHashMap<String, ReadArticle>()
-        (a.articles + b.articles).forEach { item ->
-            if (item.id in drop) return@forEach
-            articles[item.id] = mergeArticle(articles[item.id], item)
+    fun mergeBackup(
+        a: ReadBackup,
+        b: ReadBackup,
+        restoredIds: Set<String> = emptySet(),
+        preferA: Boolean = true,
+    ): ReadBackup {
+        val deletedAt = LinkedHashMap<String, Long>()
+        for (src in listOf(a.deletedAt, b.deletedAt)) {
+            for ((k, v) in src) {
+                if (k.isBlank() || v <= 0L) continue
+                val prev = deletedAt[k] ?: 0L
+                if (v > prev) deletedAt[k] = v
+            }
         }
+        val rawLegacy = LinkedHashSet<String>()
+        (a.deletedIds + b.deletedIds).forEach { if (it.isNotBlank()) rawLegacy += it }
+
+        val candidates = LinkedHashMap<String, ReadArticle>()
+        (a.articles + b.articles).forEach { item ->
+            if (item.id.isBlank()) return@forEach
+            candidates[item.id] = mergeArticle(candidates[item.id], item)
+        }
+
+        val articles = LinkedHashMap<String, ReadArticle>()
+        val drop = HashSet<String>()
+        for ((id, item) in candidates) {
+            val delAt = deletedAt[id] ?: 0L
+            if (delAt > 0L) {
+                if (item.addedAt > delAt) {
+                    deletedAt.remove(id)
+                    rawLegacy.remove(id)
+                    articles[id] = item
+                } else {
+                    drop += id
+                }
+                continue
+            }
+            if (id in rawLegacy && id !in restoredIds) {
+                drop += id
+                continue
+            }
+            rawLegacy.remove(id)
+            articles[id] = item
+        }
+
+        val deletedSet = LinkedHashSet<String>()
+        deletedSet += deletedAt.keys
+        for (id in rawLegacy) {
+            if (id !in articles && id !in restoredIds) deletedSet += id
+        }
+        drop += deletedSet
+
         val progress = LinkedHashMap<String, ReadProgress>()
         (a.progress + b.progress).forEach { row ->
             if (row.articleId in drop || row.articleId !in articles) return@forEach
             progress[row.articleId] = mergeProgress(progress[row.articleId], row)
         }
+        val newer = if (preferA) a else b
+        val older = if (preferA) b else a
         return ReadBackup(
             articles = sorted(articles.values.toList()),
             progress = progress.values.toList(),
-            deletedIds = deleted,
+            deletedIds = deletedSet.toList(),
+            deletedAt = deletedAt,
+            speed = newer.speed ?: older.speed,
+            voice = newer.voice ?: older.voice,
         )
     }
 

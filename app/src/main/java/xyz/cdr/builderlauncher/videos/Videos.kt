@@ -25,6 +25,7 @@ data class SavedVideo(
 data class VideoBackup(
     val videos: List<SavedVideo> = emptyList(),
     val deletedIds: List<String> = emptyList(),
+    val deletedAt: Map<String, Long> = emptyMap(),
 )
 
 data class PickedVideo(
@@ -123,23 +124,83 @@ object Videos {
 
     fun sorted(videos: List<SavedVideo>): List<SavedVideo> = videos.sortedByDescending { it.addedAt }
 
-    fun add(videos: List<SavedVideo>, video: SavedVideo, now: Long): List<SavedVideo> {
+    fun addWithDropped(videos: List<SavedVideo>, video: SavedVideo, now: Long): Pair<List<SavedVideo>, List<String>> {
         val next = video.copy(addedAt = now)
-        return sorted(listOf(next) + videos.filterNot { it.id == next.id }).take(MAX_VIDEOS)
+        val combined = sorted(listOf(next) + videos.filterNot { it.id == next.id })
+        if (combined.size <= MAX_VIDEOS) return combined to emptyList()
+        return combined.take(MAX_VIDEOS) to combined.drop(MAX_VIDEOS).map { it.id }
     }
 
-    fun deletedIdsAfterAdd(deletedIds: List<String>, id: String): List<String> = deletedIds.filterNot { it == id }
+    fun add(videos: List<SavedVideo>, video: SavedVideo, now: Long): List<SavedVideo> =
+        addWithDropped(videos, video, now).first
+
+    fun deletedIdsAfterAdd(deletedIds: List<String>, id: String, dropped: List<String> = emptyList()): List<String> =
+        (deletedIds + dropped).distinct().filterNot { it == id }
+
+    fun deletedAtAfterAdd(
+        deletedAt: Map<String, Long>,
+        id: String,
+        dropped: List<String> = emptyList(),
+        now: Long = System.currentTimeMillis(),
+    ): Map<String, Long> {
+        val out = LinkedHashMap(deletedAt)
+        out.remove(id)
+        for (drop in dropped) {
+            if (drop.isNotBlank()) out[drop] = maxOf(out[drop] ?: 0L, now)
+        }
+        return out
+    }
+
+    fun restoredIds(backup: VideoBackup): Set<String> {
+        val deleted = backup.deletedIds.toSet()
+        return backup.videos.map { it.id }.filter { it.isNotBlank() && it !in deleted }.toSet()
+    }
 
     fun mergeBackup(a: VideoBackup, b: VideoBackup, restoredIds: Set<String> = emptySet()): VideoBackup {
-        val deleted = (a.deletedIds + b.deletedIds).distinct().filter { it !in restoredIds }
-        val drop = deleted.toSet()
-        val videos = LinkedHashMap<String, SavedVideo>()
-        (a.videos + b.videos).forEach { item ->
-            if (item.id in drop) return@forEach
-            val prev = videos[item.id]
-            videos[item.id] = if (prev == null || item.addedAt >= prev.addedAt) item else prev
+        val deletedAt = LinkedHashMap<String, Long>()
+        for (src in listOf(a.deletedAt, b.deletedAt)) {
+            for ((k, v) in src) {
+                if (k.isBlank() || v <= 0L) continue
+                val prev = deletedAt[k] ?: 0L
+                if (v > prev) deletedAt[k] = v
+            }
         }
-        return VideoBackup(videos = sorted(videos.values.toList()), deletedIds = deleted)
+        val rawLegacy = LinkedHashSet<String>()
+        (a.deletedIds + b.deletedIds).forEach { if (it.isNotBlank()) rawLegacy += it }
+
+        val candidates = LinkedHashMap<String, SavedVideo>()
+        (a.videos + b.videos).forEach { item ->
+            if (item.id.isBlank()) return@forEach
+            val prev = candidates[item.id]
+            candidates[item.id] = if (prev == null || item.addedAt >= prev.addedAt) item else prev
+        }
+
+        val videos = LinkedHashMap<String, SavedVideo>()
+        for ((id, item) in candidates) {
+            val delAt = deletedAt[id] ?: 0L
+            if (delAt > 0L) {
+                if (item.addedAt > delAt) {
+                    deletedAt.remove(id)
+                    rawLegacy.remove(id)
+                    videos[id] = item
+                }
+                continue
+            }
+            if (id in rawLegacy && id !in restoredIds) continue
+            rawLegacy.remove(id)
+            videos[id] = item
+        }
+
+        val deletedSet = LinkedHashSet<String>()
+        deletedSet += deletedAt.keys
+        for (id in rawLegacy) {
+            if (id !in videos && id !in restoredIds) deletedSet += id
+        }
+        return VideoBackup(
+            videos = sorted(videos.values.toList()),
+            deletedIds = deletedSet.toList(),
+            deletedAt = deletedAt,
+        )
     }
 
     private fun best(formats: List<JsonObject>, test: (JsonObject) -> Boolean): JsonObject? =

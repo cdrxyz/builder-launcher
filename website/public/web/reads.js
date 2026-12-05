@@ -222,6 +222,7 @@ export function readsOf(doc) {
 		articles: bag.articles || [],
 		progress: bag.progress || [],
 		deletedIds: bag.deletedIds || [],
+		deletedAt: bag.deletedAt && typeof bag.deletedAt === 'object' ? bag.deletedAt : {},
 	};
 }
 
@@ -241,29 +242,95 @@ export function deletedIdsAfterAdd(deletedIds, articleId, droppedIds = []) {
 	return [...out];
 }
 
+export function deletedAtAfterAdd(deletedAt, articleId, droppedIds = [], now = Date.now()) {
+	const out = { ...(deletedAt && typeof deletedAt === 'object' ? deletedAt : {}) };
+	const id = String(articleId || '');
+	if (id) delete out[id];
+	for (const drop of droppedIds || []) {
+		const key = String(drop || '');
+		if (key) out[key] = Math.max(out[key] || 0, now);
+	}
+	return out;
+}
+
+function mergeStampMap(a, b) {
+	const out = {};
+	for (const src of [a, b]) {
+		if (!src || typeof src !== 'object') continue;
+		for (const [rawKey, rawVal] of Object.entries(src)) {
+			const key = String(rawKey || '');
+			const val = Number(rawVal || 0);
+			if (!key || !Number.isFinite(val) || val <= 0) continue;
+			out[key] = Math.max(out[key] || 0, val);
+		}
+	}
+	return out;
+}
+
 export function mergeReads(a, b, opts = {}) {
 	const left = a || {};
 	const right = b || {};
 	const restored = new Set((opts.restoredIds || []).map(String));
-	const deletedIds = [...new Set([...(left.deletedIds || []), ...(right.deletedIds || [])].map(String))]
-		.filter((id) => !restored.has(id));
-	const drop = new Set(deletedIds);
-	const articles = new Map();
+	const deletedAt = mergeStampMap(left.deletedAt, right.deletedAt);
+	const rawLegacy = new Set([...(left.deletedIds || []), ...(right.deletedIds || [])].map(String));
+
+	const candidates = new Map();
 	for (const item of [...(left.articles || []), ...(right.articles || [])]) {
-		if (!item?.id || drop.has(String(item.id))) continue;
-		articles.set(item.id, mergeArticle(articles.get(item.id), item));
+		if (!item?.id) continue;
+		const id = String(item.id);
+		candidates.set(id, mergeArticle(candidates.get(id), item));
 	}
+
+	const articles = new Map();
+	const drop = new Set();
+	for (const [id, item] of candidates) {
+		const delAt = deletedAt[id] || 0;
+		if (delAt > 0) {
+			if ((item.addedAt || 0) > delAt) {
+				delete deletedAt[id];
+				rawLegacy.delete(id);
+				articles.set(id, item);
+			} else {
+				drop.add(id);
+			}
+			continue;
+		}
+		if (rawLegacy.has(id) && !restored.has(id)) {
+			drop.add(id);
+			continue;
+		}
+		rawLegacy.delete(id);
+		articles.set(id, item);
+	}
+
+	const deletedSet = new Set();
+	for (const id of Object.keys(deletedAt)) deletedSet.add(id);
+	for (const id of rawLegacy) {
+		if (!articles.has(id) && !restored.has(id)) deletedSet.add(id);
+	}
+	const deletedIds = [...deletedSet];
+	for (const id of deletedIds) drop.add(id);
+
 	const progress = new Map();
 	for (const row of [...(left.progress || []), ...(right.progress || [])]) {
 		const id = String(row?.articleId || '');
 		if (!id || drop.has(id) || !articles.has(id)) continue;
 		progress.set(id, mergeReadProgress(progress.get(id), row));
 	}
-	return {
+	const preferA = opts.preferA !== false;
+	const newer = preferA ? left : right;
+	const older = preferA ? right : left;
+	const out = {
 		articles: sorted([...articles.values()]),
 		progress: [...progress.values()],
 		deletedIds,
+		deletedAt,
 	};
+	const speed = newer.speed ?? older.speed;
+	const voice = newer.voice ?? older.voice;
+	if (speed != null) out.speed = speed;
+	if (voice != null) out.voice = voice;
+	return out;
 }
 
 function mergeArticle(prev, item) {

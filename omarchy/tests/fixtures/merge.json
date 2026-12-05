@@ -52,27 +52,33 @@
       ],
       "deletedIds": [],
       "chats": [],
+      "deletedChatIds": [],
       "pins": [],
       "pinChanges": [],
       "watchlist": [],
+      "deletedWatchAt": {},
       "podcasts": {
         "shows": [],
         "episodes": [],
         "progress": [],
-        "cacheBytes": 0
+        "cacheBytes": 0,
+        "deletedShowAt": {}
       },
       "reads": {
         "articles": [],
         "progress": [],
-        "deletedIds": []
+        "deletedIds": [],
+        "deletedAt": {}
       },
       "videos": {
         "videos": [],
         "progress": [],
-        "deletedIds": []
+        "deletedIds": [],
+        "deletedAt": {}
       },
       "alarms": [],
       "zones": [],
+      "deletedZoneIds": [],
       "habits": [],
       "habitMarks": [],
       "deletedHabitIds": [],
@@ -96,27 +102,33 @@
       ],
       "deletedIds": [],
       "chats": [],
+      "deletedChatIds": [],
       "pins": [],
       "pinChanges": [],
       "watchlist": [],
+      "deletedWatchAt": {},
       "podcasts": {
         "shows": [],
         "episodes": [],
         "progress": [],
-        "cacheBytes": 0
+        "cacheBytes": 0,
+        "deletedShowAt": {}
       },
       "reads": {
         "articles": [],
         "progress": [],
-        "deletedIds": []
+        "deletedIds": [],
+        "deletedAt": {}
       },
       "videos": {
         "videos": [],
         "progress": [],
-        "deletedIds": []
+        "deletedIds": [],
+        "deletedAt": {}
       },
       "alarms": [],
       "zones": [],
+      "deletedZoneIds": [],
       "habits": [],
       "habitMarks": [],
       "deletedHabitIds": [],
@@ -140,19 +152,25 @@
       ],
       "deletedIds": [],
       "watchlist": [],
+      "deletedWatchAt": {},
+      "deletedChatIds": [],
+      "deletedZoneIds": [],
       "podcasts": {
         "shows": [],
         "episodes": [],
-        "progress": []
+        "progress": [],
+        "deletedShowAt": {}
       },
       "reads": {
         "articles": [],
         "progress": [],
-        "deletedIds": []
+        "deletedIds": [],
+        "deletedAt": {}
       },
       "videos": {
         "videos": [],
-        "deletedIds": []
+        "deletedIds": [],
+        "deletedAt": {}
       }
     }
   },
@@ -208,27 +226,33 @@
       ],
       "deletedIds": [],
       "chats": [],
+      "deletedChatIds": [],
       "pins": [],
       "pinChanges": [],
       "watchlist": [],
+      "deletedWatchAt": {},
       "podcasts": {
         "shows": [],
         "episodes": [],
         "progress": [],
-        "cacheBytes": 0
+        "cacheBytes": 0,
+        "deletedShowAt": {}
       },
       "reads": {
         "articles": [],
         "progress": [],
-        "deletedIds": []
+        "deletedIds": [],
+        "deletedAt": {}
       },
       "videos": {
         "videos": [],
         "progress": [],
-        "deletedIds": []
+        "deletedIds": [],
+        "deletedAt": {}
       },
       "alarms": [],
       "zones": [],
+      "deletedZoneIds": [],
       "habits": [],
       "habitMarks": [],
       "deletedHabitIds": [],
@@ -252,27 +276,33 @@
       ],
       "deletedIds": [],
       "chats": [],
+      "deletedChatIds": [],
       "pins": [],
       "pinChanges": [],
       "watchlist": [],
+      "deletedWatchAt": {},
       "podcasts": {
         "shows": [],
         "episodes": [],
         "progress": [],
-        "cacheBytes": 0
+        "cacheBytes": 0,
+        "deletedShowAt": {}
       },
       "reads": {
         "articles": [],
         "progress": [],
-        "deletedIds": []
+        "deletedIds": [],
+        "deletedAt": {}
       },
       "videos": {
         "videos": [],
         "progress": [],
-        "deletedIds": []
+        "deletedIds": [],
+        "deletedAt": {}
       },
       "alarms": [],
       "zones": [],
+      "deletedZoneIds": [],
       "habits": [],
       "habitMarks": [],
       "deletedHabitIds": [],
@@ -295,19 +325,25 @@
       ],
       "deletedIds": [],
       "watchlist": [],
+      "deletedWatchAt": {},
+      "deletedChatIds": [],
+      "deletedZoneIds": [],
       "podcasts": {
         "shows": [],
         "episodes": [],
-        "progress": []
+        "progress": [],
+        "deletedShowAt": {}
       },
       "reads": {
         "articles": [],
         "progress": [],
-        "deletedIds": []
+        "deletedIds": [],
+        "deletedAt": {}
       },
       "videos": {
         "videos": [],
-        "deletedIds": []
+        "deletedIds": [],
+        "deletedAt": {}
       }
     }
   },
@@ -374,27 +410,33 @@
         "gone"
       ],
       "chats": [],
+      "deletedChatIds": [],
       "pins": [],
       "pinChanges": [],
       "watchlist": [],
+      "deletedWatchAt": {},
       "podcasts": {
         "shows": [],
         "episodes": [],
         "progress": [],
-        "cacheBytes": 0
+        "cacheBytes": 0,
+        "deletedShowAt": {}
       },
       "reads": {
         "articles": [],
         "progress": [],
-        "deletedIds": []
+        "deletedIds": [],
+        "deletedAt": {}
       },
       "videos": {
         "videos": [],
         "progress": [],
-        "deletedIds": []
+        "deletedIds": [],
+        "deletedAt": {}
       },
       "alarms": [],
       "zones": [],
+      "deletedZoneIds": [],
       "habits": [],
       "habitMarks": [],
       "deletedHabitIds": [],
@@ -419,27 +461,33 @@
         "gone"
       ],
       "chats": [],
+      "deletedChatIds": [],
       "pins": [],
       "pinChanges": [],
       "watchlist": [],
+      "deletedWatchAt": {},
       "podcasts": {
         "shows": [],
         "episodes": [],
         "progress": [],
-        "cacheBytes": 0
+        "cacheBytes": 0,
+        "deletedShowAt": {}
       },
       "reads": {
         "articles": [],
         "progress": [],
-        "deletedIds": []
+        "deletedIds": [],
+        "deletedAt": {}
       },
       "videos": {
         "videos": [],
         "progress": [],
-        "deletedIds": []
+        "deletedIds": [],
+        "deletedAt": {}
       },
       "alarms": [],
       "zones": [],
+      "deletedZoneIds": [],
       "habits": [],
       "habitMarks": [],
       "deletedHabitIds": [],
@@ -473,19 +521,25 @@
         "gone"
       ],
       "watchlist": [],
+      "deletedWatchAt": {},
+      "deletedChatIds": [],
+      "deletedZoneIds": [],
       "podcasts": {
         "shows": [],
         "episodes": [],
-        "progress": []
+        "progress": [],
+        "deletedShowAt": {}
       },
       "reads": {
         "articles": [],
         "progress": [],
-        "deletedIds": []
+        "deletedIds": [],
+        "deletedAt": {}
       },
       "videos": {
         "videos": [],
-        "deletedIds": []
+        "deletedIds": [],
+        "deletedAt": {}
       }
     }
   },
@@ -527,25 +581,31 @@
       "items": [],
       "deletedIds": [],
       "chats": [],
+      "deletedChatIds": [],
       "watchlist": [],
+      "deletedWatchAt": {},
       "podcasts": {
         "shows": [],
         "episodes": [],
         "progress": [],
-        "cacheBytes": 0
+        "cacheBytes": 0,
+        "deletedShowAt": {}
       },
       "reads": {
         "articles": [],
         "progress": [],
-        "deletedIds": []
+        "deletedIds": [],
+        "deletedAt": {}
       },
       "videos": {
         "videos": [],
         "progress": [],
-        "deletedIds": []
+        "deletedIds": [],
+        "deletedAt": {}
       },
       "alarms": [],
       "zones": [],
+      "deletedZoneIds": [],
       "habits": [],
       "habitMarks": [],
       "deletedHabitIds": [],
@@ -568,25 +628,31 @@
       "items": [],
       "deletedIds": [],
       "chats": [],
+      "deletedChatIds": [],
       "watchlist": [],
+      "deletedWatchAt": {},
       "podcasts": {
         "shows": [],
         "episodes": [],
         "progress": [],
-        "cacheBytes": 0
+        "cacheBytes": 0,
+        "deletedShowAt": {}
       },
       "reads": {
         "articles": [],
         "progress": [],
-        "deletedIds": []
+        "deletedIds": [],
+        "deletedAt": {}
       },
       "videos": {
         "videos": [],
         "progress": [],
-        "deletedIds": []
+        "deletedIds": [],
+        "deletedAt": {}
       },
       "alarms": [],
       "zones": [],
+      "deletedZoneIds": [],
       "habits": [],
       "habitMarks": [],
       "deletedHabitIds": [],
@@ -606,19 +672,25 @@
         }
       ],
       "watchlist": [],
+      "deletedWatchAt": {},
+      "deletedChatIds": [],
+      "deletedZoneIds": [],
       "podcasts": {
         "shows": [],
         "episodes": [],
-        "progress": []
+        "progress": [],
+        "deletedShowAt": {}
       },
       "reads": {
         "articles": [],
         "progress": [],
-        "deletedIds": []
+        "deletedIds": [],
+        "deletedAt": {}
       },
       "videos": {
         "videos": [],
-        "deletedIds": []
+        "deletedIds": [],
+        "deletedAt": {}
       }
     }
   },
@@ -662,25 +734,31 @@
       "items": [],
       "deletedIds": [],
       "chats": [],
+      "deletedChatIds": [],
       "watchlist": [],
+      "deletedWatchAt": {},
       "podcasts": {
         "shows": [],
         "episodes": [],
         "progress": [],
-        "cacheBytes": 0
+        "cacheBytes": 0,
+        "deletedShowAt": {}
       },
       "reads": {
         "articles": [],
         "progress": [],
-        "deletedIds": []
+        "deletedIds": [],
+        "deletedAt": {}
       },
       "videos": {
         "videos": [],
         "progress": [],
-        "deletedIds": []
+        "deletedIds": [],
+        "deletedAt": {}
       },
       "alarms": [],
       "zones": [],
+      "deletedZoneIds": [],
       "habits": [],
       "habitMarks": [],
       "deletedHabitIds": [],
@@ -701,25 +779,31 @@
       "items": [],
       "deletedIds": [],
       "chats": [],
+      "deletedChatIds": [],
       "watchlist": [],
+      "deletedWatchAt": {},
       "podcasts": {
         "shows": [],
         "episodes": [],
         "progress": [],
-        "cacheBytes": 0
+        "cacheBytes": 0,
+        "deletedShowAt": {}
       },
       "reads": {
         "articles": [],
         "progress": [],
-        "deletedIds": []
+        "deletedIds": [],
+        "deletedAt": {}
       },
       "videos": {
         "videos": [],
         "progress": [],
-        "deletedIds": []
+        "deletedIds": [],
+        "deletedAt": {}
       },
       "alarms": [],
       "zones": [],
+      "deletedZoneIds": [],
       "habits": [],
       "habitMarks": [],
       "deletedHabitIds": [],
@@ -739,19 +823,25 @@
         }
       ],
       "watchlist": [],
+      "deletedWatchAt": {},
+      "deletedChatIds": [],
+      "deletedZoneIds": [],
       "podcasts": {
         "shows": [],
         "episodes": [],
-        "progress": []
+        "progress": [],
+        "deletedShowAt": {}
       },
       "reads": {
         "articles": [],
         "progress": [],
-        "deletedIds": []
+        "deletedIds": [],
+        "deletedAt": {}
       },
       "videos": {
         "videos": [],
-        "deletedIds": []
+        "deletedIds": [],
+        "deletedAt": {}
       }
     }
   },
@@ -797,25 +887,31 @@
       "items": [],
       "deletedIds": [],
       "chats": [],
+      "deletedChatIds": [],
       "watchlist": [],
+      "deletedWatchAt": {},
       "podcasts": {
         "shows": [],
         "episodes": [],
         "progress": [],
-        "cacheBytes": 0
+        "cacheBytes": 0,
+        "deletedShowAt": {}
       },
       "reads": {
         "articles": [],
         "progress": [],
-        "deletedIds": []
+        "deletedIds": [],
+        "deletedAt": {}
       },
       "videos": {
         "videos": [],
         "progress": [],
-        "deletedIds": []
+        "deletedIds": [],
+        "deletedAt": {}
       },
       "alarms": [],
       "zones": [],
+      "deletedZoneIds": [],
       "habits": [],
       "habitMarks": [],
       "deletedHabitIds": [],
@@ -838,25 +934,31 @@
       "items": [],
       "deletedIds": [],
       "chats": [],
+      "deletedChatIds": [],
       "watchlist": [],
+      "deletedWatchAt": {},
       "podcasts": {
         "shows": [],
         "episodes": [],
         "progress": [],
-        "cacheBytes": 0
+        "cacheBytes": 0,
+        "deletedShowAt": {}
       },
       "reads": {
         "articles": [],
         "progress": [],
-        "deletedIds": []
+        "deletedIds": [],
+        "deletedAt": {}
       },
       "videos": {
         "videos": [],
         "progress": [],
-        "deletedIds": []
+        "deletedIds": [],
+        "deletedAt": {}
       },
       "alarms": [],
       "zones": [],
+      "deletedZoneIds": [],
       "habits": [],
       "habitMarks": [],
       "deletedHabitIds": [],
@@ -876,19 +978,25 @@
         }
       ],
       "watchlist": [],
+      "deletedWatchAt": {},
+      "deletedChatIds": [],
+      "deletedZoneIds": [],
       "podcasts": {
         "shows": [],
         "episodes": [],
-        "progress": []
+        "progress": [],
+        "deletedShowAt": {}
       },
       "reads": {
         "articles": [],
         "progress": [],
-        "deletedIds": []
+        "deletedIds": [],
+        "deletedAt": {}
       },
       "videos": {
         "videos": [],
-        "deletedIds": []
+        "deletedIds": [],
+        "deletedAt": {}
       }
     }
   },
@@ -929,26 +1037,32 @@
       "items": [],
       "deletedIds": [],
       "chats": [],
+      "deletedChatIds": [],
       "pins": [],
       "pinChanges": [],
       "watchlist": [],
+      "deletedWatchAt": {},
       "podcasts": {
         "shows": [],
         "episodes": [],
         "progress": [],
-        "cacheBytes": 0
+        "cacheBytes": 0,
+        "deletedShowAt": {}
       },
       "reads": {
         "articles": [],
         "progress": [],
-        "deletedIds": []
+        "deletedIds": [],
+        "deletedAt": {}
       },
       "videos": {
         "videos": [],
         "progress": [],
-        "deletedIds": []
+        "deletedIds": [],
+        "deletedAt": {}
       },
       "zones": [],
+      "deletedZoneIds": [],
       "habits": [],
       "habitMarks": [],
       "deletedHabitIds": [],
@@ -964,26 +1078,32 @@
       "items": [],
       "deletedIds": [],
       "chats": [],
+      "deletedChatIds": [],
       "pins": [],
       "pinChanges": [],
       "watchlist": [],
+      "deletedWatchAt": {},
       "podcasts": {
         "shows": [],
         "episodes": [],
         "progress": [],
-        "cacheBytes": 0
+        "cacheBytes": 0,
+        "deletedShowAt": {}
       },
       "reads": {
         "articles": [],
         "progress": [],
-        "deletedIds": []
+        "deletedIds": [],
+        "deletedAt": {}
       },
       "videos": {
         "videos": [],
         "progress": [],
-        "deletedIds": []
+        "deletedIds": [],
+        "deletedAt": {}
       },
       "zones": [],
+      "deletedZoneIds": [],
       "habits": [],
       "habitMarks": [],
       "deletedHabitIds": [],
@@ -1003,19 +1123,25 @@
         "a1"
       ],
       "watchlist": [],
+      "deletedWatchAt": {},
+      "deletedChatIds": [],
+      "deletedZoneIds": [],
       "podcasts": {
         "shows": [],
         "episodes": [],
-        "progress": []
+        "progress": [],
+        "deletedShowAt": {}
       },
       "reads": {
         "articles": [],
         "progress": [],
-        "deletedIds": []
+        "deletedIds": [],
+        "deletedAt": {}
       },
       "videos": {
         "videos": [],
-        "deletedIds": []
+        "deletedIds": [],
+        "deletedAt": {}
       }
     }
   },
@@ -1064,26 +1190,32 @@
       "items": [],
       "deletedIds": [],
       "chats": [],
+      "deletedChatIds": [],
       "pins": [],
       "pinChanges": [],
       "watchlist": [],
+      "deletedWatchAt": {},
       "podcasts": {
         "shows": [],
         "episodes": [],
         "progress": [],
-        "cacheBytes": 0
+        "cacheBytes": 0,
+        "deletedShowAt": {}
       },
       "reads": {
         "articles": [],
         "progress": [],
-        "deletedIds": []
+        "deletedIds": [],
+        "deletedAt": {}
       },
       "videos": {
         "videos": [],
         "progress": [],
-        "deletedIds": []
+        "deletedIds": [],
+        "deletedAt": {}
       },
       "zones": [],
+      "deletedZoneIds": [],
       "habits": [],
       "habitMarks": [],
       "deletedHabitIds": [],
@@ -1107,26 +1239,32 @@
       "items": [],
       "deletedIds": [],
       "chats": [],
+      "deletedChatIds": [],
       "pins": [],
       "pinChanges": [],
       "watchlist": [],
+      "deletedWatchAt": {},
       "podcasts": {
         "shows": [],
         "episodes": [],
         "progress": [],
-        "cacheBytes": 0
+        "cacheBytes": 0,
+        "deletedShowAt": {}
       },
       "reads": {
         "articles": [],
         "progress": [],
-        "deletedIds": []
+        "deletedIds": [],
+        "deletedAt": {}
       },
       "videos": {
         "videos": [],
         "progress": [],
-        "deletedIds": []
+        "deletedIds": [],
+        "deletedAt": {}
       },
       "zones": [],
+      "deletedZoneIds": [],
       "habits": [],
       "habitMarks": [],
       "deletedHabitIds": [],
@@ -1146,19 +1284,25 @@
         }
       ],
       "watchlist": [],
+      "deletedWatchAt": {},
+      "deletedChatIds": [],
+      "deletedZoneIds": [],
       "podcasts": {
         "shows": [],
         "episodes": [],
-        "progress": []
+        "progress": [],
+        "deletedShowAt": {}
       },
       "reads": {
         "articles": [],
         "progress": [],
-        "deletedIds": []
+        "deletedIds": [],
+        "deletedAt": {}
       },
       "videos": {
         "videos": [],
-        "deletedIds": []
+        "deletedIds": [],
+        "deletedAt": {}
       }
     }
   },
@@ -1207,26 +1351,32 @@
       "items": [],
       "deletedIds": [],
       "chats": [],
+      "deletedChatIds": [],
       "pins": [],
       "pinChanges": [],
       "watchlist": [],
+      "deletedWatchAt": {},
       "podcasts": {
         "shows": [],
         "episodes": [],
         "progress": [],
-        "cacheBytes": 0
+        "cacheBytes": 0,
+        "deletedShowAt": {}
       },
       "reads": {
         "articles": [],
         "progress": [],
-        "deletedIds": []
+        "deletedIds": [],
+        "deletedAt": {}
       },
       "videos": {
         "videos": [],
         "progress": [],
-        "deletedIds": []
+        "deletedIds": [],
+        "deletedAt": {}
       },
       "zones": [],
+      "deletedZoneIds": [],
       "habits": [],
       "habitMarks": [],
       "deletedHabitIds": [],
@@ -1250,26 +1400,32 @@
       "items": [],
       "deletedIds": [],
       "chats": [],
+      "deletedChatIds": [],
       "pins": [],
       "pinChanges": [],
       "watchlist": [],
+      "deletedWatchAt": {},
       "podcasts": {
         "shows": [],
         "episodes": [],
         "progress": [],
-        "cacheBytes": 0
+        "cacheBytes": 0,
+        "deletedShowAt": {}
       },
       "reads": {
         "articles": [],
         "progress": [],
-        "deletedIds": []
+        "deletedIds": [],
+        "deletedAt": {}
       },
       "videos": {
         "videos": [],
         "progress": [],
-        "deletedIds": []
+        "deletedIds": [],
+        "deletedAt": {}
       },
       "zones": [],
+      "deletedZoneIds": [],
       "habits": [],
       "habitMarks": [],
       "deletedHabitIds": [],
@@ -1289,19 +1445,25 @@
         }
       ],
       "watchlist": [],
+      "deletedWatchAt": {},
+      "deletedChatIds": [],
+      "deletedZoneIds": [],
       "podcasts": {
         "shows": [],
         "episodes": [],
-        "progress": []
+        "progress": [],
+        "deletedShowAt": {}
       },
       "reads": {
         "articles": [],
         "progress": [],
-        "deletedIds": []
+        "deletedIds": [],
+        "deletedAt": {}
       },
       "videos": {
         "videos": [],
-        "deletedIds": []
+        "deletedIds": [],
+        "deletedAt": {}
       }
     }
   },
@@ -1348,26 +1510,32 @@
       "items": [],
       "deletedIds": [],
       "chats": [],
+      "deletedChatIds": [],
       "pins": [],
       "pinChanges": [],
       "watchlist": [],
+      "deletedWatchAt": {},
       "podcasts": {
         "shows": [],
         "episodes": [],
         "progress": [],
-        "cacheBytes": 0
+        "cacheBytes": 0,
+        "deletedShowAt": {}
       },
       "reads": {
         "articles": [],
         "progress": [],
-        "deletedIds": []
+        "deletedIds": [],
+        "deletedAt": {}
       },
       "videos": {
         "videos": [],
         "progress": [],
-        "deletedIds": []
+        "deletedIds": [],
+        "deletedAt": {}
       },
       "zones": [],
+      "deletedZoneIds": [],
       "habits": [],
       "habitMarks": [],
       "deletedHabitIds": [],
@@ -1391,26 +1559,32 @@
       "items": [],
       "deletedIds": [],
       "chats": [],
+      "deletedChatIds": [],
       "pins": [],
       "pinChanges": [],
       "watchlist": [],
+      "deletedWatchAt": {},
       "podcasts": {
         "shows": [],
         "episodes": [],
         "progress": [],
-        "cacheBytes": 0
+        "cacheBytes": 0,
+        "deletedShowAt": {}
       },
       "reads": {
         "articles": [],
         "progress": [],
-        "deletedIds": []
+        "deletedIds": [],
+        "deletedAt": {}
       },
       "videos": {
         "videos": [],
         "progress": [],
-        "deletedIds": []
+        "deletedIds": [],
+        "deletedAt": {}
       },
       "zones": [],
+      "deletedZoneIds": [],
       "habits": [],
       "habitMarks": [],
       "deletedHabitIds": [],
@@ -1429,19 +1603,25 @@
         }
       ],
       "watchlist": [],
+      "deletedWatchAt": {},
+      "deletedChatIds": [],
+      "deletedZoneIds": [],
       "podcasts": {
         "shows": [],
         "episodes": [],
-        "progress": []
+        "progress": [],
+        "deletedShowAt": {}
       },
       "reads": {
         "articles": [],
         "progress": [],
-        "deletedIds": []
+        "deletedIds": [],
+        "deletedAt": {}
       },
       "videos": {
         "videos": [],
-        "deletedIds": []
+        "deletedIds": [],
+        "deletedAt": {}
       }
     }
   },
@@ -1486,27 +1666,33 @@
             "savedAt": 5
           }
         ],
-        "cacheBytes": 0
+        "cacheBytes": 0,
+        "deletedShowAt": {}
       },
       "version": 1,
       "items": [],
       "deletedIds": [],
       "chats": [],
+      "deletedChatIds": [],
       "pins": [],
       "pinChanges": [],
       "watchlist": [],
+      "deletedWatchAt": {},
       "reads": {
         "articles": [],
         "progress": [],
-        "deletedIds": []
+        "deletedIds": [],
+        "deletedAt": {}
       },
       "videos": {
         "videos": [],
         "progress": [],
-        "deletedIds": []
+        "deletedIds": [],
+        "deletedAt": {}
       },
       "alarms": [],
       "zones": [],
+      "deletedZoneIds": [],
       "habits": [],
       "habitMarks": [],
       "deletedHabitIds": [],
@@ -1526,27 +1712,33 @@
             "savedAt": 5
           }
         ],
-        "cacheBytes": 0
+        "cacheBytes": 0,
+        "deletedShowAt": {}
       },
       "version": 1,
       "items": [],
       "deletedIds": [],
       "chats": [],
+      "deletedChatIds": [],
       "pins": [],
       "pinChanges": [],
       "watchlist": [],
+      "deletedWatchAt": {},
       "reads": {
         "articles": [],
         "progress": [],
-        "deletedIds": []
+        "deletedIds": [],
+        "deletedAt": {}
       },
       "videos": {
         "videos": [],
         "progress": [],
-        "deletedIds": []
+        "deletedIds": [],
+        "deletedAt": {}
       },
       "alarms": [],
       "zones": [],
+      "deletedZoneIds": [],
       "habits": [],
       "habitMarks": [],
       "deletedHabitIds": [],
@@ -1565,17 +1757,23 @@
             "skipped": true,
             "savedAt": 1
           }
-        ]
+        ],
+        "deletedShowAt": {}
       },
       "watchlist": [],
+      "deletedWatchAt": {},
+      "deletedChatIds": [],
+      "deletedZoneIds": [],
       "reads": {
         "articles": [],
         "progress": [],
-        "deletedIds": []
+        "deletedIds": [],
+        "deletedAt": {}
       },
       "videos": {
         "videos": [],
-        "deletedIds": []
+        "deletedIds": [],
+        "deletedAt": {}
       }
     }
   },
@@ -1609,27 +1807,33 @@
       "items": [],
       "deletedIds": [],
       "chats": [],
+      "deletedChatIds": [],
       "pins": [],
       "pinChanges": [],
       "watchlist": [],
+      "deletedWatchAt": {},
       "podcasts": {
         "shows": [],
         "episodes": [],
         "progress": [],
-        "cacheBytes": 0
+        "cacheBytes": 0,
+        "deletedShowAt": {}
       },
       "reads": {
         "articles": [],
         "progress": [],
-        "deletedIds": []
+        "deletedIds": [],
+        "deletedAt": {}
       },
       "videos": {
         "videos": [],
         "progress": [],
-        "deletedIds": []
+        "deletedIds": [],
+        "deletedAt": {}
       },
       "alarms": [],
       "zones": [],
+      "deletedZoneIds": [],
       "habits": [],
       "habitMarks": [],
       "deletedHabitIds": [],
@@ -1647,27 +1851,33 @@
       "items": [],
       "deletedIds": [],
       "chats": [],
+      "deletedChatIds": [],
       "pins": [],
       "pinChanges": [],
       "watchlist": [],
+      "deletedWatchAt": {},
       "podcasts": {
         "shows": [],
         "episodes": [],
         "progress": [],
-        "cacheBytes": 0
+        "cacheBytes": 0,
+        "deletedShowAt": {}
       },
       "reads": {
         "articles": [],
         "progress": [],
-        "deletedIds": []
+        "deletedIds": [],
+        "deletedAt": {}
       },
       "videos": {
         "videos": [],
         "progress": [],
-        "deletedIds": []
+        "deletedIds": [],
+        "deletedAt": {}
       },
       "alarms": [],
       "zones": [],
+      "deletedZoneIds": [],
       "habits": [],
       "habitMarks": [],
       "deletedHabitIds": [],
@@ -1681,19 +1891,25 @@
         "weatherPlace": "Kitchener"
       },
       "watchlist": [],
+      "deletedWatchAt": {},
+      "deletedChatIds": [],
+      "deletedZoneIds": [],
       "podcasts": {
         "shows": [],
         "episodes": [],
-        "progress": []
+        "progress": [],
+        "deletedShowAt": {}
       },
       "reads": {
         "articles": [],
         "progress": [],
-        "deletedIds": []
+        "deletedIds": [],
+        "deletedAt": {}
       },
       "videos": {
         "videos": [],
-        "deletedIds": []
+        "deletedIds": [],
+        "deletedAt": {}
       }
     }
   },
@@ -1747,27 +1963,33 @@
       ],
       "deletedIds": [],
       "chats": [],
+      "deletedChatIds": [],
       "pins": [],
       "pinChanges": [],
       "watchlist": [],
+      "deletedWatchAt": {},
       "podcasts": {
         "shows": [],
         "episodes": [],
         "progress": [],
-        "cacheBytes": 0
+        "cacheBytes": 0,
+        "deletedShowAt": {}
       },
       "reads": {
         "articles": [],
         "progress": [],
-        "deletedIds": []
+        "deletedIds": [],
+        "deletedAt": {}
       },
       "videos": {
         "videos": [],
         "progress": [],
-        "deletedIds": []
+        "deletedIds": [],
+        "deletedAt": {}
       },
       "alarms": [],
       "zones": [],
+      "deletedZoneIds": [],
       "habits": [],
       "habitMarks": [],
       "deletedHabitIds": [],
@@ -1790,27 +2012,33 @@
       ],
       "deletedIds": [],
       "chats": [],
+      "deletedChatIds": [],
       "pins": [],
       "pinChanges": [],
       "watchlist": [],
+      "deletedWatchAt": {},
       "podcasts": {
         "shows": [],
         "episodes": [],
         "progress": [],
-        "cacheBytes": 0
+        "cacheBytes": 0,
+        "deletedShowAt": {}
       },
       "reads": {
         "articles": [],
         "progress": [],
-        "deletedIds": []
+        "deletedIds": [],
+        "deletedAt": {}
       },
       "videos": {
         "videos": [],
         "progress": [],
-        "deletedIds": []
+        "deletedIds": [],
+        "deletedAt": {}
       },
       "alarms": [],
       "zones": [],
+      "deletedZoneIds": [],
       "habits": [],
       "habitMarks": [],
       "deletedHabitIds": [],
@@ -1833,19 +2061,25 @@
       ],
       "deletedIds": [],
       "watchlist": [],
+      "deletedWatchAt": {},
+      "deletedChatIds": [],
+      "deletedZoneIds": [],
       "podcasts": {
         "shows": [],
         "episodes": [],
-        "progress": []
+        "progress": [],
+        "deletedShowAt": {}
       },
       "reads": {
         "articles": [],
         "progress": [],
-        "deletedIds": []
+        "deletedIds": [],
+        "deletedAt": {}
       },
       "videos": {
         "videos": [],
-        "deletedIds": []
+        "deletedIds": [],
+        "deletedAt": {}
       }
     }
   },
@@ -1900,28 +2134,34 @@
             "updatedAt": 8
           }
         ],
-        "deletedIds": []
+        "deletedIds": [],
+        "deletedAt": {}
       },
       "version": 1,
       "items": [],
       "deletedIds": [],
       "chats": [],
+      "deletedChatIds": [],
       "pins": [],
       "pinChanges": [],
       "watchlist": [],
+      "deletedWatchAt": {},
       "podcasts": {
         "shows": [],
         "episodes": [],
         "progress": [],
-        "cacheBytes": 0
+        "cacheBytes": 0,
+        "deletedShowAt": {}
       },
       "videos": {
         "videos": [],
         "progress": [],
-        "deletedIds": []
+        "deletedIds": [],
+        "deletedAt": {}
       },
       "alarms": [],
       "zones": [],
+      "deletedZoneIds": [],
       "habits": [],
       "habitMarks": [],
       "deletedHabitIds": [],
@@ -1946,28 +2186,34 @@
             "updatedAt": 8
           }
         ],
-        "deletedIds": []
+        "deletedIds": [],
+        "deletedAt": {}
       },
       "version": 1,
       "items": [],
       "deletedIds": [],
       "chats": [],
+      "deletedChatIds": [],
       "pins": [],
       "pinChanges": [],
       "watchlist": [],
+      "deletedWatchAt": {},
       "podcasts": {
         "shows": [],
         "episodes": [],
         "progress": [],
-        "cacheBytes": 0
+        "cacheBytes": 0,
+        "deletedShowAt": {}
       },
       "videos": {
         "videos": [],
         "progress": [],
-        "deletedIds": []
+        "deletedIds": [],
+        "deletedAt": {}
       },
       "alarms": [],
       "zones": [],
+      "deletedZoneIds": [],
       "habits": [],
       "habitMarks": [],
       "deletedHabitIds": [],
@@ -1986,17 +2232,23 @@
           }
         ],
         "progress": [],
-        "deletedIds": []
+        "deletedIds": [],
+        "deletedAt": {}
       },
       "watchlist": [],
+      "deletedWatchAt": {},
+      "deletedChatIds": [],
+      "deletedZoneIds": [],
       "podcasts": {
         "shows": [],
         "episodes": [],
-        "progress": []
+        "progress": [],
+        "deletedShowAt": {}
       },
       "videos": {
         "videos": [],
-        "deletedIds": []
+        "deletedIds": [],
+        "deletedAt": {}
       }
     }
   },
@@ -2060,27 +2312,33 @@
       "items": [],
       "deletedIds": [],
       "chats": [],
+      "deletedChatIds": [],
       "pins": [],
       "pinChanges": [],
       "watchlist": [],
+      "deletedWatchAt": {},
       "podcasts": {
         "shows": [],
         "episodes": [],
         "progress": [],
-        "cacheBytes": 0
+        "cacheBytes": 0,
+        "deletedShowAt": {}
       },
       "reads": {
         "articles": [],
         "progress": [],
-        "deletedIds": []
+        "deletedIds": [],
+        "deletedAt": {}
       },
       "videos": {
         "videos": [],
         "progress": [],
-        "deletedIds": []
+        "deletedIds": [],
+        "deletedAt": {}
       },
       "alarms": [],
       "zones": [],
+      "deletedZoneIds": [],
       "settings": {},
       "deletedAlarmIds": []
     },
@@ -2095,27 +2353,33 @@
       "items": [],
       "deletedIds": [],
       "chats": [],
+      "deletedChatIds": [],
       "pins": [],
       "pinChanges": [],
       "watchlist": [],
+      "deletedWatchAt": {},
       "podcasts": {
         "shows": [],
         "episodes": [],
         "progress": [],
-        "cacheBytes": 0
+        "cacheBytes": 0,
+        "deletedShowAt": {}
       },
       "reads": {
         "articles": [],
         "progress": [],
-        "deletedIds": []
+        "deletedIds": [],
+        "deletedAt": {}
       },
       "videos": {
         "videos": [],
         "progress": [],
-        "deletedIds": []
+        "deletedIds": [],
+        "deletedAt": {}
       },
       "alarms": [],
       "zones": [],
+      "deletedZoneIds": [],
       "settings": {},
       "deletedAlarmIds": []
     },
@@ -2144,19 +2408,25 @@
         "h1"
       ],
       "watchlist": [],
+      "deletedWatchAt": {},
+      "deletedChatIds": [],
+      "deletedZoneIds": [],
       "podcasts": {
         "shows": [],
         "episodes": [],
-        "progress": []
+        "progress": [],
+        "deletedShowAt": {}
       },
       "reads": {
         "articles": [],
         "progress": [],
-        "deletedIds": []
+        "deletedIds": [],
+        "deletedAt": {}
       },
       "videos": {
         "videos": [],
-        "deletedIds": []
+        "deletedIds": [],
+        "deletedAt": {}
       }
     }
   },
@@ -2243,27 +2513,33 @@
       "items": [],
       "deletedIds": [],
       "chats": [],
+      "deletedChatIds": [],
       "pins": [],
       "pinChanges": [],
       "watchlist": [],
+      "deletedWatchAt": {},
       "podcasts": {
         "shows": [],
         "episodes": [],
         "progress": [],
-        "cacheBytes": 0
+        "cacheBytes": 0,
+        "deletedShowAt": {}
       },
       "reads": {
         "articles": [],
         "progress": [],
-        "deletedIds": []
+        "deletedIds": [],
+        "deletedAt": {}
       },
       "videos": {
         "videos": [],
         "progress": [],
-        "deletedIds": []
+        "deletedIds": [],
+        "deletedAt": {}
       },
       "alarms": [],
       "zones": [],
+      "deletedZoneIds": [],
       "deletedHabitIds": [],
       "settings": {},
       "deletedAlarmIds": []
@@ -2297,27 +2573,33 @@
       "items": [],
       "deletedIds": [],
       "chats": [],
+      "deletedChatIds": [],
       "pins": [],
       "pinChanges": [],
       "watchlist": [],
+      "deletedWatchAt": {},
       "podcasts": {
         "shows": [],
         "episodes": [],
         "progress": [],
-        "cacheBytes": 0
+        "cacheBytes": 0,
+        "deletedShowAt": {}
       },
       "reads": {
         "articles": [],
         "progress": [],
-        "deletedIds": []
+        "deletedIds": [],
+        "deletedAt": {}
       },
       "videos": {
         "videos": [],
         "progress": [],
-        "deletedIds": []
+        "deletedIds": [],
+        "deletedAt": {}
       },
       "alarms": [],
       "zones": [],
+      "deletedZoneIds": [],
       "deletedHabitIds": [],
       "settings": {},
       "deletedAlarmIds": []
@@ -2348,19 +2630,25 @@
         }
       ],
       "watchlist": [],
+      "deletedWatchAt": {},
+      "deletedChatIds": [],
+      "deletedZoneIds": [],
       "podcasts": {
         "shows": [],
         "episodes": [],
-        "progress": []
+        "progress": [],
+        "deletedShowAt": {}
       },
       "reads": {
         "articles": [],
         "progress": [],
-        "deletedIds": []
+        "deletedIds": [],
+        "deletedAt": {}
       },
       "videos": {
         "videos": [],
-        "deletedIds": []
+        "deletedIds": [],
+        "deletedAt": {}
       }
     }
   },
@@ -2414,20 +2702,26 @@
       "exportedAt": 1,
       "items": [],
       "deletedIds": [],
+      "deletedChatIds": [],
+      "deletedWatchAt": {},
+      "deletedZoneIds": [],
       "watchlist": [],
       "podcasts": {
         "shows": [],
         "episodes": [],
-        "progress": []
+        "progress": [],
+        "deletedShowAt": {}
       },
       "reads": {
         "articles": [],
         "progress": [],
-        "deletedIds": []
+        "deletedIds": [],
+        "deletedAt": {}
       },
       "videos": {
         "videos": [],
-        "deletedIds": []
+        "deletedIds": [],
+        "deletedAt": {}
       },
       "habits": [],
       "habitMarks": [],
@@ -2438,6 +2732,9 @@
       "exportedAt": 1,
       "items": [],
       "deletedIds": [],
+      "deletedChatIds": [],
+      "deletedWatchAt": {},
+      "deletedZoneIds": [],
       "watchlist": [
         {
           "symbol": "brk.b",
@@ -2477,17 +2774,20 @@
             "lastPlayedAt": 0
           }
         ],
-        "cacheBytes": 0
+        "cacheBytes": 0,
+        "deletedShowAt": {}
       },
       "reads": {
         "articles": [],
         "progress": [],
-        "deletedIds": []
+        "deletedIds": [],
+        "deletedAt": {}
       },
       "videos": {
         "videos": [],
         "progress": [],
-        "deletedIds": []
+        "deletedIds": [],
+        "deletedAt": {}
       },
       "habits": [],
       "habitMarks": [],
@@ -2541,20 +2841,26 @@
             "lastPlayedAt": 0
           }
         ],
-        "cacheBytes": 0
+        "cacheBytes": 0,
+        "deletedShowAt": {}
       },
       "version": 1,
       "items": [],
       "deletedIds": [],
+      "deletedChatIds": [],
+      "deletedWatchAt": {},
+      "deletedZoneIds": [],
       "reads": {
         "articles": [],
         "progress": [],
-        "deletedIds": []
+        "deletedIds": [],
+        "deletedAt": {}
       },
       "videos": {
         "videos": [],
         "progress": [],
-        "deletedIds": []
+        "deletedIds": [],
+        "deletedAt": {}
       },
       "habits": [],
       "habitMarks": [],
@@ -2598,17 +2904,1299 @@
             "episodeId": "skip",
             "skipped": true
           }
-        ]
+        ],
+        "deletedShowAt": {}
+      },
+      "deletedWatchAt": {},
+      "deletedChatIds": [],
+      "deletedZoneIds": [],
+      "reads": {
+        "articles": [],
+        "progress": [],
+        "deletedIds": [],
+        "deletedAt": {}
+      },
+      "videos": {
+        "videos": [],
+        "deletedIds": [],
+        "deletedAt": {}
+      }
+    }
+  },
+  {
+    "name": "deleted stock stays deleted until re-added later",
+    "a": {
+      "exportedAt": 200,
+      "watchlist": [],
+      "deletedWatchAt": {
+        "AAPL": 200
+      }
+    },
+    "b": {
+      "exportedAt": 150,
+      "watchlist": [
+        {
+          "symbol": "AAPL",
+          "name": "Apple",
+          "addedAt": 100
+        },
+        {
+          "symbol": "MSFT",
+          "name": "Microsoft",
+          "addedAt": 100
+        }
+      ]
+    },
+    "ab": {
+      "exportedAt": 200,
+      "watchlist": [
+        {
+          "symbol": "MSFT",
+          "name": "Microsoft",
+          "addedAt": 100
+        }
+      ],
+      "deletedWatchAt": {
+        "AAPL": 200
+      },
+      "version": 1,
+      "items": [],
+      "deletedIds": [],
+      "chats": [],
+      "deletedChatIds": [],
+      "pins": [],
+      "pinChanges": [],
+      "podcasts": {
+        "shows": [],
+        "episodes": [],
+        "progress": [],
+        "cacheBytes": 0,
+        "deletedShowAt": {}
       },
       "reads": {
         "articles": [],
         "progress": [],
-        "deletedIds": []
+        "deletedIds": [],
+        "deletedAt": {}
       },
       "videos": {
         "videos": [],
+        "progress": [],
+        "deletedIds": [],
+        "deletedAt": {}
+      },
+      "alarms": [],
+      "zones": [],
+      "deletedZoneIds": [],
+      "habits": [],
+      "habitMarks": [],
+      "deletedHabitIds": [],
+      "settings": {},
+      "deletedAlarmIds": []
+    },
+    "ba": {
+      "exportedAt": 200,
+      "watchlist": [
+        {
+          "symbol": "MSFT",
+          "name": "Microsoft",
+          "addedAt": 100
+        }
+      ],
+      "deletedWatchAt": {
+        "AAPL": 200
+      },
+      "version": 1,
+      "items": [],
+      "deletedIds": [],
+      "chats": [],
+      "deletedChatIds": [],
+      "pins": [],
+      "pinChanges": [],
+      "podcasts": {
+        "shows": [],
+        "episodes": [],
+        "progress": [],
+        "cacheBytes": 0,
+        "deletedShowAt": {}
+      },
+      "reads": {
+        "articles": [],
+        "progress": [],
+        "deletedIds": [],
+        "deletedAt": {}
+      },
+      "videos": {
+        "videos": [],
+        "progress": [],
+        "deletedIds": [],
+        "deletedAt": {}
+      },
+      "alarms": [],
+      "zones": [],
+      "deletedZoneIds": [],
+      "habits": [],
+      "habitMarks": [],
+      "deletedHabitIds": [],
+      "settings": {},
+      "deletedAlarmIds": []
+    },
+    "slimA": {
+      "exportedAt": 200,
+      "watchlist": [],
+      "deletedWatchAt": {
+        "AAPL": 200
+      },
+      "deletedChatIds": [],
+      "deletedZoneIds": [],
+      "podcasts": {
+        "shows": [],
+        "episodes": [],
+        "progress": [],
+        "deletedShowAt": {}
+      },
+      "reads": {
+        "articles": [],
+        "progress": [],
+        "deletedIds": [],
+        "deletedAt": {}
+      },
+      "videos": {
+        "videos": [],
+        "deletedIds": [],
+        "deletedAt": {}
+      }
+    }
+  },
+  {
+    "name": "re-added stock beats older delete tombstone",
+    "a": {
+      "exportedAt": 300,
+      "watchlist": [
+        {
+          "symbol": "AAPL",
+          "name": "Apple",
+          "addedAt": 300
+        }
+      ],
+      "deletedWatchAt": {}
+    },
+    "b": {
+      "exportedAt": 200,
+      "watchlist": [],
+      "deletedWatchAt": {
+        "AAPL": 200
+      }
+    },
+    "ab": {
+      "exportedAt": 300,
+      "watchlist": [
+        {
+          "symbol": "AAPL",
+          "name": "Apple",
+          "addedAt": 300
+        }
+      ],
+      "deletedWatchAt": {},
+      "version": 1,
+      "items": [],
+      "deletedIds": [],
+      "chats": [],
+      "deletedChatIds": [],
+      "pins": [],
+      "pinChanges": [],
+      "podcasts": {
+        "shows": [],
+        "episodes": [],
+        "progress": [],
+        "cacheBytes": 0,
+        "deletedShowAt": {}
+      },
+      "reads": {
+        "articles": [],
+        "progress": [],
+        "deletedIds": [],
+        "deletedAt": {}
+      },
+      "videos": {
+        "videos": [],
+        "progress": [],
+        "deletedIds": [],
+        "deletedAt": {}
+      },
+      "alarms": [],
+      "zones": [],
+      "deletedZoneIds": [],
+      "habits": [],
+      "habitMarks": [],
+      "deletedHabitIds": [],
+      "settings": {},
+      "deletedAlarmIds": []
+    },
+    "ba": {
+      "exportedAt": 300,
+      "watchlist": [
+        {
+          "symbol": "AAPL",
+          "name": "Apple",
+          "addedAt": 300
+        }
+      ],
+      "deletedWatchAt": {},
+      "version": 1,
+      "items": [],
+      "deletedIds": [],
+      "chats": [],
+      "deletedChatIds": [],
+      "pins": [],
+      "pinChanges": [],
+      "podcasts": {
+        "shows": [],
+        "episodes": [],
+        "progress": [],
+        "cacheBytes": 0,
+        "deletedShowAt": {}
+      },
+      "reads": {
+        "articles": [],
+        "progress": [],
+        "deletedIds": [],
+        "deletedAt": {}
+      },
+      "videos": {
+        "videos": [],
+        "progress": [],
+        "deletedIds": [],
+        "deletedAt": {}
+      },
+      "alarms": [],
+      "zones": [],
+      "deletedZoneIds": [],
+      "habits": [],
+      "habitMarks": [],
+      "deletedHabitIds": [],
+      "settings": {},
+      "deletedAlarmIds": []
+    },
+    "slimA": {
+      "exportedAt": 300,
+      "watchlist": [
+        {
+          "symbol": "AAPL",
+          "name": "Apple",
+          "addedAt": 300,
+          "exchange": ""
+        }
+      ],
+      "deletedWatchAt": {},
+      "deletedChatIds": [],
+      "deletedZoneIds": [],
+      "podcasts": {
+        "shows": [],
+        "episodes": [],
+        "progress": [],
+        "deletedShowAt": {}
+      },
+      "reads": {
+        "articles": [],
+        "progress": [],
+        "deletedIds": [],
+        "deletedAt": {}
+      },
+      "videos": {
+        "videos": [],
+        "deletedIds": [],
+        "deletedAt": {}
+      }
+    }
+  },
+  {
+    "name": "unsubscribed podcast stays removed until re-subscribed later",
+    "a": {
+      "exportedAt": 200,
+      "podcasts": {
+        "shows": [],
+        "episodes": [],
+        "progress": [],
+        "deletedShowAt": {
+          "https://ex.ample/feed": 200
+        }
+      }
+    },
+    "b": {
+      "exportedAt": 150,
+      "podcasts": {
+        "shows": [
+          {
+            "feedUrl": "https://EX.ample/feed",
+            "title": "Show",
+            "subscribedAt": 100
+          }
+        ],
+        "episodes": [
+          {
+            "id": "ep1",
+            "showId": "https://EX.ample/feed",
+            "title": "Ep"
+          }
+        ],
+        "progress": []
+      }
+    },
+    "ab": {
+      "exportedAt": 200,
+      "podcasts": {
+        "shows": [],
+        "episodes": [],
+        "progress": [],
+        "cacheBytes": 0,
+        "deletedShowAt": {
+          "https://ex.ample/feed": 200
+        }
+      },
+      "version": 1,
+      "items": [],
+      "deletedIds": [],
+      "chats": [],
+      "deletedChatIds": [],
+      "pins": [],
+      "pinChanges": [],
+      "watchlist": [],
+      "deletedWatchAt": {},
+      "reads": {
+        "articles": [],
+        "progress": [],
+        "deletedIds": [],
+        "deletedAt": {}
+      },
+      "videos": {
+        "videos": [],
+        "progress": [],
+        "deletedIds": [],
+        "deletedAt": {}
+      },
+      "alarms": [],
+      "zones": [],
+      "deletedZoneIds": [],
+      "habits": [],
+      "habitMarks": [],
+      "deletedHabitIds": [],
+      "settings": {},
+      "deletedAlarmIds": []
+    },
+    "ba": {
+      "exportedAt": 200,
+      "podcasts": {
+        "shows": [],
+        "episodes": [],
+        "progress": [],
+        "cacheBytes": 0,
+        "deletedShowAt": {
+          "https://ex.ample/feed": 200
+        }
+      },
+      "version": 1,
+      "items": [],
+      "deletedIds": [],
+      "chats": [],
+      "deletedChatIds": [],
+      "pins": [],
+      "pinChanges": [],
+      "watchlist": [],
+      "deletedWatchAt": {},
+      "reads": {
+        "articles": [],
+        "progress": [],
+        "deletedIds": [],
+        "deletedAt": {}
+      },
+      "videos": {
+        "videos": [],
+        "progress": [],
+        "deletedIds": [],
+        "deletedAt": {}
+      },
+      "alarms": [],
+      "zones": [],
+      "deletedZoneIds": [],
+      "habits": [],
+      "habitMarks": [],
+      "deletedHabitIds": [],
+      "settings": {},
+      "deletedAlarmIds": []
+    },
+    "slimA": {
+      "exportedAt": 200,
+      "podcasts": {
+        "shows": [],
+        "episodes": [],
+        "progress": [],
+        "deletedShowAt": {
+          "https://ex.ample/feed": 200
+        }
+      },
+      "watchlist": [],
+      "deletedWatchAt": {},
+      "deletedChatIds": [],
+      "deletedZoneIds": [],
+      "reads": {
+        "articles": [],
+        "progress": [],
+        "deletedIds": [],
+        "deletedAt": {}
+      },
+      "videos": {
+        "videos": [],
+        "deletedIds": [],
+        "deletedAt": {}
+      }
+    }
+  },
+  {
+    "name": "deleted chat and world clock stay deleted",
+    "a": {
+      "exportedAt": 200,
+      "chats": [],
+      "deletedChatIds": [
+        "c1"
+      ],
+      "zones": [],
+      "deletedZoneIds": [
+        "z1"
+      ]
+    },
+    "b": {
+      "exportedAt": 150,
+      "chats": [
+        {
+          "id": "c1",
+          "updatedAt": 100
+        },
+        {
+          "id": "c2",
+          "updatedAt": 100
+        }
+      ],
+      "zones": [
+        {
+          "id": "z1",
+          "label": "NYC",
+          "zoneId": "America/New_York"
+        },
+        {
+          "id": "z2",
+          "label": "UTC",
+          "zoneId": "UTC"
+        }
+      ]
+    },
+    "ab": {
+      "exportedAt": 200,
+      "chats": [
+        {
+          "id": "c2",
+          "updatedAt": 100
+        }
+      ],
+      "zones": [
+        {
+          "id": "z2",
+          "label": "UTC",
+          "zoneId": "UTC"
+        }
+      ],
+      "deletedChatIds": [
+        "c1"
+      ],
+      "deletedZoneIds": [
+        "z1"
+      ],
+      "version": 1,
+      "items": [],
+      "deletedIds": [],
+      "pins": [],
+      "pinChanges": [],
+      "watchlist": [],
+      "deletedWatchAt": {},
+      "podcasts": {
+        "shows": [],
+        "episodes": [],
+        "progress": [],
+        "cacheBytes": 0,
+        "deletedShowAt": {}
+      },
+      "reads": {
+        "articles": [],
+        "progress": [],
+        "deletedIds": [],
+        "deletedAt": {}
+      },
+      "videos": {
+        "videos": [],
+        "progress": [],
+        "deletedIds": [],
+        "deletedAt": {}
+      },
+      "alarms": [],
+      "habits": [],
+      "habitMarks": [],
+      "deletedHabitIds": [],
+      "settings": {},
+      "deletedAlarmIds": []
+    },
+    "ba": {
+      "exportedAt": 200,
+      "chats": [
+        {
+          "id": "c2",
+          "updatedAt": 100
+        }
+      ],
+      "zones": [
+        {
+          "id": "z2",
+          "label": "UTC",
+          "zoneId": "UTC"
+        }
+      ],
+      "deletedChatIds": [
+        "c1"
+      ],
+      "deletedZoneIds": [
+        "z1"
+      ],
+      "version": 1,
+      "items": [],
+      "deletedIds": [],
+      "pins": [],
+      "pinChanges": [],
+      "watchlist": [],
+      "deletedWatchAt": {},
+      "podcasts": {
+        "shows": [],
+        "episodes": [],
+        "progress": [],
+        "cacheBytes": 0,
+        "deletedShowAt": {}
+      },
+      "reads": {
+        "articles": [],
+        "progress": [],
+        "deletedIds": [],
+        "deletedAt": {}
+      },
+      "videos": {
+        "videos": [],
+        "progress": [],
+        "deletedIds": [],
+        "deletedAt": {}
+      },
+      "alarms": [],
+      "habits": [],
+      "habitMarks": [],
+      "deletedHabitIds": [],
+      "settings": {},
+      "deletedAlarmIds": []
+    },
+    "slimA": {
+      "exportedAt": 200,
+      "chats": [],
+      "deletedChatIds": [
+        "c1"
+      ],
+      "zones": [],
+      "deletedZoneIds": [
+        "z1"
+      ],
+      "watchlist": [],
+      "deletedWatchAt": {},
+      "podcasts": {
+        "shows": [],
+        "episodes": [],
+        "progress": [],
+        "deletedShowAt": {}
+      },
+      "reads": {
+        "articles": [],
+        "progress": [],
+        "deletedIds": [],
+        "deletedAt": {}
+      },
+      "videos": {
+        "videos": [],
+        "deletedIds": [],
+        "deletedAt": {}
+      }
+    }
+  },
+  {
+    "name": "deleted article and video stay deleted even when other device has newer exportedAt",
+    "a": {
+      "exportedAt": 100,
+      "reads": {
+        "articles": [],
+        "progress": [],
+        "deletedIds": [
+          "r1"
+        ],
+        "deletedAt": {
+          "r1": 100
+        }
+      },
+      "videos": {
+        "videos": [],
+        "deletedIds": [
+          "v1"
+        ],
+        "deletedAt": {
+          "v1": 100
+        }
+      }
+    },
+    "b": {
+      "exportedAt": 500,
+      "reads": {
+        "articles": [
+          {
+            "id": "r1",
+            "title": "Old",
+            "addedAt": 50,
+            "text": "hello"
+          }
+        ],
+        "progress": [],
+        "deletedIds": []
+      },
+      "videos": {
+        "videos": [
+          {
+            "id": "v1",
+            "title": "Old",
+            "addedAt": 50
+          }
+        ],
         "deletedIds": []
       }
+    },
+    "ab": {
+      "exportedAt": 500,
+      "reads": {
+        "articles": [],
+        "progress": [],
+        "deletedIds": [
+          "r1"
+        ],
+        "deletedAt": {
+          "r1": 100
+        }
+      },
+      "videos": {
+        "videos": [],
+        "progress": [],
+        "deletedIds": [
+          "v1"
+        ],
+        "deletedAt": {
+          "v1": 100
+        }
+      },
+      "version": 1,
+      "items": [],
+      "deletedIds": [],
+      "chats": [],
+      "deletedChatIds": [],
+      "pins": [],
+      "pinChanges": [],
+      "watchlist": [],
+      "deletedWatchAt": {},
+      "podcasts": {
+        "shows": [],
+        "episodes": [],
+        "progress": [],
+        "cacheBytes": 0,
+        "deletedShowAt": {}
+      },
+      "alarms": [],
+      "zones": [],
+      "deletedZoneIds": [],
+      "habits": [],
+      "habitMarks": [],
+      "deletedHabitIds": [],
+      "settings": {},
+      "deletedAlarmIds": []
+    },
+    "ba": {
+      "exportedAt": 500,
+      "reads": {
+        "articles": [],
+        "progress": [],
+        "deletedIds": [
+          "r1"
+        ],
+        "deletedAt": {
+          "r1": 100
+        }
+      },
+      "videos": {
+        "videos": [],
+        "progress": [],
+        "deletedIds": [
+          "v1"
+        ],
+        "deletedAt": {
+          "v1": 100
+        }
+      },
+      "version": 1,
+      "items": [],
+      "deletedIds": [],
+      "chats": [],
+      "deletedChatIds": [],
+      "pins": [],
+      "pinChanges": [],
+      "watchlist": [],
+      "deletedWatchAt": {},
+      "podcasts": {
+        "shows": [],
+        "episodes": [],
+        "progress": [],
+        "cacheBytes": 0,
+        "deletedShowAt": {}
+      },
+      "alarms": [],
+      "zones": [],
+      "deletedZoneIds": [],
+      "habits": [],
+      "habitMarks": [],
+      "deletedHabitIds": [],
+      "settings": {},
+      "deletedAlarmIds": []
+    },
+    "slimA": {
+      "exportedAt": 100,
+      "reads": {
+        "articles": [],
+        "progress": [],
+        "deletedIds": [
+          "r1"
+        ],
+        "deletedAt": {
+          "r1": 100
+        }
+      },
+      "videos": {
+        "videos": [],
+        "deletedIds": [
+          "v1"
+        ],
+        "deletedAt": {
+          "v1": 100
+        }
+      },
+      "watchlist": [],
+      "deletedWatchAt": {},
+      "deletedChatIds": [],
+      "deletedZoneIds": [],
+      "podcasts": {
+        "shows": [],
+        "episodes": [],
+        "progress": [],
+        "deletedShowAt": {}
+      }
+    }
+  },
+  {
+    "name": "alarm snooze clears when updatedAt passes snoozeUntil without lastFiredAt",
+    "a": {
+      "exportedAt": 200,
+      "alarms": [
+        {
+          "id": "a1",
+          "hour": 7,
+          "minute": 0,
+          "enabled": true,
+          "snoozeUntil": 50,
+          "updatedAt": 100
+        }
+      ]
+    },
+    "b": {
+      "exportedAt": 100,
+      "alarms": [
+        {
+          "id": "a1",
+          "hour": 7,
+          "minute": 0,
+          "enabled": true,
+          "snoozeUntil": 50,
+          "updatedAt": 40
+        }
+      ]
+    },
+    "ab": {
+      "exportedAt": 200,
+      "alarms": [
+        {
+          "id": "a1",
+          "hour": 7,
+          "minute": 0,
+          "enabled": true,
+          "snoozeUntil": null,
+          "updatedAt": 100,
+          "lastFiredAt": null
+        }
+      ],
+      "version": 1,
+      "items": [],
+      "deletedIds": [],
+      "chats": [],
+      "deletedChatIds": [],
+      "pins": [],
+      "pinChanges": [],
+      "watchlist": [],
+      "deletedWatchAt": {},
+      "podcasts": {
+        "shows": [],
+        "episodes": [],
+        "progress": [],
+        "cacheBytes": 0,
+        "deletedShowAt": {}
+      },
+      "reads": {
+        "articles": [],
+        "progress": [],
+        "deletedIds": [],
+        "deletedAt": {}
+      },
+      "videos": {
+        "videos": [],
+        "progress": [],
+        "deletedIds": [],
+        "deletedAt": {}
+      },
+      "zones": [],
+      "deletedZoneIds": [],
+      "habits": [],
+      "habitMarks": [],
+      "deletedHabitIds": [],
+      "settings": {},
+      "deletedAlarmIds": []
+    },
+    "ba": {
+      "exportedAt": 200,
+      "alarms": [
+        {
+          "id": "a1",
+          "hour": 7,
+          "minute": 0,
+          "enabled": true,
+          "snoozeUntil": null,
+          "updatedAt": 100,
+          "lastFiredAt": null
+        }
+      ],
+      "version": 1,
+      "items": [],
+      "deletedIds": [],
+      "chats": [],
+      "deletedChatIds": [],
+      "pins": [],
+      "pinChanges": [],
+      "watchlist": [],
+      "deletedWatchAt": {},
+      "podcasts": {
+        "shows": [],
+        "episodes": [],
+        "progress": [],
+        "cacheBytes": 0,
+        "deletedShowAt": {}
+      },
+      "reads": {
+        "articles": [],
+        "progress": [],
+        "deletedIds": [],
+        "deletedAt": {}
+      },
+      "videos": {
+        "videos": [],
+        "progress": [],
+        "deletedIds": [],
+        "deletedAt": {}
+      },
+      "zones": [],
+      "deletedZoneIds": [],
+      "habits": [],
+      "habitMarks": [],
+      "deletedHabitIds": [],
+      "settings": {},
+      "deletedAlarmIds": []
+    },
+    "slimA": {
+      "exportedAt": 200,
+      "alarms": [
+        {
+          "id": "a1",
+          "hour": 7,
+          "minute": 0,
+          "enabled": true,
+          "snoozeUntil": 50,
+          "updatedAt": 100
+        }
+      ],
+      "watchlist": [],
+      "deletedWatchAt": {},
+      "deletedChatIds": [],
+      "deletedZoneIds": [],
+      "podcasts": {
+        "shows": [],
+        "episodes": [],
+        "progress": [],
+        "deletedShowAt": {}
+      },
+      "reads": {
+        "articles": [],
+        "progress": [],
+        "deletedIds": [],
+        "deletedAt": {}
+      },
+      "videos": {
+        "videos": [],
+        "deletedIds": [],
+        "deletedAt": {}
+      }
+    }
+  },
+  {
+    "name": "zero oauth expiry does not wipe an existing expiry",
+    "a": {
+      "exportedAt": 200,
+      "settings": {
+        "oauthAccess": "",
+        "oauthExpiresAtEpochMs": 0
+      }
+    },
+    "b": {
+      "exportedAt": 100,
+      "settings": {
+        "oauthAccess": "tok",
+        "oauthExpiresAtEpochMs": 999999
+      }
+    },
+    "ab": {
+      "exportedAt": 200,
+      "settings": {
+        "oauthAccess": "tok",
+        "oauthExpiresAtEpochMs": 999999
+      },
+      "version": 1,
+      "items": [],
+      "deletedIds": [],
+      "chats": [],
+      "deletedChatIds": [],
+      "pins": [],
+      "pinChanges": [],
+      "watchlist": [],
+      "deletedWatchAt": {},
+      "podcasts": {
+        "shows": [],
+        "episodes": [],
+        "progress": [],
+        "cacheBytes": 0,
+        "deletedShowAt": {}
+      },
+      "reads": {
+        "articles": [],
+        "progress": [],
+        "deletedIds": [],
+        "deletedAt": {}
+      },
+      "videos": {
+        "videos": [],
+        "progress": [],
+        "deletedIds": [],
+        "deletedAt": {}
+      },
+      "alarms": [],
+      "zones": [],
+      "deletedZoneIds": [],
+      "habits": [],
+      "habitMarks": [],
+      "deletedHabitIds": [],
+      "deletedAlarmIds": []
+    },
+    "ba": {
+      "exportedAt": 200,
+      "settings": {
+        "oauthAccess": "tok",
+        "oauthExpiresAtEpochMs": 999999
+      },
+      "version": 1,
+      "items": [],
+      "deletedIds": [],
+      "chats": [],
+      "deletedChatIds": [],
+      "pins": [],
+      "pinChanges": [],
+      "watchlist": [],
+      "deletedWatchAt": {},
+      "podcasts": {
+        "shows": [],
+        "episodes": [],
+        "progress": [],
+        "cacheBytes": 0,
+        "deletedShowAt": {}
+      },
+      "reads": {
+        "articles": [],
+        "progress": [],
+        "deletedIds": [],
+        "deletedAt": {}
+      },
+      "videos": {
+        "videos": [],
+        "progress": [],
+        "deletedIds": [],
+        "deletedAt": {}
+      },
+      "alarms": [],
+      "zones": [],
+      "deletedZoneIds": [],
+      "habits": [],
+      "habitMarks": [],
+      "deletedHabitIds": [],
+      "deletedAlarmIds": []
+    },
+    "slimA": {
+      "exportedAt": 200,
+      "settings": {
+        "oauthAccess": "",
+        "oauthExpiresAtEpochMs": 0
+      },
+      "watchlist": [],
+      "deletedWatchAt": {},
+      "deletedChatIds": [],
+      "deletedZoneIds": [],
+      "podcasts": {
+        "shows": [],
+        "episodes": [],
+        "progress": [],
+        "deletedShowAt": {}
+      },
+      "reads": {
+        "articles": [],
+        "progress": [],
+        "deletedIds": [],
+        "deletedAt": {}
+      },
+      "videos": {
+        "videos": [],
+        "deletedIds": [],
+        "deletedAt": {}
+      }
+    }
+  },
+  {
+    "name": "slim rounds fractional stamps including tombstone maps",
+    "a": {
+      "exportedAt": 100.6,
+      "deletedWatchAt": {
+        "AAPL": 200.4
+      },
+      "podcasts": {
+        "shows": [],
+        "episodes": [],
+        "progress": [],
+        "deletedShowAt": {
+          "https://ex.ample/feed": 300.7
+        }
+      },
+      "reads": {
+        "articles": [],
+        "progress": [],
+        "deletedIds": [
+          "r1"
+        ],
+        "deletedAt": {
+          "r1": 400.5
+        }
+      },
+      "videos": {
+        "videos": [],
+        "deletedIds": [
+          "v1"
+        ],
+        "deletedAt": {
+          "v1": 500.2
+        }
+      }
+    },
+    "b": {
+      "version": 1,
+      "exportedAt": 1,
+      "items": [],
+      "deletedIds": [],
+      "deletedChatIds": [],
+      "deletedWatchAt": {},
+      "deletedZoneIds": [],
+      "watchlist": [],
+      "podcasts": {
+        "shows": [],
+        "episodes": [],
+        "progress": [],
+        "deletedShowAt": {}
+      },
+      "reads": {
+        "articles": [],
+        "progress": [],
+        "deletedIds": [],
+        "deletedAt": {}
+      },
+      "videos": {
+        "videos": [],
+        "deletedIds": [],
+        "deletedAt": {}
+      },
+      "habits": [],
+      "habitMarks": [],
+      "deletedHabitIds": []
+    },
+    "ab": {
+      "version": 1,
+      "exportedAt": 100.6,
+      "items": [],
+      "deletedIds": [],
+      "deletedChatIds": [],
+      "deletedWatchAt": {
+        "AAPL": 200.4
+      },
+      "deletedZoneIds": [],
+      "watchlist": [],
+      "podcasts": {
+        "shows": [],
+        "episodes": [],
+        "progress": [],
+        "cacheBytes": 0,
+        "deletedShowAt": {
+          "https://ex.ample/feed": 300.7
+        }
+      },
+      "reads": {
+        "articles": [],
+        "progress": [],
+        "deletedIds": [
+          "r1"
+        ],
+        "deletedAt": {
+          "r1": 400.5
+        }
+      },
+      "videos": {
+        "videos": [],
+        "progress": [],
+        "deletedIds": [
+          "v1"
+        ],
+        "deletedAt": {
+          "v1": 500.2
+        }
+      },
+      "habits": [],
+      "habitMarks": [],
+      "deletedHabitIds": [],
+      "chats": [],
+      "pins": [],
+      "pinChanges": [],
+      "alarms": [],
+      "zones": [],
+      "settings": {},
+      "deletedAlarmIds": []
+    },
+    "ba": {
+      "version": 1,
+      "exportedAt": 100.6,
+      "items": [],
+      "deletedIds": [],
+      "deletedChatIds": [],
+      "deletedWatchAt": {
+        "AAPL": 200.4
+      },
+      "deletedZoneIds": [],
+      "watchlist": [],
+      "podcasts": {
+        "shows": [],
+        "episodes": [],
+        "progress": [],
+        "cacheBytes": 0,
+        "deletedShowAt": {
+          "https://ex.ample/feed": 300.7
+        }
+      },
+      "reads": {
+        "articles": [],
+        "progress": [],
+        "deletedIds": [
+          "r1"
+        ],
+        "deletedAt": {
+          "r1": 400.5
+        }
+      },
+      "videos": {
+        "videos": [],
+        "progress": [],
+        "deletedIds": [
+          "v1"
+        ],
+        "deletedAt": {
+          "v1": 500.2
+        }
+      },
+      "habits": [],
+      "habitMarks": [],
+      "deletedHabitIds": [],
+      "chats": [],
+      "pins": [],
+      "pinChanges": [],
+      "alarms": [],
+      "zones": [],
+      "settings": {},
+      "deletedAlarmIds": []
+    },
+    "slimA": {
+      "exportedAt": 101,
+      "deletedWatchAt": {
+        "AAPL": 200
+      },
+      "podcasts": {
+        "shows": [],
+        "episodes": [],
+        "progress": [],
+        "deletedShowAt": {
+          "https://ex.ample/feed": 301
+        }
+      },
+      "reads": {
+        "articles": [],
+        "progress": [],
+        "deletedIds": [
+          "r1"
+        ],
+        "deletedAt": {
+          "r1": 401
+        }
+      },
+      "videos": {
+        "videos": [],
+        "deletedIds": [
+          "v1"
+        ],
+        "deletedAt": {
+          "v1": 500
+        }
+      },
+      "watchlist": [],
+      "deletedChatIds": [],
+      "deletedZoneIds": []
     }
   }
 ]

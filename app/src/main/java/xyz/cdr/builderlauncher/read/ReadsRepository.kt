@@ -21,6 +21,7 @@ private data class ReadStore(
     val articles: List<ReadArticle> = emptyList(),
     val progress: List<ReadProgress> = emptyList(),
     val deletedIds: List<String> = emptyList(),
+    val deletedAt: Map<String, Long> = emptyMap(),
     val speed: Float = 1f,
     val voice: String = "leo",
 )
@@ -40,12 +41,14 @@ class ReadsRepository(
     private val _voice = MutableStateFlow(Reads.GROK_VOICE)
     val voice: StateFlow<String> = _voice.asStateFlow()
     private var deletedIds: List<String> = emptyList()
+    private var deletedAt: Map<String, Long> = emptyMap()
 
     init {
         val stored = load()
         _articles.value = Reads.sorted(stored.articles)
         _progress.value = stored.progress.associateBy { it.articleId }
         deletedIds = stored.deletedIds
+        deletedAt = stored.deletedAt
         _speed.value = Podcasts.snapSpeed(stored.speed)
         _voice.value = Reads.voiceId(stored.voice)
     }
@@ -54,12 +57,18 @@ class ReadsRepository(
         articles = _articles.value,
         progress = _progress.value.values.toList(),
         deletedIds = deletedIds,
+        deletedAt = deletedAt,
+        speed = _speed.value,
+        voice = _voice.value,
     )
 
     fun importBackup(backup: ReadBackup) {
         _articles.value = Reads.sorted(backup.articles)
         _progress.value = backup.progress.associateBy { it.articleId }
         deletedIds = backup.deletedIds
+        deletedAt = backup.deletedAt
+        backup.speed?.let { _speed.value = Podcasts.snapSpeed(it) }
+        backup.voice?.let { _voice.value = Reads.voiceId(it) }
         persist()
     }
 
@@ -70,13 +79,15 @@ class ReadsRepository(
             _progress.update { map -> map.filterKeys { it !in dropped.toSet() } }
         }
         deletedIds = Reads.deletedIdsAfterAdd(deletedIds, article.id, dropped)
+        deletedAt = Reads.deletedAtAfterAdd(deletedAt, article.id, dropped, now)
         persist()
     }
 
-    fun remove(id: String) {
+    fun remove(id: String, now: Long = System.currentTimeMillis()) {
         _articles.value = Reads.remove(_articles.value, id)
         _progress.update { it - id }
         deletedIds = (deletedIds + id).distinct()
+        deletedAt = deletedAt + (id to now)
         persist()
     }
 
@@ -149,6 +160,7 @@ class ReadsRepository(
             articles = _articles.value,
             progress = _progress.value.values.toList(),
             deletedIds = deletedIds,
+            deletedAt = deletedAt,
             speed = _speed.value,
             voice = _voice.value,
         )
