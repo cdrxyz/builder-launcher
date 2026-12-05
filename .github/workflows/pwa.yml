@@ -5,12 +5,16 @@ on:
     paths:
       - "cloudflare/**"
       - "website/public/web/**"
+      - "website/scripts/**"
+      - "website/package.json"
       - ".github/workflows/pwa.yml"
   push:
     branches: [master]
     paths:
       - "cloudflare/**"
       - "website/public/web/**"
+      - "website/scripts/**"
+      - "website/package.json"
       - ".github/workflows/pwa.yml"
   workflow_dispatch:
 
@@ -30,6 +34,9 @@ jobs:
       - run: npm ci
       - run: npm test
       - run: npx tsc --noEmit
+      - name: Run PWA script tests
+        working-directory: website
+        run: npm test
 
   deploy:
     if: github.event_name != 'pull_request' && github.ref == 'refs/heads/master'

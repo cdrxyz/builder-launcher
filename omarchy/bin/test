@@ -24,4 +24,4 @@ fi
 JOBS="$(nproc 2>/dev/null || sysctl -n hw.ncpu)"
 "$QMAKE" "$ROOT/tests/builder-launcher_tests.pro"
 make -j"$JOBS"
-QT_QPA_PLATFORM=offscreen ./builder-launcher_tests
+QT_QPA_PLATFORM=offscreen QT_QPA_PLATFORMTHEME=generic ./builder-launcher_tests
