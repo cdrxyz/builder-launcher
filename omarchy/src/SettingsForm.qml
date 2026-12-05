@@ -106,10 +106,85 @@ Flickable {
             }
         }
         Label { text: qsTr("AI"); color: "#9a9aa3"; Layout.topMargin: 4 }
+        RowLayout {
+            Layout.fillWidth: true
+            spacing: 8
+            Label { text: qsTr("Provider"); color: "#9a9aa3" }
+            ComboBox {
+                id: providerCombo
+                property string savedProvider: backend.aiProvider
+                model: ["XAI", "OPENAI", "ANTHROPIC", "GEMINI", "GROQ", "OPENROUTER", "DEEPSEEK", "MISTRAL", "HERMES"]
+                currentIndex: Math.max(0, model.indexOf(savedProvider))
+                Material.accent: theme.accent
+                Layout.fillWidth: true
+                onActivated: backend.setAiProvider(currentText)
+                onSavedProviderChanged: {
+                    const idx = model.indexOf(savedProvider)
+                    if (idx >= 0 && currentIndex !== idx)
+                        currentIndex = idx
+                }
+            }
+        }
         CheckBox {
             text: qsTr("Include AI credentials")
             checked: backend.includeAi
             onToggled: backend.setIncludeAi(checked)
+        }
+        ColumnLayout {
+            visible: backend.aiProvider === "HERMES"
+            Layout.fillWidth: true
+            spacing: 6
+            TextField {
+                id: hermesWebField
+                property string savedVal: backend.hermesWebUrl
+                placeholderText: qsTr("Hermes Web UI URL (e.g. http://192.168.1.50:9119)")
+                text: savedVal
+                Material.accent: theme.accent
+                Layout.fillWidth: true
+                onSavedValChanged: if (!activeFocus) text = savedVal
+                onAccepted: backend.setHermesUrls(hermesWebField.text, hermesBaseField.text)
+            }
+            TextField {
+                id: hermesBaseField
+                property string savedVal: backend.hermesBaseUrl
+                placeholderText: qsTr("Hermes API Base URL (optional, e.g. :8642)")
+                text: savedVal
+                Material.accent: theme.accent
+                Layout.fillWidth: true
+                onSavedValChanged: if (!activeFocus) text = savedVal
+                onAccepted: backend.setHermesUrls(hermesWebField.text, hermesBaseField.text)
+            }
+            Flow {
+                Layout.fillWidth: true
+                spacing: 8
+                Button {
+                    text: qsTr("Save Hermes")
+                    Material.accent: theme.accent
+                    onClicked: backend.setHermesUrls(hermesWebField.text, hermesBaseField.text)
+                }
+                Button {
+                    text: backend.hermesProbing ? qsTr("Testing…") : qsTr("Test Hermes")
+                    enabled: !backend.hermesProbing
+                    onClicked: {
+                        backend.setHermesUrls(hermesWebField.text, hermesBaseField.text)
+                        backend.probeHermesAccess()
+                    }
+                }
+                Button {
+                    text: qsTr("Open in Hermes")
+                    onClicked: {
+                        backend.setHermesUrls(hermesWebField.text, hermesBaseField.text)
+                        backend.openInHermes("")
+                    }
+                }
+            }
+            Label {
+                visible: backend.hermesProbeStatus.length > 0
+                text: backend.hermesProbeStatus
+                color: backend.hermesProbeStatus === qsTr("Hermes connected") ? "#3DDC97" : theme.accent
+                wrapMode: Text.WordWrap
+                Layout.fillWidth: true
+            }
         }
         RowLayout {
             Layout.fillWidth: true
@@ -129,10 +204,16 @@ Flickable {
             }
         }
         Label {
-            text: qsTr("The Worker forwards the key and does not store it. A home Hermes box on the LAN stays on the phone.")
+            text: qsTr("The Worker forwards the key and does not store it. Local, LAN, and Tailscale Hermes boxes connect directly from this desk.")
             wrapMode: Text.WordWrap
             color: "#9a9aa3"
             Layout.fillWidth: true
+        }
+        Label { text: qsTr("Videos"); color: "#9a9aa3"; Layout.topMargin: 4 }
+        CheckBox {
+            text: qsTr("Skip sponsors (SponsorBlock)")
+            checked: backend.sponsorBlockEnabled
+            onToggled: backend.setSponsorBlockEnabled(checked)
         }
         Label { text: qsTr("Weather"); color: "#9a9aa3"; Layout.topMargin: 4 }
         RowLayout {

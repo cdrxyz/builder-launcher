@@ -19,6 +19,7 @@
 #include "http.h"
 #include "library.h"
 #include "s3.h"
+#include "video_captions.h"
 #include "video_extractor.h"
 
 class BuilderLauncherTests;
@@ -54,6 +55,22 @@ class Backend : public QObject {
     Q_PROPERTY(bool videoPoppedOut READ videoPoppedOut NOTIFY playbackChanged)
     Q_PROPERTY(bool videoFloatingActive READ videoFloatingActive NOTIFY playbackChanged)
     Q_PROPERTY(QVariantList videoChapters READ videoChapters NOTIFY playbackChanged)
+    Q_PROPERTY(bool captionsEnabled READ captionsEnabled NOTIFY playbackChanged)
+    Q_PROPERTY(QString activeCaptionText READ activeCaptionText NOTIFY playbackChanged)
+    Q_PROPERTY(QVariantList videoCaptionTracks READ videoCaptionTracks NOTIFY playbackChanged)
+    Q_PROPERTY(QString videoCaptionLang READ videoCaptionLang NOTIFY playbackChanged)
+    Q_PROPERTY(bool sponsorBlockEnabled READ sponsorBlockEnabled NOTIFY changed)
+    Q_PROPERTY(QVariantList videoChannels READ videoChannels NOTIFY rowsChanged)
+    Q_PROPERTY(bool videoChannelSubscribed READ videoChannelSubscribed NOTIFY playbackChanged)
+    Q_PROPERTY(QString videoChannelId READ videoChannelId NOTIFY playbackChanged)
+    Q_PROPERTY(QVariantList channelFeedVideos READ channelFeedVideos NOTIFY rowsChanged)
+    Q_PROPERTY(bool videoDownloaded READ videoDownloaded NOTIFY playbackChanged)
+    Q_PROPERTY(bool videoDownloading READ videoDownloading NOTIFY playbackChanged)
+    Q_PROPERTY(QString aiProvider READ aiProvider NOTIFY changed)
+    Q_PROPERTY(QString hermesWebUrl READ hermesWebUrl NOTIFY changed)
+    Q_PROPERTY(QString hermesBaseUrl READ hermesBaseUrl NOTIFY changed)
+    Q_PROPERTY(QString hermesProbeStatus READ hermesProbeStatus NOTIFY changed)
+    Q_PROPERTY(bool hermesProbing READ hermesProbing NOTIFY changed)
     Q_PROPERTY(QString articleAudioStatus READ articleAudioStatus NOTIFY playbackChanged)
     Q_PROPERTY(QString articleAudioError READ articleAudioError NOTIFY playbackChanged)
     Q_PROPERTY(QString articleVoice READ articleVoice NOTIFY changed)
@@ -136,6 +153,22 @@ public:
                !m_videoPoppedOut;
     }
     QVariantList videoChapters() const;
+    bool captionsEnabled() const;
+    QString activeCaptionText() const { return m_activeCaptionText; }
+    QVariantList videoCaptionTracks() const;
+    QString videoCaptionLang() const { return m_videoCaptionLang; }
+    bool sponsorBlockEnabled() const;
+    QVariantList videoChannels() const;
+    bool videoChannelSubscribed() const;
+    QString videoChannelId() const { return m_resolvedVideo.channelId; }
+    QVariantList channelFeedVideos() const { return m_channelFeedVideos; }
+    bool videoDownloaded() const;
+    bool videoDownloading() const { return m_videoDownloading; }
+    QString aiProvider() const;
+    QString hermesWebUrl() const;
+    QString hermesBaseUrl() const;
+    QString hermesProbeStatus() const { return m_hermesProbeStatus; }
+    bool hermesProbing() const { return m_hermesProbing; }
     QString articleAudioStatus() const { return m_articleAudioStatus; }
     QString articleAudioError() const { return m_articleAudioError; }
     QString articleVoice() const;
@@ -230,6 +263,19 @@ public:
     Q_INVOKABLE void popOutVideo();
     Q_INVOKABLE void dockVideo();
     Q_INVOKABLE void closeFloatingVideo();
+    Q_INVOKABLE void toggleCaptions();
+    Q_INVOKABLE void selectCaptionTrack(const QString &lang);
+    Q_INVOKABLE void setSponsorBlockEnabled(bool on);
+    Q_INVOKABLE void subscribeCurrentChannel();
+    Q_INVOKABLE void unsubscribeChannel(const QString &channelId);
+    Q_INVOKABLE void refreshChannelFeed();
+    Q_INVOKABLE void subscribeChannelUrl(const QString &raw);
+    Q_INVOKABLE void downloadCurrentVideo();
+    Q_INVOKABLE void deleteDownloadedVideo(const QString &videoId);
+    Q_INVOKABLE void setAiProvider(const QString &provider);
+    Q_INVOKABLE void setHermesUrls(const QString &webUrl, const QString &apiBase);
+    Q_INVOKABLE void probeHermesAccess();
+    Q_INVOKABLE void openInHermes(const QString &prompt = {});
     Q_INVOKABLE void playArticleAudio();
     Q_INVOKABLE void prepareArticleAudio();
     Q_INVOKABLE void retryArticleAudio();
@@ -383,6 +429,22 @@ private:
     void searchVideosInnerTube(const QString &query, int gen);
     void searchVideosWorker(const QString &query, int gen);
     bool useLocalVideoExtraction() const;
+    void fetchCaptionTrack(const VideoCaptionTrack &track);
+    void updateActiveCaption(qint64 posMs);
+    void fetchSponsorBlockSegments(const QString &youtubeId);
+    void checkSponsorSkip(qint64 posMs);
+    void onVideoPositionTick(qint64 posMs);
+    QString localVideoPath(const QString &videoIdOrYoutubeId) const;
+    void downloadVideoDirectHttp(const QString &youtubeId, const QString &url, const QString &targetPath, int gen);
+    void fetchChannelFeedForId(const QString &channelId, const QString &fallbackTitle, bool subscribeOnLoad, int gen);
+    void rebuildChannelFeedList();
+    void askHermesDirect(const QString &webUrl, const QString &apiBase, const QString &model, const QString &apiKey,
+                         const QJsonArray &turns, bool preferApi, const std::function<void(const QString &)> &finishReply);
+    void askHermesDirectApi(const QString &apiBase, const QString &model, const QString &apiKey,
+                            const QJsonArray &turns, const std::function<void(const QString &)> &finishReply);
+    void probeHermesDirect(const QString &webUrl, const QString &apiBase, const QString &apiKey, bool apiFirst, int gen);
+    void probeHermesDirectWebUi(const QString &webUrl, const QString &apiKey, const std::function<void(bool, const QString &)> &done);
+    void probeHermesDirectApi(const QString &apiBase, const QString &apiKey, const std::function<void(bool, const QString &)> &done);
     void probeArticleAudio(const QString &articleId, bool autoPrepare);
     void requestNextArticlePiece(const QString &articleId, const QString &voice, const QString &hash, int gen);
     void downloadAndPlayArticlePiece(const QString &articleId, const QString &voice, const QString &hash,
@@ -498,8 +560,28 @@ private:
     int m_videoSearchGen = 0;
     QProcess *m_ytDlpResolveProc = nullptr;
     QProcess *m_ytDlpSearchProc = nullptr;
+    QProcess *m_ytDlpDownloadProc = nullptr;
     bool m_localVideoExtract = true;
     QString m_innerTubeBase = QStringLiteral("https://www.youtube.com");
+    QString m_sponsorBlockBase = QStringLiteral("https://sponsor.ajay.app");
+    QString m_youtubeFeedBase = QStringLiteral("https://www.youtube.com");
+    QVector<CaptionCue> m_captionCues;
+    QString m_videoCaptionLang;
+    QString m_activeCaptionText;
+    int m_captionGen = 0;
+    QVector<SponsorSegment> m_sponsorSegments;
+    QSet<int> m_skippedSponsorIndices;
+    int m_sponsorGen = 0;
+    QHash<QString, QVector<YouTubeChannelVideo>> m_channelFeeds;
+    QVariantList m_channelFeedVideos;
+    int m_channelFeedGen = 0;
+    bool m_videoDownloading = false;
+    QString m_downloadingVideoId;
+    int m_videoDownloadGen = 0;
+    QString m_hermesProbeStatus;
+    bool m_hermesProbing = false;
+    int m_hermesProbeGen = 0;
+    QString m_lastHermesOpenedUrl;
     QString m_articleAudioStatus;
     QString m_articleAudioError;
     QString m_articleVoice = QStringLiteral("leo");

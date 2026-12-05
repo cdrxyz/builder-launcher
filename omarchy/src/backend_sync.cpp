@@ -695,8 +695,8 @@ void Backend::openSelection() {
     const QString kind = rows.at(m_selected).toMap().value(QStringLiteral("kind")).toString();
     if (kind == QLatin1String("slash") || kind == QLatin1String("note") || kind == QLatin1String("show") ||
         kind == QLatin1String("episode") || kind == QLatin1String("article") || kind == QLatin1String("video") ||
-        kind == QLatin1String("video-hit") || kind == QLatin1String("hit") || kind == QLatin1String("link") ||
-        kind == QLatin1String("stock"))
+        kind == QLatin1String("video-hit") || kind == QLatin1String("channel-video") || kind == QLatin1String("hit") ||
+        kind == QLatin1String("link") || kind == QLatin1String("stock"))
         activateSelection();
 }
 
@@ -863,6 +863,11 @@ void Backend::submit() {
         if (m_page == QLatin1String("videos")) {
             if (!youtubeIdOf(text).isEmpty()) {
                 saveVideo(text);
+                clearDraft();
+                return;
+            }
+            if (VideoExtractor::looksLikeYouTubeChannelUrl(text)) {
+                subscribeChannelUrl(text);
                 clearDraft();
                 return;
             }
@@ -1090,6 +1095,8 @@ void Backend::deleteSelection() {
         mutate(deleteItem(m_doc, id, now));
     else if (kind == QLatin1String("stock"))
         removeWatched(id);
+    else if (kind == QLatin1String("channel"))
+        unsubscribeChannel(id);
     else if (kind == QLatin1String("article") || kind == QLatin1String("video")) {
         const QString bagName = kind == QLatin1String("article") ? QStringLiteral("reads") : QStringLiteral("videos");
         const QString listName = kind == QLatin1String("article") ? QStringLiteral("articles") : QStringLiteral("videos");
@@ -1238,7 +1245,7 @@ void Backend::activateSelection() {
         resolveVideo(id);
         return;
     }
-    if (kind == QLatin1String("video-hit")) {
+    if (kind == QLatin1String("video-hit") || kind == QLatin1String("channel-video")) {
         const auto map = rows.at(m_selected).toMap();
         m_showVideoHits = false;
         m_videoHits.clear();
@@ -1376,105 +1383,6 @@ void Backend::setPlaybackRate(double rate) {
     emit playbackChanged();
 }
 
-void Backend::stopVideoPlayer() {
-    m_videoSyncTimer.stop();
-    m_splitVideo = false;
-    m_videoPlayer.stop();
-    m_videoPlayer.setVideoSink(nullptr);
-    m_videoPlayer.setSource(QUrl());
-}
-
-void Backend::syncSplitVideo() {
-    if (!m_splitVideo) {
-        m_videoSyncTimer.stop();
-        return;
-    }
-    if (m_player.playbackState() != QMediaPlayer::PlayingState)
-        return;
-    if (m_videoPlayer.playbackState() != QMediaPlayer::PlayingState)
-        m_videoPlayer.play();
-    const qint64 audioPos = m_player.position();
-    const qint64 videoPos = m_videoPlayer.position();
-    if (qAbs(videoPos - audioPos) > 350)
-        m_videoPlayer.setPosition(audioPos);
-}
-
-void Backend::selectVideoQuality(const QString &label) {
-    if (m_videoId.isEmpty() || m_resolvedVideo.qualities.isEmpty())
-        return;
-    for (const auto &q : m_resolvedVideo.qualities) {
-        if (q.label.compare(label.trimmed(), Qt::CaseInsensitive) != 0)
-            continue;
-        const qint64 currentPos = qMax<qint64>(0, m_player.position());
-        m_resolvedVideo.videoUrl = q.videoUrl;
-        m_resolvedVideo.videoType = q.videoType;
-        m_resolvedVideo.muxed = q.muxed;
-        if (!q.audioUrl.isEmpty()) {
-            m_resolvedVideo.audioUrl = q.audioUrl;
-            m_resolvedVideo.audioType = q.audioType;
-        }
-        m_videoQuality = q.label;
-        m_videoAudioOnly = false;
-        startVideoPlayback(currentPos, m_page == QLatin1String("video"));
-        return;
-    }
-}
-
-void Backend::toggleVideoAudioOnly() {
-    if (m_videoId.isEmpty())
-        return;
-    const qint64 currentPos = qMax<qint64>(0, m_player.position());
-    m_videoAudioOnly = !m_videoAudioOnly;
-    if (m_videoAudioOnly)
-        m_videoPoppedOut = false;
-    startVideoPlayback(currentPos, false);
-}
-
-void Backend::popOutVideo() {
-    if (m_videoId.isEmpty() || !m_videoHasPicture || m_videoAudioOnly)
-        return;
-    if (m_videoPoppedOut)
-        return;
-    m_videoPoppedOut = true;
-    m_lastVideoVisible = videoVisible();
-    m_lastVideoFloating = videoFloatingActive();
-    emit playbackChanged();
-}
-
-void Backend::dockVideo() {
-    const bool wasPopped = m_videoPoppedOut;
-    m_videoPoppedOut = false;
-    if (!m_videoId.isEmpty() && m_page != QLatin1String("video")) {
-        m_detailId = m_videoId;
-        m_page = QStringLiteral("video");
-        rebuild();
-    }
-    m_lastVideoVisible = videoVisible();
-    m_lastVideoFloating = videoFloatingActive();
-    if (wasPopped || !m_videoId.isEmpty())
-        emit playbackChanged();
-}
-
-void Backend::closeFloatingVideo() {
-    if (!m_videoId.isEmpty())
-        checkpointPlayback(true, false);
-    stopVideoPlayer();
-    m_player.stop();
-    m_player.setVideoSink(nullptr);
-    m_player.setSource(QUrl());
-    m_videoId.clear();
-    m_videoQuality.clear();
-    m_resolvedVideo = {};
-    m_videoHasPicture = false;
-    m_videoAudioOnly = false;
-    m_videoPoppedOut = false;
-    m_nowPlaying.clear();
-    m_lastVideoVisible = videoVisible();
-    m_lastVideoFloating = videoFloatingActive();
-    emit playbackChanged();
-    scheduleBar();
-}
-
 void Backend::toggleShowEpisodeOrder() {
     if (m_page != QLatin1String("show") || m_detailId.isEmpty())
         return;
@@ -1515,6 +1423,11 @@ void Backend::playUrl(const QString &url, const QString &title, const QString &s
     m_videoId.clear();
     m_videoQuality.clear();
     m_resolvedVideo = {};
+    m_captionCues.clear();
+    m_videoCaptionLang.clear();
+    m_activeCaptionText.clear();
+    m_sponsorSegments.clear();
+    m_skippedSponsorIndices.clear();
     m_videoAudioOnly = false;
     m_videoPoppedOut = false;
     m_articleAudioId.clear();

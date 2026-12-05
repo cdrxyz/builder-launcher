@@ -21,12 +21,42 @@ struct VideoQuality {
     QString audioType;
 };
 
+struct VideoCaptionTrack {
+    QString languageCode;
+    QString name;
+    QString url;
+    bool isAuto = false;
+};
+
+struct SponsorSegment {
+    qint64 startMs = 0;
+    qint64 endMs = 0;
+    QString category;
+};
+
+struct YouTubeChannelVideo {
+    QString id;
+    QString url;
+    QString title;
+    QString author;
+    qint64 publishedAt = 0;
+    QString thumbnailUrl;
+};
+
+struct YouTubeChannelFeed {
+    QString channelId;
+    QString title;
+    QString feedUrl;
+    QVector<YouTubeChannelVideo> videos;
+};
+
 struct ResolvedVideo {
     bool ok = false;
     QString reason;
     QString id;
     QString title;
     QString author;
+    QString channelId;
     qint64 durationMs = 0;
     QString description;
     QString thumbnailUrl;
@@ -37,6 +67,7 @@ struct ResolvedVideo {
     bool muxed = false;
     QVector<VideoChapter> chapters;
     QVector<VideoQuality> qualities;
+    QVector<VideoCaptionTrack> captionTracks;
 };
 
 struct VideoSearchHit {
@@ -74,6 +105,12 @@ QVector<VideoSearchHit> parseInnerTubeSearch(const QByteArray &jsonBytes);
 
 ResolvedVideo parseWorkerVideoResponse(const QJsonObject &body, const QString &apiBase);
 QVector<VideoSearchHit> parseWorkerSearchResponse(const QJsonObject &body);
+
+QVector<SponsorSegment> parseSponsorBlockSegments(const QByteArray &jsonBytes);
+YouTubeChannelFeed parseYouTubeChannelFeed(const QByteArray &xmlBytes);
+QString extractYouTubeChannelId(const QString &raw);
+QString extractYouTubeChannelIdFromHtml(const QString &html);
+bool looksLikeYouTubeChannelUrl(const QString &raw);
 
 QString formatDurationClock(qint64 ms);
 

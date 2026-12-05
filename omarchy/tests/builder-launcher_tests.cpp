@@ -17,11 +17,13 @@
 
 #include "backend.h"
 #include "crypto.h"
+#include "hermes.h"
 #include "library.h"
 #include "merge.h"
 #include "s3.h"
 #include "theme.h"
 #include "translator.h"
+#include "video_captions.h"
 #include "video_extractor.h"
 
 namespace {
@@ -216,6 +218,11 @@ private slots:
     void articleSpeechHashTtsDownloadPlaybackAndVoice();
     void backupCryptoAndS3PushPullMerge();
     void noteMarkdownPreviewToggle();
+    void videoCaptionsWebVttXmlAndActiveCue();
+    void sponsorBlockParsingAutoSkipAndNoScrubLoop();
+    void youtubeChannelFeedSubscribeAndPlayback();
+    void offlineVideoDownloadAndLocalPlaybackPriority();
+    void hermesUrlsDirectLanChatAndProbe();
 
 private:
     static void finishRemovals(Backend &backend) {
@@ -1756,11 +1763,11 @@ void BuilderLauncherTests::aiChatParsesSseAndJsonAndRefreshesOauth() {
     QCOMPARE(deepseekPlan.value(QStringLiteral("base")).toString(), QStringLiteral("https://api.deepseek.com"));
     QCOMPARE(backend.rows().last().toMap().value(QStringLiteral("title")).toString(), QStringLiteral("Bad model"));
 
-    // 4. HERMES public HTTPS vs LAN rejection + GENERIC public HTTPS
-    QJsonObject hermesLan;
-    hermesLan.insert(QStringLiteral("provider"), QStringLiteral("HERMES"));
-    hermesLan.insert(QStringLiteral("hermesWebUrl"), QStringLiteral("http://192.168.1.50:8080"));
-    backend.m_doc.insert(QStringLiteral("settings"), hermesLan);
+    // 4. GENERIC LAN rejection + HERMES public HTTPS via Worker
+    QJsonObject genericLan;
+    genericLan.insert(QStringLiteral("provider"), QStringLiteral("GENERIC"));
+    genericLan.insert(QStringLiteral("hermesBaseUrl"), QStringLiteral("http://192.168.1.50:8080"));
+    backend.m_doc.insert(QStringLiteral("settings"), genericLan);
     const int beforeLan = server.requests.size();
     backend.ask(QStringLiteral("LAN check"));
     QVERIFY(!backend.asking());
@@ -3515,6 +3522,506 @@ void BuilderLauncherTests::noteMarkdownPreviewToggle() {
     QVERIFY(backend.notePreview());
     backend.go(QStringLiteral("notes"));
     QVERIFY(!backend.notePreview());
+}
+
+void BuilderLauncherTests::videoCaptionsWebVttXmlAndActiveCue() {
+    // 1. WebVTT parsing (BOM, NOTE block, HH:MM:SS.mmm & MM:SS.mmm, settings, tags, entities).
+    const QString vtt = QStringLiteral(
+        "\uFEFFWEBVTT\n\n"
+        "NOTE this is a comment\n\n"
+        "1\n"
+        "00:01.000 --> 00:03.500 align:start position:0%\n"
+        "<c>Hello</c> &amp; <i>welcome</i>\n\n"
+        "00:00:04.000 --> 00:00:06.250\n"
+        "Line one\nLine two &#39;ok&#39;\n");
+    const auto vttCues = VideoCaptions::parseWebVtt(vtt);
+    QCOMPARE(vttCues.size(), 2);
+    QCOMPARE(vttCues.at(0).startMs, 1000);
+    QCOMPARE(vttCues.at(0).endMs, 3500);
+    QCOMPARE(vttCues.at(0).text, QStringLiteral("Hello & welcome"));
+    QCOMPARE(vttCues.at(1).startMs, 4000);
+    QCOMPARE(vttCues.at(1).endMs, 6250);
+    QCOMPARE(vttCues.at(1).text, QStringLiteral("Line one\nLine two 'ok'"));
+
+    QCOMPARE(VideoCaptions::activeCaptionAt(vttCues, 999), QString());
+    QCOMPARE(VideoCaptions::activeCaptionAt(vttCues, 1000), QStringLiteral("Hello & welcome"));
+    QCOMPARE(VideoCaptions::activeCaptionAt(vttCues, 3499), QStringLiteral("Hello & welcome"));
+    QCOMPARE(VideoCaptions::activeCaptionAt(vttCues, 3500), QString());
+    QCOMPARE(VideoCaptions::activeCaptionAt(vttCues, 5000), QStringLiteral("Line one\nLine two 'ok'"));
+
+    // 2. YouTube timedtext XML srv1 (<text start="..." dur="...">) and srv3 (<p t="..." d="...">).
+    const QString srv1 = QStringLiteral(
+        "<transcript><text start=\"1.5\" dur=\"2.0\">First &quot;cue&quot;</text>"
+        "<text start=\"4.0\">Fallback dur</text></transcript>");
+    const auto srv1Cues = VideoCaptions::parseTimedTextXml(srv1);
+    QCOMPARE(srv1Cues.size(), 2);
+    QCOMPARE(srv1Cues.at(0).startMs, 1500);
+    QCOMPARE(srv1Cues.at(0).endMs, 3500);
+    QCOMPARE(srv1Cues.at(0).text, QStringLiteral("First \"cue\""));
+    QCOMPARE(srv1Cues.at(1).startMs, 4000);
+    QCOMPARE(srv1Cues.at(1).endMs, 6000);
+
+    const QString srv3 = QStringLiteral(
+        "<timedtext><body><p t=\"2000\" d=\"1500\"><s>Nested</s> <s>srv3</s></p></body></timedtext>");
+    const auto srv3Cues = VideoCaptions::parseCaptions(srv3.toUtf8());
+    QCOMPARE(srv3Cues.size(), 1);
+    QCOMPARE(srv3Cues.at(0).startMs, 2000);
+    QCOMPARE(srv3Cues.at(0).endMs, 3500);
+    QCOMPARE(srv3Cues.at(0).text, QStringLiteral("Nested srv3"));
+
+    // 3. Extract channelId and captionTracks from yt-dlp, InnerTube, and Worker payloads.
+    const QByteArray ytDlpJson = R"({
+        "id": "dQw4w9WgXcQ",
+        "title": "Demo",
+        "uploader": "ChannelOne",
+        "channel_id": "UC1234567890abcdef",
+        "duration": 60,
+        "formats": [
+            {"url": "https://cdn.example/v.mp4", "ext": "mp4", "vcodec": "avc1", "acodec": "mp4a", "height": 720}
+        ],
+        "subtitles": {
+            "en": [{"ext": "vtt", "url": "https://cdn.example/en.vtt", "name": "English"}]
+        },
+        "automatic_captions": {
+            "da": [{"ext": "srv3", "url": "https://cdn.example/da.xml", "name": "Danish"}]
+        }
+    })";
+    const auto ytRes = VideoExtractor::parseYtDlpInfo(ytDlpJson);
+    QVERIFY(ytRes.ok);
+    QCOMPARE(ytRes.channelId, QStringLiteral("UC1234567890abcdef"));
+    QCOMPARE(ytRes.captionTracks.size(), 2);
+    QCOMPARE(ytRes.captionTracks.at(0).languageCode, QStringLiteral("en"));
+    QVERIFY(!ytRes.captionTracks.at(0).isAuto);
+    QCOMPARE(ytRes.captionTracks.at(1).languageCode, QStringLiteral("da"));
+    QVERIFY(ytRes.captionTracks.at(1).isAuto);
+
+    const QByteArray itJson = R"({
+        "playabilityStatus": {"status": "OK"},
+        "videoDetails": {"videoId": "dQw4w9WgXcQ", "title": "IT", "author": "Auth", "channelId": "UCinner123", "lengthSeconds": "30"},
+        "streamingData": {
+            "formats": [{"url": "https://cdn.example/mux.mp4", "mimeType": "video/mp4; codecs=\"avc1, mp4a\"", "height": 360, "bitrate": 500000}]
+        },
+        "captions": {
+            "playerCaptionsTracklistRenderer": {
+                "captionTracks": [
+                    {"baseUrl": "https://www.youtube.com/api/timedtext?v=1", "languageCode": "en", "name": {"simpleText": "English"}, "kind": "asr"}
+                ]
+            }
+        }
+    })";
+    const auto itRes = VideoExtractor::parseInnerTubePlayer(itJson);
+    QVERIFY(itRes.ok);
+    QCOMPARE(itRes.channelId, QStringLiteral("UCinner123"));
+    QCOMPARE(itRes.captionTracks.size(), 1);
+    QVERIFY(itRes.captionTracks.at(0).isAuto);
+
+    // 4. Backend caption track fetch + toggle + activeCaptionText update on playback tick.
+    QStandardPaths::setTestModeEnabled(true);
+    QDir(deskDataDir()).removeRecursively();
+
+    MockHttpServer server;
+    QVERIFY(server.listen());
+    server.handler = [](const MockHttpRequest &req) {
+        MockHttpResponse res;
+        if (req.path == QLatin1String("/caps/en.vtt")) {
+            res.contentType = QByteArrayLiteral("text/vtt");
+            res.body = QByteArrayLiteral("WEBVTT\n\n00:01.000 --> 00:05.000\nLive caption line\n");
+        } else if (req.path == QLatin1String("/caps/da.xml")) {
+            res.contentType = QByteArrayLiteral("application/xml");
+            res.body = QByteArrayLiteral("<transcript><text start=\"1.0\" dur=\"4.0\">Dansk tekst</text></transcript>");
+        }
+        return res;
+    };
+
+    Backend backend;
+    backend.m_localVideoExtract = false;
+    backend.m_api = server.url();
+    backend.m_sponsorBlockBase = server.url();
+    ResolvedVideo rv;
+    rv.ok = true;
+    rv.id = QStringLiteral("dQw4w9WgXcQ");
+    rv.title = QStringLiteral("Cap Video");
+    rv.author = QStringLiteral("Author");
+    rv.channelId = QStringLiteral("UCcap999");
+    rv.videoUrl = server.url() + QStringLiteral("/v.mp4");
+    rv.audioUrl = rv.videoUrl;
+    rv.muxed = true;
+    rv.captionTracks = {
+        VideoCaptionTrack{QStringLiteral("en"), QStringLiteral("English"), server.url() + QStringLiteral("/caps/en.vtt"), false},
+        VideoCaptionTrack{QStringLiteral("da"), QStringLiteral("Danish"), server.url() + QStringLiteral("/caps/da.xml"), true},
+    };
+    backend.m_videoId = QStringLiteral("yt-dQw4w9WgXcQ");
+    backend.m_resolvedVideo = rv;
+
+    QVERIFY(!backend.captionsEnabled());
+    QCOMPARE(backend.videoCaptionTracks().size(), 2);
+    backend.toggleCaptions();
+    QVERIFY(backend.captionsEnabled());
+    QTRY_COMPARE(backend.m_captionCues.size(), 1);
+    backend.onVideoPositionTick(2000);
+    QCOMPARE(backend.activeCaptionText(), QStringLiteral("Live caption line"));
+
+    backend.selectCaptionTrack(QStringLiteral("da"));
+    QTRY_COMPARE(backend.videoCaptionLang(), QStringLiteral("da"));
+    QTRY_VERIFY(!backend.m_captionCues.isEmpty() && backend.m_captionCues.first().text == QStringLiteral("Dansk tekst"));
+    backend.onVideoPositionTick(2000);
+    QCOMPARE(backend.activeCaptionText(), QStringLiteral("Dansk tekst"));
+
+    backend.toggleCaptions();
+    QVERIFY(!backend.captionsEnabled());
+    QCOMPARE(backend.activeCaptionText(), QString());
+}
+
+void BuilderLauncherTests::sponsorBlockParsingAutoSkipAndNoScrubLoop() {
+    const QByteArray sbJson = R"([
+        {"segment": [30.0, 45.5], "category": "outro"},
+        {"segment": [10.0, 20.0], "category": "sponsor"},
+        {"segment": [15.0, 10.0], "category": "invalid"}
+    ])";
+    const auto segs = VideoExtractor::parseSponsorBlockSegments(sbJson);
+    QCOMPARE(segs.size(), 2);
+    QCOMPARE(segs.at(0).startMs, 10000);
+    QCOMPARE(segs.at(0).endMs, 20000);
+    QCOMPARE(segs.at(0).category, QStringLiteral("sponsor"));
+    QCOMPARE(segs.at(1).startMs, 30000);
+    QCOMPARE(segs.at(1).endMs, 45500);
+
+    QStandardPaths::setTestModeEnabled(true);
+    QDir(deskDataDir()).removeRecursively();
+
+    MockHttpServer server;
+    QVERIFY(server.listen());
+    server.handler = [&](const MockHttpRequest &req) {
+        MockHttpResponse res;
+        if (req.path.startsWith(QLatin1String("/api/skipSegments"))) {
+            res.body = sbJson;
+            return res;
+        }
+        res.status = 404;
+        return res;
+    };
+
+    Backend backend;
+    backend.m_sponsorBlockBase = server.url();
+    backend.m_videoId = QStringLiteral("yt-dQw4w9WgXcQ");
+    backend.m_resolvedVideo.id = QStringLiteral("dQw4w9WgXcQ");
+    QVERIFY(backend.sponsorBlockEnabled());
+
+    backend.fetchSponsorBlockSegments(QStringLiteral("dQw4w9WgXcQ"));
+    QTRY_COMPARE(backend.m_sponsorSegments.size(), 2);
+
+    // Position inside sponsor segment [10000, 20000) triggers auto-skip once.
+    backend.onVideoPositionTick(12000);
+    QCOMPARE(backend.status(), QStringLiteral("Skipped sponsor"));
+    QVERIFY(backend.m_skippedSponsorIndices.contains(0));
+
+    // Scrubbing back into the same skipped segment must NOT re-skip!
+    backend.setStatus(QString());
+    backend.onVideoPositionTick(11000);
+    QCOMPARE(backend.status(), QString());
+
+    // Disabling SponsorBlock persists setting and clears segments.
+    backend.setSponsorBlockEnabled(false);
+    QVERIFY(!backend.sponsorBlockEnabled());
+    QCOMPARE(backend.m_doc.value(QStringLiteral("settings")).toObject().value(QStringLiteral("sponsorBlockEnabled")).toBool(true), false);
+    QVERIFY(backend.m_sponsorSegments.isEmpty());
+}
+
+void BuilderLauncherTests::youtubeChannelFeedSubscribeAndPlayback() {
+    const QByteArray feedXml = R"(<?xml version="1.0" encoding="UTF-8"?>
+    <feed xmlns:yt="http://www.youtube.com/xml/schemas/2015" xmlns:media="http://search.yahoo.com/mrss/">
+      <yt:channelId>UCchan1234567890</yt:channelId>
+      <title>Cedar Workshop</title>
+      <entry>
+        <id>yt:video:dQw4w9WgXcQ</id>
+        <yt:videoId>dQw4w9WgXcQ</yt:videoId>
+        <title>Joinery &amp; Planes</title>
+        <author><name>Cedar Workshop</name></author>
+        <published>2026-11-01T12:00:00+00:00</published>
+        <media:thumbnail url="https://i.ytimg.com/vi/dQw4w9WgXcQ/hqdefault.jpg"/>
+      </entry>
+      <entry>
+        <id>yt:video:abcdefghijk</id>
+        <title>Second Video</title>
+        <link rel="alternate" href="https://www.youtube.com/watch?v=abcdefghijk"/>
+        <published>2026-11-02T12:00:00+00:00</published>
+      </entry>
+    </feed>)";
+
+    const auto parsed = VideoExtractor::parseYouTubeChannelFeed(feedXml);
+    QCOMPARE(parsed.channelId, QStringLiteral("UCchan1234567890"));
+    QCOMPARE(parsed.title, QStringLiteral("Cedar Workshop"));
+    QCOMPARE(parsed.videos.size(), 2);
+    QCOMPARE(parsed.videos.at(0).id, QStringLiteral("dQw4w9WgXcQ"));
+    QCOMPARE(parsed.videos.at(0).title, QStringLiteral("Joinery & Planes"));
+    QCOMPARE(parsed.videos.at(1).id, QStringLiteral("abcdefghijk"));
+    QCOMPARE(VideoExtractor::extractYouTubeChannelId(QStringLiteral("https://www.youtube.com/channel/UCchan1234567890")),
+             QStringLiteral("UCchan1234567890"));
+    QVERIFY(VideoExtractor::looksLikeYouTubeChannelUrl(QStringLiteral("https://youtube.com/@cedarworkshop")));
+    QVERIFY(VideoExtractor::looksLikeYouTubeChannelUrl(QStringLiteral("UCchan1234567890")));
+
+    QStandardPaths::setTestModeEnabled(true);
+    QDir(deskDataDir()).removeRecursively();
+
+    MockHttpServer server;
+    QVERIFY(server.listen());
+    server.handler = [&](const MockHttpRequest &req) {
+        MockHttpResponse res;
+        if (req.path == QLatin1String("/@cedarworkshop")) {
+            res.contentType = QByteArrayLiteral("text/html");
+            res.body = QByteArrayLiteral("<html><script>var x={\"externalId\":\"UCchan1234567890\"};</script></html>");
+            return res;
+        }
+        if (req.path.startsWith(QLatin1String("/feeds/videos.xml"))) {
+            res.contentType = QByteArrayLiteral("application/atom+xml");
+            res.body = feedXml;
+            return res;
+        }
+        if (req.path.startsWith(QLatin1String("/api/videos/resolve"))) {
+            res.body = R"({"id":"abcdefghijk","title":"Second Video","author":"Cedar Workshop","durationMs":120000,"videoUrl":"/v.mp4","audioUrl":"/v.mp4","muxed":true})";
+            return res;
+        }
+        return res;
+    };
+
+    Backend backend;
+    backend.m_api = server.url();
+    backend.m_youtubeFeedBase = server.url();
+    backend.m_sponsorBlockBase = server.url();
+    backend.m_localVideoExtract = false;
+    backend.m_token = QStringLiteral("tok");
+
+    // 1. Pasting a @handle URL on "videos" resolves channelId from HTML, subscribes, and loads feed.
+    backend.go(QStringLiteral("videos"));
+    backend.setDraft(QStringLiteral("https://youtube.com/@cedarworkshop"));
+    backend.submit();
+    QTRY_COMPARE(backend.videoChannels().size(), 1);
+    QCOMPARE(backend.videoChannels().first().toMap().value(QStringLiteral("channelId")).toString(),
+             QStringLiteral("UCchan1234567890"));
+    QTRY_COMPARE(backend.channelFeedVideos().size(), 2);
+    // Feed is sorted newest publishedAt first ("abcdefghijk" is Nov 2 > "dQw4w9WgXcQ" Nov 1).
+    QCOMPARE(backend.channelFeedVideos().first().toMap().value(QStringLiteral("id")).toString(),
+             QStringLiteral("abcdefghijk"));
+
+    // 2. Activating a channel-video row on "videos" saves and plays it!
+    int feedRowIdx = -1;
+    for (int i = 0; i < backend.rows().size(); ++i) {
+        if (backend.rows().at(i).toMap().value(QStringLiteral("kind")).toString() == QLatin1String("channel-video")) {
+            feedRowIdx = i;
+            break;
+        }
+    }
+    QVERIFY(feedRowIdx >= 0);
+    backend.m_selected = feedRowIdx;
+    backend.activateSelection();
+    QTRY_COMPARE(backend.m_videoId, savedVideoId(QStringLiteral("https://www.youtube.com/watch?v=abcdefghijk")));
+
+    // 3. Unsubscribing clears channel and feed.
+    backend.unsubscribeChannel(QStringLiteral("UCchan1234567890"));
+    QCOMPARE(backend.videoChannels().size(), 0);
+    QCOMPARE(backend.channelFeedVideos().size(), 0);
+}
+
+void BuilderLauncherTests::offlineVideoDownloadAndLocalPlaybackPriority() {
+    QStandardPaths::setTestModeEnabled(true);
+    const QString dataDir = deskDataDir();
+    QVERIFY(!dataDir.contains(QStringLiteral("/cdr/builder-launcher")));
+    QDir(dataDir).removeRecursively();
+
+    MockHttpServer server;
+    QVERIFY(server.listen());
+    int resolveCalls = 0;
+    server.handler = [&](const MockHttpRequest &req) {
+        MockHttpResponse res;
+        if (req.path == QLatin1String("/media/demo.mp4")) {
+            res.contentType = QByteArrayLiteral("video/mp4");
+            res.body = QByteArrayLiteral("FAKE_MP4_PAYLOAD_FOR_OFFLINE_TEST");
+            return res;
+        }
+        if (req.path.startsWith(QLatin1String("/api/videos/resolve"))) {
+            ++resolveCalls;
+            res.body = R"({"id":"dQw4w9WgXcQ","title":"Online","author":"Auth","videoUrl":"/media/demo.mp4","audioUrl":"/media/demo.mp4","muxed":true})";
+            return res;
+        }
+        return res;
+    };
+
+    Backend backend;
+    backend.m_api = server.url();
+    backend.m_sponsorBlockBase = server.url();
+    backend.m_localVideoExtract = false;
+
+    const QString vid = QStringLiteral("yt-dQw4w9WgXcQ");
+    QJsonObject vObj;
+    vObj.insert(QStringLiteral("id"), vid);
+    vObj.insert(QStringLiteral("url"), QStringLiteral("https://www.youtube.com/watch?v=dQw4w9WgXcQ"));
+    vObj.insert(QStringLiteral("title"), QStringLiteral("Offline Talk"));
+    vObj.insert(QStringLiteral("author"), QStringLiteral("Speaker"));
+    QJsonObject vBag;
+    vBag.insert(QStringLiteral("videos"), QJsonArray{vObj});
+    backend.m_doc.insert(QStringLiteral("videos"), vBag);
+
+    backend.m_videoId = vid;
+    backend.m_resolvedVideo.ok = true;
+    backend.m_resolvedVideo.id = QStringLiteral("dQw4w9WgXcQ");
+    backend.m_resolvedVideo.title = QStringLiteral("Offline Talk");
+    backend.m_resolvedVideo.author = QStringLiteral("Speaker");
+    backend.m_resolvedVideo.muxed = true;
+    backend.m_resolvedVideo.videoUrl = server.url() + QStringLiteral("/media/demo.mp4");
+    backend.m_resolvedVideo.audioUrl = backend.m_resolvedVideo.videoUrl;
+
+    QVERIFY(!backend.videoDownloaded());
+    backend.downloadCurrentVideo();
+    QTRY_VERIFY(!backend.videoDownloading());
+    QVERIFY(backend.videoDownloaded());
+
+    const QString expectedPath = dataDir + QStringLiteral("/videos/dQw4w9WgXcQ.mp4");
+    QVERIFY(QFile::exists(expectedPath));
+    QVERIFY(!QFile::exists(expectedPath + QStringLiteral(".part")));
+
+    // Opening the saved video must play QUrl::fromLocalFile directly with ZERO network resolve calls!
+    resolveCalls = 0;
+    backend.resolveVideo(vid);
+    QCOMPARE(resolveCalls, 0);
+    QCOMPARE(backend.m_player.source(), QUrl::fromLocalFile(expectedPath));
+    QCOMPARE(backend.page(), QStringLiteral("video"));
+
+    // Deleting offline file removes it cleanly.
+    backend.deleteDownloadedVideo(vid);
+    QVERIFY(!backend.videoDownloaded());
+    QVERIFY(!QFile::exists(expectedPath));
+}
+
+void BuilderLauncherTests::hermesUrlsDirectLanChatAndProbe() {
+    // 1. Pure Hermes URL helpers.
+    QCOMPARE(hermesApiBaseFromWeb(QStringLiteral("http://192.168.1.50:9119/")),
+             QStringLiteral("http://192.168.1.50:8642"));
+    QCOMPARE(hermesApiBaseFromWeb(QStringLiteral("http://hermes.local:8787")),
+             QStringLiteral("http://hermes.local:8642"));
+    QCOMPARE(hermesApiBaseFromWeb(QStringLiteral("https://hermes.example.com")),
+             QStringLiteral("https://hermes.example.com"));
+
+    QCOMPARE(hermesWebUrlWithPrompt(QStringLiteral("http://192.168.1.50:9119"), QStringLiteral("hello world")),
+             QStringLiteral("http://192.168.1.50:9119?q=hello%20world"));
+    const QString longPrompt(2500, QLatin1Char('a'));
+    const QString cappedUrl = hermesWebUrlWithPrompt(QStringLiteral("http://localhost:9119"), longPrompt);
+    QVERIFY(cappedUrl.endsWith(QString(2000, QLatin1Char('a'))));
+    QVERIFY(!cappedUrl.endsWith(QString(2001, QLatin1Char('a'))));
+
+    QVERIFY(isLocalOrLanUrl(QStringLiteral("http://localhost:9119")));
+    QVERIFY(isLocalOrLanUrl(QStringLiteral("http://127.0.0.1:8642")));
+    QVERIFY(isLocalOrLanUrl(QStringLiteral("http://10.0.0.12:9119")));
+    QVERIFY(isLocalOrLanUrl(QStringLiteral("http://192.168.1.50:9119")));
+    QVERIFY(isLocalOrLanUrl(QStringLiteral("http://172.16.5.2:9119")));
+    QVERIFY(isLocalOrLanUrl(QStringLiteral("http://172.31.0.1:9119")));
+    QVERIFY(isLocalOrLanUrl(QStringLiteral("http://hermes.local:9119")));
+    QVERIFY(isLocalOrLanUrl(QStringLiteral("https://hermes.tail1234.ts.net")));
+    QVERIFY(!isLocalOrLanUrl(QStringLiteral("https://hermes.example.com")));
+    QVERIFY(!isLocalOrLanUrl(QStringLiteral("http://172.32.0.1:9119")));
+
+    // 2. Direct LAN Hermes OpenAI-compatible API chat + probe (never proxies through cloud Worker!).
+    QStandardPaths::setTestModeEnabled(true);
+    QDir(deskDataDir()).removeRecursively();
+
+    MockHttpServer workerServer;
+    QVERIFY(workerServer.listen());
+    int workerHits = 0;
+    workerServer.handler = [&](const MockHttpRequest &) {
+        ++workerHits;
+        return MockHttpResponse{};
+    };
+
+    MockHttpServer lanHermes;
+    QVERIFY(lanHermes.listen());
+    bool requireAuth = false;
+    bool webUiMode = false;
+    QString seenAuthHeader;
+    lanHermes.handler = [&](const MockHttpRequest &req) {
+        MockHttpResponse res;
+        seenAuthHeader = req.headers.value(QStringLiteral("authorization"));
+        if (requireAuth) {
+            res.status = 401;
+            res.body = QByteArrayLiteral("{\"error\":\"Unauthorized\"}");
+            return res;
+        }
+        if (webUiMode) {
+            if (req.path == QLatin1String("/api/auth/status")) {
+                res.body = QByteArrayLiteral("{\"authenticated\":true}");
+                return res;
+            }
+            if (req.path == QLatin1String("/api/session/new")) {
+                res.body = QByteArrayLiteral("{\"session_id\":\"s-1\"}");
+                return res;
+            }
+            if (req.path == QLatin1String("/api/chat/start")) {
+                res.body = QByteArrayLiteral("{\"stream_id\":\"st-1\"}");
+                return res;
+            }
+            if (req.path.startsWith(QLatin1String("/api/chat/stream"))) {
+                res.contentType = QByteArrayLiteral("text/event-stream");
+                res.body = QByteArrayLiteral("event: token\ndata: {\"text\":\"WebUI \"}\n\nevent: token\ndata: {\"text\":\"Direct\"}\n\n");
+                return res;
+            }
+        }
+        if (req.path == QLatin1String("/v1/models")) {
+            res.body = QByteArrayLiteral("{\"data\":[{\"id\":\"hermes\"}]}");
+            return res;
+        }
+        if (req.path == QLatin1String("/v1/chat/completions")) {
+            res.body = QByteArrayLiteral("{\"choices\":[{\"message\":{\"content\":\"Direct LAN Hermes reply\"}}]}");
+            return res;
+        }
+        res.status = 404;
+        return res;
+    };
+
+    Backend backend;
+    backend.m_api = workerServer.url();
+    backend.m_token = QStringLiteral("worker-tok");
+    backend.m_includeAi = true;
+    backend.setAiProvider(QStringLiteral("HERMES"));
+    backend.saveApiKey(QStringLiteral("lan-secret"));
+    backend.setHermesUrls({}, lanHermes.url());
+
+    // Probe API -> Hermes connected.
+    backend.probeHermesAccess();
+    QTRY_VERIFY(!backend.hermesProbing());
+    QCOMPARE(backend.hermesProbeStatus(), QStringLiteral("Hermes connected"));
+    QCOMPARE(seenAuthHeader, QStringLiteral("Bearer lan-secret"));
+    QCOMPARE(workerHits, 0);
+
+    // Probe unauthorized -> Unauthorized.
+    requireAuth = true;
+    backend.probeHermesAccess();
+    QTRY_VERIFY(!backend.hermesProbing());
+    QCOMPARE(backend.hermesProbeStatus(), QStringLiteral("Unauthorized"));
+    requireAuth = false;
+
+    // Direct LAN chat via /v1/chat/completions.
+    backend.ask(QStringLiteral("Ping LAN"));
+    QTRY_VERIFY_WITH_TIMEOUT(!backend.asking(), 3000);
+    QCOMPARE(workerHits, 0);
+    const auto firstChat = backend.m_doc.value(QStringLiteral("chats")).toArray().first().toObject();
+    QCOMPARE(firstChat.value(QStringLiteral("messages")).toArray().last().toObject().value(QStringLiteral("content")).toString(),
+             QStringLiteral("Direct LAN Hermes reply"));
+
+    // Direct LAN chat via Hermes Web UI SSE flow.
+    webUiMode = true;
+    backend.setHermesUrls(lanHermes.url(), {});
+    backend.probeHermesAccess();
+    QTRY_VERIFY(!backend.hermesProbing());
+    QCOMPARE(backend.hermesProbeStatus(), QStringLiteral("Hermes connected"));
+
+    backend.ask(QStringLiteral("Ping WebUI"));
+    QTRY_VERIFY_WITH_TIMEOUT(!backend.asking(), 3000);
+    QCOMPARE(workerHits, 0);
+    const auto secondChat = backend.m_doc.value(QStringLiteral("chats")).toArray().first().toObject();
+    QCOMPARE(secondChat.value(QStringLiteral("messages")).toArray().last().toObject().value(QStringLiteral("content")).toString(),
+             QStringLiteral("WebUI Direct"));
+
+    // Open in Hermes handoff URL.
+    backend.openInHermes(QStringLiteral("Check build"));
+    QCOMPARE(backend.m_lastHermesOpenedUrl, lanHermes.url() + QStringLiteral("?q=Check%20build"));
 }
 
 QTEST_MAIN(BuilderLauncherTests)
