@@ -344,6 +344,15 @@ function isFractional(val) {
 	return typeof val === 'number' && Number.isFinite(val) && !Number.isInteger(val);
 }
 
+export function stripAiCredentials(doc) {
+	if (!doc || typeof doc !== 'object' || !doc.settings || typeof doc.settings !== 'object') return doc;
+	const settings = { ...doc.settings };
+	for (const key of Object.keys(settings)) {
+		if (key === 'apiKey' || key.startsWith('oauth')) delete settings[key];
+	}
+	return { ...doc, settings };
+}
+
 export function slimDoc(doc) {
 	if (!doc || typeof doc !== 'object') return doc;
 	const pods = doc.podcasts || {};

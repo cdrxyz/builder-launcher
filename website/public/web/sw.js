@@ -1,4 +1,4 @@
-const CACHE = 'builder-launcher-web-v66';
+const CACHE = 'builder-launcher-web-v67';
 const SHELL = [
 	'./',
 	'./index.html',
@@ -16,6 +16,7 @@ const SHELL = [
 	'./article-audio.js',
 	'./account.js',
 	'./merge.js',
+	'./sync-quiet.js',
 	'./habits.js',
 	'./weather.js',
 	'./manifest.webmanifest',
@@ -83,6 +84,14 @@ self.addEventListener('fetch', (event) => {
 	}
 	if (url.pathname.startsWith('/api/')) {
 		event.respondWith(fetch(req));
+		return;
+	}
+	if (req.mode === 'navigate') {
+		event.respondWith(
+			fetch(req).catch(() =>
+				caches.match(req, { ignoreSearch: true }).then((hit) => hit || caches.match('./index.html')),
+			),
+		);
 		return;
 	}
 	event.respondWith(

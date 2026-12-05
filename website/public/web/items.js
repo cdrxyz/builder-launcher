@@ -87,7 +87,15 @@ export function notesByEdited(items) {
 }
 
 export function newId(now = Date.now()) {
-	return now.toString(36);
+	let rand;
+	if (typeof globalThis.crypto?.getRandomValues === 'function') {
+		const buf = new Uint32Array(1);
+		globalThis.crypto.getRandomValues(buf);
+		rand = buf[0] % 1679616;
+	} else {
+		rand = Math.floor(Math.random() * 1679616);
+	}
+	return `${now.toString(36)}${rand.toString(36).padStart(4, '0')}`;
 }
 
 export function seedNote(title = '') {

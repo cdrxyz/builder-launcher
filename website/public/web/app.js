@@ -2,18 +2,20 @@ import { decrypt, encrypt, decodeUtf8, encodeUtf8 } from './crypto.js';
 import { credentialsReady, ready, s3Get, s3Put } from './s3.js';
 import {
 	accountRecord,
+	apiFetch,
 	apiJson,
 	applyPasswordManagerAttrs,
 	confirmOverwriteLocal,
 	fillAccountForm,
 	requestAccountCredential,
 	setAccountRefresher,
+	shouldWipeLocalSnapshot,
 	storeAccountCredential,
 	signupCodeOpens,
 	syncStatusFromError,
 	VAULT_TIMEOUT_MS,
 } from './account.js';
-import { emptyDoc, joinDocs, keepFreshArticles, mergeDocs, slimDoc, isQuotaError, writeSnapshot } from './merge.js';
+import { emptyDoc, joinDocs, keepFreshArticles, mergeDocs, slimDoc, stripAiCredentials, isQuotaError, writeSnapshot } from './merge.js';
 import { PLAY_SAVE_MS, WRITE_QUIET_MS, autoSyncDelay, settlePushedDoc, syncReadyAt } from './sync-quiet.js';
 import {
 	TASK_COMPLETE_FADE_MS,
@@ -87,6 +89,9 @@ import {
 	avgVolume,
 	beta,
 	cagrStats,
+	clampSkipSeconds,
+	decode as decodeHtml,
+	feedKey,
 	finished,
 	catalogEpisodes,
 	inRecent,
@@ -159,7 +164,14 @@ import {
 	shouldSaveReading,
 	upsertReadProgress,
 } from './reads.js';
-import { addVideo, deletedAtAfterAdd as deletedVideoAtAfterAdd, deletedIdsAfterAdd as deletedVideoIdsAfterAdd, videosOf } from './videos.js';
+import {
+	addVideo,
+	deleteVideo,
+	deletedAtAfterAdd as deletedVideoAtAfterAdd,
+	deletedIdsAfterAdd as deletedVideoIdsAfterAdd,
+	videoPlaybackPlan,
+	videosOf,
+} from './videos.js';
 import {
 	GEOCODE,
 	airUrl,
@@ -190,6 +202,7 @@ import {
 
 const CREDS_KEY = 'builder-launcher-web-creds';
 const SNAP_KEY = 'builder-launcher-web-snapshot';
+const LOCAL_OWNER_KEY = 'builder-launcher-web-local-owner';
 const ACCOUNT_KEY = 'builder-launcher-web-account';
 const INCLUDE_AI_KEY = 'builder-launcher-web-include-ai';
 const LOCAL_AI_KEY = 'builder-launcher-web-ai-key';
@@ -245,6 +258,7 @@ const state = {
 	voice: loadVoice(),
 	voiceMenu: false,
 	articleId: null,
+	videoId: null,
 	autoSync: loadAutoSync(),
 	editTodoId: null,
 	editHabitId: null,
@@ -261,6 +275,7 @@ const state = {
 	pausedAt: 0,
 	creds: loadCreds(),
 	account: loadAccount(),
+	cookieAuthed: false,
 	accountCredPrompted: false,
 	includeAi: loadIncludeAi(),
 	chatId: null,
@@ -291,6 +306,10 @@ if ('serviceWorker' in navigator) {
 }
 
 audio.playbackRate = loadSpeed();
+audio.addEventListener('loadedmetadata', () => {
+	audio.playbackRate = state.speed;
+	updatePlayerChrome();
+});
 audio.addEventListener('timeupdate', () => {
 	checkpoint(false);
 	updatePlayerChrome();
@@ -303,6 +322,7 @@ audio.addEventListener('pause', () => {
 });
 audio.addEventListener('play', () => {
 	state.pausedAt = 0;
+	audio.playbackRate = state.speed;
 	if (playbackOwner === 'podcast' && navigator.mediaSession) navigator.mediaSession.playbackState = 'playing';
 	if (state.tab === 'home') render();
 });
@@ -319,8 +339,8 @@ document.addEventListener('visibilitychange', () => {
 	if (!articleAudibleWhenHidden && playbackOwner === 'article' && audibleClip()) readStop(true);
 });
 
-boot();
 setAccountRefresher(refreshAccount);
+boot();
 
 async function boot() {
 	pinVisualViewport();
@@ -329,12 +349,18 @@ async function boot() {
 	globalThis.__BL_PROXY = state.api;
 	if (state.api) {
 		try {
-			const me = await apiJson('/api/auth/me');
+			const me = await apiJson('/api/auth/me', { token: state.account?.token });
+			if (shouldWipeLocalSnapshot(loadLocalOwner(), me.email)) clearLocalSnapshot();
+			state.cookieAuthed = true;
 			state.account = accountRecord({ ...state.account, email: me.email });
 			saveAccount(state.account);
-		} catch {
-			const next = await refreshAccount();
-			if (!next && state.account?.email && !state.account.token) state.account = accountRecord({});
+			saveLocalOwner(me.email);
+		} catch (err) {
+			state.cookieAuthed = false;
+			if (err?.message === 'Not signed in' && !state.account?.refreshToken) {
+				state.account = accountRecord({ email: state.account?.email || '' });
+				saveAccount(state.account);
+			}
 		}
 	}
 	if (!hasSync() && !state.doc) {
@@ -427,34 +453,47 @@ function saveAccount(account) {
 	localStorage.setItem(ACCOUNT_KEY, JSON.stringify(accountRecord(account)));
 }
 
+let refreshPromise = null;
+
 async function refreshAccount() {
-	const refreshToken = state.account?.refreshToken;
-	if (!refreshToken) return '';
-	try {
-		const res = await apiJson('/api/auth/refresh', {
-			method: 'POST',
-			body: { refreshToken },
-			allowRefresh: false,
-		});
-		state.account = accountRecord({
-			email: res.email || state.account.email,
-			token: res.token,
-			refreshToken: res.refreshToken || refreshToken,
-		});
-		saveAccount(state.account);
-		return state.account.token;
-	} catch (err) {
-		// A 401 from the refresh endpoint is definitive: the stored session is
-		// gone server-side and no auto sync can ever succeed again. Drop the
-		// dead tokens (keep the email for the sign-in form) instead of letting
-		// every sync paint "Not signed in" forever. Timeouts and rate limits
-		// are not definitive and keep the session.
-		if (err?.message === 'Not signed in') {
-			state.account = accountRecord({ email: state.account.email });
-			saveAccount(state.account);
+	if (refreshPromise) return refreshPromise;
+	refreshPromise = (async () => {
+		const refreshToken = state.account?.refreshToken;
+		if (!refreshToken) {
+			state.cookieAuthed = false;
+			return '';
 		}
-		return '';
-	}
+		try {
+			const res = await apiJson('/api/auth/refresh', {
+				method: 'POST',
+				body: { refreshToken },
+				allowRefresh: false,
+			});
+			state.account = accountRecord({
+				email: res.email || state.account.email,
+				token: res.token,
+				refreshToken: res.refreshToken || refreshToken,
+			});
+			state.cookieAuthed = true;
+			saveAccount(state.account);
+			return state.account.token;
+		} catch (err) {
+			// A 401 from the refresh endpoint is definitive: the stored session is
+			// gone server-side and no auto sync can ever succeed again. Drop the
+			// dead tokens (keep the email for the sign-in form) instead of letting
+			// every sync paint "Not signed in" forever. Timeouts and rate limits
+			// are not definitive and keep the session.
+			if (err?.message === 'Not signed in') {
+				state.cookieAuthed = false;
+				state.account = accountRecord({ email: state.account.email });
+				saveAccount(state.account);
+			}
+			return '';
+		}
+	})().finally(() => {
+		refreshPromise = null;
+	});
+	return refreshPromise;
 }
 
 function loadIncludeAi() {
@@ -572,7 +611,65 @@ function saveCreds(creds) {
 }
 
 function signedIn() {
-	return Boolean(state.account?.email);
+	return Boolean(state.account?.token || state.account?.refreshToken || state.cookieAuthed);
+}
+
+function loadLocalOwner() {
+	try {
+		return localStorage.getItem(LOCAL_OWNER_KEY) || '';
+	} catch {
+		return '';
+	}
+}
+
+function saveLocalOwner(email) {
+	const clean = String(email || '').trim().toLowerCase();
+	if (!clean) return;
+	try {
+		localStorage.setItem(LOCAL_OWNER_KEY, clean);
+	} catch {
+		/* private mode */
+	}
+}
+
+function clearLocalSnapshot() {
+	audio.pause();
+	try {
+		readStop(true);
+		pauseSavedVideo();
+		videoSpeak.id = null;
+		videoSpeak.title = '';
+		videoSpeak.picture = '';
+		videoSpeak.audioUrl = '';
+		videoSpeak.muxed = false;
+		videoSpeak.picked = null;
+	} catch {
+		/* module media players not initialized yet */
+	}
+	state.doc = null;
+	state.dirty = false;
+	state.revision = 0;
+	state.hits = [];
+	state.quotes = {};
+	state.weather = null;
+	state.chatId = null;
+	state.noteId = null;
+	state.showId = null;
+	state.episodeId = null;
+	state.articleId = null;
+	state.videoId = null;
+	try {
+		localStorage.removeItem(SNAP_KEY);
+		localStorage.removeItem(LOCAL_OWNER_KEY);
+	} catch {
+		/* private mode */
+	}
+	writeCatalog([]).catch(() => {});
+}
+
+function outgoingDoc(doc) {
+	const slim = slimDoc(doc);
+	return state.includeAi ? slim : stripAiCredentials(slim);
 }
 
 function hasSync() {
@@ -725,16 +822,28 @@ async function pullAccount(opts = {}) {
 	state.busy = true;
 	if (!opts.quiet) setStatus('Syncing…');
 	try {
-		const remote = await apiJson('/api/vault', { token: state.account.token, timeout: VAULT_TIMEOUT_MS });
+		const remote = await apiJson('/api/vault', { token: state.account?.token || '', timeout: VAULT_TIMEOUT_MS });
 		state.revision = remote.revision || 0;
 		if (!remote.document && remote.revision > 0) {
 			throw new Error('Could not read the account snapshot. Nothing was uploaded.');
 		}
+		if (state.account?.email) saveLocalOwner(state.account.email);
 		state.doc = keepFreshArticles(joinDocs(state.doc, remote.document), state.doc, startedAt);
 		state.doc = restoreCatalog(state.doc, await loadCatalog());
 		const saved = saveSnapshot(state.doc);
 		const gen = editGen;
-		if (state.dirty || !remote.document) await pushAccount({ quiet: true, skipConfirm: true, skipHydrate: true });
+		const needsPush = state.dirty || !remote.document;
+		if (needsPush) {
+			state.dirty = true;
+			const pushed = await pushAccount({
+				quiet: true,
+				skipConfirm: true,
+				skipHydrate: true,
+				nested: true,
+				rethrow: true,
+			});
+			if (!pushed) throw new Error('Could not upload merged snapshot.');
+		}
 		if (editGen === gen) state.dirty = false;
 		else maybeSyncSave();
 		state.hits = [];
@@ -769,7 +878,7 @@ async function push(opts = {}) {
 	state.busy = true;
 	if (!opts.quiet) setStatus('Pushing…');
 	try {
-		const blob = await encrypt(encodeUtf8(`${JSON.stringify(next, null, 2)}\n`), state.creds.encryptionKey);
+		const blob = await encrypt(encodeUtf8(JSON.stringify(outgoingDoc(next))), state.creds.encryptionKey);
 		await s3Put({ ...state.creds, authToken: state.account?.token || '' }, blob);
 		applyPushed(next, next, startedAt, gen);
 		state.status = `Pushed ${new Date(state.doc.exportedAt).toLocaleString()}`;
@@ -783,27 +892,36 @@ async function push(opts = {}) {
 
 async function pushAccount(opts = {}) {
 	ensureDoc();
+	const nested = Boolean(opts.nested);
 	const gen = editGen;
 	const startedAt = Date.now();
 	const next = { ...state.doc, exportedAt: startedAt };
-	state.busy = true;
-	if (!opts.quiet) setStatus('Syncing…');
+	if (!nested) {
+		state.busy = true;
+		if (!opts.quiet) setStatus('Syncing…');
+	}
 	try {
 		const remote = await apiJson('/api/vault', {
 			method: 'PUT',
-			token: state.account.token,
-			body: { document: slimDoc(next) },
+			token: state.account?.token || '',
+			body: { document: outgoingDoc(next) },
 			timeout: VAULT_TIMEOUT_MS,
 		});
 		applyPushed(next, remote.document || next, startedAt, gen);
 		state.revision = remote.revision || state.revision;
-		state.status = `Synced ${new Date(state.doc.exportedAt).toLocaleString()}`;
+		if (state.account?.email) saveLocalOwner(state.account.email);
+		if (!nested) state.status = `Synced ${new Date(state.doc.exportedAt).toLocaleString()}`;
 		if (!opts.skipHydrate) hydrateMedia().catch(() => {});
+		return true;
 	} catch (err) {
+		if (opts.rethrow) throw err;
 		if (!opts.quiet) state.status = statusFromError(err);
+		return false;
 	} finally {
-		state.busy = false;
-		finishSyncPaint();
+		if (!nested) {
+			state.busy = false;
+			finishSyncPaint();
+		}
 	}
 }
 
@@ -997,6 +1115,7 @@ function go(tab, prompt) {
 	}
 	if (changingPage) state.speedMenu = false;
 	if (tab !== 'article') state.articleId = tab === 'read' ? state.articleId : null;
+	if (tab !== 'video') state.videoId = tab === 'videos' ? state.videoId : null;
 	if (changingPage && (tab === 'pods' || tab === 'show')) {
 		refreshPodcastFeeds({ rerender: true }).catch(() => {});
 	}
@@ -1913,7 +2032,7 @@ function podcastCatalogScreen(kind) {
 	const episodes = kind === 'recent'
 		? recentEpisodes(bag.shows, bag.episodes, bag.progress)
 		: catalogEpisodes(bag.shows, bag.episodes);
-	const shows = new Map((bag.shows || []).map((show) => [show.feedUrl, show]));
+	const shows = new Map((bag.shows || []).map((show) => [feedKey(show.feedUrl), show]));
 	if (!episodes.length) wrap.append(empty(kind === 'recent' ? 'No recent episodes.' : 'No episodes yet.'));
 	appendWindow(wrap, episodes, (episode) => {
 		const progress = byId.get(episode.id);
@@ -1926,7 +2045,7 @@ function podcastCatalogScreen(kind) {
 		}
 		return listRow({
 			title: episode.title,
-			subtitle: shows.get(episode.showId)?.title || '',
+			subtitle: shows.get(feedKey(episode.showId))?.title || '',
 			trail: episodeActions(episode, progress, {
 				download: kind === 'recent',
 				plus,
@@ -2023,7 +2142,7 @@ function downloadEpisode(episode) {
 function showScreen() {
 	const wrap = document.createElement('div');
 	const bag = podcastsOf(state.doc);
-	const show = bag.shows.find((item) => item.feedUrl === state.showId);
+	const show = bag.shows.find((item) => feedKey(item.feedUrl) === feedKey(state.showId));
 	if (!show) {
 		wrap.append(empty('Show missing.'));
 		return wrap;
@@ -2031,11 +2150,12 @@ function showScreen() {
 	wrap.append(section(show.title));
 	const byId = progressMap(bag.progress);
 	const newest = show.episodeOrder !== 'OLDEST';
+	const targetKey = feedKey(show.feedUrl);
 	const list = bag.episodes
-		.filter((item) => item.showId === show.feedUrl)
+		.filter((item) => feedKey(item.showId) === targetKey)
 		.sort((a, b) => (newest ? (b.pubDate || 0) - (a.pubDate || 0) : (a.pubDate || 0) - (b.pubDate || 0)));
 	if (!list.length) {
-		const failed = feedFailed.has(String(show.feedUrl || '').toLowerCase());
+		const failed = feedFailed.has(targetKey);
 		wrap.append(empty(
 			!feedInFlight && failed
 				? 'Could not refresh this feed. Leave and reopen the show to retry.'
@@ -2055,7 +2175,7 @@ function episodeScreen() {
 		wrap.append(empty('Episode missing.'));
 		return wrap;
 	}
-	const show = bag.shows.find((item) => item.feedUrl === episode.showId);
+	const show = bag.shows.find((item) => feedKey(item.feedUrl) === feedKey(episode.showId));
 	const showLine = document.createElement('p');
 	showLine.className = 'hint';
 	showLine.textContent = show?.title || '';
@@ -2063,14 +2183,10 @@ function episodeScreen() {
 	h.textContent = episode.title;
 	wrap.append(showLine, h);
 	if (episode.enclosureUrl) {
-		if (audio.src !== episode.enclosureUrl) {
-			const p = progressMap(bag.progress).get(episode.id);
-			audio.src = episode.enclosureUrl;
-			audio.playbackRate = state.speed;
-			if (p?.positionMs) audio.currentTime = p.positionMs / 1000;
-		}
+		loadPodcastEpisode(episode, bag);
 		const durMs = playerDurationMs(episode);
-		const posMs = audio.currentTime * 1000;
+		const savedPos = progressMap(bag.progress).get(episode.id)?.positionMs || 0;
+		const posMs = audio.readyState >= 1 ? audio.currentTime * 1000 : savedPos;
 		const posRow = document.createElement('div');
 		posRow.className = 'player-meta';
 		const pos = document.createElement('p');
@@ -2115,7 +2231,7 @@ function episodeScreen() {
 	if (episode.description) {
 		const notes = document.createElement('div');
 		notes.className = 'note-preview';
-		const plain = episode.description.replace(/<[^>]+>/g, '');
+		const plain = decodeHtml(episode.description.replace(/<[^>]+>/g, ''));
 		notes.append(notesWithTimestamps(plain));
 		wrap.append(section('Show notes'), notes);
 	}
@@ -2128,7 +2244,7 @@ function settingsScreen() {
 	wrap.append(accountCard(), autoSyncCard(), weatherCard(), includeAiCard(), aiAccessCard(), s3Card());
 	const note = document.createElement('p');
 	note.className = 'footer-note';
-	note.innerHTML = `Preferred: a <strong>builder.cdr.xyz</strong> account. Sign-in merges this browser with the account. It does not replace either side. Opt in below so the phone includes the API key and OAuth tokens for ?. S3 is optional. <a href="${DOCS}">Manual</a>. Built by <a href="https://cdr.xyz">Cedar Labs</a>.`;
+	note.innerHTML = `Preferred: a <strong>builder.cdr.xyz</strong> account. Sign-in merges local data when anonymous or signing back into the same account, and wipes local data when signing out or switching accounts. Opt in below so the phone includes the API key and OAuth tokens for ?. S3 is optional. <a href="${DOCS}">Manual</a>. Built by <a href="https://cdr.xyz">Cedar Labs</a>.`;
 	wrap.append(note);
 	return wrap;
 }
@@ -2245,7 +2361,21 @@ function includeAiCard() {
 	body.textContent = state.includeAi ? '[x] Include AI credentials' : '[ ] Include AI credentials';
 	row.append(body);
 	row.addEventListener('click', () => {
-		saveIncludeAi(!state.includeAi);
+		const next = !state.includeAi;
+		saveIncludeAi(next);
+		if (next) {
+			let local = '';
+			try {
+				local = String(localStorage.getItem(LOCAL_AI_KEY) || '').trim();
+			} catch {
+				local = '';
+			}
+			if (local) {
+				ensureDoc();
+				mutate({ settings: { ...(state.doc.settings || {}), apiKey: local } });
+				return;
+			}
+		}
 		render();
 	});
 	const hint = document.createElement('p');
@@ -2303,9 +2433,13 @@ function aiAccessCard() {
 		} catch {
 			/* private mode */
 		}
-		if (state.includeAi && key) {
-			ensureDoc();
-			mutate({ settings: { ...(state.doc.settings || {}), apiKey: key } });
+		if (key) {
+			if (state.includeAi) {
+				ensureDoc();
+				mutate({ settings: { ...(state.doc.settings || {}), apiKey: key } });
+			}
+		} else if (state.doc?.settings?.apiKey) {
+			mutate({ settings: { ...(state.doc.settings || {}), apiKey: '' } });
 		}
 		setStatus(key ? 'Saved an API key on this browser.' : 'Cleared the browser API key.');
 	});
@@ -2872,6 +3006,7 @@ async function submitAccount(form, mode) {
 	const data = new FormData(form);
 	const email = String(data.get('email') || '').trim();
 	const password = String(data.get('password') || '');
+	const prevOwner = loadLocalOwner() || state.account?.email || '';
 	state.busy = true;
 	setStatus(mode === 'signup' ? 'Creating account…' : 'Signing in…');
 	try {
@@ -2880,8 +3015,11 @@ async function submitAccount(form, mode) {
 		const body = mode === 'signup' ? { email, password, code } : { email, password };
 		const res = await apiJson(path, { method: 'POST', body });
 		await storeAccountCredential(email, password);
+		if (shouldWipeLocalSnapshot(prevOwner, res.email)) clearLocalSnapshot();
 		state.account = accountRecord(res);
+		state.cookieAuthed = true;
 		saveAccount(state.account);
+		saveLocalOwner(res.email);
 		state.status = `Signed in as ${res.email}`;
 		await pull();
 	} catch (err) {
@@ -2904,7 +3042,9 @@ async function signOut() {
 	}
 	localStorage.removeItem(ACCOUNT_KEY);
 	state.account = accountRecord({});
-	setStatus('Signed out. Local snapshot stays on this device.');
+	state.cookieAuthed = false;
+	clearLocalSnapshot();
+	setStatus('Signed out. Local snapshot cleared from this device.');
 }
 
 function showRow(show) {
@@ -2926,7 +3066,7 @@ function showRow(show) {
 		onContextMenu: () => {
 			if (show.feedUrl === 'saved-articles' || show.feedUrl === 'saved-videos') return;
 			const bag = podcastsOf(state.doc);
-			const key = String(show.feedUrl || '').toLowerCase();
+			const key = feedKey(show.feedUrl);
 			const deletedShowAt = { ...(bag.deletedShowAt || {}), [key]: Date.now() };
 			mutate({ podcasts: { ...bag, ...unsubscribe(bag.shows, bag.episodes, bag.progress, show.feedUrl), deletedShowAt } });
 		},
@@ -3059,7 +3199,7 @@ function nowPlayingBar() {
 			return mediaNowPlaying(video.title || 'Video', 'Saved Videos', true, () => {
 				state.videoId = video.id;
 				go('video');
-			}, () => videoAudio.pause());
+			}, () => pauseSavedVideo());
 		}
 	}
 	if (podcastIndexShowsArticle(readSpeak.playing, Boolean(readSpeak.id), podcastPlaying)) {
@@ -3077,7 +3217,7 @@ function nowPlayingBar() {
 	if (!episode) return null;
 	const progress = progressMap(bag.progress).get(episode.id);
 	if (finished(progress) && audio.paused) return null;
-	const show = bag.shows.find((item) => item.feedUrl === episode.showId);
+	const show = bag.shows.find((item) => feedKey(item.feedUrl) === feedKey(episode.showId));
 	return mediaNowPlaying(episode.title, show?.title || '', !audio.paused, () => {
 		state.tab = 'episode';
 		state.showId = episode.showId;
@@ -3326,9 +3466,9 @@ async function refreshPodcastFeeds(opts = {}) {
 }
 
 function openShow() {
-	const id = String(state.showId || '').toLowerCase();
+	const id = feedKey(state.showId);
 	if (!id) return null;
-	return podcastsOf(state.doc).shows.find((show) => String(show.feedUrl || '').toLowerCase() === id) || null;
+	return podcastsOf(state.doc).shows.find((show) => feedKey(show.feedUrl) === id) || null;
 }
 
 function onPodcastScreen() {
@@ -3349,7 +3489,7 @@ function paintPodcastScreens() {
 
 function applyOneFeed(feedUrl, feed) {
 	const bag = podcastsOf(state.doc);
-	const key = String(feedUrl || '').toLowerCase();
+	const key = feedKey(feedUrl);
 	if (key) {
 		if (feed) feedFailed.delete(key);
 		else feedFailed.add(key);
@@ -3369,7 +3509,7 @@ function applyOneFeed(feedUrl, feed) {
 }
 
 async function fetchOneShow(show) {
-	const key = String(show?.feedUrl || '').toLowerCase();
+	const key = feedKey(show?.feedUrl);
 	if (!key || feedFetching.has(key)) return null;
 	feedFetching.add(key);
 	try {
@@ -3483,12 +3623,48 @@ async function subscribeHit(hit, rerender = true) {
 	}
 	const merged = mergeFeed(bag.shows, bag.episodes, feed);
 	const deletedShowAt = { ...(bag.deletedShowAt || {}) };
-	delete deletedShowAt[String(hit.feedUrl || '').toLowerCase()];
+	delete deletedShowAt[feedKey(hit.feedUrl)];
 	mutate({ podcasts: { ...bag, shows: merged.shows, episodes: merged.episodes, deletedShowAt } });
 	state.hits = [];
 	state.tab = 'show';
 	state.showId = hit.feedUrl;
 	if (rerender) render();
+}
+
+let podcastSeekAbort = null;
+
+function seekAudioWhenReady(el, seconds) {
+	podcastSeekAbort?.abort();
+	podcastSeekAbort = null;
+	if (!(seconds > 0)) return;
+	const apply = () => {
+		try {
+			el.currentTime = seconds;
+		} catch {
+			/* media not seekable yet */
+		}
+		updatePlayerChrome();
+	};
+	if (el.readyState >= 1) {
+		apply();
+	} else {
+		const ac = new AbortController();
+		podcastSeekAbort = ac;
+		el.addEventListener('loadedmetadata', apply, { once: true, signal: ac.signal });
+	}
+}
+
+function loadPodcastEpisode(episode, bag = podcastsOf(state.doc)) {
+	if (!episode?.enclosureUrl) return;
+	if (sameMediaSrc(audio, episode.enclosureUrl)) return;
+	const p = progressMap(bag.progress).get(episode.id);
+	audio.src = episode.enclosureUrl;
+	audio.playbackRate = state.speed;
+	if (p?.positionMs > 0) seekAudioWhenReady(audio, p.positionMs / 1000);
+	else {
+		podcastSeekAbort?.abort();
+		podcastSeekAbort = null;
+	}
 }
 
 function playingId() {
@@ -3499,11 +3675,10 @@ function playingId() {
 function togglePlay(episode) {
 	playbackOwner = 'podcast';
 	readStop(true);
-	videoAudio.pause();
+	pauseSavedVideo();
 	publishPodcastSession(episode);
-	if (audio.src !== episode.enclosureUrl) {
-		audio.src = episode.enclosureUrl;
-	}
+	loadPodcastEpisode(episode);
+	audio.playbackRate = state.speed;
 	if (audio.paused) audio.play().catch((err) => setStatus(err.message || 'Playback failed'));
 	else audio.pause();
 	render();
@@ -3511,14 +3686,15 @@ function togglePlay(episode) {
 
 function checkpoint(force, ended = false) {
 	if (!state.episodeId || !state.doc) return;
+	const bag = podcastsOf(state.doc);
+	const prev = progressMap(bag.progress).get(state.episodeId);
 	const pos = Math.floor(audio.currentTime * 1000);
-	const dur = Math.floor((audio.duration || 0) * 1000);
+	if (audio.readyState < 1 && pos === 0 && (prev?.positionMs || 0) > 0 && !ended) return;
+	const dur = Number.isFinite(audio.duration) && audio.duration > 0 ? Math.floor(audio.duration * 1000) : 0;
 	const now = Date.now();
 	if (!force && now - lastSavedAt < PLAY_SAVE_MS && Math.abs(pos - lastSavedPos) < PLAY_SAVE_MS) return;
 	lastSavedAt = now;
 	lastSavedPos = pos;
-	const bag = podcastsOf(state.doc);
-	const prev = progressMap(bag.progress).get(state.episodeId);
 	const next = {
 		episodeId: state.episodeId,
 		positionMs: pos,
@@ -3526,6 +3702,7 @@ function checkpoint(force, ended = false) {
 		lastPlayedAt: now,
 		finished: ended || finished({ ...prev, positionMs: pos, durationMs: dur || prev?.durationMs || 0 }),
 		skipped: false,
+		savedAt: prev?.savedAt || 0,
 	};
 	state.doc = { ...state.doc, podcasts: { ...bag, progress: upsertProgress(bag.progress, next) } };
 	state.dirty = true;
@@ -3722,8 +3899,7 @@ function playerDurationMs(episode) {
 }
 
 function skipBy(deltaMs) {
-	const cap = Number.isFinite(audio.duration) && audio.duration > 0 ? audio.duration : 0;
-	audio.currentTime = Math.min(Math.max(0, audio.currentTime + deltaMs / 1000), cap || audio.currentTime + deltaMs / 1000);
+	audio.currentTime = clampSkipSeconds(audio.currentTime, deltaMs, audio.duration);
 	checkpoint(true);
 	updatePlayerChrome();
 }
@@ -4054,24 +4230,169 @@ function fileInput() {
 
 const videoAudio = new Audio();
 videoAudio.preload = 'none';
-const videoSpeak = { id: null, playing: false, title: '' };
+const videoEl = document.createElement('video');
+videoEl.className = 'video-frame';
+videoEl.controls = true;
+videoEl.playsInline = true;
+videoEl.preload = 'none';
+const videoSpeak = {
+	id: null,
+	playing: false,
+	title: '',
+	audioOnly: false,
+	picture: '',
+	audioUrl: '',
+	muxed: false,
+	picked: null,
+};
+let syncingVideo = false;
+
+function videoUsesMuxed() {
+	return Boolean(videoSpeak.muxed && !videoSpeak.audioOnly && videoSpeak.picture);
+}
+
+function videoUsesSplit() {
+	return Boolean(!videoSpeak.muxed && !videoSpeak.audioOnly && videoSpeak.picture && videoSpeak.audioUrl);
+}
+
+function updateVideoPlayButton() {
+	const btn = document.getElementById('video-play-btn');
+	if (!btn) return;
+	const playing = videoSpeak.playing && videoSpeak.id === state.videoId;
+	btn.textContent = playing ? 'pause' : 'play';
+}
+
+function notifyVideoState(playing) {
+	videoSpeak.playing = playing;
+	if (playbackOwner === 'video' && navigator.mediaSession) {
+		navigator.mediaSession.playbackState = playing ? 'playing' : 'paused';
+	}
+	if (state.tab === 'video') updateVideoPlayButton();
+	else render();
+}
+
+function pauseSavedVideo() {
+	syncingVideo = true;
+	try {
+		videoEl.pause();
+		videoAudio.pause();
+	} finally {
+		syncingVideo = false;
+	}
+	notifyVideoState(false);
+}
+
+function resumeSavedVideo() {
+	if (!videoSpeak.id) return Promise.resolve();
+	playbackOwner = 'video';
+	readStop(true);
+	audio.pause();
+	if (videoUsesMuxed()) {
+		videoAudio.pause();
+		return videoEl.play();
+	}
+	if (videoUsesSplit()) {
+		videoEl.muted = true;
+		if (Math.abs(videoAudio.currentTime - videoEl.currentTime) > 0.3) {
+			try { videoAudio.currentTime = videoEl.currentTime; } catch { /* ignore */ }
+		}
+		return Promise.all([videoEl.play().catch(() => {}), videoAudio.play()]);
+	}
+	return videoAudio.play();
+}
+
+function seekVideoWhenReady(el, seconds) {
+	if (!(seconds > 0)) return;
+	const apply = () => {
+		try { el.currentTime = seconds; } catch { /* ignore */ }
+	};
+	if (el.readyState >= 1) apply();
+	else el.addEventListener('loadedmetadata', apply, { once: true });
+}
+
+videoEl.addEventListener('play', () => {
+	if (videoUsesSplit() && !syncingVideo) {
+		syncingVideo = true;
+		try {
+			if (Math.abs(videoAudio.currentTime - videoEl.currentTime) > 0.3) {
+				try { videoAudio.currentTime = videoEl.currentTime; } catch { /* ignore */ }
+			}
+			if (videoAudio.paused) videoAudio.play().catch(() => {});
+		} finally {
+			syncingVideo = false;
+		}
+	}
+	if (videoUsesMuxed() || videoUsesSplit()) notifyVideoState(true);
+});
+videoEl.addEventListener('pause', () => {
+	if (videoUsesSplit() && !syncingVideo) {
+		syncingVideo = true;
+		try {
+			if (!videoAudio.paused) videoAudio.pause();
+		} finally {
+			syncingVideo = false;
+		}
+	}
+	if (videoUsesMuxed() || videoUsesSplit()) notifyVideoState(false);
+});
+videoEl.addEventListener('seeking', () => {
+	if (videoUsesSplit() && !syncingVideo) {
+		try { videoAudio.currentTime = videoEl.currentTime; } catch { /* ignore */ }
+	}
+});
+videoEl.addEventListener('seeked', () => {
+	if (videoUsesSplit() && !syncingVideo) {
+		try { videoAudio.currentTime = videoEl.currentTime; } catch { /* ignore */ }
+	}
+});
+videoEl.addEventListener('waiting', () => {
+	if (videoUsesSplit() && !syncingVideo && !videoAudio.paused) {
+		syncingVideo = true;
+		try { videoAudio.pause(); } finally { syncingVideo = false; }
+	}
+});
+videoEl.addEventListener('playing', () => {
+	if (videoUsesSplit() && !syncingVideo) {
+		syncingVideo = true;
+		try {
+			if (Math.abs(videoAudio.currentTime - videoEl.currentTime) > 0.3) {
+				try { videoAudio.currentTime = videoEl.currentTime; } catch { /* ignore */ }
+			}
+			if (videoAudio.paused && !videoEl.paused) videoAudio.play().catch(() => {});
+		} finally {
+			syncingVideo = false;
+		}
+	}
+});
+videoEl.addEventListener('ratechange', () => {
+	if (videoUsesSplit()) videoAudio.playbackRate = videoEl.playbackRate;
+});
+
 videoAudio.addEventListener('play', () => {
-	videoSpeak.playing = true;
-	if (playbackOwner === 'video' && navigator.mediaSession) navigator.mediaSession.playbackState = 'playing';
-	render();
+	if (videoUsesSplit() && !syncingVideo && videoEl.paused) {
+		syncingVideo = true;
+		try {
+			if (Math.abs(videoEl.currentTime - videoAudio.currentTime) > 0.3) {
+				try { videoEl.currentTime = videoAudio.currentTime; } catch { /* ignore */ }
+			}
+			videoEl.play().catch(() => {});
+		} finally {
+			syncingVideo = false;
+		}
+	}
+	if (!videoUsesMuxed()) notifyVideoState(true);
 });
 videoAudio.addEventListener('pause', () => {
-	videoSpeak.playing = false;
-	if (playbackOwner === 'video' && navigator.mediaSession) navigator.mediaSession.playbackState = 'paused';
-	render();
+	if (videoUsesSplit() && !syncingVideo && !videoEl.paused) {
+		syncingVideo = true;
+		try { videoEl.pause(); } finally { syncingVideo = false; }
+	}
+	if (!videoUsesMuxed()) notifyVideoState(false);
 });
 
 async function resolveVideo(raw) {
-	const headers = {};
-	if (state.account?.token) headers.authorization = `Bearer ${state.account.token}`;
-	const res = await fetch(`/api/videos/resolve?url=${encodeURIComponent(raw)}`, {
-		headers,
-		credentials: 'include',
+	const res = await apiFetch(`/api/videos/resolve?url=${encodeURIComponent(raw)}`, {
+		token: state.account?.token || '',
 	});
 	const data = await res.json().catch(() => ({}));
 	if (!res.ok) throw new Error(data.error || 'Could not play that video.');
@@ -4103,7 +4424,7 @@ async function submitVideo(text) {
 		state.videoId = id;
 		state.draft = '';
 		go('video');
-		await playSavedVideo(videosOf(state.doc).videos.find((item) => item.id === id), false);
+		await playSavedVideo(videosOf(state.doc).videos.find((item) => item.id === id), Boolean(videoSpeak.audioOnly), picked);
 	} catch (err) {
 		setStatus(err.message || 'Could not play that video.');
 	} finally {
@@ -4111,32 +4432,100 @@ async function submitVideo(text) {
 	}
 }
 
-async function playSavedVideo(video, audioOnly) {
+async function playSavedVideo(video, audioOnly = false, resolved = null) {
 	if (!video) return;
 	playbackOwner = 'video';
 	readStop(true);
 	audio.pause();
-	let picked;
-	try {
-		picked = await resolveVideo(video.url);
-	} catch (err) {
-		if (playbackOwner !== 'video') return;
-		throw err;
+	let picked = resolved || (videoSpeak.id === video.id ? videoSpeak.picked : null);
+	if (!picked) {
+		try {
+			picked = await resolveVideo(video.url);
+		} catch (err) {
+			if (playbackOwner !== 'video') return;
+			throw err;
+		}
 	}
 	if (playbackOwner !== 'video') return;
+	const plan = videoPlaybackPlan(picked, audioOnly);
 	videoSpeak.id = video.id;
 	videoSpeak.title = video.title;
-	videoSpeak.audioOnly = audioOnly;
-	videoSpeak.picture = audioOnly ? '' : picked.videoUrl;
-	videoSpeak.muxed = picked.muxed;
-	videoAudio.src = picked.audioUrl;
-	await videoAudio.play();
-	if (playbackOwner !== 'video') {
+	videoSpeak.audioOnly = Boolean(audioOnly);
+	videoSpeak.picture = plan.videoUrl;
+	videoSpeak.audioUrl = plan.audioUrl;
+	videoSpeak.muxed = Boolean(picked.muxed);
+	videoSpeak.picked = picked;
+	if (plan.useVideo) {
+		videoEl.muted = plan.muteVideo;
+		if (!sameMediaSrc(videoEl, plan.videoUrl)) videoEl.src = plan.videoUrl;
+	} else {
+		videoEl.pause();
+	}
+	if (plan.useAudio) {
+		if (!sameMediaSrc(videoAudio, plan.audioUrl)) videoAudio.src = plan.audioUrl;
+	} else {
 		videoAudio.pause();
+	}
+	render();
+	if (plan.useVideo && !plan.useAudio) {
+		await videoEl.play();
+	} else if (plan.useVideo && plan.useAudio) {
+		await Promise.all([videoEl.play().catch(() => {}), videoAudio.play()]);
+	} else if (plan.useAudio) {
+		await videoAudio.play();
+	}
+	if (playbackOwner !== 'video') {
+		pauseSavedVideo();
 		return;
 	}
 	publishVideoSession(video);
+	updateVideoPlayButton();
+}
+
+async function toggleVideoAudioOnly(video) {
+	const nextAudioOnly = !videoSpeak.audioOnly;
+	const active = videoSpeak.id === video.id && videoSpeak.picked;
+	if (!active) {
+		videoSpeak.audioOnly = nextAudioOnly;
+		render();
+		return;
+	}
+	const pos = videoUsesMuxed() ? videoEl.currentTime : videoAudio.currentTime;
+	const wasPlaying = videoSpeak.playing;
+	pauseSavedVideo();
+	const plan = videoPlaybackPlan(videoSpeak.picked, nextAudioOnly);
+	videoSpeak.audioOnly = nextAudioOnly;
+	videoSpeak.picture = plan.videoUrl;
+	videoSpeak.audioUrl = plan.audioUrl;
+	if (plan.useVideo) {
+		videoEl.muted = plan.muteVideo;
+		if (!sameMediaSrc(videoEl, plan.videoUrl)) videoEl.src = plan.videoUrl;
+		seekVideoWhenReady(videoEl, pos);
+	}
+	if (plan.useAudio) {
+		if (!sameMediaSrc(videoAudio, plan.audioUrl)) videoAudio.src = plan.audioUrl;
+		seekVideoWhenReady(videoAudio, pos);
+	}
 	render();
+	if (wasPlaying) {
+		await resumeSavedVideo().catch((err) => setStatus(err.message || 'Could not play that video.'));
+	}
+}
+
+function removeVideo(id) {
+	if (videoSpeak.id === id) {
+		pauseSavedVideo();
+		videoSpeak.id = null;
+		videoSpeak.title = '';
+		videoSpeak.picture = '';
+		videoSpeak.audioUrl = '';
+		videoSpeak.muxed = false;
+		videoSpeak.picked = null;
+	}
+	if (state.videoId === id) state.videoId = null;
+	const current = videosOf(state.doc);
+	mutate({ videos: deleteVideo(current, id, Date.now()) });
+	if (state.tab === 'video') go('videos');
 }
 
 const readSpeak = {
@@ -4369,7 +4758,9 @@ function probeAudio(article) {
 	const voice = voiceId(state.voice);
 	const hash = speechHash(article.text);
 	const total = storedPieces(article.text).length;
-	fetch(`/api/articles/audio?${new URLSearchParams({ id: article.id, voice, hash })}`, { credentials: 'include', cache: 'no-store' })
+	apiFetch(`/api/articles/audio?${new URLSearchParams({ id: article.id, voice, hash })}`, {
+		token: state.account?.token || '',
+	})
 		.then((res) => (res.ok ? res.json() : null))
 		.then((body) => {
 			if (!body || audioJobs.get(key)?.status === 'preparing' || audioJobs.get(key)?.status === 'failed') return;
@@ -4513,13 +4904,12 @@ function storedReady(article, index) {
 
 async function storeArticleAudio(article, voice, hash, index, blob) {
 	const query = new URLSearchParams({ id: article.id, voice, hash, index: String(index) });
-	const res = await fetch(`/api/articles/audio?${query}`, {
+	const res = await apiFetch(`/api/articles/audio?${query}`, {
 		method: 'POST',
 		headers: { accept: 'application/json', 'content-type': 'audio/mpeg' },
 		body: blob,
-		credentials: 'include',
-		cache: 'no-store',
-		signal: AbortSignal.timeout(60_000),
+		token: state.account?.token || '',
+		timeout: 60_000,
 	});
 	if (!res.ok) {
 		const body = await res.json().catch(() => ({}));
@@ -4529,7 +4919,7 @@ async function storeArticleAudio(article, voice, hash, index, blob) {
 
 async function loadStoredClip(article, index, plan, voice, hash) {
 	const query = new URLSearchParams({ id: article.id, voice, hash, index: String(index) });
-	let res = await fetch(`/api/articles/audio?${query}`, { credentials: 'include', cache: 'no-store' });
+	let res = await apiFetch(`/api/articles/audio?${query}`, { token: state.account?.token || '' });
 	if (res.status === 404) {
 		await requestBackendSpeech(article);
 		const url = storedFileUrl(article, index);
@@ -4544,13 +4934,12 @@ async function loadStoredClip(article, index, plan, voice, hash) {
 }
 
 function requestBackendSpeech(article) {
-	return fetch('/api/articles/audio', {
+	return apiFetch('/api/articles/audio', {
 		method: 'POST',
 		headers: { accept: 'application/json', 'content-type': 'application/json' },
 		body: JSON.stringify({ id: article.id, text: article.text, voice: voiceId(state.voice) }),
-		credentials: 'include',
-		cache: 'no-store',
-		signal: AbortSignal.timeout(SPEECH_WAIT_MS),
+		token: state.account?.token || '',
+		timeout: SPEECH_WAIT_MS,
 	}).then(async (res) => {
 		const body = await res.json().catch(() => ({}));
 		if (!res.ok) throw new Error(body.error || 'Could not prepare audio.');
@@ -4817,7 +5206,7 @@ function advanceRead(row) {
 async function readPlay(article, startMs) {
 	playbackOwner = 'article';
 	audio.pause();
-	videoAudio.pause();
+	pauseSavedVideo();
 	const held = readSpeak.audio;
 	readSpeak.token += 1;
 	const token = readSpeak.token;
@@ -4956,7 +5345,7 @@ function publishArticleSession(article) {
 function publishPodcastSession(episode) {
 	const session = navigator.mediaSession;
 	if (!session || typeof MediaMetadata === 'undefined') return;
-	const show = podcastsOf(state.doc).shows.find((item) => item.feedUrl === episode.showId);
+	const show = podcastsOf(state.doc).shows.find((item) => feedKey(item.feedUrl) === feedKey(episode.showId));
 	session.metadata = new MediaMetadata({
 		title: episode.title || 'Episode',
 		artist: show?.title || '',
@@ -4983,15 +5372,15 @@ function publishVideoSession(video) {
 		artist: 'Saved Videos',
 		album: 'Saved Videos',
 	});
-	session.playbackState = videoAudio.paused ? 'paused' : 'playing';
+	session.playbackState = videoSpeak.playing ? 'playing' : 'paused';
 	session.setActionHandler('play', () => {
-		if (playbackOwner !== 'video' || !videoAudio.paused) return;
-		videoAudio.play().catch(() => {});
+		if (playbackOwner !== 'video' || videoSpeak.playing) return;
+		resumeSavedVideo().catch(() => {});
 		session.playbackState = 'playing';
 	});
 	session.setActionHandler('pause', () => {
 		if (playbackOwner !== 'video') return;
-		videoAudio.pause();
+		pauseSavedVideo();
 		session.playbackState = 'paused';
 	});
 }
@@ -5162,7 +5551,7 @@ async function downloadArticle(article) {
 	articleTransfers.set(article.id, { received: 0, total: 0 });
 	paintArticleDownload(article.id);
 	try {
-		const res = await fetch(storedFileUrl(article, 0), { credentials: 'include' });
+		const res = await apiFetch(storedFileUrl(article, 0), { token: state.account?.token || '' });
 		if (!res.ok) throw new Error('Could not download audio.');
 		const total = Number(res.headers.get('content-length')) || 0;
 		const reader = res.body?.getReader();
@@ -5206,15 +5595,20 @@ function videosScreen() {
 	const bag = videosOf(state.doc);
 	if (!bag.videos.length) wrap.append(empty('Paste a YouTube URL.'));
 	bag.videos.forEach((video) => {
-		const row = document.createElement('button');
-		row.type = 'button';
-		row.className = 'row';
-		row.textContent = video.title || 'Video';
-		row.addEventListener('click', () => {
+		const line = document.createElement('div');
+		line.className = 'row';
+		const open = document.createElement('button');
+		open.type = 'button';
+		open.className = 'body todo-text';
+		open.textContent = video.title || 'Video';
+		open.addEventListener('click', () => {
 			state.videoId = video.id;
 			go('video');
 		});
-		wrap.append(row);
+		const del = button('×', () => removeVideo(video.id), 'ghost danger');
+		del.setAttribute('aria-label', 'delete video');
+		line.append(open, del);
+		wrap.append(line);
 	});
 	return wrap;
 }
@@ -5228,23 +5622,31 @@ function videoScreen() {
 	}
 	wrap.append(title(video.title || 'Video'));
 	if (video.author) wrap.append(empty(video.author));
-	if (videoSpeak.id === video.id && videoSpeak.picture) {
-		const picture = document.createElement('video');
-		picture.className = 'video-frame';
-		picture.controls = true;
-		picture.src = videoSpeak.picture;
-		picture.play().catch(() => {});
-		wrap.append(picture);
+	if (videoSpeak.id === video.id && !videoSpeak.audioOnly && videoSpeak.picture) {
+		if (!sameMediaSrc(videoEl, videoSpeak.picture)) videoEl.src = videoSpeak.picture;
+		videoEl.muted = !videoSpeak.muxed;
+		wrap.append(videoEl);
 	}
+	const actions = document.createElement('div');
+	actions.className = 'actions';
 	const play = document.createElement('button');
+	play.id = 'video-play-btn';
 	play.type = 'button';
 	play.className = 'ghost';
 	play.textContent = videoSpeak.playing && videoSpeak.id === video.id ? 'pause' : 'play';
 	play.addEventListener('click', () => {
-		if (videoSpeak.playing && videoSpeak.id === video.id) videoAudio.pause();
-		else playSavedVideo(video, false).catch((err) => setStatus(err.message || 'Could not play that video.'));
+		if (videoSpeak.playing && videoSpeak.id === video.id) pauseSavedVideo();
+		else playSavedVideo(video, Boolean(videoSpeak.audioOnly)).catch((err) => setStatus(err.message || 'Could not play that video.'));
 	});
-	wrap.append(play);
+	const audioToggle = button(
+		videoSpeak.audioOnly ? 'with video' : 'audio only',
+		() => toggleVideoAudioOnly(video),
+		videoSpeak.audioOnly ? 'primary' : 'ghost',
+	);
+	audioToggle.setAttribute('aria-pressed', videoSpeak.audioOnly ? 'true' : 'false');
+	const remove = button('remove', () => removeVideo(video.id), 'ghost danger');
+	actions.append(play, audioToggle, remove);
+	wrap.append(actions);
 	return wrap;
 }
 

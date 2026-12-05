@@ -157,6 +157,48 @@ export function addVideo(videos, video, now = Date.now()) {
 	return sortedVideos([next, ...kept]).slice(0, MAX_VIDEOS);
 }
 
+export function videoPlaybackPlan(picked, audioOnly = false) {
+	if (!picked) {
+		return { useVideo: false, useAudio: false, muteVideo: false, videoUrl: '', audioUrl: '' };
+	}
+	if (audioOnly || !picked.videoUrl) {
+		return {
+			useVideo: false,
+			useAudio: Boolean(picked.audioUrl),
+			muteVideo: false,
+			videoUrl: '',
+			audioUrl: picked.audioUrl || '',
+		};
+	}
+	if (picked.muxed) {
+		return {
+			useVideo: true,
+			useAudio: false,
+			muteVideo: false,
+			videoUrl: picked.videoUrl,
+			audioUrl: '',
+		};
+	}
+	return {
+		useVideo: true,
+		useAudio: Boolean(picked.audioUrl),
+		muteVideo: true,
+		videoUrl: picked.videoUrl,
+		audioUrl: picked.audioUrl || '',
+	};
+}
+
+export function deleteVideo(bag, id, now = Date.now()) {
+	const current = bag || {};
+	const key = String(id || '');
+	return {
+		...current,
+		videos: (current.videos || []).filter((item) => String(item.id) !== key),
+		deletedIds: key ? [...new Set([...(current.deletedIds || []), key])] : [...(current.deletedIds || [])],
+		deletedAt: key ? { ...(current.deletedAt || {}), [key]: now } : { ...(current.deletedAt || {}) },
+	};
+}
+
 export function deletedIdsAfterAdd(deletedIds, id) {
 	return (deletedIds || []).filter((item) => item !== id);
 }

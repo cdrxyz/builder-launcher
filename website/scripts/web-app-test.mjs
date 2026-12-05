@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
-import { readFile } from 'node:fs/promises';
+import { readdir, readFile } from 'node:fs/promises';
 import test from 'node:test';
 import { decrypt, encodeUtf8, encrypt, MAGIC } from '../public/web/crypto.js';
-import { alignOpenOrder, displayDoneTodos, displayOpenTodos, doneTodos, moveOpenItems, noteRank, noteTitle, notesByEdited, openTodos, seedNote, taskRank, TASK_COMPLETE_FADE_MS, TASK_COMPLETE_HOLD_MS } from '../public/web/items.js';
+import { alignOpenOrder, displayDoneTodos, displayOpenTodos, doneTodos, moveOpenItems, newId, noteRank, noteTitle, notesByEdited, openTodos, seedNote, taskRank, TASK_COMPLETE_FADE_MS, TASK_COMPLETE_HOLD_MS } from '../public/web/items.js';
 import { renderMarkdown } from '../public/web/markdown.js';
 import { credentialsReady, objectUrl, regionFor, sign } from '../public/web/s3.js';
 import {
@@ -29,7 +29,14 @@ import {
 	quoteStats,
 	cagr,
 	cagrStats,
+	clampSkipSeconds,
+	compactEpisode,
+	decode,
+	feedKey,
+	mergeFeed,
+	parseDuration,
 	timestamps,
+	unsubscribe,
 	watchlist,
 } from '../public/web/media.js';
 import {
@@ -956,7 +963,7 @@ test('command dock keeps extra bottom space on iPhone standalone PWA', async () 
 		css,
 		/@media \(display-mode: standalone\) \{\s*\.command-dock \{\s*padding-bottom:\s*max\(3\.5rem, calc\(2\.25rem \+ env\(safe-area-inset-bottom, 0px\)\)\)/s,
 	);
-	assert.match(sw, /builder-launcher-web-v66/);
+	assert.match(sw, /builder-launcher-web-v67/);
 	assert.match(sw, /\/api\/articles\/live/);
 	assert.match(sw, /content-type': 'audio\/mpeg'/);
 });
@@ -1293,4 +1300,201 @@ test('a saved article restores the reading place and uploads it like a podcast',
 	const service = await readFile(new URL('../../app/src/main/java/xyz/cdr/builderlauncher/read/ArticlePlaybackService.kt', import.meta.url), 'utf8');
 	assert.match(service, /AccountSync\.pulse\(\)/);
 	assert.match(service, /shouldUploadPlayback/);
+});
+
+test('service worker caches every imported web module and handles offline navigation', async () => {
+	const webDir = new URL('../public/web/', import.meta.url);
+	const files = (await readdir(webDir)).filter((name) => name.endsWith('.js'));
+	const imported = new Set();
+	for (const name of files) {
+		const src = await readFile(new URL(name, webDir), 'utf8');
+		for (const match of src.matchAll(/(?:import|export)[\s\S]*?from\s*['"](\.\/[^'"]+\.js)['"]/g)) {
+			imported.add(match[1]);
+		}
+		for (const match of src.matchAll(/import\s*['"](\.\/[^'"]+\.js)['"]/g)) {
+			imported.add(match[1]);
+		}
+	}
+	assert.ok(imported.has('./sync-quiet.js'));
+	const sw = await readFile(new URL('sw.js', webDir), 'utf8');
+	const shellMatch = sw.match(/const SHELL = \[([\s\S]*?)\];/);
+	assert.ok(shellMatch, 'SHELL array exists in sw.js');
+	const shellEntries = new Set([...shellMatch[1].matchAll(/['"]([^'"]+)['"]/g)].map((m) => m[1]));
+	for (const mod of imported) {
+		assert.ok(shellEntries.has(mod), `sw.js SHELL is missing imported module ${mod}`);
+	}
+	assert.match(sw, /req\.mode === 'navigate'/);
+	assert.match(sw, /ignoreSearch:\s*true/);
+	assert.match(sw, /caches\.match\('\.\/index\.html'\)/);
+});
+
+test('newId appends random base36 chars so same-ms creations do not collide', () => {
+	const now = 1_700_000_000_000;
+	const prefix = now.toString(36);
+	const seen = new Set();
+	for (let i = 0; i < 64; i += 1) {
+		const id = newId(now);
+		assert.ok(id.startsWith(prefix), id);
+		assert.equal(id.length, prefix.length + 4);
+		assert.match(id.slice(prefix.length), /^[0-9a-z]{4}$/);
+		seen.add(id);
+	}
+	assert.equal(seen.size, 64);
+});
+
+test('pullAccount propagates nested push failures and S3 push slims payloads', async () => {
+	const js = await readFile(new URL('../public/web/app.js', import.meta.url), 'utf8');
+	const pullBody = js.slice(js.indexOf('async function pullAccount('), js.indexOf('async function push('));
+	const pushBody = js.slice(js.indexOf('async function push('), js.indexOf('async function pushAccount('));
+	const pushAccountBody = js.slice(js.indexOf('async function pushAccount('), js.indexOf('function pulledLabel('));
+	assert.match(pullBody, /nested:\s*true/);
+	assert.match(pullBody, /rethrow:\s*true/);
+	assert.match(pushAccountBody, /if \(!nested\) \{\s*state\.busy = true;/);
+	assert.match(pushAccountBody, /if \(opts\.rethrow\) throw err;/);
+	assert.match(pushAccountBody, /return true;/);
+	assert.match(pushAccountBody, /return false;/);
+	assert.match(pushAccountBody, /if \(!nested\) \{\s*state\.busy = false;/);
+	assert.match(pushBody, /JSON\.stringify\(outgoingDoc\(next\)\)/);
+	assert.doesNotMatch(pushBody, /JSON\.stringify\(next, null, 2\)/);
+});
+
+test('auth session, owner isolation, AI credential stripping, and audio bearer retry', async () => {
+	const { apiFetch, setAccountRefresher, shouldWipeLocalSnapshot } = await import('../public/web/account.js');
+	const { stripAiCredentials } = await import('../public/web/merge.js');
+
+	// User Decision A3: merge anonymous or same-account; wipe on different account
+	assert.equal(shouldWipeLocalSnapshot('', 'alice@example.com'), false);
+	assert.equal(shouldWipeLocalSnapshot('alice@example.com', 'ALICE@example.com '), false);
+	assert.equal(shouldWipeLocalSnapshot('alice@example.com', 'bob@example.com'), true);
+
+	// stripAiCredentials removes apiKey and oauth* without mutating original doc
+	const original = {
+		exportedAt: 10,
+		settings: {
+			provider: 'XAI',
+			weatherPlace: 'Kitchener',
+			apiKey: 'sk-secret',
+			oauthAccess: 'acc',
+			oauthRefresh: 'ref',
+			oauthAccount: 'acct',
+			oauthExpiresAtEpochMs: 999,
+		},
+	};
+	const stripped = stripAiCredentials(original);
+	assert.equal(stripped.settings.provider, 'XAI');
+	assert.equal(stripped.settings.weatherPlace, 'Kitchener');
+	assert.equal(stripped.settings.apiKey, undefined);
+	assert.equal(stripped.settings.oauthAccess, undefined);
+	assert.equal(stripped.settings.oauthRefresh, undefined);
+	assert.equal(stripped.settings.oauthAccount, undefined);
+	assert.equal(stripped.settings.oauthExpiresAtEpochMs, undefined);
+	assert.equal(original.settings.apiKey, 'sk-secret');
+
+	// apiFetch sends Authorization Bearer and retries once on 401 via accountRefresher
+	const realFetch = globalThis.fetch;
+	const seenAuth = [];
+	let refreshCalls = 0;
+	try {
+		globalThis.fetch = async (url, init) => {
+			seenAuth.push(init?.headers?.authorization || '');
+			if (seenAuth.length === 1) return new Response('unauthorized', { status: 401 });
+			return new Response(JSON.stringify({ ok: true }), { status: 200 });
+		};
+		setAccountRefresher(async () => {
+			refreshCalls += 1;
+			return 'fresh-token';
+		});
+		const res = await apiFetch('/api/articles/audio?id=r1', { token: 'stale-token' });
+		assert.equal(res.status, 200);
+		assert.equal(refreshCalls, 1);
+		assert.deepEqual(seenAuth, ['Bearer stale-token', 'Bearer fresh-token']);
+	} finally {
+		setAccountRefresher(null);
+		globalThis.fetch = realFetch;
+	}
+
+	const js = await readFile(new URL('../public/web/app.js', import.meta.url), 'utf8');
+	assert.match(js, /function signedIn\(\) \{\s*return Boolean\(state\.account\?\.token \|\| state\.account\?\.refreshToken \|\| state\.cookieAuthed\);/);
+	assert.match(js, /apiJson\('\/api\/auth\/me', \{ token: state\.account\?\.token \}\)/);
+	assert.match(js, /let refreshPromise = null;/);
+	assert.match(js, /if \(refreshPromise\) return refreshPromise;/);
+	assert.match(js, /LOCAL_OWNER_KEY/);
+	assert.match(js, /function clearLocalSnapshot\(\)/);
+	assert.match(js, /if \(shouldWipeLocalSnapshot\(prevOwner, res\.email\)\) clearLocalSnapshot\(\);/);
+	const signOutBody = js.slice(js.indexOf('async function signOut('), js.indexOf('function showRow('));
+	assert.match(signOutBody, /clearLocalSnapshot\(\)/);
+	assert.match(signOutBody, /state\.cookieAuthed = false/);
+	assert.doesNotMatch(js, /fetch\(`\/api\/articles\/audio/);
+	assert.doesNotMatch(js, /fetch\('\/api\/articles\/audio'/);
+	assert.match(js, /apiFetch\(`\/api\/articles\/audio/);
+	assert.match(js, /apiFetch\('\/api\/articles\/audio'/);
+	assert.match(js, /state\.includeAi \? slim : stripAiCredentials\(slim\)/);
+	const includeAiBody = js.slice(js.indexOf('function includeAiCard('), js.indexOf('function aiView('));
+	assert.match(includeAiBody, /localStorage\.getItem\(LOCAL_AI_KEY\)/);
+	assert.match(includeAiBody, /apiKey:\s*local/);
+	const aiAccessBody = js.slice(js.indexOf('function aiAccessCard('), js.indexOf('function openChat('));
+	assert.match(aiAccessBody, /apiKey:\s*''/);
+});
+
+test('podcast parseDuration, skip clamp, case-insensitive feeds, entity decode, and Safari resume', async () => {
+	// parseDuration always multiplies plain seconds by 1000 (even > 1000s)
+	assert.equal(parseDuration('600'), 600_000);
+	assert.equal(parseDuration('1000'), 1_000_000);
+	assert.equal(parseDuration('1001'), 1_001_000);
+	assert.equal(parseDuration('3600'), 3_600_000);
+	assert.equal(parseDuration('1:02:03'), 3_723_000);
+	assert.equal(parseDuration('12:34'), 754_000);
+
+	// skipBy clamp handles NaN duration safely without going negative
+	assert.equal(clampSkipSeconds(5, -15_000, Number.NaN), 0);
+	assert.equal(clampSkipSeconds(5, 15_000, Number.NaN), 20);
+	assert.equal(clampSkipSeconds(55, 15_000, 60), 60);
+	assert.equal(clampSkipSeconds(10, -5_000, 60), 5);
+
+	// Case-insensitive feedUrl/showId normalization across media.js
+	assert.equal(feedKey(' HTTPS://Example.COM/Feed.XML '), 'https://example.com/feed.xml');
+	const shows = [{ feedUrl: 'https://Example.COM/rss', title: 'Mixed Case Show' }];
+	const episodes = [{ id: 'ep1', showId: 'https://example.com/rss', title: 'Ep 1', pubDate: 100 }];
+	const progress = [{ episodeId: 'ep1', positionMs: 5000, durationMs: 600_000, lastPlayedAt: 50 }];
+	const rows = homeRows(shows, episodes, progress);
+	assert.equal(rows.some((r) => r.kind === 'continue' && r.show.title === 'Mixed Case Show'), true);
+	const merged = mergeFeed(shows, episodes, {
+		show: { feedUrl: 'https://example.com/rss', title: 'Updated' },
+		episodes: [{ id: 'ep2', showId: 'https://example.com/rss', title: 'Ep 2', pubDate: 200 }],
+	});
+	assert.equal(merged.shows.length, 1);
+	assert.deepEqual(merged.episodes.map((e) => e.id), ['ep2']);
+	const afterUnsub = unsubscribe(shows, episodes, progress, 'HTTPS://EXAMPLE.COM/RSS');
+	assert.equal(afterUnsub.shows.length, 0);
+	assert.equal(afterUnsub.episodes.length, 0);
+	assert.equal(afterUnsub.progress.length, 0);
+
+	// Upgraded decode() covers named and numeric entities
+	assert.equal(
+		decode('A&nbsp;B &apos;C&apos; &mdash; &ndash; &lsquo;x&rsquo; &ldquo;y&rdquo;&hellip; &#39; &#8217; &#x2014;'),
+		"A B 'C' — – ‘x’ “y”… ' ’ —",
+	);
+	const rss = parseRss(
+		`<rss><channel><title>Show &mdash; Live</title>
+			<item><title>Ep &#8217;1&#x2026;</title><guid>g1</guid><enclosure url="https://cdn/a.mp3"/><itunes:duration>3600</itunes:duration>
+			<description><![CDATA[<p>Hello&nbsp;world &mdash; it&rsquo;s great&hellip;</p>]]></description></item>
+		</channel></rss>`,
+		'https://x/rss',
+	);
+	assert.equal(rss.show.title, 'Show — Live');
+	assert.equal(rss.episodes[0].title, 'Ep ’1…');
+	assert.equal(rss.episodes[0].durationMs, 3_600_000);
+	assert.equal(rss.episodes[0].description, 'Hello world — it’s great…');
+	const compact = compactEpisode({ id: 'e1', showId: 'https://x/rss', description: '<p>Hi&nbsp;&mdash;&nbsp;&#x2019;</p>' });
+	assert.equal(compact.description, 'Hi — ’');
+
+	// app.js Safari/iOS resume, playbackRate, savedAt preservation, and show-notes decode
+	const js = await readFile(new URL('../public/web/app.js', import.meta.url), 'utf8');
+	assert.match(js, /sameMediaSrc\(audio, episode\.enclosureUrl\)/);
+	assert.match(js, /if \(el\.readyState >= 1\)/);
+	assert.match(js, /addEventListener\('loadedmetadata', apply, \{ once: true/);
+	assert.match(js, /audio\.addEventListener\('loadedmetadata', \(\) => \{\s*audio\.playbackRate = state\.speed;/);
+	assert.match(js, /savedAt:\s*prev\?\.savedAt \|\| 0/);
+	assert.match(js, /clampSkipSeconds\(audio\.currentTime, deltaMs, audio\.duration\)/);
+	assert.match(js, /decodeHtml\(episode\.description\.replace\(\/<\[\^>\]\+>\/g, ''\)\)/);
 });

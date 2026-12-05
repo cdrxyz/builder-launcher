@@ -5,7 +5,7 @@ export function signupCodeOpens(code) {
 }
 
 export const OVERWRITE_WARNING =
-	'This will overwrite any local data on this device (todos, notes, chats, pins, stocks, podcasts, articles, alarms, and settings). OAuth tokens on this phone stay unless the snapshot includes them. Continue?';
+	'S3 pull or signing into a different account will overwrite any local data on this device (todos, notes, chats, pins, stocks, podcasts, articles, alarms, and settings). Signing into the same account or from an anonymous device merges local data. OAuth tokens on this device stay unless the snapshot includes them. Continue?';
 
 /** Vault and auth calls. Longer than RSS/Yahoo so a large snapshot can finish. */
 export const API_TIMEOUT_MS = 20_000;
@@ -118,6 +118,36 @@ export function accountRecord(session) {
 		token: session?.token || '',
 		refreshToken: session?.refreshToken || '',
 	};
+}
+
+export function normalizeEmail(email) {
+	return String(email || '').trim().toLowerCase();
+}
+
+export function shouldWipeLocalSnapshot(localOwner, incomingEmail) {
+	const prev = normalizeEmail(localOwner);
+	const next = normalizeEmail(incomingEmail);
+	return Boolean(prev && next && prev !== next);
+}
+
+export async function apiFetch(path, { method = 'GET', headers = {}, body, token, timeout, allowRefresh = true } = {}) {
+	const nextHeaders = { ...headers };
+	if (token) nextHeaders.authorization = `Bearer ${token}`;
+	const init = {
+		method,
+		headers: nextHeaders,
+		body,
+		credentials: 'include',
+		cache: 'no-store',
+	};
+	if (timeout != null) init.signal = AbortSignal.timeout(timeout);
+	const res = await fetch(path, init);
+	if (res.status === 401 && allowRefresh && accountRefresher && path !== '/api/auth/refresh') {
+		await res.body?.cancel?.();
+		const next = await accountRefresher();
+		if (next) return apiFetch(path, { method, headers, body, token: next, timeout, allowRefresh: false });
+	}
+	return res;
 }
 
 export async function apiJson(path, { method = 'GET', body, token, timeout = API_TIMEOUT_MS, allowRefresh = true } = {}) {
