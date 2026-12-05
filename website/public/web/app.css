@@ -592,6 +592,198 @@ main.home-main {
 	background: #000;
 }
 
+.video-stage {
+	margin: 0.4rem 0 0.6rem;
+	background: #000;
+	border: 1px solid var(--line);
+}
+
+.video-stage .video-frame {
+	max-height: min(44dvh, 360px);
+}
+
+.video-author {
+	margin: 0.15rem 0 0.4rem;
+}
+
+.video-selectors {
+	display: flex;
+	align-items: center;
+	gap: 0.4rem;
+}
+
+.video-select {
+	background: var(--surface);
+	border: 1px solid var(--line);
+	color: var(--fg);
+	font: inherit;
+	font-size: 0.85rem;
+	padding: 0.3rem 0.45rem;
+	cursor: pointer;
+}
+
+.video-transport {
+	margin: 0.35rem 0 0.5rem;
+}
+
+.video-play-btn {
+	min-width: 5.5rem;
+}
+
+.video-search-results {
+	margin-bottom: 0.75rem;
+	padding-bottom: 0.5rem;
+	border-bottom: 1px solid var(--line);
+}
+
+.video-search-header {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 0.5rem;
+	margin-bottom: 0.25rem;
+}
+
+.video-section-label {
+	margin: 0.75rem 0 0.25rem;
+}
+
+.video-chapters {
+	margin-top: 0.75rem;
+}
+
+.video-chapter {
+	align-items: baseline;
+}
+
+.video-chapter.active {
+	border-left: 2px solid var(--accent);
+	padding-left: 0.5rem;
+}
+
+.video-chapter-ts {
+	color: var(--accent);
+	min-width: 3.2rem;
+}
+
+.video-description {
+	margin-top: 0.85rem;
+	border-top: 1px solid var(--line);
+	padding-top: 0.5rem;
+}
+
+.video-description summary {
+	color: var(--muted);
+	cursor: pointer;
+	padding: 0.25rem 0;
+}
+
+.video-description-body {
+	margin: 0.4rem 0 0;
+	white-space: pre-wrap;
+	overflow-wrap: anywhere;
+	color: var(--muted);
+	font-size: 0.85rem;
+	line-height: 1.45;
+}
+
+.floating-video {
+	position: fixed;
+	right: 1rem;
+	bottom: 5.25rem;
+	z-index: 50;
+	width: min(16.5rem, calc(100vw - 1.5rem));
+	background: var(--surface);
+	border: 1px solid var(--line);
+	box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
+	display: flex;
+	flex-direction: column;
+	overflow: hidden;
+}
+
+.floating-video-bar {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 0.35rem;
+	padding: 0.25rem 0.45rem;
+	background: var(--surface-alt);
+	border-bottom: 1px solid var(--line);
+	cursor: grab;
+	touch-action: none;
+	user-select: none;
+}
+
+.floating-video-bar:active {
+	cursor: grabbing;
+}
+
+.floating-video-title {
+	font-size: 0.75rem;
+	color: var(--fg);
+	white-space: nowrap;
+	overflow: hidden;
+	text-overflow: ellipsis;
+}
+
+.floating-video-stage {
+	background: #000;
+}
+
+.floating-video-stage .video-frame {
+	width: 100%;
+	max-height: 150px;
+	display: block;
+}
+
+.floating-video-controls {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 0.25rem;
+	padding: 0.2rem 0.4rem;
+	border-top: 1px solid var(--line);
+	background: var(--surface);
+}
+
+.floating-video-controls .ghost {
+	font-size: 0.8rem;
+	padding: 0.25rem 0.35rem;
+}
+
+.offline-banner {
+	flex: none;
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 0.6rem;
+	margin: 0.15rem var(--chrome-inset) 0.25rem;
+	padding: 0.35rem 0.6rem;
+	border: 1px solid var(--line);
+	background: var(--surface);
+	color: var(--muted);
+	font-size: 0.8rem;
+}
+
+.offline-banner.sync-error {
+	border-color: var(--danger);
+	color: var(--danger);
+}
+
+.offline-banner-text {
+	min-width: 0;
+	overflow: hidden;
+	text-overflow: ellipsis;
+}
+
+.offline-retry {
+	flex: none;
+	font-size: 0.8rem;
+	padding: 0.15rem 0.35rem;
+	text-decoration: underline;
+	text-underline-offset: 2px;
+}
+
 .row {
 	display: flex;
 	align-items: flex-start;
@@ -839,7 +1031,10 @@ label span {
 
 .audio-state,
 .row .audio-state {
-	display: block;
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 0.45rem;
 	margin-top: 0.15rem;
 	color: var(--muted);
 	font-size: 0.8rem;
@@ -851,6 +1046,13 @@ label span {
 
 .audio-state.down {
 	color: var(--danger);
+}
+
+.audio-retry {
+	font-size: 0.8rem;
+	padding: 0.05rem 0.35rem;
+	border: 1px solid var(--accent);
+	color: var(--accent);
 }
 
 .audio-state[hidden] {

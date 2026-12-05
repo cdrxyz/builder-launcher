@@ -22,6 +22,23 @@ import {
 	videosOf,
 	youtubeId,
 } from '../public/web/videos.js';
+import {
+	VIDEO_SPEED_STEPS,
+	activeChapterIndex,
+	buildVideoResolveUrl,
+	buildVideoSearchUrl,
+	canUseBrowserPip,
+	clampFloatingPosition,
+	formatVideoSpeed,
+	isVideoUrlInput,
+	selectVideoQualityPlan,
+	shouldCheckpointVideo,
+	shouldShowFloatingVideo,
+	videoQualityOptions,
+	videoResolverQuery,
+	videoResumeSeconds,
+	videoTimeLabel,
+} from '../public/web/video-ui.js';
 import { mergeDocs, mergeVideoProgress as mergeVideoProgressFromMerge, slimDoc } from '../public/web/merge.js';
 
 test('a youtube link becomes an id', () => {
@@ -156,14 +173,16 @@ test('deleting a saved video records deletedIds and deletedAt and survives merge
 
 test('saved video UI keeps persistent video element, passes resolved streams, and offers delete and audio-only', async () => {
 	const js = await readFile(new URL('../public/web/app.js', import.meta.url), 'utf8');
+	const ui = await readFile(new URL('../public/web/video-ui.js', import.meta.url), 'utf8');
 	assert.match(js, /const videoEl = document\.createElement\('video'\);/);
 	const videoScreenBody = js.slice(js.indexOf('function videoScreen('), js.indexOf('function readScreen('));
 	assert.doesNotMatch(videoScreenBody, /document\.createElement\('video'\)/);
-	assert.match(videoScreenBody, /wrap\.append\(videoEl\)/);
-	assert.match(videoScreenBody, /audio only/);
-	assert.match(videoScreenBody, /removeVideo\(video\.id\)/);
+	assert.doesNotMatch(ui, /document\.createElement\('video'\)/);
+	assert.match(ui, /stage\.append\(videoEl\)/);
+	assert.match(ui, /audio only/);
+	assert.match(videoScreenBody, /onRemove: \(id\) => removeVideo\(id\)/);
 	const videosScreenBody = js.slice(js.indexOf('function videosScreen('), js.indexOf('function videoScreen('));
-	assert.match(videosScreenBody, /removeVideo\(video\.id\)/);
+	assert.match(videosScreenBody, /onRemoveVideo: \(id\) => removeVideo\(id\)/);
 	assert.match(js, /if \(state\.tab === 'video'\) updateVideoPlayButton\(\);/);
 	assert.match(js, /await playSavedVideo\(videosOf\(state\.doc\)\.videos\.find\(\(item\) => item\.id === id\), Boolean\(videoSpeak\.audioOnly\), picked\)/);
 	assert.match(js, /if \(tab !== 'video'\) state\.videoId = tab === 'videos' \? state\.videoId : null;/);
@@ -395,4 +414,146 @@ test('video progress upserts, merges with tie-breaks, survives slimDoc, and drop
 
 	const slim = slimDoc(merged);
 	assert.deepEqual(slim.videos.progress, merged.videos.progress);
+});
+
+test('video-ui helpers cover search/resolve URLs, qualities, speed, chapters, floating visibility, PiP, and progress checkpoint/resume', () => {
+	assert.deepEqual(VIDEO_SPEED_STEPS, [0.8, 1, 1.2, 1.5, 1.8, 2]);
+	assert.equal(formatVideoSpeed(1), '1×');
+	assert.equal(formatVideoSpeed(1.5), '1.5×');
+	assert.equal(formatVideoSpeed(0.8), '0.8×');
+
+	assert.equal(videoResolverQuery('https://pipedapi.kavin.rocks///'), 'https://pipedapi.kavin.rocks');
+	assert.equal(videoResolverQuery('http://insecure.example'), '');
+	assert.equal(videoResolverQuery('not a url'), '');
+	assert.equal(
+		buildVideoResolveUrl('https://youtu.be/dQw4w9WgXcQ', 'https://pipedapi.kavin.rocks/'),
+		'/api/videos/resolve?url=https%3A%2F%2Fyoutu.be%2FdQw4w9WgXcQ&resolver=https%3A%2F%2Fpipedapi.kavin.rocks',
+	);
+	assert.equal(
+		buildVideoSearchUrl('joinery tips', 'https://pipedapi.kavin.rocks'),
+		'/api/videos/search?q=joinery+tips&resolver=https%3A%2F%2Fpipedapi.kavin.rocks',
+	);
+	assert.equal(buildVideoSearchUrl('joinery tips', ''), '/api/videos/search?q=joinery+tips');
+	assert.equal(isVideoUrlInput('https://www.youtube.com/watch?v=dQw4w9WgXcQ'), true);
+	assert.equal(isVideoUrlInput('dQw4w9WgXcQ'), true);
+	assert.equal(isVideoUrlInput('woodworking joinery'), false);
+
+	const picked = {
+		id: 'dQw4w9WgXcQ',
+		videoUrl: 'https://v.test/360.mp4',
+		audioUrl: 'https://v.test/audio.m4a',
+		muxed: true,
+		qualities: [
+			{ label: '1080p', height: 1080, videoUrl: 'https://v.test/1080.mp4', audioUrl: 'https://v.test/audio.m4a', muxed: false },
+			{ label: '720p', height: 720, videoUrl: 'https://v.test/720.mp4', audioUrl: 'https://v.test/audio.m4a', muxed: false },
+			{ label: '360p', height: 360, videoUrl: 'https://v.test/360.mp4', audioUrl: 'https://v.test/audio.m4a', muxed: true },
+		],
+	};
+	assert.deepEqual(
+		videoQualityOptions(picked).map((o) => o.id),
+		['auto', '1080p', '720p', '360p', 'audio'],
+	);
+	const p1080 = selectVideoQualityPlan(picked, '1080p', false);
+	assert.equal(p1080.videoUrl, 'https://v.test/1080.mp4');
+	assert.equal(p1080.audioUrl, 'https://v.test/audio.m4a');
+	assert.equal(p1080.useVideo, true);
+	assert.equal(p1080.useAudio, true);
+	assert.equal(p1080.muteVideo, true);
+	assert.equal(p1080.muxed, false);
+	assert.equal(p1080.quality, '1080p');
+
+	const pAudio = selectVideoQualityPlan(picked, 'audio', false);
+	assert.equal(pAudio.useVideo, false);
+	assert.equal(pAudio.useAudio, true);
+	assert.equal(pAudio.audioOnly, true);
+	assert.equal(pAudio.quality, 'audio');
+
+	assert.equal(
+		shouldShowFloatingVideo({ tab: 'home', activeId: 'vdQw4w9WgXcQ', audioOnly: false, picture: 'https://v.test/360.mp4', floatingHidden: false }),
+		true,
+	);
+	assert.equal(
+		shouldShowFloatingVideo({ tab: 'video', activeId: 'vdQw4w9WgXcQ', audioOnly: false, picture: 'https://v.test/360.mp4', floatingHidden: false }),
+		false,
+	);
+	assert.equal(
+		shouldShowFloatingVideo({ tab: 'tasks', activeId: 'vdQw4w9WgXcQ', audioOnly: true, picture: 'https://v.test/360.mp4', floatingHidden: false }),
+		false,
+	);
+	assert.equal(
+		shouldShowFloatingVideo({ tab: 'tasks', activeId: 'vdQw4w9WgXcQ', audioOnly: false, picture: 'https://v.test/360.mp4', floatingHidden: true }),
+		false,
+	);
+
+	assert.deepEqual(
+		clampFloatingPosition({ left: -40, top: 900, width: 240, height: 180, viewportWidth: 400, viewportHeight: 700, margin: 8 }),
+		{ left: 8, top: 512 },
+	);
+
+	const chapters = [
+		{ title: 'Intro', startMs: 0 },
+		{ title: 'Build', startMs: 60_000 },
+		{ title: 'Outro', startMs: 180_000 },
+	];
+	assert.equal(activeChapterIndex(chapters, 0), 0);
+	assert.equal(activeChapterIndex(chapters, 65_000), 1);
+	assert.equal(activeChapterIndex(chapters, 200_000), 2);
+	assert.equal(activeChapterIndex([], 10_000), -1);
+
+	assert.equal(canUseBrowserPip({ pictureInPictureEnabled: true }, { disablePictureInPicture: false, requestPictureInPicture() {} }), true);
+	assert.equal(canUseBrowserPip({ pictureInPictureEnabled: false }, { disablePictureInPicture: false, requestPictureInPicture() {} }), false);
+	assert.equal(canUseBrowserPip({ pictureInPictureEnabled: true }, { disablePictureInPicture: true, requestPictureInPicture() {} }), false);
+
+	assert.equal(shouldCheckpointVideo({ activeId: 'v1', positionMs: 6000, lastSavedAt: 0, lastSavedPos: 0, now: 5000, force: false }), true);
+	assert.equal(shouldCheckpointVideo({ activeId: 'v1', positionMs: 500, lastSavedAt: 0, lastSavedPos: 0, now: 5000, force: false }), false);
+	assert.equal(shouldCheckpointVideo({ activeId: 'v1', positionMs: 500, lastSavedAt: 4000, lastSavedPos: 0, now: 5000, force: true }), true);
+	assert.equal(videoResumeSeconds({ positionMs: 42_000, durationMs: 120_000 }), 42);
+	assert.equal(videoResumeSeconds({ positionMs: 118_000, durationMs: 120_000 }), 0);
+	assert.equal(videoTimeLabel(65_000, 125_000), '1:05 / 2:05');
+});
+
+test('PWA wires YouTube search, NewPipe player controls, floating mini-player outside #app, browser PiP, progress sync, and resolver setting', async () => {
+	const app = await readFile(new URL('../public/web/app.js', import.meta.url), 'utf8');
+	const ui = await readFile(new URL('../public/web/video-ui.js', import.meta.url), 'utf8');
+	const css = await readFile(new URL('../public/web/app.css', import.meta.url), 'utf8');
+
+	// Search vs URL handling
+	assert.match(app, /if \(!isVideoUrlInput\(raw\)\) \{\s*await searchYouTubeVideos\(raw\);/);
+	assert.match(app, /buildVideoSearchUrl\(q, videoResolverUrl\(\)\)/);
+	assert.match(app, /buildVideoResolveUrl\(raw, videoResolverUrl\(\)\)/);
+	assert.match(ui, /video-search-results/);
+	assert.match(ui, /onPickSearchHit\?\.\(hit\)/);
+
+	// Floating mini-player persists outside #app on document.body and moves videoEl before app.replaceChildren()
+	assert.match(ui, /root\.id = 'floating-video'/);
+	assert.match(ui, /doc\.body\.append\(root\)/);
+	assert.match(ui, /setPointerCapture\?\.\(event\.pointerId\)/);
+	assert.match(ui, /clampFloatingPosition\(/);
+	assert.match(app, /if \(state\.tab !== 'video'\) syncFloatingVideo\(\);\s*app\.replaceChildren\(\);/);
+
+	// Browser PiP + split audio sync + Fullscreen + Float
+	assert.match(app, /videoEl\.requestPictureInPicture\(\)/);
+	assert.match(app, /document\.exitPictureInPicture\(\)/);
+	assert.match(app, /videoEl\.addEventListener\('enterpictureinpicture'/);
+	assert.match(app, /videoEl\.addEventListener\('leavepictureinpicture'/);
+	assert.match(app, /videoEl\.requestFullscreen/);
+	assert.match(app, /webkitEnterFullscreen/);
+	assert.match(app, /function floatCurrentVideo\(/);
+
+	// NewPipe controls: scrub, -15s/+15s, speed, quality, chapters, description, progress checkpoint & resume
+	assert.match(ui, /id = 'video-scrub'/);
+	assert.match(ui, /id = 'video-speed'/);
+	assert.match(ui, /id = 'video-quality'/);
+	assert.match(ui, /button\('-15s'/);
+	assert.match(ui, /button\('\+15s'/);
+	assert.match(ui, /className = 'video-chapters'/);
+	assert.match(ui, /className = 'video-description'/);
+	assert.match(app, /upsertVideoProgress\(/);
+	assert.match(app, /videoResumeSeconds\(/);
+	assert.match(app, /progress: bag\.progress/);
+
+	// Settings custom video resolver URL
+	assert.match(app, /function videoSettingsCard\(/);
+	assert.match(app, /'videoResolverUrl'/);
+	assert.match(css, /\.floating-video \{/);
 });
