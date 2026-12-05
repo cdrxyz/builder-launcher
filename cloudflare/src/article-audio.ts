@@ -165,7 +165,7 @@ async function storeAudio(request: Request, url: URL, vault: R2Bucket, userId: s
 	return Response.json({ ready: true, hash, voice, index }, { headers: { 'cache-control': 'no-store' } });
 }
 
-async function spokenText(text: string, bearer: string): Promise<string> {
+async function spokenText(text: string, bearer: string): Promise<{ text: string; cleaned: boolean }> {
 	const plain = stripSpeechNoise(text);
 	try {
 		const res = await fetch('https://api.x.ai/v1/chat/completions', {
@@ -189,33 +189,57 @@ async function spokenText(text: string, bearer: string): Promise<string> {
 			}),
 			signal: AbortSignal.timeout(60_000),
 		});
-		if (!res.ok) return plain;
+		if (!res.ok) return { text: plain, cleaned: false };
 		const data = (await res.json()) as { choices?: { message?: { content?: string } }[] };
 		const cleaned = String(data.choices?.[0]?.message?.content || '');
-		return acceptSpeechScript(plain, cleaned) ? cleaned.trim() : plain;
+		return acceptSpeechScript(plain, cleaned)
+			? { text: cleaned.trim(), cleaned: true }
+			: { text: plain, cleaned: true };
 	} catch {
-		return plain;
+		return { text: plain, cleaned: false };
 	}
 }
 
-function isAuthStatus(err: unknown): boolean {
-	return err instanceof SpeechHttpError && (err.status === 401 || err.status === 403);
+// xAI reports a bad or expired API key as HTTP 400 with an auth-like body, not 401/403.
+const AUTH_ERROR_DETAIL =
+	/\b(?:(?:incorrect|invalid|expired|revoked|missing)\s+(?:api[\s_-]?key|bearer(?:\s+token)?|access[\s_-]?token|oauth(?:\s+token)?|credentials?)|(?:api[\s_-]?key|access[\s_-]?token|bearer(?:\s+token)?|token)\s+(?:(?:is|has)\s+)?(?:invalid|incorrect|expired|revoked|disabled)|invalid_api_key|unauthenticated|unauthorized|authentication\s+failed)\b/i;
+
+function isAuthError(err: unknown): boolean {
+	if (!(err instanceof SpeechHttpError)) return false;
+	if (err.status === 401 || err.status === 403) return true;
+	return err.status === 400 && Boolean(err.detail) && AUTH_ERROR_DETAIL.test(err.detail);
+}
+
+async function clearRejectedOauth(vault: R2Bucket | undefined, rejected: string[]): Promise<void> {
+	const bad = new Set(rejected.map((token) => String(token || '').trim()).filter(Boolean));
+	if (!vault || !bad.size) return;
+	const stale = await readSpeechOauth(vault);
+	if (stale && bad.has(String(stale.accessToken || '').trim()) && stale.expiresAtEpochMs > Date.now()) {
+		await writeSpeechOauth(vault, { ...stale, accessToken: '', expiresAtEpochMs: 0 }).catch(() => {});
+	}
 }
 
 export async function synthesizeWithFallback(piece: string, voice: string, env: AudioEnv, suppliedBearer: string): Promise<ArrayBuffer> {
 	const tried = new Set<string>();
+	const rejected: string[] = [];
 	let lastErr: unknown = null;
 	let spoken: string | null = null;
+	let spokenCleaned = false;
 
 	const attempt = async (bearer: string): Promise<ArrayBuffer | null> => {
 		const token = String(bearer || '').trim();
 		if (!token || tried.has(token)) return null;
 		tried.add(token);
-		if (spoken === null) spoken = await spokenText(piece, token);
+		if (spoken === null || !spokenCleaned) {
+			const prepared = await spokenText(piece, token);
+			spoken = prepared.text;
+			spokenCleaned = prepared.cleaned;
+		}
 		try {
 			return await xaiSpeechBytes(spoken, voice, token, 1);
 		} catch (err) {
-			if (!isAuthStatus(err)) throw err;
+			if (!isAuthError(err)) throw err;
+			rejected.push(token);
 			lastErr = err;
 			return null;
 		}
@@ -225,16 +249,16 @@ export async function synthesizeWithFallback(piece: string, voice: string, env: 
 	const first = await attempt(primary);
 	if (first) return first;
 
-	// If cached OAuth token failed with 401/403, force-refresh OAuth (trying stored then env refresh token).
+	// Drop the cached OAuth access token that just failed auth so the next request does not retry it.
+	await clearRejectedOauth(env.VAULT, rejected);
+
+	// Force-refresh OAuth (trying stored then env refresh token).
 	const refreshed = await speechAccess(env, { forceRefresh: true });
 	const second = await attempt(refreshed);
 	if (second) return second;
 
-	// Clear stale cached accessToken in R2 if refresh failed so future requests do not re-try it.
-	const stale = await readSpeechOauth(env.VAULT);
-	if (stale && stale.accessToken === primary && stale.expiresAtEpochMs > Date.now()) {
-		await writeSpeechOauth(env.VAULT, { ...stale, accessToken: '', expiresAtEpochMs: 0 }).catch(() => {});
-	}
+	// A refreshed token can also be rejected; clear it before trying the Worker key.
+	await clearRejectedOauth(env.VAULT, rejected);
 
 	// Fall back to Worker API key, then caller-supplied xAI bearer if provided.
 	const third = await attempt(String(env.XAI_API_KEY || '').trim());

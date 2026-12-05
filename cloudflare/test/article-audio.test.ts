@@ -52,6 +52,10 @@ test('speechErrorDetail extracts concise JSON errors and ignores HTML WAF pages'
 		'Missing TTS permission',
 	);
 	assert.equal(speechErrorDetail('<!DOCTYPE html><html><body>403 Forbidden</body></html>'), '');
+	assert.equal(
+		speechErrorDetail(JSON.stringify({ code: 'Client specified an invalid argument', error: 'Incorrect API key provided: sk-test' })),
+		'Incorrect API key provided: sk-test',
+	);
 });
 
 test('xaiSpeechBytes sends User-Agent and throws SpeechHttpError with parsed detail on 403', async () => {
@@ -190,6 +194,177 @@ test('synthesizeWithFallback recovers from 403 on cached OAuth via refresh, XAI_
 		const updated = JSON.parse(new TextDecoder().decode(vault.store.get('speech-oauth/token.json')));
 		assert.equal(updated.accessToken, '');
 		assert.equal(updated.expiresAtEpochMs, 0);
+	} finally {
+		globalThis.fetch = origFetch;
+	}
+});
+
+test('synthesizeWithFallback treats an xAI 400 incorrect-API-key reply as an auth failure', async () => {
+	const origFetch = globalThis.fetch;
+	const ttsAuths: string[] = [];
+	const chatAuths: string[] = [];
+	const mp3 = new Uint8Array(128).fill(0x49);
+
+	globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+		const url = String(input);
+		const headers = new Headers(init?.headers);
+		if (url.includes('/oauth2/token')) {
+			return new Response(JSON.stringify({ error: 'invalid_grant' }), { status: 400 });
+		}
+		if (url.includes('/v1/chat/completions')) {
+			const auth = headers.get('authorization') || '';
+			chatAuths.push(auth);
+			if (auth === 'Bearer worker-api-key') {
+				return new Response(JSON.stringify({ choices: [{ message: { content: '' } }] }), { status: 200 });
+			}
+			return new Response(JSON.stringify({ error: 'Incorrect API key provided' }), { status: 400 });
+		}
+		if (url.includes('/v1/tts')) {
+			const auth = headers.get('authorization') || '';
+			ttsAuths.push(auth);
+			if (auth === 'Bearer worker-api-key') {
+				return new Response(mp3, { status: 200, headers: { 'content-type': 'audio/mpeg' } });
+			}
+			return new Response(
+				JSON.stringify({
+					code: 'Client specified an invalid argument',
+					error: 'Incorrect API key provided: bad-key. You can obtain an API key from https://console.x.ai.',
+				}),
+				{ status: 400, headers: { 'content-type': 'application/json' } },
+			);
+		}
+		return new Response('not found', { status: 404 });
+	}) as typeof fetch;
+
+	try {
+		const vault = fakeVault({
+			'speech-oauth/token.json': JSON.stringify({
+				accessToken: 'stale-oauth-400',
+				refreshToken: 'dead-refresh',
+				expiresAtEpochMs: Date.now() + 3_600_000,
+			}),
+		});
+		const audio = await synthesizeWithFallback(
+			'A saved article paragraph for speech.',
+			'leo',
+			{ DB: {} as D1Database, VAULT: vault, XAI_API_KEY: 'worker-api-key' },
+			'user-xai-key',
+		);
+		assert.equal(audio.byteLength, 128);
+		assert.deepEqual(ttsAuths, ['Bearer stale-oauth-400', 'Bearer worker-api-key']);
+		// The failed bearer must not leave uncleaned text cached for the working bearer.
+		assert.deepEqual(chatAuths, ['Bearer stale-oauth-400', 'Bearer worker-api-key']);
+		const updated = JSON.parse(new TextDecoder().decode(vault.store.get('speech-oauth/token.json')));
+		assert.equal(updated.accessToken, '');
+		assert.equal(updated.expiresAtEpochMs, 0);
+	} finally {
+		globalThis.fetch = origFetch;
+	}
+});
+
+test('synthesizeWithFallback clears a refreshed OAuth token that xAI rejects', async () => {
+	const origFetch = globalThis.fetch;
+	const ttsAuths: string[] = [];
+	let refreshCalls = 0;
+	const mp3 = new Uint8Array(128).fill(0x49);
+
+	globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+		const url = String(input);
+		const headers = new Headers(init?.headers);
+		if (url.includes('/oauth2/token')) {
+			refreshCalls += 1;
+			return new Response(
+				JSON.stringify({ access_token: 'fresh-bad-oauth', refresh_token: 'rotated-refresh', expires_in: 3600 }),
+				{ status: 200, headers: { 'content-type': 'application/json' } },
+			);
+		}
+		if (url.includes('/v1/chat/completions')) {
+			return new Response(JSON.stringify({ choices: [{ message: { content: '' } }] }), { status: 200 });
+		}
+		if (url.includes('/v1/tts')) {
+			const auth = headers.get('authorization') || '';
+			ttsAuths.push(auth);
+			if (auth === 'Bearer worker-api-key') {
+				return new Response(mp3, { status: 200, headers: { 'content-type': 'audio/mpeg' } });
+			}
+			return new Response(JSON.stringify({ error: 'Incorrect API key provided' }), {
+				status: 400,
+				headers: { 'content-type': 'application/json' },
+			});
+		}
+		return new Response('not found', { status: 404 });
+	}) as typeof fetch;
+
+	try {
+		const vault = fakeVault({
+			'speech-oauth/token.json': JSON.stringify({
+				accessToken: 'stale-oauth',
+				refreshToken: 'good-refresh',
+				expiresAtEpochMs: Date.now() + 3_600_000,
+			}),
+		});
+		const audio = await synthesizeWithFallback(
+			'A saved article paragraph for speech.',
+			'leo',
+			{ DB: {} as D1Database, VAULT: vault, XAI_API_KEY: 'worker-api-key' },
+			'user-xai-key',
+		);
+		assert.equal(audio.byteLength, 128);
+		assert.deepEqual(ttsAuths, ['Bearer stale-oauth', 'Bearer fresh-bad-oauth', 'Bearer worker-api-key']);
+		assert.equal(refreshCalls, 1);
+		const updated = JSON.parse(new TextDecoder().decode(vault.store.get('speech-oauth/token.json')));
+		assert.equal(updated.accessToken, '');
+		assert.equal(updated.expiresAtEpochMs, 0);
+		assert.equal(updated.refreshToken, 'rotated-refresh');
+	} finally {
+		globalThis.fetch = origFetch;
+	}
+});
+
+test('synthesizeWithFallback does not retry a non-auth 400', async () => {
+	const origFetch = globalThis.fetch;
+	const ttsAuths: string[] = [];
+
+	globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+		const url = String(input);
+		const headers = new Headers(init?.headers);
+		if (url.includes('/v1/chat/completions')) {
+			return new Response(JSON.stringify({ choices: [{ message: { content: '' } }] }), { status: 200 });
+		}
+		if (url.includes('/v1/tts')) {
+			ttsAuths.push(headers.get('authorization') || '');
+			return new Response(JSON.stringify({ error: 'Text is too long for this voice' }), {
+				status: 400,
+				headers: { 'content-type': 'application/json' },
+			});
+		}
+		return new Response('not found', { status: 404 });
+	}) as typeof fetch;
+
+	try {
+		const vault = fakeVault({
+			'speech-oauth/token.json': JSON.stringify({
+				accessToken: 'cached-oauth',
+				refreshToken: 'refresh',
+				expiresAtEpochMs: Date.now() + 3_600_000,
+			}),
+		});
+		await assert.rejects(
+			() =>
+				synthesizeWithFallback(
+					'A saved article paragraph for speech.',
+					'leo',
+					{ DB: {} as D1Database, VAULT: vault, XAI_API_KEY: 'worker-api-key' },
+					'user-xai-key',
+				),
+			(err: unknown) => {
+				assert.ok(err instanceof SpeechHttpError);
+				assert.equal(err.status, 400);
+				assert.match(err.message, /Text is too long/);
+				return true;
+			},
+		);
+		assert.deepEqual(ttsAuths, ['Bearer cached-oauth']);
 	} finally {
 		globalThis.fetch = origFetch;
 	}
