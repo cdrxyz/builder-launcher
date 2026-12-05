@@ -25,7 +25,7 @@ WidgetButton {
         if (pressedButton !== Qt.LeftButton)
             return
         if (!popupOpen)
-            ensureResident()
+            probeDesk(true)
         popupOpen = !popupOpen
     }
 
@@ -75,7 +75,10 @@ WidgetButton {
 
     property var status: ({})
     property double now: 0
-    readonly property bool live: !!status.at && (now - status.at) < 6000
+    property bool statusPresent: false
+    property bool deskAlive: false
+    property bool initialLoaded: false
+    readonly property bool live: statusPresent && deskAlive
 
     function close() { popupOpen = false }
 
@@ -108,35 +111,89 @@ WidgetButton {
     // One try per eight seconds. A click after the desk has quit may try again.
     // The login spawn must not be undone by a later timer, so this is not polled.
     property double residentAttempt: 0
-    property var pendingCommand: []
+    property var pendingCommands: []
     property int commandTries: 0
+    property bool probeSpawnOnFail: false
+
+    function probeDesk(spawnOnFail) {
+        if (spawnOnFail)
+            probeSpawnOnFail = true
+        if (!pingProc.running)
+            pingProc.running = true
+    }
 
     function ensureResident() {
         if (live || !bar)
             return
         var nowMs = Date.now()
-        if (nowMs - residentAttempt < 8000)
-            return
-        residentAttempt = nowMs
-        bar.run(Util.shellQuote(deskProgram) + " --resident")
+        if (nowMs - residentAttempt >= 8000) {
+            residentAttempt = nowMs
+            bar.run(Util.shellQuote(deskProgram) + " --resident")
+        }
+        if (!commandHold.running) {
+            commandTries = 0
+            commandHold.start()
+        }
     }
 
-    function shellCommand(args) {
-        if (!bar)
-            return
-        var all = [deskProgram, "bar"].concat(args)
-        bar.run(all.map(function (part) { return Util.shellQuote(part) }).join(" "))
+    function focusDeskCommand() {
+        return "hyprctl dispatch " + Util.shellQuote("focuswindow class:^(builder-launcher)$")
     }
 
-    function command(args) {
-        ensureResident()
+    function formatBarCommand(entry) {
+        var all = [deskProgram, "bar"].concat(entry.args)
+        var cmd = all.map(function (part) { return Util.shellQuote(part) }).join(" ")
+        if (entry.focus)
+            cmd += " && " + focusDeskCommand()
+        return cmd
+    }
+
+    function drainPendingCommands() {
+        if (!live || pendingCommands.length === 0)
+            return
+        commandHold.stop()
+        var queue = pendingCommands
+        pendingCommands = []
+        var parts = []
+        for (var i = 0; i < queue.length; ++i)
+            parts.push(formatBarCommand(queue[i]))
+        if (parts.length > 0 && bar)
+            bar.run(parts.join("; "))
+    }
+
+    function command(args, focus) {
+        var entry = { args: args, focus: !!focus }
         if (live) {
-            shellCommand(args)
+            if (bar)
+                bar.run(formatBarCommand(entry))
             return
         }
-        pendingCommand = args
-        commandTries = 0
-        commandHold.start()
+        pendingCommands = pendingCommands.concat([entry])
+        ensureResident()
+    }
+
+    Process {
+        id: pingProc
+        command: [root.deskProgram, "bar", "ping"]
+        onExited: function (exitCode) {
+            if (exitCode === 0) {
+                root.probeSpawnOnFail = false
+                root.deskAlive = true
+                if (!root.statusPresent)
+                    statusFile.reload()
+                else
+                    root.drainPendingCommands()
+                if (root.live && root.pendingCommands.length === 0)
+                    commandHold.stop()
+            } else {
+                root.deskAlive = false
+                root.status = ({})
+                if (root.probeSpawnOnFail) {
+                    root.probeSpawnOnFail = false
+                    root.ensureResident()
+                }
+            }
+        }
     }
 
     Timer {
@@ -147,23 +204,18 @@ WidgetButton {
             root.commandTries += 1
             if (root.live) {
                 stop()
-                var held = root.pendingCommand
-                root.pendingCommand = []
-                root.shellCommand(held)
+                root.drainPendingCommands()
                 return
             }
-            if (root.commandTries >= 25)
+            root.probeDesk(false)
+            if (root.commandTries >= 25) {
                 stop()
+                root.pendingCommands = []
+            }
         }
     }
 
-    Component.onCompleted: root.ensureResident()
-
-    function focusDesk() {
-        if (!bar)
-            return
-        bar.run("hyprctl dispatch " + Util.shellQuote("focuswindow class:^(builder-launcher)$"))
-    }
+    Component.onCompleted: root.probeDesk(true)
 
     function openPage(page, id) {
         popupOpen = false
@@ -172,8 +224,7 @@ WidgetButton {
             args.push(page)
         if (id)
             args.push(id)
-        command(args)
-        focusDesk()
+        command(args, true)
     }
 
     function addTypedTask(raw) {
@@ -213,19 +264,25 @@ WidgetButton {
         path: root.statusPath
         watchChanges: true
         printErrors: false
-        onLoaded: root.apply(text())
-        onFileChanged: reload()
-    }
-
-    Timer {
-        interval: 1000
-        running: true
-        repeat: true
-        triggeredOnStart: true
-        onTriggered: {
+        onLoaded: {
+            root.statusPresent = true
             root.now = Date.now()
-            statusFile.reload()
+            root.apply(text())
+            if (root.initialLoaded) {
+                root.deskAlive = true
+                root.drainPendingCommands()
+            } else {
+                root.initialLoaded = true
+                if (root.deskAlive)
+                    root.drainPendingCommands()
+            }
         }
+        onLoadFailed: {
+            root.statusPresent = false
+            root.deskAlive = false
+            root.status = ({})
+        }
+        onFileChanged: reload()
     }
 
     Timer {
@@ -415,7 +472,13 @@ WidgetButton {
                     height: Math.max(readingRow.implicitHeight, Style.space(22))
                     hoverEnabled: true
                     cursorShape: Qt.PointingHandCursor
-                    onClicked: root.openPage("articles")
+                    onClicked: {
+                        var id = root.status.reading && root.status.reading.id ? String(root.status.reading.id) : ""
+                        if (id)
+                            root.openPage("article", id)
+                        else
+                            root.openPage("articles")
+                    }
 
                     Column {
                         id: readingRow
@@ -517,7 +580,13 @@ WidgetButton {
                             height: Style.space(22)
                             hoverEnabled: true
                             cursorShape: Qt.PointingHandCursor
-                            onClicked: root.openPage("stocks")
+                            onClicked: {
+                                var symbol = quote.modelData.symbol ? String(quote.modelData.symbol) : ""
+                                if (symbol)
+                                    root.openPage("stock", symbol)
+                                else
+                                    root.openPage("stocks")
+                            }
 
                             Plain {
                                 anchors.left: parent.left
@@ -546,33 +615,45 @@ WidgetButton {
                     }
                 }
 
-                MouseArea {
+                Column {
+                    id: foot
                     visible: root.hasFoot
                     width: body.width
-                    height: foot.implicitHeight
-                    hoverEnabled: true
-                    cursorShape: Qt.PointingHandCursor
-                    onClicked: root.openPage(root.weatherText.length > 0 ? "weather" : "clock")
+                    spacing: Style.space(4)
 
-                    Column {
-                        id: foot
+                    Rectangle { width: parent.width; height: 1; color: Qt.alpha(root.ink, 0.16) }
+                    Row {
                         width: parent.width
-                        spacing: Style.space(4)
+                        spacing: Style.space(12)
 
-                        Rectangle { width: parent.width; height: 1; color: Qt.alpha(root.ink, 0.16) }
-                        Row {
-                            width: parent.width
-                            spacing: Style.space(12)
+                        MouseArea {
+                            visible: root.weatherText.length > 0
+                            width: weatherFootLabel.implicitWidth
+                            height: Math.max(weatherFootLabel.implicitHeight, Style.space(22))
+                            hoverEnabled: true
+                            cursorShape: Qt.PointingHandCursor
+                            onClicked: root.openPage("weather")
 
                             Plain {
+                                id: weatherFootLabel
+                                anchors.verticalCenter: parent.verticalCenter
                                 text: root.plain(root.weatherPlace.length > 0 ? root.weatherPlace + "  " + root.weatherText : root.weatherText)
                                 color: root.dim
-                                visible: root.weatherText.length > 0
                             }
+                        }
+                        MouseArea {
+                            visible: root.alarmText.length > 0
+                            width: alarmFootLabel.implicitWidth
+                            height: Math.max(alarmFootLabel.implicitHeight, Style.space(22))
+                            hoverEnabled: true
+                            cursorShape: Qt.PointingHandCursor
+                            onClicked: root.openPage("clock")
+
                             Plain {
+                                id: alarmFootLabel
+                                anchors.verticalCenter: parent.verticalCenter
                                 text: root.plain(root.alarmLabel.length > 0 ? root.alarmText + "  " + root.alarmLabel : root.alarmText)
                                 color: root.dim
-                                visible: root.alarmText.length > 0
                             }
                         }
                     }

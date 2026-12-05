@@ -3,9 +3,10 @@
 #include <QHash>
 #include <QJsonObject>
 #include <QLocalServer>
+#include <QLocale>
 #include <QStringList>
-#include <QMediaPlayer>
 #include <QAudioOutput>
+#include <QMediaPlayer>
 #include <QObject>
 #include <QSet>
 #include <QTimer>
@@ -35,9 +36,10 @@ class Backend : public QObject {
     Q_PROPERTY(QString detailKey READ detailKey NOTIFY changed)
     Q_PROPERTY(double readingFraction READ readingFraction NOTIFY changed)
     Q_PROPERTY(bool detailEditor READ detailEditor NOTIFY changed)
-    Q_PROPERTY(QString nowPlaying READ nowPlaying NOTIFY changed)
-    Q_PROPERTY(bool playing READ playing NOTIFY changed)
-    Q_PROPERTY(QString positionLabel READ positionLabel NOTIFY changed)
+    Q_PROPERTY(QString nowPlaying READ nowPlaying NOTIFY playbackChanged)
+    Q_PROPERTY(bool playing READ playing NOTIFY playbackChanged)
+    Q_PROPERTY(QString positionLabel READ positionLabel NOTIFY playbackChanged)
+    Q_PROPERTY(bool videoVisible READ videoVisible NOTIFY playbackChanged)
     Q_PROPERTY(QVariantList menu READ menu NOTIFY rowsChanged)
     Q_PROPERTY(bool menuOpen READ menuOpen NOTIFY rowsChanged)
     Q_PROPERTY(QString alert READ alert NOTIFY changed)
@@ -91,6 +93,7 @@ public:
     QString nowPlaying() const { return m_nowPlaying; }
     bool playing() const { return m_player.playbackState() == QMediaPlayer::PlayingState; }
     QString positionLabel() const;
+    bool videoVisible() const { return m_page == QLatin1String("video") && m_videoHasPicture; }
     QVariantList menu() const { return m_menu; }
     bool menuOpen() const { return m_prompt == QLatin1String("/"); }
     QString alert() const { return m_alert; }
@@ -109,6 +112,7 @@ public:
     void setDraft(const QString &draft);
     Q_INVOKABLE void loadDemo();
     void start();
+    void refreshLocale();
 
     Q_INVOKABLE void submit();
     Q_INVOKABLE void setPrompt(const QString &glyph);
@@ -158,6 +162,7 @@ public:
     Q_INVOKABLE void setIncludeAi(bool on);
     Q_INVOKABLE void saveApiKey(const QString &key);
     Q_INVOKABLE void playPause();
+    Q_INVOKABLE void setVideoSink(QObject *sink);
     Q_INVOKABLE void dismissAlert();
     Q_INVOKABLE void snoozeAlert();
     Q_INVOKABLE void setComposing(bool on);
@@ -172,6 +177,7 @@ signals:
     // Rows are a new list on every read. Notifying them from changed() made the
     // task list rebuild, and playback ticks then yanked the scroll position.
     void rowsChanged();
+    void playbackChanged();
     void taskSettleChanged();
     void helpRequested();
     void historyChanged();
@@ -229,9 +235,9 @@ private:
     void applyRemote(const QJsonObject &remote, bool existed, bool quiet);
     void noteSyncFailure(bool quiet, const QString &error);
     void noteSyncSuccess();
-    void finishPush(const QJsonObject &remote);
     QString selectedId() const;
-    void playUrl(const QString &url, const QString &title, const QString &show, const QString &episodeId = {});
+    void playUrl(const QString &url, const QString &title, const QString &show, const QString &episodeId = {},
+                 bool hasVideo = false);
     void checkpointPlayback(bool force, bool ended);
     void checkAlarms();
     void notify(const QString &title, const QString &body);
@@ -276,13 +282,12 @@ private:
     void cancelRemovals();
     void commitRemoval(const QString &id);
     void startBar();
-    void handleBar(const QJsonObject &command);
+    bool handleBar(const QJsonObject &command);
     void refreshPodcastFeeds();
     void pumpFeeds();
     void storeFeed(const QString &feedUrl, const QByteArray &xml);
     void subscribeShow(const QString &feedUrl, const QString &title, const QString &author);
 
-    Http m_http;
     QJsonObject m_doc;
     QString m_page = QStringLiteral("home");
     QVector<Place> m_history;
@@ -335,13 +340,16 @@ private:
     QString m_noteUndoId;
     QSet<QString> m_habitReminded;
     QString m_editingHabitId;
-    QMediaPlayer m_player;
     QAudioOutput m_audio;
+    QMediaPlayer m_player;
+    bool m_videoHasPicture = false;
+    bool m_lastVideoVisible = false;
     QJsonObject m_forecast;
     QHash<QString, Quote> m_quotes;
+    QLocale m_locale;
     QLocalServer m_barServer;
     QTimer m_barTimer;
-    QTimer m_barPulse;
+    QByteArray m_lastBarPayload;
     QTimer m_settleTimer;
     TaskSettleMap m_settling;
     TaskSettleMap m_removing;
@@ -388,4 +396,7 @@ private:
     QVariantList m_viewCloses;
     QVariantList m_viewStats;
     QVariantList m_viewCagr;
+    // Declared last so ~Http() aborts and disconnects in-flight replies before
+    // any Backend state they reference is destroyed.
+    Http m_http;
 };

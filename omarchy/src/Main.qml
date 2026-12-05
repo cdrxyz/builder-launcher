@@ -2,6 +2,7 @@ import QtQuick
 import QtQuick.Controls
 import QtQuick.Controls.Material
 import QtQuick.Layouts
+import QtMultimedia
 
 ApplicationWindow {
     id: win
@@ -96,6 +97,8 @@ ApplicationWindow {
                 win.helpVisible = false
             else if (backend.page === "note")
                 backend.go("notes")
+            else if (backend.page === "video")
+                backend.go("videos")
             else
                 backend.go("home")
         }
@@ -280,7 +283,7 @@ ApplicationWindow {
             StackLayout {
                 Layout.fillWidth: true
                 Layout.fillHeight: true
-                currentIndex: backend.page === "settings" ? 1 : backend.page === "note" || backend.page === "article" ? 2 : backend.page === "stock" ? 3 : 0
+                currentIndex: backend.page === "settings" ? 1 : backend.page === "note" || backend.page === "article" ? 2 : backend.page === "stock" ? 3 : backend.page === "video" ? 4 : 0
 
                 ListView {
                     id: list
@@ -771,6 +774,35 @@ ApplicationWindow {
                 SettingsForm { }
                 DetailPane { id: editor }
                 StockPane { }
+                Item {
+                    Rectangle {
+                        anchors.fill: parent
+                        radius: win.pad
+                        color: "#000000"
+                        clip: true
+                        VideoOutput {
+                            id: videoOutput
+                            anchors.fill: parent
+                            visible: backend.videoVisible
+                            fillMode: VideoOutput.PreserveAspectFit
+                            Component.onCompleted: backend.setVideoSink(videoOutput.videoSink)
+                            Component.onDestruction: backend.setVideoSink(null)
+                        }
+                        Label {
+                            anchors.centerIn: parent
+                            width: parent.width - 32
+                            visible: !backend.videoVisible
+                            text: backend.nowPlaying.length > 0 ? backend.nowPlaying : qsTr("Audio only")
+                            color: "#9a9aa3"
+                            wrapMode: Text.WordWrap
+                            horizontalAlignment: Text.AlignHCenter
+                        }
+                        MouseArea {
+                            anchors.fill: parent
+                            onClicked: backend.playPause()
+                        }
+                    }
+                }
                 Connections {
                     target: backend
                     property string seenPage: ""

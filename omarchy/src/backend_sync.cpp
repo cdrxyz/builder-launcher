@@ -1029,8 +1029,11 @@ void Backend::playPause() {
         m_player.play();
 }
 
-void Backend::playUrl(const QString &url, const QString &title, const QString &show, const QString &episodeId) {
+void Backend::playUrl(const QString &url, const QString &title, const QString &show, const QString &episodeId, bool hasVideo) {
     if (url.isEmpty()) {
+        m_videoHasPicture = false;
+        m_lastVideoVisible = videoVisible();
+        emit playbackChanged();
         setStatus(tr("Nothing to play."));
         return;
     }
@@ -1040,9 +1043,13 @@ void Backend::playUrl(const QString &url, const QString &title, const QString &s
     m_resumeMs = episodeId.isEmpty() ? 0 : savedResumeMs(m_doc, episodeId);
     m_playSavedAt = 0;
     m_playSavedPos = 0;
+    m_videoHasPicture = hasVideo;
+    m_lastVideoVisible = videoVisible();
     m_player.setSource(QUrl(url));
     m_player.play();
     m_nowPlaying = title + QStringLiteral(" — ") + show;
+    emit playbackChanged();
+    scheduleBar();
     setStatus(tr("Playing."));
 }
 

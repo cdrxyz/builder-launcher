@@ -11,7 +11,7 @@
 #include <QStandardPaths>
 #include <cmath>
 
-Theme::Theme(const QString &directory, QObject *parent, const QString &hyprctl)
+Theme::Theme(const QString &directory, QObject *parent, const QString &hyprctl, const QString &hyprSocket)
     : QObject(parent),
       m_directory(directory.isEmpty() ? QDir::homePath() + "/.local/state/omarchy/current" : directory) {
     m_debounce.setSingleShot(true);
@@ -23,9 +23,18 @@ Theme::Theme(const QString &directory, QObject *parent, const QString &hyprctl)
     // Corners follow Hyprland's effective rounding, which themes and personal
     // overrides can both set, so ask hyprctl rather than reading its config.
     // Without Hyprland the corners stay sharp, like Omarchy's default.
+    const QString signature = qEnvironmentVariable("HYPRLAND_INSTANCE_SIGNATURE");
+    const QString runtimeDir = qEnvironmentVariable("XDG_RUNTIME_DIR");
     m_hyprctl = !hyprctl.isEmpty() ? hyprctl
-              : directory.isEmpty() && !qEnvironmentVariableIsEmpty("HYPRLAND_INSTANCE_SIGNATURE")
+              : directory.isEmpty() && !signature.isEmpty()
                   ? QStandardPaths::findExecutable("hyprctl") : QString();
+    if (!hyprSocket.isEmpty()) {
+        m_hyprSocketPath = hyprSocket;
+    } else if (directory.isEmpty() && !signature.isEmpty()) {
+        const QString base = !runtimeDir.isEmpty() ? runtimeDir : QStringLiteral("/tmp");
+        m_hyprSocketPath = base + QStringLiteral("/hypr/") + signature + QStringLiteral("/.socket2.sock");
+    }
+
     m_roundingTimeout.setSingleShot(true);
     m_roundingTimeout.setInterval(500);
     connect(&m_roundingTimeout, &QTimer::timeout, &m_roundingProcess, &QProcess::kill);
@@ -40,18 +49,65 @@ Theme::Theme(const QString &directory, QObject *parent, const QString &hyprctl)
             emit changed();
         }
     });
-    m_roundingPoll.setInterval(1000);
-    connect(&m_roundingPoll, &QTimer::timeout, this, &Theme::refreshRounding);
-    if (!m_hyprctl.isEmpty())
-        m_roundingPoll.start();
+
+    m_hyprReconnect.setSingleShot(true);
+    connect(&m_hyprReconnect, &QTimer::timeout, this, &Theme::connectHyprSocket);
+    connect(&m_hyprSocket, &QLocalSocket::connected, this, [this] {
+        m_hyprBackoffMs = 1000;
+        m_hyprBuffer.clear();
+        refreshRounding();
+    });
+    connect(&m_hyprSocket, &QLocalSocket::readyRead, this, [this] {
+        m_hyprBuffer.append(m_hyprSocket.readAll());
+        if (m_hyprBuffer.size() > 65536)
+            m_hyprBuffer.clear();
+        bool reloaded = false;
+        while (true) {
+            const int nl = m_hyprBuffer.indexOf('\n');
+            if (nl < 0)
+                break;
+            const QByteArray line = m_hyprBuffer.left(nl).trimmed();
+            m_hyprBuffer.remove(0, nl + 1);
+            if (line == QByteArrayLiteral("configreloaded") || line.startsWith(QByteArrayLiteral("configreloaded>>")))
+                reloaded = true;
+        }
+        if (reloaded)
+            refreshRounding();
+    });
+    connect(&m_hyprSocket, &QLocalSocket::disconnected, this, &Theme::scheduleHyprReconnect);
+    connect(&m_hyprSocket, &QLocalSocket::errorOccurred, this, [this](QLocalSocket::LocalSocketError) {
+        scheduleHyprReconnect();
+    });
+
     reload();
+    if (!m_hyprctl.isEmpty() && !m_hyprSocketPath.isEmpty())
+        connectHyprSocket();
 }
 
 Theme::~Theme() {
+    m_hyprReconnect.stop();
+    m_hyprSocket.disconnect(this);
+    m_hyprSocket.abort();
+    m_roundingTimeout.stop();
     if (m_roundingProcess.state() != QProcess::NotRunning) {
         m_roundingProcess.kill();
         m_roundingProcess.waitForFinished(1000);
     }
+}
+
+void Theme::connectHyprSocket() {
+    if (m_hyprctl.isEmpty() || m_hyprSocketPath.isEmpty())
+        return;
+    if (m_hyprSocket.state() != QLocalSocket::UnconnectedState)
+        return;
+    m_hyprSocket.connectToServer(m_hyprSocketPath, QIODevice::ReadOnly);
+}
+
+void Theme::scheduleHyprReconnect() {
+    if (m_hyprctl.isEmpty() || m_hyprSocketPath.isEmpty() || m_hyprReconnect.isActive())
+        return;
+    m_hyprReconnect.start(m_hyprBackoffMs);
+    m_hyprBackoffMs = qMin(m_hyprBackoffMs * 2, 30000);
 }
 
 void Theme::refreshRounding() {
