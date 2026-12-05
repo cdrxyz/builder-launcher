@@ -55,30 +55,58 @@ class ProviderHandoffTest {
     }
 
     @Test
-    fun hermesOpensWebUiWhenConfigured() {
+    fun hermesOpensWebUiAndPrefillsPromptQuery() {
         val settings = BuilderSettings(
             provider = LlmProvider.HERMES,
             hermesBaseUrl = "http://192.168.1.10:8642",
             hermesWebUrl = "http://192.168.1.10:9119",
         )
         assertEquals(
-            "http://192.168.1.10:9119/",
+            "http://192.168.1.10:9119/?q=compare%20kotlin%20and%20rust",
+            ProviderHandoff.webUrl(settings, "compare kotlin and rust"),
+        )
+        assertEquals(
+            "http://192.168.1.10:9119/?q=secret",
             ProviderHandoff.webUrl(
                 LlmProvider.HERMES,
                 "secret",
-                HermesUrls.openInBrowser(settings)?.trimEnd('/'),
+                HermesUrls.webUi(settings),
             ),
         )
         assertNull(ProviderHandoff.appPackage(LlmProvider.HERMES))
     }
 
     @Test
-    fun hermesOpensConfiguredBaseAndDoesNotPrefillApi() {
+    fun hermesEmptyPromptAndExistingQueryParamsWorkCleanly() {
         assertEquals(
-            "http://192.168.1.10:8642/",
-            ProviderHandoff.webUrl(LlmProvider.HERMES, "secret", "http://192.168.1.10:8642"),
+            "http://192.168.1.10:9119/",
+            ProviderHandoff.webUrl(LlmProvider.HERMES, "", "http://192.168.1.10:9119"),
+        )
+        assertEquals(
+            "http://192.168.1.10:9119/",
+            ProviderHandoff.webUrl(LlmProvider.HERMES, "   ", "http://192.168.1.10:9119/"),
+        )
+        assertEquals(
+            "http://192.168.1.10:9119/?session=abc&q=hello%20world",
+            ProviderHandoff.webUrl(LlmProvider.HERMES, "hello world", "http://192.168.1.10:9119/?session=abc"),
+        )
+        assertEquals(
+            "http://192.168.1.10:9119/?session=abc",
+            ProviderHandoff.webUrl(LlmProvider.HERMES, "", "http://192.168.1.10:9119/?session=abc"),
         )
         assertNull(ProviderHandoff.webUrl(LlmProvider.HERMES, "secret", "  "))
+    }
+
+    @Test
+    fun hermesDerivesWebUiFromApiPortAndKeepsHermexOption() {
+        val apiOnly = BuilderSettings(
+            provider = LlmProvider.HERMES,
+            hermesBaseUrl = "http://192.168.1.10:8642",
+        )
+        assertEquals(
+            "http://192.168.1.10:9119/?q=ping",
+            ProviderHandoff.webUrl(apiOnly, "ping"),
+        )
         assertNull(ProviderHandoff.appPackage(LlmProvider.HERMES))
         assertNull(ProviderHandoff.appPackage(LlmProvider.HERMES, openHermex = false))
         assertEquals(ProviderHandoff.HERMEX_PACKAGE, ProviderHandoff.appPackage(LlmProvider.HERMES, openHermex = true))

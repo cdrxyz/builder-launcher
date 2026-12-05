@@ -3,6 +3,7 @@ package xyz.cdr.builderlauncher.ai
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import xyz.cdr.builderlauncher.data.BuilderSettings
 import xyz.cdr.builderlauncher.data.Chats
 import xyz.cdr.builderlauncher.data.LlmProvider
 import java.net.URLEncoder
@@ -61,12 +62,30 @@ object ProviderHandoff {
             LlmProvider.ANTHROPIC -> site("https://claude.ai/new", q)
             LlmProvider.GEMINI -> site("https://gemini.google.com/app", q)
             LlmProvider.OPENROUTER -> site("https://openrouter.ai/chat", q)
-            LlmProvider.HERMES, LlmProvider.LMSTUDIO, LlmProvider.OLLAMA, LlmProvider.GENERIC -> {
+            LlmProvider.HERMES -> {
+                val raw = hermesBaseUrl?.trim().orEmpty()
+                if (raw.isEmpty()) {
+                    null
+                } else {
+                    val base = if (raw.contains('?')) raw else "${raw.trimEnd('/')}/"
+                    site(base, q)
+                }
+            }
+            LlmProvider.LMSTUDIO, LlmProvider.OLLAMA, LlmProvider.GENERIC -> {
                 val base = hermesBaseUrl?.trim()?.trimEnd('/').orEmpty()
                 if (base.isEmpty()) null else "$base/"
             }
             LlmProvider.GROQ, LlmProvider.DEEPSEEK, LlmProvider.MISTRAL -> null
         }
+    }
+
+    fun webUrl(settings: BuilderSettings, prompt: String): String? {
+        val base = if (settings.provider == LlmProvider.HERMES) {
+            HermesUrls.webUi(settings).ifBlank { null }
+        } else {
+            settings.hermesBaseUrl
+        }
+        return webUrl(settings.provider, prompt, base)
     }
 
     fun open(

@@ -38,7 +38,13 @@ import androidx.compose.ui.text.TextLayoutResult
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
 import android.os.SystemClock
+import android.widget.Toast
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.launch
 import xyz.cdr.builderlauncher.backup.AccountSync
 import xyz.cdr.builderlauncher.backup.BackupService
 import androidx.compose.ui.Alignment
@@ -743,4 +749,54 @@ fun ReadSpeedLabel(speed: Float) {
         style = MaterialTheme.typography.bodyMedium,
         modifier = Modifier.padding(vertical = 8.dp),
     )
+}
+
+internal fun openArticleInBrowser(ctx: Context, url: String) {
+    val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+    try {
+        ctx.startActivity(intent)
+    } catch (_: Exception) {
+        Toast.makeText(ctx, "Cannot open browser", Toast.LENGTH_SHORT).show()
+    }
+}
+
+internal fun submitReadInput(
+    ctx: Context,
+    scope: CoroutineScope,
+    reads: ReadsRepository,
+    readArticles: List<ReadArticle>,
+    line: String,
+    isReadPlayer: () -> Boolean,
+    onClearInput: () -> Unit,
+    onBusy: (Boolean) -> Unit,
+    onPrepareSpeech: (ReadArticle) -> Unit,
+    onOpenArticle: (String) -> Unit,
+) {
+    val text = line.trim()
+    if (text.isEmpty()) {
+        onClearInput()
+        return
+    }
+    val index = Reads.indexFromInput(text, readArticles.size)
+    if (index != null) {
+        onOpenArticle(readArticles[index].id)
+        return
+    }
+    if (Reads.normalizeUrl(text) == null) {
+        Toast.makeText(ctx, Reads.NOT_A_URL, Toast.LENGTH_SHORT).show()
+        return
+    }
+    onClearInput()
+    scope.launch {
+        onBusy(true)
+        val article = runCatching { reads.fetch(text) }.getOrNull()
+        onBusy(false)
+        if (article == null) {
+            Toast.makeText(ctx, Reads.FAILED, Toast.LENGTH_SHORT).show()
+        } else {
+            reads.remember(article)
+            onPrepareSpeech(article)
+            if (isReadPlayer()) onOpenArticle(article.id)
+        }
+    }
 }

@@ -233,6 +233,7 @@ import xyz.cdr.builderlauncher.usage.UsagePeriod
 import xyz.cdr.builderlauncher.usage.UsageReader
 import xyz.cdr.builderlauncher.usage.UsageStore
 import xyz.cdr.builderlauncher.usage.UsageToday
+import xyz.cdr.builderlauncher.videos.VideoMedia
 import xyz.cdr.builderlauncher.weather.WeatherKind
 import xyz.cdr.builderlauncher.weather.WeatherPlace
 import xyz.cdr.builderlauncher.weather.WeatherRepository
@@ -602,6 +603,52 @@ internal fun SettingsPage(
         )
         Text(
             "Slack starts on, with Messages and the other messengers.",
+            color = Dim,
+            style = MaterialTheme.typography.bodyMedium,
+        )
+        Spacer(Modifier.height(16.dp))
+        Text("Videos", color = Dim, style = MaterialTheme.typography.labelSmall)
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(16.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier.padding(vertical = 8.dp),
+        ) {
+            Text("SponsorBlock", color = Dim, style = MaterialTheme.typography.bodyMedium)
+            listOf(true to "on", false to "off").forEach { (on, label) ->
+                Text(
+                    label,
+                    color = if (settings.sponsorBlockEnabled == on) Accent else Dim,
+                    modifier = Modifier.clickable {
+                        repo.setSponsorBlockEnabled(on)
+                        VideoMedia.player?.setSponsorBlockEnabled(on)
+                    },
+                )
+            }
+        }
+        Text(
+            "Automatically skip sponsor, self-promo, intro, and outro segments.",
+            color = Dim,
+            style = MaterialTheme.typography.bodyMedium,
+        )
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(16.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier.padding(vertical = 8.dp),
+        ) {
+            Text("Captions", color = Dim, style = MaterialTheme.typography.bodyMedium)
+            listOf(true to "on", false to "off").forEach { (on, label) ->
+                Text(
+                    label,
+                    color = if (settings.captionsEnabled == on) Accent else Dim,
+                    modifier = Modifier.clickable {
+                        repo.setCaptionsEnabled(on)
+                        VideoMedia.player?.setCaptionsEnabled(on)
+                    },
+                )
+            }
+        }
+        Text(
+            "Show closed captions by default when available.",
             color = Dim,
             style = MaterialTheme.typography.bodyMedium,
         )

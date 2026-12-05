@@ -34,6 +34,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -48,6 +49,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
 import xyz.cdr.builderlauncher.podcasts.PodcastPlaybackService
 import xyz.cdr.builderlauncher.podcasts.PodcastPlayer
@@ -57,8 +59,12 @@ import xyz.cdr.builderlauncher.ui.theme.Accent
 import xyz.cdr.builderlauncher.ui.theme.Dim
 import xyz.cdr.builderlauncher.ui.theme.Line
 import xyz.cdr.builderlauncher.ui.theme.Paper
+import xyz.cdr.builderlauncher.videos.ChannelFeedVideo
 import xyz.cdr.builderlauncher.videos.PickedVideo
+import xyz.cdr.builderlauncher.videos.SavedChannel
 import xyz.cdr.builderlauncher.videos.SavedVideo
+import xyz.cdr.builderlauncher.videos.VideoChannels
+import xyz.cdr.builderlauncher.videos.VideoDownloads
 import xyz.cdr.builderlauncher.videos.VideoMedia
 import xyz.cdr.builderlauncher.videos.VideoPlaybackService
 import xyz.cdr.builderlauncher.videos.VideoPlayer
@@ -91,15 +97,35 @@ fun VideosHost(
 ) {
     val repo = VideoMedia.videos ?: return
     val player = VideoMedia.player ?: return
+    val downloads = VideoMedia.downloads
     val saved by repo.videos.collectAsState()
     val progressMap by repo.progress.collectAsState()
+    val channels by repo.channels.collectAsState()
     val playback by player.state.collectAsState()
+    val emptyIds = remember { MutableStateFlow(emptySet<String>()) }
+    val emptyProgress = remember { MutableStateFlow(emptyMap<String, Float>()) }
+    val downloadedIds by (downloads?.downloadedIds ?: emptyIds).collectAsState()
+    val downloadProgress by (downloads?.progress ?: emptyProgress).collectAsState()
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
     var loadingVideoId by remember { mutableStateOf<String?>(null) }
     var descriptionOpen by remember(openId) { mutableStateOf(false) }
     var scrubbing by remember(openId) { mutableStateOf(false) }
     var scrubFraction by remember(openId) { mutableFloatStateOf(0f) }
+    var channelFeed by remember { mutableStateOf<List<ChannelFeedVideo>>(emptyList()) }
+    var channelFeedBusy by remember { mutableStateOf(false) }
+    var channelFeedEpoch by remember { mutableIntStateOf(0) }
+
+    LaunchedEffect(channels, channelFeedEpoch) {
+        if (channels.isEmpty()) {
+            channelFeed = emptyList()
+            channelFeedBusy = false
+            return@LaunchedEffect
+        }
+        channelFeedBusy = true
+        channelFeed = VideoChannels.fetchAllFeeds(channels)
+        channelFeedBusy = false
+    }
 
     LaunchedEffect(openId) {
         if (openId == null) return@LaunchedEffect
@@ -132,6 +158,13 @@ fun VideosHost(
         val liveFraction = if (durationMs > 0L) (positionMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f) else 0f
         val displayPosMs = if (scrubbing) (scrubFraction * durationMs).toLong() else positionMs
         val title = video?.title?.ifBlank { playback.title } ?: playback.title.ifBlank { Videos.TITLE }
+        val author = video?.author?.ifBlank { playback.author } ?: playback.author
+        val channelId = if (isThis) playback.channelId else ""
+        val subscribed = channelId.isNotBlank() && channels.any { it.channelId == channelId }
+        val dlKey = VideoDownloads.storageKey(openId)
+        val isDownloaded = dlKey.isNotEmpty() && dlKey in downloadedIds
+        val dlFraction = if (dlKey.isNotEmpty()) downloadProgress[dlKey] else null
+        val hasCaptions = isThis && playback.captionTracks.isNotEmpty()
 
         fun togglePlay() {
             val target = video ?: return
@@ -190,9 +223,48 @@ fun VideosHost(
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
                 )
-                val author = video?.author.orEmpty()
-                if (author.isNotBlank()) {
-                    Text(author, color = Dim, style = MaterialTheme.typography.bodyMedium)
+                if (author.isNotBlank() || channelId.isNotBlank()) {
+                    Spacer(Modifier.height(2.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        if (author.isNotBlank()) {
+                            Text(
+                                text = author,
+                                color = Dim,
+                                style = MaterialTheme.typography.bodyMedium,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f),
+                            )
+                        } else {
+                            Spacer(Modifier.weight(1f))
+                        }
+                        if (channelId.isNotBlank()) {
+                            Spacer(Modifier.width(8.dp))
+                            VideoChip(
+                                label = if (subscribed) "Subscribed" else "Subscribe",
+                                selected = subscribed,
+                                onClick = {
+                                    if (subscribed) {
+                                        repo.unsubscribeChannel(channelId)
+                                        Toast.makeText(ctx, "Unsubscribed", Toast.LENGTH_SHORT).show()
+                                    } else {
+                                        repo.subscribeChannel(
+                                            SavedChannel(
+                                                channelId = channelId,
+                                                title = author.ifBlank { channelId },
+                                                feedUrl = Videos.channelFeedUrl(channelId),
+                                            ),
+                                        )
+                                        Toast.makeText(ctx, "Subscribed", Toast.LENGTH_SHORT).show()
+                                    }
+                                },
+                            )
+                        }
+                    }
                 }
                 Spacer(Modifier.height(8.dp))
             }
@@ -222,6 +294,26 @@ fun VideosHost(
                         },
                         modifier = Modifier.fillMaxSize(),
                     )
+                    playback.lastSkipLabel?.takeIf { it.isNotBlank() }?.let { skipLabel ->
+                        Text(
+                            text = skipLabel,
+                            color = Accent,
+                            style = MaterialTheme.typography.labelSmall,
+                            modifier = Modifier
+                                .align(Alignment.TopEnd)
+                                .padding(8.dp)
+                                .background(Color.Black.copy(alpha = 0.78f), RoundedCornerShape(4.dp))
+                                .padding(horizontal = 8.dp, vertical = 4.dp),
+                        )
+                    }
+                    if (playback.captionsEnabled && playback.activeCaptionText.isNotBlank()) {
+                        CaptionOverlayPill(
+                            text = playback.activeCaptionText,
+                            modifier = Modifier
+                                .align(Alignment.BottomCenter)
+                                .padding(horizontal = 12.dp, vertical = 8.dp),
+                        )
+                    }
                 }
             } else {
                 Box(
@@ -241,6 +333,18 @@ fun VideosHost(
                         color = Dim,
                         style = MaterialTheme.typography.bodyMedium,
                     )
+                    if (isThis) {
+                        playback.lastSkipLabel?.takeIf { it.isNotBlank() }?.let { skipLabel ->
+                            Text(
+                                text = skipLabel,
+                                color = Accent,
+                                style = MaterialTheme.typography.labelSmall,
+                                modifier = Modifier
+                                    .align(Alignment.TopEnd)
+                                    .padding(6.dp),
+                            )
+                        }
+                    }
                 }
             }
 
@@ -317,6 +421,19 @@ fun VideosHost(
                             .clickable { player.setSpeed(FloatingVideoLogic.nextSpeed(playback.speed)) }
                             .padding(vertical = 6.dp, horizontal = 4.dp),
                     )
+                    Text(
+                        text = "CC",
+                        color = when {
+                            hasCaptions && playback.captionsEnabled -> Accent
+                            hasCaptions -> Paper
+                            else -> Dim
+                        },
+                        style = MaterialTheme.typography.bodyMedium,
+                        modifier = Modifier
+                            .semantics { contentDescription = if (playback.captionsEnabled) "disable captions" else "enable captions" }
+                            .clickable(enabled = hasCaptions) { player.toggleCaptions() }
+                            .padding(vertical = 6.dp, horizontal = 4.dp),
+                    )
                     if (!fullscreen) {
                         Text(
                             text = "float",
@@ -376,9 +493,11 @@ fun VideosHost(
                         ) {
                             if (playback.hasPicture) {
                                 item(key = "q-auto") {
+                                    val autoLabel = if (playback.offline) VideoPlayer.LABEL_OFFLINE else VideoPlayer.LABEL_AUTO
                                     VideoChip(
-                                        label = VideoPlayer.LABEL_AUTO,
-                                        selected = !playback.audioOnly && playback.qualityLabel == VideoPlayer.LABEL_AUTO,
+                                        label = autoLabel,
+                                        selected = !playback.audioOnly &&
+                                            (playback.qualityLabel == VideoPlayer.LABEL_AUTO || playback.qualityLabel == VideoPlayer.LABEL_OFFLINE),
                                         onClick = { player.selectAutoQuality() },
                                     )
                                 }
@@ -396,6 +515,69 @@ fun VideosHost(
                                     selected = playback.audioOnly,
                                     onClick = { player.setAudioOnly(true) },
                                 )
+                            }
+                            if (downloads != null && video != null) {
+                                item(key = "q-download") {
+                                    val dlLabel = when {
+                                        dlFraction != null -> "Downloading ${(dlFraction * 100f).toInt().coerceIn(0, 100)}%"
+                                        isDownloaded -> "Downloaded ×"
+                                        else -> "Download"
+                                    }
+                                    VideoChip(
+                                        label = dlLabel,
+                                        selected = isDownloaded || dlFraction != null,
+                                        onClick = {
+                                            if (dlFraction != null) return@VideoChip
+                                            if (isDownloaded) {
+                                                downloads.deleteDownload(video.id)
+                                                Toast.makeText(ctx, "Removed download", Toast.LENGTH_SHORT).show()
+                                            } else {
+                                                scope.launch {
+                                                    val picked = player.currentPicked()
+                                                        ?: repo.resolve(video.url, resolverUrl)
+                                                    val streamUrl = picked?.let { VideoDownloads.bestDownloadUrl(it) }.orEmpty()
+                                                    if (streamUrl.isBlank()) {
+                                                        Toast.makeText(ctx, "Download unavailable", Toast.LENGTH_SHORT).show()
+                                                        return@launch
+                                                    }
+                                                    val file = downloads.download(video.id, streamUrl)
+                                                    Toast.makeText(
+                                                        ctx,
+                                                        if (file != null) "Downloaded for offline playback" else "Download failed",
+                                                        Toast.LENGTH_SHORT,
+                                                    ).show()
+                                                }
+                                            }
+                                        },
+                                    )
+                                }
+                            }
+                        }
+
+                        if (playback.captionTracks.isNotEmpty()) {
+                            Spacer(Modifier.height(8.dp))
+                            LazyRow(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                item(key = "cc-off") {
+                                    VideoChip(
+                                        label = "CC Off",
+                                        selected = !playback.captionsEnabled,
+                                        onClick = { player.selectCaptionTrack(null) },
+                                    )
+                                }
+                                items(
+                                    playback.captionTracks,
+                                    key = { "cc-${it.languageCode}-${it.isAuto}-${it.name}" },
+                                ) { track ->
+                                    val label = if (track.isAuto) "${track.name} (auto)" else track.name
+                                    VideoChip(
+                                        label = label,
+                                        selected = playback.captionsEnabled && playback.activeCaptionTrack == track,
+                                        onClick = { player.selectCaptionTrack(track) },
+                                    )
+                                }
                             }
                         }
 
@@ -542,17 +724,118 @@ fun VideosHost(
                             Text("Saved", color = Dim, style = MaterialTheme.typography.labelSmall)
                         }
                     }
-                } else if (saved.isEmpty()) {
-                    item(key = "empty") {
-                        Text(
-                            "Search YouTube or paste a YouTube URL.",
-                            color = Dim,
-                            modifier = Modifier.padding(vertical = 8.dp),
-                        )
+                } else {
+                    if (channels.isNotEmpty()) {
+                        item(key = "channels-header") {
+                            Row(
+                                modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text("Channels", color = Dim, style = MaterialTheme.typography.labelSmall)
+                                Text(
+                                    text = if (channelFeedBusy) "refreshing…" else "refresh",
+                                    color = if (channelFeedBusy) Dim else Accent,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    modifier = Modifier
+                                        .clickable(enabled = !channelFeedBusy) { channelFeedEpoch++ }
+                                        .padding(vertical = 2.dp),
+                                )
+                            }
+                        }
+                        item(key = "channels-row") {
+                            LazyRow(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                items(channels, key = { "ch-${it.channelId}" }) { channel ->
+                                    val shape = RoundedCornerShape(6.dp)
+                                    Row(
+                                        modifier = Modifier
+                                            .border(1.dp, Line, shape)
+                                            .padding(horizontal = 10.dp, vertical = 6.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        Text(
+                                            text = channel.title.ifBlank { channel.channelId },
+                                            color = Paper,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                        Spacer(Modifier.width(8.dp))
+                                        Text(
+                                            text = "×",
+                                            color = Dim,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            modifier = Modifier
+                                                .semantics { contentDescription = "unsubscribe ${channel.title}" }
+                                                .clickable { repo.unsubscribeChannel(channel.channelId) }
+                                                .padding(horizontal = 2.dp),
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                        if (channelFeedBusy && channelFeed.isEmpty()) {
+                            item(key = "feed-busy") {
+                                Text(
+                                    "Loading channel feed…",
+                                    color = Dim,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    modifier = Modifier.padding(vertical = 4.dp),
+                                )
+                            }
+                        } else if (channelFeed.isNotEmpty()) {
+                            item(key = "feed-header") {
+                                Text("Feed", color = Dim, style = MaterialTheme.typography.labelSmall)
+                            }
+                            items(channelFeed.take(20), key = { "feed-${it.id}" }) { entry ->
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clickable {
+                                            playFeedVideo(scope, ctx, entry, resolverUrl = resolverUrl, onSaved = onOpen)
+                                        }
+                                        .padding(vertical = 6.dp),
+                                ) {
+                                    Text(
+                                        text = entry.title,
+                                        color = Paper,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    if (entry.author.isNotBlank()) {
+                                        Text(
+                                            text = entry.author,
+                                            color = Dim,
+                                            style = MaterialTheme.typography.bodyMedium,
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                        if (saved.isNotEmpty()) {
+                            item(key = "saved-channels-divider") {
+                                Spacer(Modifier.height(4.dp))
+                                HorizontalDivider(color = Line)
+                                Spacer(Modifier.height(4.dp))
+                                Text("Saved", color = Dim, style = MaterialTheme.typography.labelSmall)
+                            }
+                        }
+                    } else if (saved.isEmpty()) {
+                        item(key = "empty") {
+                            Text(
+                                "Search YouTube, paste a video URL, or @channel.",
+                                color = Dim,
+                                modifier = Modifier.padding(vertical = 8.dp),
+                            )
+                        }
                     }
                 }
                 items(saved, key = { it.id }) { video ->
                     val savedProg = progressMap[video.id]
+                    val offline = VideoDownloads.storageKey(video.id) in downloadedIds
                     val meta = buildString {
                         if (video.author.isNotBlank()) append(video.author)
                         val pos = savedProg?.positionMs ?: 0L
@@ -563,6 +846,10 @@ fun VideosHost(
                         } else if (dur > 0L) {
                             if (isNotEmpty()) append(" · ")
                             append(Videos.formatTime(dur))
+                        }
+                        if (offline) {
+                            if (isNotEmpty()) append(" · ")
+                            append("offline")
                         }
                     }
                     Row(
@@ -592,6 +879,7 @@ fun VideosHost(
                                     if (player.state.value.videoId == video.id) {
                                         VideoMedia.stop(ctx)
                                     }
+                                    downloads?.deleteDownload(video.id)
                                     repo.remove(video.id)
                                 }
                                 .padding(start = 12.dp, top = 6.dp, bottom = 6.dp),
@@ -619,6 +907,31 @@ private fun VideoChip(
             .clickable(onClick = onClick)
             .padding(horizontal = 10.dp, vertical = 6.dp),
     )
+}
+
+fun subscribeVideoChannel(
+    scope: CoroutineScope,
+    context: Context,
+    raw: String,
+    onDone: () -> Unit = {},
+) {
+    val videos = VideoMedia.videos ?: return
+    scope.launch {
+        val feed = VideoChannels.fetchFeed(raw)
+        if (feed == null || feed.channelId.isBlank()) {
+            Toast.makeText(context, "Could not find channel", Toast.LENGTH_SHORT).show()
+            return@launch
+        }
+        videos.subscribeChannel(
+            SavedChannel(
+                channelId = feed.channelId,
+                title = feed.title.ifBlank { feed.channelId },
+                feedUrl = feed.feedUrl.ifBlank { Videos.channelFeedUrl(feed.channelId) },
+            ),
+        )
+        Toast.makeText(context, "Subscribed to ${feed.title.ifBlank { feed.channelId }}", Toast.LENGTH_SHORT).show()
+        onDone()
+    }
 }
 
 fun submitSavedVideo(
@@ -698,6 +1011,28 @@ fun playSearchHit(
     }
 }
 
+fun playFeedVideo(
+    scope: CoroutineScope,
+    context: Context,
+    entry: ChannelFeedVideo,
+    resolverUrl: String = "",
+    onSaved: (String) -> Unit,
+) {
+    playSearchHit(
+        scope = scope,
+        context = context,
+        hit = VideoSearchHit(
+            id = entry.id,
+            url = entry.url.ifBlank { Videos.canonicalUrl(entry.id) },
+            title = entry.title,
+            author = entry.author,
+            thumbnailUrl = entry.thumbnailUrl,
+        ),
+        resolverUrl = resolverUrl,
+        onSaved = onSaved,
+    )
+}
+
 suspend fun playSaved(
     context: Context,
     videos: VideosRepository,
@@ -708,13 +1043,20 @@ suspend fun playSaved(
     startMs: Long = 0L,
     resolverUrl: String = "",
 ) {
+    val local = VideoMedia.downloads?.localFile(video.id)
+    if (resolved == null && local != null) {
+        pauseOtherMedia(context)
+        player.playLocal(video, local, audioOnly, startMs)
+        VideoPlaybackService.start(context, video.title)
+        return
+    }
     val picked = resolved ?: videos.resolve(video.url, resolverUrl)
-    if (picked == null || (picked.audioUrl.isBlank() && picked.videoUrl.isBlank())) {
+    if (picked == null || (local == null && picked.audioUrl.isBlank() && picked.videoUrl.isBlank())) {
         Toast.makeText(context, Videos.FAILED, Toast.LENGTH_SHORT).show()
         return
     }
     pauseOtherMedia(context)
-    player.play(video, picked, audioOnly, startMs)
+    player.play(video, picked, audioOnly, startMs, localFile = local)
     VideoPlaybackService.start(context, video.title)
 }
 
@@ -724,4 +1066,46 @@ internal fun pauseOtherMedia(context: Context) {
     ArticleMedia.player?.pause()
     ArticleMedia.speaker?.pause()
     ArticlePlaybackService.stop(context)
+}
+
+internal fun handleVideosCommandInput(
+    scope: CoroutineScope,
+    ctx: Context,
+    line: String,
+    onVideosPage: Boolean,
+    resolverUrl: String,
+    currentSearchQuery: () -> String,
+    onClearInput: () -> Unit,
+    onExitPlayerToList: () -> Unit,
+    onOpenVideo: (String) -> Unit,
+    onSearchState: (query: String, busy: Boolean, hits: List<VideoSearchHit>) -> Unit,
+) {
+    val raw = line.trim()
+    if (raw.isEmpty()) {
+        onClearInput()
+        if (onVideosPage) onSearchState("", false, emptyList())
+        return
+    }
+    if (Videos.youtubeId(raw).isNotBlank()) {
+        onSearchState("", false, emptyList())
+        submitSavedVideo(scope, ctx, raw, resolverUrl = resolverUrl) { id ->
+            onClearInput()
+            onOpenVideo(id)
+        }
+    } else if (VideoChannels.looksLikeChannelInput(raw)) {
+        onClearInput()
+        if (!onVideosPage) onExitPlayerToList()
+        subscribeVideoChannel(scope, ctx, raw)
+    } else {
+        onClearInput()
+        if (!onVideosPage) onExitPlayerToList()
+        val repo = VideoMedia.videos ?: return
+        onSearchState(raw, true, emptyList())
+        scope.launch {
+            val hits = repo.search(raw, resolverUrl)
+            if (currentSearchQuery() == raw) {
+                onSearchState(raw, false, hits)
+            }
+        }
+    }
 }

@@ -41,6 +41,7 @@ import xyz.cdr.builderlauncher.weather.WeatherRepository
 import xyz.cdr.builderlauncher.podcasts.PodcastPlayer
 import xyz.cdr.builderlauncher.podcasts.Podcasts
 import xyz.cdr.builderlauncher.read.ArticleMedia
+import xyz.cdr.builderlauncher.videos.VideoDownloads
 import xyz.cdr.builderlauncher.videos.VideoMedia
 import xyz.cdr.builderlauncher.read.ArticlePlayer
 import xyz.cdr.builderlauncher.read.ReadSpeaker
@@ -96,9 +97,14 @@ class MainActivity : ComponentActivity() {
         val reader = ReadSpeaker(this)
         val grok = ArticlePlayer(this)
         val picture = VideoPlayer(this)
+        val videoDownloads = VideoDownloads(this)
+        picture.setSponsorBlockEnabled(settings.settings.value.sponsorBlockEnabled)
+        picture.setCaptionsEnabled(settings.settings.value.captionsEnabled)
+        picture.onCaptionsEnabledChanged = { enabled -> settings.setCaptionsEnabled(enabled) }
         ArticleMedia.bind(grok, reader)
         VideoMedia.bind(picture)
         VideoMedia.videos = videos
+        VideoMedia.downloads = videoDownloads
         picture.onProgress = { id, pos, dur -> videos.saveProgress(id, pos, dur) }
         speaker = reader
         articlePlayer = grok
