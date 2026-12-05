@@ -655,6 +655,12 @@ export function droppedFields(errorText) {
 	};
 }
 
+export function droppedLegacyParams(errorText) {
+	const lower = String(errorText || '').toLowerCase();
+	const unknown = /unknown|unrecognized|unexpected|not supported|not a valid|invalid parameter|extra field|additional propert|unsupported/.test(lower);
+	return unknown && /max_tokens|temperature/.test(lower);
+}
+
 export function publicPageUrl(raw) {
 	const value = String(raw || '').trim();
 	if (!isPublicHttps(value)) return '';

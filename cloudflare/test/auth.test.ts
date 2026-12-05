@@ -69,9 +69,18 @@ test('a refresh token mints a new session after the access token expires', async
 	const next = await refreshed.json();
 	assert.ok(next.token);
 	assert.notEqual(next.token, created.token);
-	assert.equal(next.refreshToken, created.refreshToken);
+	assert.ok(next.refreshToken);
+	assert.notEqual(next.refreshToken, created.refreshToken);
+	const reused = await handleAuth(
+		jsonRequest('/api/auth/refresh', { refreshToken: created.refreshToken }),
+		new URL('https://builder.cdr.xyz/api/auth/refresh'),
+		env,
+	);
+	assert.equal(reused.status, 401);
 	const me = await handleAuth(bearer('/api/auth/me', next.token), new URL('https://builder.cdr.xyz/api/auth/me'), env);
 	assert.equal(me.status, 200);
+	const expiredRows = db.prepare("SELECT COUNT(*) AS n FROM sessions WHERE expires_at <= datetime('now')").get().n;
+	assert.equal(expiredRows, 0);
 	const dead = await handleAuth(
 		jsonRequest('/api/auth/refresh', { refreshToken: 'not-a-token' }),
 		new URL('https://builder.cdr.xyz/api/auth/refresh'),

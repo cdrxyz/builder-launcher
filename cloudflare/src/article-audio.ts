@@ -1,4 +1,4 @@
-import { currentUser } from './auth';
+import { currentUser, rateLimit } from './auth';
 import { jsonError } from './safe';
 import { xaiSpeechBytes } from './ai';
 import { XAI_OAUTH, parseRefresh, voiceId } from '../../website/public/web/ai.js';
@@ -10,21 +10,36 @@ const ARTICLE_ID = /^r[0-9a-f]{16}$/;
 const HASH = /^[0-9a-f]{16}$/;
 
 const OAUTH_KEY = 'speech-oauth/token.json';
+let inflightSpeechRefresh: Promise<string> | null = null;
 
 export async function speechAccess(env: AudioEnv): Promise<string> {
 	const stored = await readSpeechOauth(env.VAULT);
 	if (stored && stored.expiresAtEpochMs > Date.now() + 60_000 && stored.accessToken) return stored.accessToken;
 	const refresh = stored?.refreshToken || String(env.XAI_REFRESH_TOKEN || '').trim();
 	if (refresh) {
-		const form = new URLSearchParams({
-			grant_type: 'refresh_token',
-			refresh_token: refresh,
-			client_id: XAI_OAUTH.clientId,
-		});
+		if (!inflightSpeechRefresh) {
+			inflightSpeechRefresh = refreshSpeechOauth(env, refresh).finally(() => {
+				inflightSpeechRefresh = null;
+			});
+		}
+		const token = await inflightSpeechRefresh;
+		if (token) return token;
+	}
+	return String(env.XAI_API_KEY || '').trim();
+}
+
+async function refreshSpeechOauth(env: AudioEnv, refresh: string): Promise<string> {
+	const form = new URLSearchParams({
+		grant_type: 'refresh_token',
+		refresh_token: refresh,
+		client_id: XAI_OAUTH.clientId,
+	});
+	try {
 		const res = await fetch(XAI_OAUTH.tokenUrl, {
 			method: 'POST',
 			headers: { 'content-type': 'application/x-www-form-urlencoded', accept: 'application/json' },
 			body: form,
+			signal: AbortSignal.timeout(20_000),
 		});
 		if (res.ok) {
 			const tokens = parseRefresh(await res.text(), Date.now(), refresh) as {
@@ -41,8 +56,10 @@ export async function speechAccess(env: AudioEnv): Promise<string> {
 				return tokens.accessToken;
 			}
 		}
+	} catch {
+		// Fall back to API key.
 	}
-	return String(env.XAI_API_KEY || '').trim();
+	return '';
 }
 
 async function readSpeechOauth(vault?: R2Bucket): Promise<{ accessToken: string; refreshToken: string; expiresAtEpochMs: number } | null> {
@@ -73,7 +90,13 @@ export async function handleArticleAudio(request: Request, url: URL, env: AudioE
 	if (request.method === 'GET') return getAudio(request, url, env.VAULT, user.id);
 	if (request.method === 'POST') {
 		const type = request.headers.get('content-type') || '';
-		if (type.includes('audio/') || type.includes('octet-stream')) return storeAudio(request, url, env.VAULT, user.id);
+		if (type.includes('audio/') || type.includes('octet-stream')) {
+			const limited = await rateLimit(env.DB, `speech-store:${user.id}`, 120, 60 * 60);
+			if (limited) return limited;
+			return storeAudio(request, url, env.VAULT, user.id);
+		}
+		const limited = await rateLimit(env.DB, `speech-gen:${user.id}`, 40, 60 * 60);
+		if (limited) return limited;
 		return putAudio(request, env, user.id);
 	}
 	return jsonError('Method not allowed', 405);

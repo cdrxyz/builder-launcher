@@ -1,5 +1,5 @@
-import { currentUser, writeAudit, clientIp } from './auth';
-import { jsonError } from './safe';
+import { currentUser, writeAudit, clientIp } from './auth.ts';
+import { jsonError } from './safe.ts';
 import { mergeDocs, roundStamps, slimDoc } from '../../website/public/web/merge.js';
 
 export type VaultEnv = { DB: D1Database; VAULT?: R2Bucket };
@@ -8,6 +8,7 @@ export type VaultEnv = { DB: D1Database; VAULT?: R2Bucket };
 export const MAX_DOC = 25_000_000;
 /** D1 row cap is 2 MB. Used only when R2 is not bound. */
 const MAX_D1_DOC = 1_800_000;
+const MAX_CONFLICT_RETRIES = 3;
 
 export async function handleVault(request: Request, url: URL, env: VaultEnv): Promise<Response | null> {
 	if (url.pathname !== '/api/vault') return null;
@@ -22,7 +23,7 @@ async function getVault(env: VaultEnv, userId: string): Promise<Response> {
 	const row = await env.DB.prepare('SELECT revision, document, updated_at FROM vaults WHERE user_id = ?')
 		.bind(userId)
 		.first<{ revision: number; document: string; updated_at: string }>();
-	const document = await loadDocument(env, userId, row?.document);
+	const { doc: document } = await loadDocument(env, userId, row?.document);
 	if (!row && document == null) {
 		return json({ ok: true, revision: 0, document: null, updatedAt: null });
 	}
@@ -48,47 +49,91 @@ async function putVault(request: Request, env: VaultEnv, userId: string): Promis
 	const slimmed = slimDoc(incoming);
 	const encoded = JSON.stringify(slimmed);
 	if (encoded.length > MAX_DOC) return jsonError(tooLarge(encoded.length), 413);
-	const existing = await env.DB.prepare('SELECT revision, document FROM vaults WHERE user_id = ?')
-		.bind(userId)
-		.first<{ revision: number; document: string }>();
-	const previous = await loadDocument(env, userId, existing?.document);
-	if (existing && !previous) return jsonError('Could not read the saved snapshot. Nothing was replaced.', 409);
-	const merged = slimDoc(previous ? mergeDocs(previous, slimmed) : slimmed);
-	const next = JSON.stringify(merged);
-	if (next.length > MAX_DOC) return jsonError(tooLarge(next.length), 413);
-	if (!env.VAULT && next.length > MAX_D1_DOC) return jsonError(tooLarge(next.length), 413);
-	const revision = (existing?.revision || 0) + 1;
-	await storeDocument(env, userId, revision, next);
-	await writeAudit(env.DB, { actorId: userId, action: 'vault.put', ip: clientIp(request) });
-	return json({ ok: true, revision, document: merged });
+
+	for (let attempt = 0; attempt < MAX_CONFLICT_RETRIES; attempt++) {
+		const existing = await env.DB.prepare('SELECT revision, document FROM vaults WHERE user_id = ?')
+			.bind(userId)
+			.first<{ revision: number; document: string }>();
+		const { doc: previous, etag } = await loadDocument(env, userId, existing?.document);
+		if (existing && !previous) return jsonError('Could not read the saved snapshot. Nothing was replaced.', 409);
+		const merged = slimDoc(previous ? mergeDocs(previous, slimmed) : slimmed);
+		const next = JSON.stringify(merged);
+		if (next.length > MAX_DOC) return jsonError(tooLarge(next.length), 413);
+		if (!env.VAULT && next.length > MAX_D1_DOC) return jsonError(tooLarge(next.length), 413);
+
+		const prevRev = existing?.revision || 0;
+		const revision = prevRev + 1;
+		const stored = await storeDocument(env, userId, prevRev, revision, next, etag);
+		if (!stored) continue;
+
+		await writeAudit(env.DB, { actorId: userId, action: 'vault.put', ip: clientIp(request) });
+		return json({ ok: true, revision, document: merged });
+	}
+	return jsonError('Vault changed during sync. Retry to merge.', 409);
 }
 
-async function loadDocument(env: VaultEnv, userId: string, fallback: string | undefined): Promise<unknown | null> {
+async function loadDocument(
+	env: VaultEnv,
+	userId: string,
+	fallback: string | undefined,
+): Promise<{ doc: unknown | null; etag: string | null }> {
 	if (env.VAULT) {
 		const obj = await env.VAULT.get(r2Key(userId));
-		if (obj) return JSON.parse(await obj.text());
+		if (obj) {
+			try {
+				return { doc: JSON.parse(await obj.text()), etag: obj.httpEtag || obj.etag || null };
+			} catch {
+				return { doc: null, etag: obj.httpEtag || obj.etag || null };
+			}
+		}
 	}
-	if (!fallback || fallback === '{}') return null;
+	if (!fallback || fallback === '{}') return { doc: null, etag: null };
 	try {
-		return JSON.parse(fallback);
+		return { doc: JSON.parse(fallback), etag: null };
 	} catch {
-		return null;
+		return { doc: null, etag: null };
 	}
 }
 
-async function storeDocument(env: VaultEnv, userId: string, revision: number, jsonText: string): Promise<void> {
+async function storeDocument(
+	env: VaultEnv,
+	userId: string,
+	prevRev: number,
+	revision: number,
+	jsonText: string,
+	prevEtag: string | null,
+): Promise<boolean> {
 	if (env.VAULT) {
-		await env.VAULT.put(r2Key(userId), jsonText, {
-			httpMetadata: { contentType: 'application/json; charset=utf-8' },
-		});
+		const onlyIf = prevEtag ? { etagMatches: prevEtag } : { etagDoesNotMatch: '*' };
+		try {
+			const putResult = await env.VAULT.put(r2Key(userId), jsonText, {
+				httpMetadata: { contentType: 'application/json; charset=utf-8' },
+				onlyIf,
+			});
+			if (putResult === null) return false;
+		} catch (err) {
+			const msg = err instanceof Error ? err.message : '';
+			if (/precondition|412|etag/i.test(msg)) return false;
+			throw err;
+		}
 	}
 	const d1Body = env.VAULT ? '{}' : jsonText;
-	await env.DB.prepare(
-		`INSERT INTO vaults (user_id, revision, document, updated_at) VALUES (?, ?, ?, datetime('now'))
-		 ON CONFLICT(user_id) DO UPDATE SET revision = excluded.revision, document = excluded.document, updated_at = excluded.updated_at`,
+	if (prevRev === 0) {
+		const res = await env.DB.prepare(
+			"INSERT OR IGNORE INTO vaults (user_id, revision, document, updated_at) VALUES (?, ?, ?, datetime('now'))",
+		)
+			.bind(userId, revision, d1Body)
+			.run();
+		if (typeof res?.meta?.changes === 'number' && res.meta.changes === 0) return false;
+		return true;
+	}
+	const res = await env.DB.prepare(
+		"UPDATE vaults SET revision = ?, document = ?, updated_at = datetime('now') WHERE user_id = ? AND revision = ?",
 	)
-		.bind(userId, revision, d1Body)
+		.bind(revision, d1Body, userId, prevRev)
 		.run();
+	if (typeof res?.meta?.changes === 'number' && res.meta.changes === 0) return false;
+	return true;
 }
 
 export function r2Key(userId: string): string {

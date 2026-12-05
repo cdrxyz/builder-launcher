@@ -702,7 +702,7 @@ async function pull(opts = {}) {
 	state.busy = true;
 	if (!opts.quiet) setStatus('Pulling…');
 	try {
-		const blob = await s3Get(state.creds);
+		const blob = await s3Get({ ...state.creds, authToken: state.account?.token || '' });
 		const plain = await decrypt(blob, state.creds.encryptionKey);
 		const remote = JSON.parse(decodeUtf8(plain));
 		state.doc = opts.overwrite ? remote : joinDocs(state.doc, remote);
@@ -770,7 +770,7 @@ async function push(opts = {}) {
 	if (!opts.quiet) setStatus('Pushing…');
 	try {
 		const blob = await encrypt(encodeUtf8(`${JSON.stringify(next, null, 2)}\n`), state.creds.encryptionKey);
-		await s3Put(state.creds, blob);
+		await s3Put({ ...state.creds, authToken: state.account?.token || '' }, blob);
 		applyPushed(next, next, startedAt, gen);
 		state.status = `Pushed ${new Date(state.doc.exportedAt).toLocaleString()}`;
 	} catch (err) {
@@ -2457,9 +2457,11 @@ async function askAi(question) {
 }
 
 async function readChat(plan) {
+	const headers = { accept: 'text/event-stream, application/json', 'content-type': 'application/json' };
+	if (state.account?.token) headers.authorization = `Bearer ${state.account.token}`;
 	const res = await fetch('/api/ai/chat', {
 		method: 'POST',
-		headers: { accept: 'text/event-stream, application/json', 'content-type': 'application/json' },
+		headers,
 		body: JSON.stringify(plan),
 		credentials: 'include',
 		cache: 'no-store',
@@ -4065,7 +4067,12 @@ videoAudio.addEventListener('pause', () => {
 });
 
 async function resolveVideo(raw) {
-	const res = await fetch(`/api/videos/resolve?url=${encodeURIComponent(raw)}`);
+	const headers = {};
+	if (state.account?.token) headers.authorization = `Bearer ${state.account.token}`;
+	const res = await fetch(`/api/videos/resolve?url=${encodeURIComponent(raw)}`, {
+		headers,
+		credentials: 'include',
+	});
 	const data = await res.json().catch(() => ({}));
 	if (!res.ok) throw new Error(data.error || 'Could not play that video.');
 	return data;
@@ -4291,9 +4298,11 @@ function bearerForSpeech(settings, plan) {
 }
 
 async function fetchSpeech(plan, text) {
+	const headers = { accept: 'audio/mpeg, audio/wav, application/json', 'content-type': 'application/json' };
+	if (state.account?.token) headers.authorization = `Bearer ${state.account.token}`;
 	const res = await fetch('/api/ai/speech', {
 		method: 'POST',
-		headers: { accept: 'audio/mpeg, audio/wav, application/json', 'content-type': 'application/json' },
+		headers,
 		body: JSON.stringify({ provider: plan.provider, bearer: plan.bearer, text, speed: state.speed || 1, voice: voiceId(state.voice) }),
 		credentials: 'include',
 		cache: 'no-store',

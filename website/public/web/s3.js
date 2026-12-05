@@ -86,9 +86,12 @@ export async function s3Put(creds, body, now = new Date()) {
 }
 
 async function proxyGet(creds) {
+	const headers = { 'content-type': 'application/json' };
+	if (creds.authToken) headers.authorization = `Bearer ${creds.authToken}`;
 	const res = await fetch('/api/s3/get', {
 		method: 'POST',
-		headers: { 'content-type': 'application/json' },
+		headers,
+		credentials: 'include',
 		body: JSON.stringify({
 			endpoint: creds.endpoint,
 			bucket: creds.bucket,
@@ -102,9 +105,12 @@ async function proxyGet(creds) {
 }
 
 async function proxyPut(creds, body) {
+	const headers = { 'content-type': 'application/json' };
+	if (creds.authToken) headers.authorization = `Bearer ${creds.authToken}`;
 	const res = await fetch('/api/s3/put', {
 		method: 'POST',
-		headers: { 'content-type': 'application/json' },
+		headers,
+		credentials: 'include',
 		body: JSON.stringify({
 			endpoint: creds.endpoint,
 			bucket: creds.bucket,
