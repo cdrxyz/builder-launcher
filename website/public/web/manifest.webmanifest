@@ -1,7 +1,7 @@
 {
 	"name": "Builder Launcher",
 	"short_name": "Builder",
-	"description": "Notes and tasks from the same encrypted S3 backup as the Android launcher.",
+	"description": "Tasks, notes, habits, clock, stocks, podcasts, articles, videos, weather, and AI chat synced with Builder Launcher.",
 	"start_url": "./",
 	"scope": "./",
 	"display": "standalone",

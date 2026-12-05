@@ -129,6 +129,17 @@ export function moveOpenItems(items, from, to, now = Date.now()) {
 	return items.map((row) => (isOpenTodo(row) ? ranked[i++] : row));
 }
 
+export function moveNotes(items, from, to, now = Date.now()) {
+	const current = notesByEdited(items);
+	if (from === to || from < 0 || to < 0 || from >= current.length || to >= current.length) return items;
+	const moved = current.slice();
+	const [item] = moved.splice(from, 1);
+	moved.splice(to, 0, item);
+	const ranked = stampOrder(moved, now);
+	const byId = new Map(ranked.map((row) => [row.id, row]));
+	return items.map((row) => (isNote(row) && byId.has(row.id) ? byId.get(row.id) : row));
+}
+
 function idSet(list) {
 	return new Set((list || []).map((item) => String(item?.id)));
 }

@@ -1,4 +1,4 @@
-const CACHE = 'builder-launcher-web-v68';
+const CACHE = 'builder-launcher-web-v69';
 const SHELL = [
 	'./',
 	'./index.html',
@@ -19,6 +19,8 @@ const SHELL = [
 	'./sync-quiet.js',
 	'./habits.js',
 	'./weather.js',
+	'./clock.js',
+	'./theme.js',
 	'./manifest.webmanifest',
 	'./icon-192.png',
 	'./icon-512.png',

@@ -37,8 +37,38 @@ const FIXED = {
 	GENERIC: { label: 'OpenAI API', apiBase: null, model: 'gpt-4o', kind: 'openai' },
 };
 
+export const WEB_PROVIDERS = [
+	'XAI',
+	'OPENAI',
+	'ANTHROPIC',
+	'GEMINI',
+	'GROQ',
+	'OPENROUTER',
+	'DEEPSEEK',
+	'MISTRAL',
+	'HERMES',
+	'GENERIC',
+];
+
 export function platformOf(provider) {
 	return FIXED[String(provider || '').toUpperCase()] || null;
+}
+
+export function defaultModelOf(provider) {
+	return platformOf(provider)?.model || '';
+}
+
+export function providerNeedsBaseUrl(provider) {
+	const platform = platformOf(provider);
+	return Boolean(platform && !platform.apiBase);
+}
+
+export function effectiveProvider(settings) {
+	const raw = String(settings?.provider || '').trim().toUpperCase();
+	if (raw && platformOf(raw)) return raw;
+	if (String(settings?.hermesWebUrl || settings?.hermesBaseUrl || '').trim()) return 'HERMES';
+	if (String(settings?.apiKey || '').trim() || tokensOf(settings)) return 'XAI';
+	return 'XAI';
 }
 
 export function providerLabel(provider) {
@@ -240,7 +270,7 @@ export function speechPlan(settings, now = Date.now()) {
 }
 
 export function missingCreds(settings) {
-	const provider = String(settings?.provider || 'HERMES').toUpperCase();
+	const provider = effectiveProvider(settings);
 	const platform = platformOf(provider);
 	if (provider === 'HERMES') return 'Set a Web UI URL in settings.';
 	if (platform && !platform.apiBase && platform.keyOptional) return 'Set a base URL in settings.';
@@ -249,7 +279,7 @@ export function missingCreds(settings) {
 }
 
 export function readyForAsk(settings, now = Date.now()) {
-	const provider = String(settings?.provider || '').toUpperCase();
+	const provider = effectiveProvider(settings);
 	const platform = platformOf(provider);
 	if (!platform) return false;
 	if (!platform.apiBase && !baseOf(settings)) return false;
@@ -259,14 +289,15 @@ export function readyForAsk(settings, now = Date.now()) {
 }
 
 export function accessLabel(settings, now = Date.now()) {
-	const provider = providerLabel(settings?.provider);
+	const prov = effectiveProvider(settings);
+	const provider = providerLabel(prov);
 	if (oauthValid(settings, now)) {
 		const account = tokensOf(settings)?.account;
 		return account ? `${provider} · signed in as ${account}` : `${provider} · signed in`;
 	}
 	if (needsRefresh(settings, now)) return `${provider} · OAuth refresh on the next question`;
 	if (String(settings?.apiKey || '').trim()) return `${provider} · API key in snapshot`;
-	if (platformOf(settings?.provider)?.keyOptional && baseOf(settings)) return `${provider} · ${baseOf(settings)}`;
+	if (platformOf(prov)?.keyOptional && baseOf(settings)) return `${provider} · ${baseOf(settings)}`;
 	return `${provider} · no credentials in this snapshot`;
 }
 
@@ -281,7 +312,7 @@ export function turnsOf(messages) {
 }
 
 export function chatPlan(settings, messages, now = Date.now()) {
-	const provider = String(settings?.provider || 'HERMES').toUpperCase();
+	const provider = effectiveProvider(settings);
 	const platform = platformOf(provider);
 	if (!platform) return { error: 'Unknown provider.' };
 	const turns = turnsOf(messages);

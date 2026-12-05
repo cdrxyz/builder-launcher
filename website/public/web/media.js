@@ -48,19 +48,60 @@ export function formatPercent(percent) {
 	return `${sign}${percent.toFixed(2)}%`;
 }
 
-export function addTicker(list, item) {
+export function addTicker(list, item, insert = 'TOP') {
 	const symbol = String(item.symbol || '')
 		.trim()
 		.toUpperCase();
 	if (!symbol) return list;
 	if ((list || []).some((row) => String(row.symbol).toUpperCase() === symbol)) return list;
 	if ((list || []).length >= STOCKS_MAX) return list;
-	return [{ ...item, symbol, addedAt: item.addedAt || Date.now() }, ...(list || [])];
+	const entry = { ...item, symbol, addedAt: item.addedAt || Date.now() };
+	if (String(insert || 'TOP').toUpperCase() === 'BOTTOM') return [...(list || []), entry];
+	return [entry, ...(list || [])];
 }
 
 export function removeTicker(list, symbol) {
 	const key = String(symbol || '').toUpperCase();
 	return (list || []).filter((row) => String(row.symbol).toUpperCase() !== key);
+}
+
+export function moveTicker(list, from, to) {
+	const rows = Array.isArray(list) ? list.slice() : [];
+	if (from === to || from < 0 || to < 0 || from >= rows.length || to >= rows.length) return rows;
+	const [item] = rows.splice(from, 1);
+	rows.splice(to, 0, item);
+	return rows;
+}
+
+export function watchlistToCsv(list) {
+	return (list || [])
+		.map((item) => String(item?.symbol || '').trim().toUpperCase())
+		.filter(Boolean)
+		.join(', ');
+}
+
+export function parseWatchlistCsv(raw, now = Date.now()) {
+	const tokens = String(raw || '')
+		.split(/[\r\n,;]+/)
+		.map((s) => s.trim().toUpperCase())
+		.filter((s) => looksLikeSymbol(s));
+	const seen = new Set();
+	const out = [];
+	for (const symbol of tokens) {
+		if (seen.has(symbol)) continue;
+		seen.add(symbol);
+		out.push({ symbol, name: symbol, exchange: '', addedAt: now });
+		if (out.length >= STOCKS_MAX) break;
+	}
+	return out;
+}
+
+export function chunkList(list, size = 40) {
+	const rows = Array.isArray(list) ? list : [];
+	const step = Math.max(1, Number(size) || 40);
+	const out = [];
+	for (let i = 0; i < rows.length; i += step) out.push(rows.slice(i, i + step));
+	return out;
 }
 
 export function parseYahooSearch(raw, limit = 8) {

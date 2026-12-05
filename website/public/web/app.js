@@ -29,20 +29,25 @@ import {
 	seedNote,
 	toggledTodo,
 	moveOpenItems,
+	moveNotes,
 } from './items.js';
 import { renderMarkdown } from './markdown.js';
 import { articleAudioJobFromResponse, articleAudioSeekSec, articleDownloadLabel, articleDownloadVisible, articleGenerationLabel, articleResumeMs, audioProgressLabel, expectedSpeechBytes, mediaErrorStopsPlayback, nextSpeechIndex, playbackKind, playedWordMs, shouldCheckpointArticle, speechHash, staleMediaError, storedPieces, storedRows } from './article-audio.js';
 import {
 	AI_TIMEOUT_MS,
+	WEB_PROVIDERS,
 	accessLabel,
 	applyRefresh,
 	chatPlan,
 	chatTitle,
 	chatDisplay,
+	defaultModelOf,
 	dropThread,
 	editedLabel,
+	effectiveProvider,
 	needsRefresh,
 	providerLabel,
+	providerNeedsBaseUrl,
 	questionFromInput,
 	refreshPlan,
 	voiceId,
@@ -52,6 +57,32 @@ import {
 	threadsOf,
 	upsertThread,
 } from './ai.js';
+import {
+	COMMON_ZONES,
+	TIMER_PRESETS_MIN,
+	formatAlarmDays,
+	formatAlarmTime,
+	formatTimer,
+	formatZoneDate,
+	formatZoneTime,
+	parseAlarmInput,
+	parseTimerInput,
+	pauseTimerState,
+	remainingTimerMs,
+	resetTimerState,
+	resolveZoneInput,
+	sortAlarms,
+	startTimerState,
+} from './clock.js';
+import {
+	CLOCK_FACES,
+	HOME_TODO_MAX,
+	HOME_TODO_MIN,
+	UI_THEMES,
+	UI_TONES,
+	normalizeAccentHex,
+	resolveThemeSettings,
+} from './theme.js';
 import {
 	HINT as HABIT_HINT,
 	dayLabel,
@@ -86,6 +117,7 @@ import {
 	avgVolume,
 	beta,
 	cagrStats,
+	chunkList,
 	clampSkipSeconds,
 	decode as decodeHtml,
 	feedKey,
@@ -113,10 +145,12 @@ import {
 	looksLikeSymbol,
 	MARKET_SYMBOL,
 	mergeFeed,
+	moveTicker,
 	parseItunes,
 	parseOpml,
 	parseRss,
 	parseTimeseries,
+	parseWatchlistCsv,
 	parseYahooChart,
 	parseYahooSearch,
 	performance,
@@ -140,6 +174,7 @@ import {
 	unsubscribe,
 	upsertProgress,
 	watchlist,
+	watchlistToCsv,
 } from './media.js';
 import {
 	addArticle,
@@ -204,6 +239,7 @@ const ACCOUNT_KEY = 'builder-launcher-web-account';
 const INCLUDE_AI_KEY = 'builder-launcher-web-include-ai';
 const LOCAL_AI_KEY = 'builder-launcher-web-ai-key';
 const AUTOSYNC_KEY = 'builder-launcher-web-autosync';
+const TIMERS_KEY = 'builder-launcher-web-timers';
 const AUTOSYNC = [
 	{ id: 'off', label: 'off' },
 	{ id: 'save', label: 'on save' },
@@ -233,6 +269,8 @@ const pendingComplete = new Map();
 const leavingComplete = new Set();
 const enteringComplete = new Set();
 const completeTimers = new Map();
+const activeObservers = [];
+let suppressFormRestore = false;
 
 const state = {
 	tab: 'home',
@@ -249,7 +287,9 @@ const state = {
 	stockChart: null,
 	stockDetails: null,
 	stockScrub: null,
+	stockSettingsOpen: false,
 	marketPoints: null,
+	timers: loadTimers(),
 	speed: loadSpeed(),
 	speedMenu: false,
 	voice: loadVoice(),
@@ -353,8 +393,12 @@ async function boot() {
 		state.tickerAt += 1;
 		if (state.tab === 'home' && !document.activeElement?.classList?.contains('command-input')) render();
 	}, 5000);
+	setInterval(() => tickClock(), 500);
 	armAutoSync();
 	armHabitReminders();
+	applyTheme();
+	initHistory();
+	document.addEventListener('keydown', onGlobalKeydown);
 	document.addEventListener('visibilitychange', () => {
 		if (document.visibilityState === 'hidden') saveReadingPlace(true);
 	});
@@ -926,12 +970,222 @@ function pulledLabel(doc) {
 	return `Pulled ${when} · ${todos} tasks · ${notes} notes · ${stocks} stocks · ${shows} shows · ${articles} articles`;
 }
 
+function loadTimers() {
+	try {
+		const raw = JSON.parse(localStorage.getItem(TIMERS_KEY) || '[]');
+		return Array.isArray(raw) ? raw : [];
+	} catch {
+		return [];
+	}
+}
+
+function saveTimers(list) {
+	state.timers = Array.isArray(list) ? list : [];
+	try {
+		localStorage.setItem(TIMERS_KEY, JSON.stringify(state.timers));
+	} catch {
+		/* private mode */
+	}
+}
+
+function applyTheme() {
+	const resolved = resolveThemeSettings(state.doc?.settings);
+	const root = document.documentElement;
+	if (!root) return;
+	root.dataset.tone = resolved.tone.toLowerCase();
+	root.dataset.theme = resolved.theme.toLowerCase();
+	if (resolved.accentHex) root.style.setProperty('--accent', resolved.accentHex);
+	else root.style.removeProperty('--accent');
+	const meta = document.querySelector('meta[name="theme-color"]');
+	if (meta) {
+		const bg = resolved.tone === 'LIGHT' ? '#f4f1e8' : '#0b0b0b';
+		meta.setAttribute('content', bg);
+	}
+}
+
+function navSnapshot() {
+	return {
+		tab: state.tab,
+		noteId: state.noteId,
+		noteMode: state.noteMode,
+		showId: state.showId,
+		episodeId: state.episodeId,
+		stockSymbol: state.stockSymbol,
+		articleId: state.articleId,
+		videoId: state.videoId,
+		chatId: state.chatId,
+	};
+}
+
+function pushNavState() {
+	if (typeof history === 'undefined' || typeof history.pushState !== 'function') return;
+	try {
+		history.pushState(navSnapshot(), '');
+	} catch {
+		/* ignore history errors in sandboxed frames */
+	}
+}
+
+function initHistory() {
+	if (typeof history === 'undefined' || typeof history.replaceState !== 'function') return;
+	try {
+		history.replaceState(navSnapshot(), '');
+	} catch {
+		/* ignore */
+	}
+	window.addEventListener('popstate', (event) => {
+		const snap = event.state;
+		if (snap && typeof snap.tab === 'string') {
+			state.noteId = snap.noteId ?? null;
+			state.noteMode = snap.noteMode || 'view';
+			state.showId = snap.showId ?? null;
+			state.episodeId = snap.episodeId ?? null;
+			state.stockSymbol = snap.stockSymbol ?? null;
+			state.articleId = snap.articleId ?? null;
+			state.videoId = snap.videoId ?? null;
+			state.chatId = snap.chatId ?? null;
+			go(snap.tab, undefined, { fromHistory: true });
+			return;
+		}
+		if (state.tab !== 'home') navigateBack({ fromHistory: true });
+	});
+}
+
+function parentTabOf(tab) {
+	if (tab === 'note') return 'notes';
+	if (tab === 'show' || tab === 'recent' || tab === 'next') return 'pods';
+	if (tab === 'episode') return state.showId ? 'show' : 'pods';
+	if (tab === 'article') return 'read';
+	if (tab === 'video') return 'videos';
+	if (tab === 'stock') return 'stocks';
+	if (tab === 'chats') return state.chatId ? 'chat' : 'home';
+	if (tab === 'home') return 'home';
+	return 'home';
+}
+
+function navigateBack(opts = {}) {
+	if (state.tab === 'home') return;
+	go(parentTabOf(state.tab), undefined, opts);
+}
+
+function cancelEdit() {
+	if (!state.editTodoId && !state.editHabitId) return false;
+	state.editTodoId = null;
+	state.editHabitId = null;
+	state.draft = '';
+	render();
+	return true;
+}
+
+function onGlobalKeydown(event) {
+	if (event.isComposing) return;
+	if (event.key === 'Escape') {
+		if (state.speedMenu || state.voiceMenu) return; // handled by onSpeedMenuKey
+		if (state.menu) {
+			event.preventDefault();
+			state.menu = null;
+			render();
+			return;
+		}
+		if (state.editTodoId || state.editHabitId) {
+			event.preventDefault();
+			cancelEdit();
+			return;
+		}
+		if (state.stockSettingsOpen && state.tab === 'stocks') {
+			event.preventDefault();
+			state.stockSettingsOpen = false;
+			render();
+			return;
+		}
+		if (composing()) {
+			document.activeElement?.blur?.();
+			return;
+		}
+		if (state.tab !== 'home') {
+			event.preventDefault();
+			navigateBack();
+		}
+		return;
+	}
+	if ((event.key === 'ArrowLeft' || event.key === 'ArrowRight') && state.tab === 'home' && !state.menu && !composing()) {
+		event.preventDefault();
+		state.homePane = state.homePane === 1 ? 0 : 1;
+		render();
+	}
+}
+
+function disconnectObservers() {
+	while (activeObservers.length) {
+		try {
+			activeObservers.pop().disconnect();
+		} catch {
+			/* ignore */
+		}
+	}
+}
+
+function captureFormDrafts(container) {
+	if (!container || suppressFormRestore || listTab !== state.tab) return null;
+	const fields = [...container.querySelectorAll('input[name], select[name], textarea[name]')];
+	if (!fields.length) return null;
+	const active = document.activeElement;
+	const drafts = [];
+	for (const el of fields) {
+		if (el.classList.contains('command-input') || el.type === 'file') continue;
+		const focused = el === active;
+		drafts.push({
+			name: el.name,
+			formId: el.form?.id || '',
+			value: el.value,
+			focused,
+			start: focused && typeof el.selectionStart === 'number' ? el.selectionStart : null,
+			end: focused && typeof el.selectionEnd === 'number' ? el.selectionEnd : null,
+		});
+	}
+	return drafts;
+}
+
+function restoreFormDrafts(container, drafts) {
+	if (!container || !drafts?.length) return;
+	for (const entry of drafts) {
+		const scope = entry.formId ? container.querySelector(`#${CSS.escape(entry.formId)}`) || container : container;
+		const el = scope.querySelector(`[name="${CSS.escape(entry.name)}"]`);
+		if (!el || el.type === 'file') continue;
+		if (el.value !== entry.value) {
+			el.value = entry.value;
+			if (entry.name === 'code') el.dispatchEvent(new Event('input', { bubbles: true }));
+		}
+		if (entry.focused) {
+			el.focus({ preventScroll: true });
+			if (entry.start != null && entry.end != null && typeof el.setSelectionRange === 'function') {
+				const len = el.value.length;
+				try {
+					el.setSelectionRange(Math.min(entry.start, len), Math.min(entry.end, len));
+				} catch {
+					/* inputs like email/number may reject setSelectionRange */
+				}
+			}
+		}
+	}
+}
+
 function render() {
-	const focus = document.activeElement?.classList?.contains('command-input');
+	applyTheme();
+	disconnectObservers();
+	const activeEl = document.activeElement;
+	const focus = activeEl?.classList?.contains('command-input');
+	const cmdCaret = focus && typeof activeEl.selectionStart === 'number'
+		? { start: activeEl.selectionStart, end: activeEl.selectionEnd }
+		: null;
 	const draft = state.draft;
-	const editingNote = document.activeElement?.tagName === 'TEXTAREA' ? document.activeElement : null;
+	const editingNote = activeEl?.tagName === 'TEXTAREA' && state.tab === 'note' ? activeEl : null;
 	const caret = editingNote ? { start: editingNote.selectionStart, end: editingNote.selectionEnd } : null;
 	const list = app.querySelector('main');
+	const formDrafts = state.tab === 'settings' || state.tab === 'clock' || (state.tab === 'stocks' && state.stockSettingsOpen)
+		? captureFormDrafts(list)
+		: null;
+	suppressFormRestore = false;
 	const restore = list && listTab === state.tab ? list.scrollTop : 0;
 	listScroll = restore;
 	app.replaceChildren();
@@ -940,11 +1194,16 @@ function render() {
 	const next = app.querySelector('main');
 	if (next) next.scrollTop = restore;
 	listTab = state.tab;
+	if (formDrafts) restoreFormDrafts(next, formDrafts);
 	if (focus && !state.speedMenu) {
 		const input = app.querySelector('.command-input');
 		if (input) {
 			input.focus({ preventScroll: true });
 			input.value = draft;
+			if (cmdCaret && typeof input.setSelectionRange === 'function') {
+				const len = input.value.length;
+				input.setSelectionRange(Math.min(cmdCaret.start, len), Math.min(cmdCaret.end, len));
+			}
 		}
 	}
 	if (caret && state.tab === 'note' && state.noteMode === 'edit') {
@@ -967,12 +1226,17 @@ function header() {
 	if (state.tab === 'note') {
 		el.append(button('<', () => go('notes'), 'ghost'));
 		el.append(title('note'));
-		el.append(
+		const tools = document.createElement('span');
+		tools.className = 'app-bar-slot note-tools';
+		tools.append(
 			button(state.noteMode === 'edit' ? 'view' : 'edit', () => {
 				state.noteMode = state.noteMode === 'edit' ? 'view' : 'edit';
 				render();
 			}, 'ghost'),
+			button('×', () => confirmDeleteNote(state.noteId), 'ghost danger'),
 		);
+		tools.lastChild.setAttribute('aria-label', 'delete note');
+		el.append(tools);
 		return el;
 	}
 	if (state.tab === 'settings') {
@@ -988,10 +1252,13 @@ function header() {
 		if (state.tab === 'chat') {
 			const tools = document.createElement('span');
 			tools.className = 'app-bar-slot chat-tools';
-			const provider = button(providerLabel(aiView().provider), () => {}, 'ghost');
-			provider.title = accessLabel(aiView());
-			provider.setAttribute('aria-label', 'provider');
-			tools.append(provider, button('hist', () => go('chats'), 'ghost'));
+			const view = aiView();
+			const provider = button(providerLabel(effectiveProvider(view)), () => go('settings'), 'ghost');
+			provider.title = accessLabel(view);
+			provider.setAttribute('aria-label', 'AI settings');
+			const fresh = button('new', () => startNewChat(), 'ghost');
+			fresh.setAttribute('aria-label', 'new chat');
+			tools.append(fresh, provider, button('hist', () => go('chats'), 'ghost'));
 			el.append(tools);
 		} else {
 			el.append(headerSlot());
@@ -1079,6 +1346,7 @@ function main() {
 	else if (state.tab === 'video') el.append(videoScreen());
 	else if (state.tab === 'tasks') el.append(tasksScreen());
 	else if (state.tab === 'habits') el.append(habitsScreen());
+	else if (state.tab === 'clock') el.append(clockScreen());
 	else if (state.tab === 'help') el.append(helpScreen());
 	else if (state.tab === 'weather') el.append(weatherScreen());
 	else if (state.tab === 'chat') el.append(chatScreen());
@@ -1087,7 +1355,7 @@ function main() {
 	return el;
 }
 
-function go(tab, prompt) {
+function go(tab, prompt, opts = {}) {
 	if (state.tab === 'article' && tab !== 'article') saveReadingPlace(true);
 	const changingPage = tab !== state.tab;
 	state.tab = tab;
@@ -1104,10 +1372,12 @@ function go(tab, prompt) {
 		state.stockSymbol = tab === 'stocks' ? state.stockSymbol : null;
 		state.stockScrub = null;
 	}
+	if (tab !== 'stocks') state.stockSettingsOpen = false;
 	if (changingPage) state.speedMenu = false;
 	state.voiceMenu = false;
 	if (tab !== 'article') state.articleId = tab === 'read' ? state.articleId : null;
 	if (tab !== 'video') state.videoId = tab === 'videos' ? state.videoId : null;
+	if (changingPage && !opts.fromHistory) pushNavState();
 	if (changingPage && (tab === 'pods' || tab === 'show')) {
 		refreshPodcastFeeds({ rerender: true }).catch(() => {});
 	}
@@ -1133,33 +1403,59 @@ function homeScreen() {
 	hero.append(left, cluster, right);
 	wrap.append(hero);
 	if (!state.menu) {
+		const theme = resolveThemeSettings(state.doc?.settings);
+		const limit = theme.homeTodoCount;
+		const switcher = document.createElement('div');
+		switcher.className = 'home-pane-toggle';
+		const tasksBtn = button('tasks', () => {
+			if (state.homePane === 0) return;
+			state.homePane = 0;
+			render();
+		}, state.homePane === 0 ? 'ghost active' : 'ghost');
+		tasksBtn.setAttribute('aria-pressed', state.homePane === 0 ? 'true' : 'false');
+		const habitsBtn = button('habits', () => {
+			if (state.homePane === 1) return;
+			state.homePane = 1;
+			render();
+		}, state.homePane === 1 ? 'ghost active' : 'ghost');
+		habitsBtn.setAttribute('aria-pressed', state.homePane === 1 ? 'true' : 'false');
+		switcher.append(tasksBtn, habitsBtn);
+		wrap.append(switcher);
+
 		const swipe = document.createElement('div');
 		swipe.className = 'home-swipe';
 		let startX = 0;
+		let startY = 0;
 		swipe.addEventListener('pointerdown', (event) => {
 			startX = event.clientX;
+			startY = event.clientY;
 		});
 		swipe.addEventListener('pointerup', (event) => {
-			const next = pageAfterSwipe(state.homePane || 0, event.clientX - startX, 48);
+			const dx = event.clientX - startX;
+			const dy = event.clientY - startY;
+			if (Math.abs(dx) <= Math.abs(dy) * 1.2) return;
+			const next = pageAfterSwipe(state.homePane || 0, dx, 48);
 			if (next === state.homePane) return;
 			state.homePane = next;
 			render();
 		});
 		const todos = document.createElement('div');
 		todos.className = 'home-todos';
-		if (state.homePane === 1) {
-			const zone = Intl.DateTimeFormat().resolvedOptions().timeZone;
-			const now = Date.now();
-			const rows = (state.doc?.habits || [])
-				.map((habit) => ({ habit, slot: openSlot(habit, now, zone) }))
-				.filter((row) => row.slot != null)
-				.sort((a, b) => Number(isDone(state.doc.habitMarks, a.habit.id, a.slot)) - Number(isDone(state.doc.habitMarks, b.habit.id, b.slot)))
-				.slice(0, 3);
-			if (!rows.length) todos.append(empty('No habits yet.'));
-			for (const row of rows) todos.append(habitRow(row.habit, row.slot, false));
-		} else {
-			for (const item of displayOpenTodos(items(), pendingComplete).slice(0, 3)) {
-				todos.append(todoRow(item, item.completedAt != null, false));
+		if (limit > 0) {
+			if (state.homePane === 1) {
+				const zone = Intl.DateTimeFormat().resolvedOptions().timeZone;
+				const now = Date.now();
+				const rows = (state.doc?.habits || [])
+					.map((habit) => ({ habit, slot: openSlot(habit, now, zone) }))
+					.filter((row) => row.slot != null)
+					.sort((a, b) => Number(isDone(state.doc.habitMarks, a.habit.id, a.slot)) - Number(isDone(state.doc.habitMarks, b.habit.id, b.slot)))
+					.slice(0, limit);
+				if (!rows.length) todos.append(empty('No habits yet.'));
+				for (const row of rows) todos.append(habitRow(row.habit, row.slot, false));
+			} else {
+				for (const item of displayOpenTodos(items(), pendingComplete).slice(0, limit)) {
+					todos.append(todoRow(item, item.completedAt != null, false));
+				}
 			}
 		}
 		swipe.append(todos);
@@ -1238,30 +1534,43 @@ function tickerMark() {
 
 function analogClock() {
 	const now = new Date();
+	const theme = resolveThemeSettings(state.doc?.settings);
 	const wrap = document.createElement('div');
-	wrap.className = 'clock';
-	wrap.addEventListener('click', () => go('help'));
-	const h = now.getHours() % 12;
-	const m = now.getMinutes();
-	const s = now.getSeconds();
-	const hour = (h + m / 60) * 30;
-	const minute = (m + s / 60) * 6;
-	const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
-	svg.setAttribute('class', 'clock-face');
-	svg.setAttribute('viewBox', '0 0 100 100');
-	svg.innerHTML = `
-		<circle cx="50" cy="50" r="46" fill="none" stroke="#2a2a2a" stroke-width="2"/>
-		<circle cx="50" cy="50" r="2.5" fill="#b7c9a8"/>
-		<line x1="50" y1="50" x2="50" y2="28" stroke="#e8e4d9" stroke-width="3" stroke-linecap="round" transform="rotate(${hour} 50 50)"/>
-		<line x1="50" y1="50" x2="50" y2="18" stroke="#b7c9a8" stroke-width="2" stroke-linecap="round" transform="rotate(${minute} 50 50)"/>
-	`;
+	wrap.className = `clock${theme.clockFace === 'DIGITAL' ? ' clock-digital' : ''}`;
+	wrap.setAttribute('role', 'button');
+	wrap.setAttribute('aria-label', 'open clock');
+	wrap.tabIndex = 0;
+	wrap.addEventListener('click', () => go('clock'));
+	wrap.addEventListener('keydown', (event) => {
+		if (event.key === 'Enter' || event.key === ' ') {
+			event.preventDefault();
+			go('clock');
+		}
+	});
 	const time = document.createElement('div');
-	time.className = 'clock-time';
+	time.className = theme.clockFace === 'DIGITAL' ? 'clock-time clock-time-digital' : 'clock-time';
 	time.textContent = now.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
 	const date = document.createElement('div');
 	date.className = 'clock-date';
 	date.textContent = now.toLocaleDateString([], { weekday: 'short', month: 'short', day: 'numeric' });
-	wrap.append(svg, time, date);
+	if (theme.clockFace !== 'DIGITAL') {
+		const h = now.getHours() % 12;
+		const m = now.getMinutes();
+		const s = now.getSeconds();
+		const hour = (h + m / 60) * 30;
+		const minute = (m + s / 60) * 6;
+		const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+		svg.setAttribute('class', 'clock-face');
+		svg.setAttribute('viewBox', '0 0 100 100');
+		svg.innerHTML = `
+			<circle cx="50" cy="50" r="46" fill="none" stroke="var(--line)" stroke-width="2"/>
+			<circle cx="50" cy="50" r="2.5" fill="var(--accent)"/>
+			<line x1="50" y1="50" x2="50" y2="28" stroke="var(--fg)" stroke-width="3" stroke-linecap="round" transform="rotate(${hour} 50 50)"/>
+			<line x1="50" y1="50" x2="50" y2="18" stroke="var(--accent)" stroke-width="2" stroke-linecap="round" transform="rotate(${minute} 50 50)"/>
+		`;
+		wrap.append(svg);
+	}
+	wrap.append(time, date);
 	return wrap;
 }
 
@@ -1274,12 +1583,15 @@ function helpScreen() {
 		'+  note',
 		'$  stock',
 		'?  ask AI',
-		'/  slash (notes stocks podcasts articles videos weather settings tasks pull push)',
+		'/  slash (ai articles clock habits help home notes podcasts pull push settings stocks tasks videos weather)',
 		'',
 		'Tap the prompt glyph for the prefix menu.',
-		'Back on home resets to -.',
-		'On podcasts, > searches shows.',
+		'Tap the clock on home for alarms, timers, and world clock.',
+		'On podcasts, > searches shows or subscribes to an RSS / OPML URL.',
 		'On articles, > takes a URL. 1 opens the first article.',
+		'On videos, > takes a YouTube URL.',
+		'On clock, > adds an alarm (7:30 weekdays gym), timer (5m tea), or timezone (Tokyo).',
+		'Shortcuts: Esc cancels edit / closes menus / goes back. ← → switches Tasks & Habits on home.',
 	].join('\n');
 	wrap.append(pre);
 	return wrap;
@@ -1290,6 +1602,16 @@ function commandDock() {
 	dock.className = 'command-dock';
 	if (state.menu === 'prefix') dock.append(prefixMenu());
 	else if (state.menu === 'slash') dock.append(slashMenu());
+	if (state.editTodoId || state.editHabitId) {
+		const bar = document.createElement('div');
+		bar.className = 'edit-banner';
+		const label = document.createElement('span');
+		label.textContent = state.editHabitId ? 'editing habit · Esc to cancel' : 'editing task · Esc to cancel';
+		const cancel = button('×', () => cancelEdit(), 'ghost');
+		cancel.setAttribute('aria-label', 'cancel edit');
+		bar.append(label, cancel);
+		dock.append(bar);
+	}
 	dock.append(commandBar());
 	return dock;
 }
@@ -1363,11 +1685,22 @@ function commandBar() {
 		const promptChanged = next.prompt !== state.prompt;
 		state.prompt = next.prompt;
 		state.draft = next.input;
+		let clearedEdit = false;
+		if (!state.draft.trim() && (state.editTodoId || state.editHabitId)) {
+			state.editTodoId = null;
+			state.editHabitId = null;
+			clearedEdit = true;
+		}
 		if (next.prompt === '/') state.menu = 'slash';
 		else if (state.menu === 'slash') state.menu = null;
-		if (promptChanged || next.prompt === '/') render();
+		if (promptChanged || next.prompt === '/' || clearedEdit) render();
 	});
 	input.addEventListener('keydown', (event) => {
+		if (event.key === 'Escape' && (state.editTodoId || state.editHabitId)) {
+			event.preventDefault();
+			cancelEdit();
+			return;
+		}
 		if (event.key !== 'Enter' || event.isComposing) return;
 		event.preventDefault();
 		submitCommand();
@@ -1489,6 +1822,10 @@ function submitCommand() {
 		submitVideo(text);
 		return;
 	}
+	if (state.tab === 'clock') {
+		submitClockCommand(text);
+		return;
+	}
 	setStatus('Unknown command. Type /help.');
 }
 
@@ -1497,6 +1834,14 @@ function runSlash(name) {
 	const key = hit?.name || hit;
 	state.draft = '';
 	state.menu = null;
+	if (key === 'ai') {
+		go('chat', '?');
+		return;
+	}
+	if (key === 'clock') {
+		go('clock');
+		return;
+	}
 	if (key === 'pull') {
 		state.prompt = DEFAULT_PROMPT;
 		pull();
@@ -1602,8 +1947,9 @@ function habitsScreen() {
 
 function habitRow(habit, slot, details) {
 	const done = slot != null && isDone(state.doc?.habitMarks, habit.id, slot);
+	const editing = details && state.editHabitId === habit.id;
 	const row = document.createElement('div');
-	row.className = `row${done ? ' done' : ''}`;
+	row.className = `row${done ? ' done' : ''}${editing ? ' editing' : ''}`;
 	const body = document.createElement('button');
 	body.type = 'button';
 	body.className = 'body todo-text';
@@ -1795,12 +2141,389 @@ function armHabitReminders() {
 	habitTimer = setTimeout(armHabitReminders, Math.max(1000, Math.min(next - now, 60_000)));
 }
 
+const firedAlarms = new Set();
+
+function clockScreen() {
+	const wrap = document.createElement('div');
+	wrap.className = 'clock-screen';
+
+	// Timers section
+	wrap.append(section('timers'));
+	const presets = document.createElement('div');
+	presets.className = 'actions';
+	for (const mins of TIMER_PRESETS_MIN) {
+		presets.append(button(`${mins}m`, () => addAndStartTimer(mins * 60_000, `${mins}m`), 'ghost'));
+	}
+	wrap.append(presets);
+
+	const timerForm = document.createElement('form');
+	timerForm.className = 'clock-inline-form';
+	timerForm.id = 'clock-timer-form';
+	const timerInput = document.createElement('input');
+	timerInput.name = 'timerInput';
+	timerInput.type = 'text';
+	timerInput.placeholder = '5m tea, 1h 30m, 90s';
+	timerInput.autocomplete = 'off';
+	const timerAdd = document.createElement('button');
+	timerAdd.type = 'submit';
+	timerAdd.className = 'primary';
+	timerAdd.textContent = 'start';
+	timerForm.append(timerInput, timerAdd);
+	timerForm.addEventListener('submit', (event) => {
+		event.preventDefault();
+		const parsed = parseTimerInput(timerInput.value);
+		if (!parsed) {
+			setStatus('Enter a duration like 5m, 90s, or 10m tea.');
+			return;
+		}
+		suppressFormRestore = true;
+		addAndStartTimer(parsed.durationMs, parsed.label);
+	});
+	wrap.append(timerForm);
+
+	const now = Date.now();
+	if (!state.timers.length) {
+		wrap.append(empty('No timers running. Pick a preset or enter a duration.'));
+	} else {
+		for (const timer of state.timers) {
+			const row = document.createElement('div');
+			row.className = 'row clock-row';
+			const copy = document.createElement('div');
+			copy.className = 'copy';
+			const display = document.createElement('span');
+			display.className = 'body timer-readout';
+			display.dataset.timerId = timer.id;
+			display.textContent = formatTimer(remainingTimerMs(timer, now));
+			copy.append(display);
+			if (timer.label) {
+				const sub = document.createElement('span');
+				sub.className = 'sub';
+				sub.textContent = timer.label;
+				copy.append(sub);
+			}
+			const controls = document.createElement('div');
+			controls.className = 'clock-row-actions';
+			controls.append(
+				button(timer.running ? 'pause' : 'start', () => toggleTimer(timer.id), timer.running ? 'primary' : 'ghost'),
+				button('reset', () => resetTimer(timer.id), 'ghost'),
+				button('×', () => removeTimer(timer.id), 'ghost danger'),
+			);
+			controls.lastChild.setAttribute('aria-label', 'delete timer');
+			row.append(copy, controls);
+			wrap.append(row);
+		}
+	}
+
+	// Alarms section
+	wrap.append(section('alarms'));
+	const alarmForm = document.createElement('form');
+	alarmForm.className = 'clock-inline-form';
+	alarmForm.id = 'clock-alarm-form';
+	const alarmInput = document.createElement('input');
+	alarmInput.name = 'alarmInput';
+	alarmInput.type = 'text';
+	alarmInput.placeholder = '7:30 weekdays gym';
+	alarmInput.autocomplete = 'off';
+	const alarmAdd = document.createElement('button');
+	alarmAdd.type = 'submit';
+	alarmAdd.className = 'primary';
+	alarmAdd.textContent = 'add';
+	alarmForm.append(alarmInput, alarmAdd);
+	alarmForm.addEventListener('submit', (event) => {
+		event.preventDefault();
+		const parsed = parseAlarmInput(alarmInput.value);
+		if (!parsed) {
+			setStatus('Enter an alarm like 7:30, 7:30am, or 7:30 weekdays gym.');
+			return;
+		}
+		suppressFormRestore = true;
+		addAlarm(parsed);
+	});
+	wrap.append(alarmForm);
+
+	const alarms = sortAlarms(state.doc?.alarms || []);
+	if (!alarms.length) {
+		wrap.append(empty('No alarms yet. Add one above (e.g. 7:30 weekdays).'));
+	} else {
+		for (const alarm of alarms) {
+			const enabled = alarm.enabled !== false;
+			const row = document.createElement('div');
+			row.className = `row clock-row${enabled ? '' : ' done'}`;
+			const check = taskCheckButton(enabled, () => toggleAlarm(alarm.id));
+			check.setAttribute('aria-label', enabled ? 'disable alarm' : 'enable alarm');
+			const copy = document.createElement('div');
+			copy.className = 'copy';
+			const time = document.createElement('span');
+			time.className = 'body';
+			time.textContent = formatAlarmTime(alarm.hour, alarm.minute);
+			const sub = document.createElement('span');
+			sub.className = 'sub';
+			const daysText = formatAlarmDays(alarm.days);
+			sub.textContent = alarm.label ? `${daysText} · ${alarm.label}` : daysText;
+			copy.append(time, sub);
+			const del = button('×', () => removeAlarm(alarm.id), 'ghost danger');
+			del.setAttribute('aria-label', 'delete alarm');
+			row.append(check, copy, del);
+			wrap.append(row);
+		}
+	}
+
+	// World clock zones section
+	wrap.append(section('world clock'));
+	const zoneForm = document.createElement('form');
+	zoneForm.className = 'clock-inline-form';
+	zoneForm.id = 'clock-zone-form';
+	const zoneSelect = document.createElement('select');
+	zoneSelect.name = 'zonePreset';
+	zoneSelect.setAttribute('aria-label', 'timezone preset');
+	const placeholderOpt = document.createElement('option');
+	placeholderOpt.value = '';
+	placeholderOpt.textContent = 'Pick a city…';
+	zoneSelect.append(placeholderOpt);
+	for (const z of COMMON_ZONES) {
+		const opt = document.createElement('option');
+		opt.value = z.zoneId;
+		opt.textContent = `${z.label} (${z.zoneId})`;
+		zoneSelect.append(opt);
+	}
+	const zoneInput = document.createElement('input');
+	zoneInput.name = 'zoneInput';
+	zoneInput.type = 'text';
+	zoneInput.placeholder = 'or IANA zone (Asia/Tokyo)';
+	zoneInput.autocomplete = 'off';
+	const zoneAdd = document.createElement('button');
+	zoneAdd.type = 'submit';
+	zoneAdd.className = 'primary';
+	zoneAdd.textContent = 'add';
+	zoneForm.append(zoneSelect, zoneInput, zoneAdd);
+	zoneForm.addEventListener('submit', (event) => {
+		event.preventDefault();
+		const raw = zoneInput.value.trim() || zoneSelect.value.trim();
+		const resolved = resolveZoneInput(raw);
+		if (!resolved) {
+			setStatus('Enter a city or valid IANA timezone like America/New_York or Asia/Tokyo.');
+			return;
+		}
+		suppressFormRestore = true;
+		addZone(resolved);
+	});
+	wrap.append(zoneForm);
+
+	const zones = state.doc?.zones || [];
+	if (!zones.length) {
+		wrap.append(empty('No world clocks yet.'));
+	} else {
+		for (const z of zones) {
+			const row = document.createElement('div');
+			row.className = 'row clock-row';
+			const copy = document.createElement('div');
+			copy.className = 'copy';
+			const titleEl = document.createElement('span');
+			titleEl.className = 'body';
+			titleEl.textContent = z.label || z.zoneId;
+			const sub = document.createElement('span');
+			sub.className = 'sub';
+			sub.textContent = `${z.zoneId} · ${formatZoneDate(z.zoneId, now)}`;
+			copy.append(titleEl, sub);
+			const localTime = document.createElement('span');
+			localTime.className = 'meta zone-time';
+			localTime.dataset.zoneId = z.zoneId;
+			localTime.textContent = formatZoneTime(z.zoneId, now);
+			const del = button('×', () => removeZone(z.id), 'ghost danger');
+			del.setAttribute('aria-label', 'delete timezone');
+			row.append(copy, localTime, del);
+			wrap.append(row);
+		}
+	}
+	return wrap;
+}
+
+function submitClockCommand(text) {
+	const alarm = parseAlarmInput(text);
+	if (alarm) {
+		state.draft = '';
+		addAlarm(alarm);
+		return;
+	}
+	const timer = parseTimerInput(text);
+	if (timer) {
+		state.draft = '';
+		addAndStartTimer(timer.durationMs, timer.label);
+		return;
+	}
+	const zone = resolveZoneInput(text);
+	if (zone) {
+		state.draft = '';
+		addZone(zone);
+		return;
+	}
+	setStatus('Type an alarm (7:30 weekdays gym), timer (5m tea), or timezone (Tokyo).');
+}
+
+function addAlarm(parsed) {
+	ensureDoc();
+	const now = Date.now();
+	const alarm = {
+		id: newId(now),
+		hour: parsed.hour,
+		minute: parsed.minute,
+		enabled: true,
+		label: parsed.label || '',
+		days: parsed.days || [],
+		snoozeUntil: null,
+		lastFiredAt: null,
+		updatedAt: now,
+	};
+	mutate({
+		alarms: [...(state.doc.alarms || []), alarm],
+		deletedAlarmIds: (state.doc.deletedAlarmIds || []).filter((id) => id !== alarm.id),
+	});
+	if (typeof Notification !== 'undefined' && Notification.permission === 'default') {
+		Notification.requestPermission().catch(() => {});
+	}
+}
+
+function toggleAlarm(id) {
+	ensureDoc();
+	const now = Date.now();
+	mutate({
+		alarms: (state.doc.alarms || []).map((alarm) => {
+			if (alarm.id !== id) return alarm;
+			const enabled = alarm.enabled === false;
+			return { ...alarm, enabled, snoozeUntil: enabled ? alarm.snoozeUntil : null, updatedAt: now };
+		}),
+	});
+}
+
+function removeAlarm(id) {
+	ensureDoc();
+	mutate({
+		alarms: (state.doc.alarms || []).filter((alarm) => alarm.id !== id),
+		deletedAlarmIds: [...new Set([...(state.doc.deletedAlarmIds || []), id])],
+	});
+}
+
+function addZone(resolved) {
+	ensureDoc();
+	const existing = (state.doc.zones || []).some((z) => String(z.zoneId).toLowerCase() === resolved.zoneId.toLowerCase());
+	if (existing) {
+		setStatus(`${resolved.label} is already added.`);
+		return;
+	}
+	const zone = { id: newId(), label: resolved.label, zoneId: resolved.zoneId };
+	mutate({
+		zones: [...(state.doc.zones || []), zone],
+		deletedZoneIds: (state.doc.deletedZoneIds || []).filter((id) => id !== zone.id),
+	});
+}
+
+function removeZone(id) {
+	ensureDoc();
+	mutate({
+		zones: (state.doc.zones || []).filter((z) => z.id !== id),
+		deletedZoneIds: [...new Set([...(state.doc.deletedZoneIds || []), id])],
+	});
+}
+
+function addAndStartTimer(durationMs, label = '') {
+	const now = Date.now();
+	const timer = startTimerState({
+		id: newId(now),
+		durationMs,
+		remainingMs: durationMs,
+		running: false,
+		endsAt: null,
+		label: label || '',
+	}, now);
+	saveTimers([timer, ...state.timers]);
+	if (typeof Notification !== 'undefined' && Notification.permission === 'default') {
+		Notification.requestPermission().catch(() => {});
+	}
+	render();
+}
+
+function toggleTimer(id) {
+	const now = Date.now();
+	saveTimers(
+		state.timers.map((t) => (t.id === id ? (t.running ? pauseTimerState(t, now) : startTimerState(t, now)) : t)),
+	);
+	render();
+}
+
+function resetTimer(id) {
+	saveTimers(state.timers.map((t) => (t.id === id ? resetTimerState(t) : t)));
+	render();
+}
+
+function removeTimer(id) {
+	saveTimers(state.timers.filter((t) => t.id !== id));
+	render();
+}
+
+function tickClock() {
+	const now = Date.now();
+	let changed = false;
+	const nextTimers = state.timers.map((timer) => {
+		if (!timer.running) return timer;
+		const left = remainingTimerMs(timer, now);
+		if (left <= 0) {
+			changed = true;
+			const label = timer.label || formatTimer(timer.durationMs);
+			previewHabitSound(habitSoundName(state.doc?.settings) || 'CHIME');
+			if (typeof Notification !== 'undefined' && Notification.permission === 'granted') {
+				showHabitNotification('Timer done', label);
+			}
+			noteStatus(`Timer done: ${label}`);
+			return resetTimerState(timer);
+		}
+		return timer;
+	});
+	if (changed) {
+		saveTimers(nextTimers);
+		if (state.tab === 'clock') render();
+	} else if (state.tab === 'clock') {
+		for (const timer of state.timers) {
+			if (!timer.running) continue;
+			const el = app.querySelector(`[data-timer-id="${CSS.escape(timer.id)}"]`);
+			if (el) el.textContent = formatTimer(remainingTimerMs(timer, now));
+		}
+		app.querySelectorAll('.zone-time').forEach((el) => {
+			const zid = el.dataset.zoneId;
+			if (zid) el.textContent = formatZoneTime(zid, now);
+		});
+	}
+	// Check synced alarms once per minute
+	const alarms = state.doc?.alarms || [];
+	if (alarms.length) {
+		const dt = new Date(now);
+		const curH = dt.getHours();
+		const curM = dt.getMinutes();
+		const isoDay = dt.getDay() === 0 ? 7 : dt.getDay();
+		const minuteKey = `${dt.getFullYear()}-${dt.getMonth()}-${dt.getDate()}-${curH}:${curM}`;
+		for (const alarm of alarms) {
+			if (alarm.enabled === false) continue;
+			if (Number(alarm.hour) !== curH || Number(alarm.minute) !== curM) continue;
+			const days = Array.isArray(alarm.days) ? alarm.days.map(Number) : [];
+			if (days.length && !days.includes(isoDay)) continue;
+			const fireKey = `${alarm.id}:${minuteKey}`;
+			if (firedAlarms.has(fireKey)) continue;
+			firedAlarms.add(fireKey);
+			previewHabitSound(habitSoundName(state.doc?.settings) || 'CHIME');
+			const titleText = alarm.label || formatAlarmTime(alarm.hour, alarm.minute);
+			if (typeof Notification !== 'undefined' && Notification.permission === 'granted') {
+				showHabitNotification('Alarm', titleText);
+			}
+			noteStatus(`Alarm: ${titleText}`);
+		}
+	}
+}
+
 function tasksScreen() {
 	const wrap = document.createElement('div');
 	const open = displayOpenTodos(items(), pendingComplete);
 	const done = displayDoneTodos(items(), pendingComplete);
 	const movable = open.filter((item) => item.completedAt == null);
-	if (!open.length && !done.length) wrap.append(empty('No tasks yet. Pull from S3 or type -buy milk.'));
+	if (!open.length && !done.length) wrap.append(empty('No tasks yet. Sync your account or type -buy milk.'));
 	for (const item of open) {
 		const row = todoRow(item, item.completedAt != null, true, { settled: false });
 		if (item.completedAt == null && movable.length > 1) {
@@ -1819,7 +2542,8 @@ function tasksScreen() {
 
 function todoRow(item, done, details, opts = {}) {
 	const row = document.createElement('div');
-	row.className = `row${done ? ' done' : ''}`;
+	const editing = details && !done && state.editTodoId === item.id;
+	row.className = `row${done ? ' done' : ''}${editing ? ' editing' : ''}`;
 	row.dataset.todoId = item.id;
 	if (leavingComplete.has(item.id)) row.classList.add('task-leaving');
 	if (enteringComplete.has(item.id)) row.classList.add('task-enter');
@@ -1892,6 +2616,12 @@ function attachTaskDrag(row, id) {
 	let lastTo = 0;
 	let rowH = 0;
 	const clear = () => window.clearTimeout(timer);
+	const resetDragStyles = () => {
+		const scroller = row.closest('main');
+		if (scroller) scroller.style.overflow = '';
+		row.classList.remove('task-dragging');
+		row.style.transform = '';
+	};
 	row.addEventListener('pointerdown', (event) => {
 		if (event.button != null && event.button !== 0) return;
 		if (event.target.closest('.task-check, .task-move')) return;
@@ -1903,11 +2633,17 @@ function attachTaskDrag(row, id) {
 		dragging = false;
 		clear();
 		timer = window.setTimeout(() => {
-			if (origin < 0) return;
+			if (origin < 0 || pointerId == null) return;
+			try {
+				row.setPointerCapture(pointerId);
+			} catch {
+				resetDragStyles();
+				pointerId = null;
+				return;
+			}
 			dragging = true;
 			suppressTodoEdit = true;
 			row.classList.add('task-dragging');
-			row.setPointerCapture(pointerId);
 			const box = row.getBoundingClientRect();
 			rowH = box.height + 6;
 			const scroller = row.closest('main');
@@ -1936,20 +2672,18 @@ function attachTaskDrag(row, id) {
 		if (event.pointerId !== pointerId) return;
 		clear();
 		pointerId = null;
-		const scroller = row.closest('main');
-		if (scroller) scroller.style.overflow = '';
+		resetDragStyles();
 		if (!dragging) return;
 		dragging = false;
-		row.classList.remove('task-dragging');
-		row.style.transform = '';
 		suppressTodoEdit = true;
 		window.setTimeout(() => {
 			suppressTodoEdit = false;
 		}, 0);
-		if (lastTo !== origin) moveTodo(id, lastTo - origin);
+		if (event.type === 'pointerup' && lastTo !== origin) moveTodo(id, lastTo - origin);
 	};
 	row.addEventListener('pointerup', finish);
 	row.addEventListener('pointercancel', finish);
+	row.addEventListener('lostpointercapture', finish);
 }
 
 function taskCheckButton(done, onClick) {
@@ -1973,25 +2707,160 @@ function noFocusScroll(el) {
 	el.addEventListener('pointerdown', (event) => event.preventDefault());
 }
 
+let suppressNoteOpen = false;
+
+function confirmDeleteNote(id) {
+	if (!id) return;
+	if (typeof window !== 'undefined' && typeof window.confirm === 'function' && !window.confirm('Delete this note?')) return;
+	removeItem(id);
+	if (state.tab === 'note' && state.noteId === id) go('notes');
+}
+
+function moveNote(id, delta) {
+	const notes = notesByEdited(items());
+	const from = notes.findIndex((item) => item.id === id);
+	if (from < 0) return;
+	const to = from + delta;
+	if (to < 0 || to >= notes.length) return;
+	holdSync('order');
+	setItems(moveNotes(items(), from, to));
+}
+
+function noteMoveButtons(id, index, count) {
+	const box = document.createElement('div');
+	box.className = 'task-move';
+	box.append(
+		iconButton('move note up', 'M5 11.5L9 6.5l4 5', () => moveNote(id, -1), index === 0),
+		iconButton('move note down', 'M5 6.5L9 11.5l4-5', () => moveNote(id, 1), index === count - 1),
+	);
+	return box;
+}
+
+function attachNoteDrag(row, id) {
+	let timer = 0;
+	let pointerId = null;
+	let startY = 0;
+	let startX = 0;
+	let dragging = false;
+	let origin = 0;
+	let lastTo = 0;
+	let rowH = 0;
+	const clear = () => window.clearTimeout(timer);
+	const resetDragStyles = () => {
+		const scroller = row.closest('main');
+		if (scroller) scroller.style.overflow = '';
+		row.classList.remove('task-dragging');
+		row.style.transform = '';
+	};
+	row.addEventListener('pointerdown', (event) => {
+		if (event.button != null && event.button !== 0) return;
+		if (event.target.closest('.task-move, .row-icon, .danger')) return;
+		pointerId = event.pointerId;
+		startY = event.clientY;
+		startX = event.clientX;
+		origin = notesByEdited(items()).findIndex((item) => item.id === id);
+		lastTo = origin;
+		dragging = false;
+		clear();
+		timer = window.setTimeout(() => {
+			if (origin < 0 || pointerId == null) return;
+			try {
+				row.setPointerCapture(pointerId);
+			} catch {
+				resetDragStyles();
+				pointerId = null;
+				return;
+			}
+			dragging = true;
+			suppressNoteOpen = true;
+			row.classList.add('task-dragging');
+			const box = row.getBoundingClientRect();
+			rowH = box.height + 6;
+			const scroller = row.closest('main');
+			if (scroller) scroller.style.overflow = 'hidden';
+		}, 320);
+	});
+	row.addEventListener(
+		'pointermove',
+		(event) => {
+			if (event.pointerId !== pointerId) return;
+			const dy = event.clientY - startY;
+			const dx = event.clientX - startX;
+			if (!dragging) {
+				if (Math.hypot(dx, dy) > 8) clear();
+				return;
+			}
+			event.preventDefault();
+			row.style.transform = `translateY(${dy}px)`;
+			const count = notesByEdited(items()).length;
+			const shift = rowH > 1 ? Math.round(dy / rowH) : 0;
+			lastTo = Math.max(0, Math.min(count - 1, origin + shift));
+		},
+		{ passive: false },
+	);
+	const finish = (event) => {
+		if (event.pointerId !== pointerId) return;
+		clear();
+		pointerId = null;
+		resetDragStyles();
+		if (!dragging) return;
+		dragging = false;
+		suppressNoteOpen = true;
+		window.setTimeout(() => {
+			suppressNoteOpen = false;
+		}, 0);
+		if (event.type === 'pointerup' && lastTo !== origin) moveNote(id, lastTo - origin);
+	};
+	row.addEventListener('pointerup', finish);
+	row.addEventListener('pointercancel', finish);
+	row.addEventListener('lostpointercapture', finish);
+}
+
 function notesScreen() {
 	const wrap = document.createElement('div');
 	const notes = notesByEdited(items());
-	if (!notes.length) wrap.append(empty('No notes yet. Pull from S3 or type +.'));
-	for (const item of notes) {
+	if (!notes.length) wrap.append(empty('No notes yet. Sync your account or type +.'));
+	notes.forEach((item, index) => {
 		const when = item.updatedAt || item.createdAt;
-		wrap.append(
-			listRow({
-				title: noteTitle(item.text),
-				subtitle: when ? new Date(when).toLocaleDateString() : '',
-				onClick: () => {
-					state.tab = 'note';
-					state.noteId = item.id;
-					state.noteMode = 'view';
-					render();
-				},
-			}),
-		);
-	}
+		const row = document.createElement('div');
+		row.className = 'row';
+		row.dataset.noteId = item.id;
+		const open = document.createElement('button');
+		open.type = 'button';
+		open.className = 'copy row-open';
+		const body = document.createElement('span');
+		body.className = 'body';
+		body.textContent = noteTitle(item.text);
+		open.append(body);
+		if (when) {
+			const sub = document.createElement('span');
+			sub.className = 'sub';
+			sub.textContent = new Date(when).toLocaleDateString();
+			open.append(sub);
+		}
+		open.addEventListener('click', (event) => {
+			if (suppressNoteOpen) {
+				suppressNoteOpen = false;
+				event.preventDefault();
+				event.stopPropagation();
+				return;
+			}
+			state.tab = 'note';
+			state.noteId = item.id;
+			state.noteMode = 'view';
+			pushNavState();
+			render();
+		});
+		row.append(open);
+		if (notes.length > 1) {
+			row.append(noteMoveButtons(item.id, index, notes.length));
+			attachNoteDrag(row, item.id);
+		}
+		const del = iconButton('delete note', 'M5 5l8 8M13 5L5 13', () => confirmDeleteNote(item.id));
+		del.classList.add('danger');
+		row.append(del);
+		wrap.append(row);
+	});
 	return wrap;
 }
 
@@ -2017,32 +2886,162 @@ function noteScreen() {
 	return wrap;
 }
 
+function removeStockTicker(symbol) {
+	const sym = String(symbol || '').toUpperCase();
+	if (!sym) return;
+	const deletedWatchAt = { ...(state.doc?.deletedWatchAt || {}), [sym]: Date.now() };
+	mutate({ watchlist: removeTicker(watchlist(state.doc), sym), deletedWatchAt });
+}
+
+function moveStockTicker(symbol, delta) {
+	const list = watchlist(state.doc);
+	const from = list.findIndex((item) => String(item.symbol).toUpperCase() === String(symbol).toUpperCase());
+	if (from < 0) return;
+	const to = from + delta;
+	if (to < 0 || to >= list.length) return;
+	mutate({ watchlist: moveTicker(list, from, to) });
+}
+
+function stockInsertMode() {
+	return String(state.doc?.settings?.stockInsert || 'TOP').toUpperCase() === 'BOTTOM' ? 'BOTTOM' : 'TOP';
+}
+
+function stockSettingsDrawer(list) {
+	const box = document.createElement('div');
+	box.className = 'settings stock-settings-drawer';
+	const insertRow = document.createElement('div');
+	insertRow.className = 'actions';
+	insertRow.append(section('new ticker position'));
+	const mode = stockInsertMode();
+	for (const opt of ['TOP', 'BOTTOM']) {
+		insertRow.append(
+			button(opt.toLowerCase(), () => {
+				ensureDoc();
+				mutate({ settings: { ...(state.doc.settings || {}), stockInsert: opt } });
+			}, mode === opt ? 'primary' : 'ghost'),
+		);
+	}
+	box.append(insertRow);
+
+	const csvLabel = document.createElement('label');
+	const csvSpan = document.createElement('span');
+	csvSpan.textContent = 'Watchlist CSV (comma or newline separated)';
+	const csvArea = document.createElement('textarea');
+	csvArea.name = 'stockCsv';
+	csvArea.className = 'csv-input';
+	csvArea.rows = 3;
+	csvArea.value = watchlistToCsv(list);
+	csvArea.placeholder = 'AAPL, MSFT, NVDA';
+	csvLabel.append(csvSpan, csvArea);
+	box.append(csvLabel);
+
+	const csvActions = document.createElement('div');
+	csvActions.className = 'actions';
+	csvActions.append(
+		button('copy CSV', () => copyText(watchlistToCsv(watchlist(state.doc))), 'ghost'),
+		button('add from CSV', () => {
+			const parsed = parseWatchlistCsv(csvArea.value);
+			if (!parsed.length) {
+				setStatus('No valid tickers found in CSV.');
+				return;
+			}
+			let next = watchlist(state.doc);
+			const deletedWatchAt = { ...(state.doc?.deletedWatchAt || {}) };
+			const insert = stockInsertMode();
+			for (const entry of parsed) {
+				delete deletedWatchAt[entry.symbol];
+				next = addTicker(next, entry, insert);
+			}
+			suppressFormRestore = true;
+			mutate({ watchlist: next, deletedWatchAt });
+			setStatus(`Imported ${parsed.length} tickers.`);
+			refreshQuotes();
+		}, 'ghost'),
+		button('replace watchlist', () => {
+			const parsed = parseWatchlistCsv(csvArea.value);
+			if (!parsed.length) {
+				setStatus('No valid tickers found in CSV.');
+				return;
+			}
+			if (typeof window !== 'undefined' && typeof window.confirm === 'function' && !window.confirm(`Replace watchlist with ${parsed.length} tickers?`)) {
+				return;
+			}
+			const now = Date.now();
+			const keep = new Set(parsed.map((item) => item.symbol));
+			const deletedWatchAt = { ...(state.doc?.deletedWatchAt || {}) };
+			for (const item of watchlist(state.doc)) {
+				const sym = String(item.symbol || '').toUpperCase();
+				if (sym && !keep.has(sym)) deletedWatchAt[sym] = now;
+			}
+			for (const entry of parsed) delete deletedWatchAt[entry.symbol];
+			suppressFormRestore = true;
+			mutate({ watchlist: parsed, deletedWatchAt });
+			setStatus(`Replaced watchlist with ${parsed.length} tickers.`);
+			refreshQuotes();
+		}, 'ghost danger'),
+	);
+	box.append(csvActions);
+	return box;
+}
+
 function stocksScreen() {
 	const wrap = document.createElement('div');
 	const list = watchlist(state.doc);
-	if (!list.length && !state.hits.length) wrap.append(empty('No tickers yet. Pull from S3 or type $AAPL.'));
-	for (const item of list) {
+	const topBar = document.createElement('div');
+	topBar.className = 'actions screen-toolbar';
+	topBar.append(
+		button(state.stockSettingsOpen ? 'close stock settings' : 'stock settings', () => {
+			state.stockSettingsOpen = !state.stockSettingsOpen;
+			render();
+		}, state.stockSettingsOpen ? 'primary' : 'ghost'),
+	);
+	wrap.append(topBar);
+	if (state.stockSettingsOpen) wrap.append(stockSettingsDrawer(list));
+	if (!list.length && !state.hits.length) wrap.append(empty('No tickers yet. Sync your account or type $AAPL.'));
+	list.forEach((item, index) => {
 		const live = state.quotes[String(item.symbol).toUpperCase()];
 		const price = live?.price ?? item.price;
 		const pct = live?.changePercent ?? item.changePercent;
-		wrap.append(
-			listRow({
-				title: item.symbol,
-				subtitle: item.name || '',
-				trail: stockTrail(
-					formatPrice(price, live?.currency || item.currency),
-					formatPercent(pct),
-					pct == null ? 'meta' : pct >= 0 ? 'meta up' : 'meta down',
-				),
-				onClick: () => openStock(item.symbol),
-				onContextMenu: () => {
-					const sym = String(item.symbol || '').toUpperCase();
-					const deletedWatchAt = { ...(state.doc?.deletedWatchAt || {}), [sym]: Date.now() };
-					mutate({ watchlist: removeTicker(watchlist(state.doc), item.symbol), deletedWatchAt });
-				},
-			}),
+		const row = document.createElement('div');
+		row.className = 'row stock-row';
+		const open = document.createElement('button');
+		open.type = 'button';
+		open.className = 'copy row-open';
+		const symEl = document.createElement('span');
+		symEl.className = 'body';
+		symEl.textContent = item.symbol;
+		open.append(symEl);
+		if (item.name) {
+			const sub = document.createElement('span');
+			sub.className = 'sub';
+			sub.textContent = item.name;
+			open.append(sub);
+		}
+		open.addEventListener('click', () => openStock(item.symbol));
+		const trail = stockTrail(
+			formatPrice(price, live?.currency || item.currency),
+			formatPercent(pct),
+			pct == null ? 'meta' : pct >= 0 ? 'meta up' : 'meta down',
 		);
-	}
+		row.append(open, trail);
+		if (state.stockSettingsOpen && list.length > 1) {
+			const move = document.createElement('div');
+			move.className = 'task-move';
+			move.append(
+				iconButton('move ticker up', 'M5 11.5L9 6.5l4 5', () => moveStockTicker(item.symbol, -1), index === 0),
+				iconButton('move ticker down', 'M5 6.5L9 11.5l4-5', () => moveStockTicker(item.symbol, 1), index === list.length - 1),
+			);
+			row.append(move);
+		}
+		const del = iconButton('remove ticker', 'M5 5l8 8M13 5L5 13', () => removeStockTicker(item.symbol));
+		del.classList.add('danger');
+		row.append(del);
+		row.addEventListener('contextmenu', (event) => {
+			event.preventDefault();
+			removeStockTicker(item.symbol);
+		});
+		wrap.append(row);
+	});
 	for (const hit of state.hits) {
 		wrap.append(
 			listRow({
@@ -2075,7 +3074,7 @@ function podsScreen() {
 	}
 	const rows = homeRows(bag.shows, bag.episodes, bag.progress, playingId());
 	if (!rows.length && !state.hits.length && !articles.length && !videos.length) {
-		wrap.append(empty('No shows yet. Pull from S3, search a name, or paste an RSS / OPML URL.'));
+		wrap.append(empty('No shows yet. Sync your account, search a name, or paste an RSS / OPML URL.'));
 	}
 	for (const row of rows) {
 		if (row.kind === 'header') {
@@ -2126,6 +3125,7 @@ function podcastCatalogScreen(kind) {
 				state.tab = 'episode';
 				state.showId = episode.showId;
 				state.episodeId = episode.id;
+				pushNavState();
 				render();
 			},
 		});
@@ -2140,19 +3140,24 @@ function appendWindow(wrap, rows, renderRow) {
 	let shown = 0;
 	const sentinel = document.createElement('div');
 	sentinel.className = 'list-sentinel';
+	let io = null;
 	const fill = (count) => {
 		const batch = rows.slice(shown, shown + count);
 		for (const row of batch) wrap.insertBefore(renderRow(row), sentinel);
 		shown += batch.length;
-		if (shown >= rows.length) sentinel.remove();
+		if (shown >= rows.length) {
+			sentinel.remove();
+			io?.disconnect();
+		}
 	};
 	wrap.append(sentinel);
 	fill(need);
 	if (shown >= rows.length || typeof IntersectionObserver !== 'function') return;
-	const io = new IntersectionObserver((entries) => {
+	io = new IntersectionObserver((entries) => {
 		if (entries.some((entry) => entry.isIntersecting)) fill(page);
-	}, { root: wrap.closest('main'), rootMargin: '640px' });
+	}, { root: null, rootMargin: '640px' });
 	io.observe(sentinel);
+	activeObservers.push(io);
 }
 
 function dismissEpisode(episode, restore = false) {
@@ -2209,6 +3214,30 @@ function downloadEpisode(episode) {
 	link.remove();
 }
 
+function setShowEpisodeOrder(feedUrl, order) {
+	const bag = podcastsOf(state.doc);
+	const key = feedKey(feedUrl);
+	const nextOrder = String(order || '').toUpperCase() === 'OLDEST' ? 'OLDEST' : 'NEWEST';
+	const shows = (bag.shows || []).map((item) => (feedKey(item.feedUrl) === key ? { ...item, episodeOrder: nextOrder } : item));
+	mutate({ podcasts: { ...bag, shows } });
+}
+
+function unsubscribeShow(show) {
+	if (!show || show.feedUrl === 'saved-articles' || show.feedUrl === 'saved-videos') return;
+	if (
+		typeof window !== 'undefined' &&
+		typeof window.confirm === 'function' &&
+		!window.confirm(`Unsubscribe from ${show.title || show.feedUrl}?`)
+	) {
+		return;
+	}
+	const bag = podcastsOf(state.doc);
+	const key = feedKey(show.feedUrl);
+	const deletedShowAt = { ...(bag.deletedShowAt || {}), [key]: Date.now() };
+	mutate({ podcasts: { ...bag, ...unsubscribe(bag.shows, bag.episodes, bag.progress, show.feedUrl), deletedShowAt } });
+	if (state.tab === 'show' && feedKey(state.showId) === key) go('pods');
+}
+
 function showScreen() {
 	const wrap = document.createElement('div');
 	const bag = podcastsOf(state.doc);
@@ -2217,9 +3246,19 @@ function showScreen() {
 		wrap.append(empty('Show missing.'));
 		return wrap;
 	}
-	wrap.append(section(show.title));
-	const byId = progressMap(bag.progress);
+	const head = document.createElement('div');
+	head.className = 'show-header';
+	head.append(section(show.title));
 	const newest = show.episodeOrder !== 'OLDEST';
+	const controls = document.createElement('div');
+	controls.className = 'actions';
+	controls.append(
+		button(newest ? 'order: newest' : 'order: oldest', () => setShowEpisodeOrder(show.feedUrl, newest ? 'OLDEST' : 'NEWEST'), 'ghost'),
+		button('unsubscribe', () => unsubscribeShow(show), 'ghost danger'),
+	);
+	head.append(controls);
+	wrap.append(head);
+	const byId = progressMap(bag.progress);
 	const targetKey = feedKey(show.feedUrl);
 	const list = bag.episodes
 		.filter((item) => feedKey(item.showId) === targetKey)
@@ -2311,11 +3350,132 @@ function episodeScreen() {
 function settingsScreen() {
 	const wrap = document.createElement('div');
 	wrap.className = 'settings';
-	wrap.append(accountCard(), autoSyncCard(), weatherCard(), includeAiCard(), aiAccessCard(), s3Card());
+	wrap.append(accountCard(), autoSyncCard(), appearanceCard(), weatherCard(), includeAiCard(), aiAccessCard(), backupCard(), s3Card());
 	const note = document.createElement('p');
 	note.className = 'footer-note';
 	note.innerHTML = `Preferred: a <strong>builder.cdr.xyz</strong> account. Sign-in merges local data when anonymous or signing back into the same account, and wipes local data when signing out or switching accounts. Opt in below so the phone includes the API key and OAuth tokens for ?. S3 is optional. <a href="${DOCS}">Manual</a>. Built by <a href="https://cdr.xyz">Cedar Labs</a>.`;
 	wrap.append(note);
+	return wrap;
+}
+
+function appearanceCard() {
+	const wrap = document.createElement('div');
+	wrap.className = 'settings';
+	const theme = resolveThemeSettings(state.doc?.settings);
+	const heading = document.createElement('p');
+	heading.className = 'hint';
+	heading.textContent = 'Appearance & Home';
+
+	const themeRow = document.createElement('div');
+	themeRow.className = 'actions';
+	themeRow.append(section('theme'));
+	for (const id of UI_THEMES) {
+		themeRow.append(
+			button(id.toLowerCase(), () => {
+				ensureDoc();
+				mutate({ settings: { ...(state.doc.settings || {}), uiTheme: id } });
+			}, theme.theme === id ? 'primary' : 'ghost'),
+		);
+	}
+
+	const toneRow = document.createElement('div');
+	toneRow.className = 'actions';
+	toneRow.append(section('tone'));
+	for (const id of UI_TONES) {
+		toneRow.append(
+			button(id.toLowerCase(), () => {
+				ensureDoc();
+				mutate({ settings: { ...(state.doc.settings || {}), uiTone: id } });
+			}, theme.tone === id ? 'primary' : 'ghost'),
+		);
+	}
+
+	const accentForm = document.createElement('form');
+	accentForm.className = 'clock-inline-form';
+	accentForm.id = 'settings-accent-form';
+	const accentInput = document.createElement('input');
+	accentInput.name = 'accentHex';
+	accentInput.type = 'text';
+	accentInput.value = theme.accentHex;
+	accentInput.placeholder = '#B7C9A8 (optional hex)';
+	accentInput.autocomplete = 'off';
+	const accentSave = document.createElement('button');
+	accentSave.type = 'submit';
+	accentSave.className = 'ghost';
+	accentSave.textContent = 'set accent';
+	accentForm.append(accentInput, accentSave);
+	accentForm.addEventListener('submit', (event) => {
+		event.preventDefault();
+		const raw = accentInput.value.trim();
+		const normalized = normalizeAccentHex(raw);
+		if (raw && !normalized) {
+			setStatus('Accent must be a 6-digit hex color like #B7C9A8.');
+			return;
+		}
+		suppressFormRestore = true;
+		ensureDoc();
+		mutate({ settings: { ...(state.doc.settings || {}), accentHex: normalized } });
+		setStatus(normalized ? `Accent set to ${normalized}.` : 'Reset accent to theme default.');
+	});
+
+	const faceRow = document.createElement('div');
+	faceRow.className = 'actions';
+	faceRow.append(section('clock face'));
+	for (const face of CLOCK_FACES) {
+		faceRow.append(
+			button(face.toLowerCase(), () => {
+				ensureDoc();
+				mutate({ settings: { ...(state.doc.settings || {}), clockFace: face } });
+			}, theme.clockFace === face ? 'primary' : 'ghost'),
+		);
+	}
+
+	const countRow = document.createElement('div');
+	countRow.className = 'actions';
+	countRow.append(section('home tasks'));
+	for (let n = HOME_TODO_MIN; n <= HOME_TODO_MAX; n += 1) {
+		countRow.append(
+			button(String(n), () => {
+				ensureDoc();
+				mutate({ settings: { ...(state.doc.settings || {}), homeTodoCount: n } });
+			}, theme.homeTodoCount === n ? 'primary' : 'ghost'),
+		);
+	}
+
+	wrap.append(heading, themeRow, toneRow, accentForm, faceRow, countRow);
+	return wrap;
+}
+
+function exportBackupJson() {
+	const payload = JSON.stringify(outgoingDoc(state.doc || emptyDoc()), null, 2);
+	const blob = new Blob([payload], { type: 'application/json' });
+	const url = URL.createObjectURL(blob);
+	const link = document.createElement('a');
+	link.href = url;
+	link.download = 'builder-launcher-backup.json';
+	document.body.append(link);
+	link.click();
+	link.remove();
+	setTimeout(() => URL.revokeObjectURL(url), 1000);
+	setStatus('Exported builder-launcher-backup.json.');
+}
+
+function backupCard() {
+	const wrap = document.createElement('div');
+	wrap.className = 'settings';
+	const heading = document.createElement('p');
+	heading.className = 'hint';
+	heading.textContent = 'Backup file';
+	const actions = document.createElement('div');
+	actions.className = 'actions';
+	actions.append(
+		button('export JSON backup', () => exportBackupJson(), 'ghost'),
+		button('import backup file', () => fileInput(), 'ghost'),
+	);
+	const hint = document.createElement('p');
+	hint.className = 'hint';
+	hint.textContent = 'Download a local JSON snapshot or import a .json / .enc backup file.';
+	wrap.append(heading, actions, hint);
 	return wrap;
 }
 
@@ -2414,7 +3574,7 @@ function autoSyncCard() {
 	hint.textContent = state.autoSync === 'off'
 		? 'Off. Use sync now in the account card, or /pull and /push.'
 		: state.autoSync === 'save'
-			? 'Pushes a few hundred milliseconds after you edit. Pulls when you open the app, every 5 minutes while it is open, or when you tap sync now.'
+			? 'Pushes shortly after you edit (waiting while typing or reordering). Pulls when you open the app, every 5 minutes while it is open, or when you tap sync now.'
 			: `Pushes when dirty, otherwise pulls, every ${state.autoSync === '5m' ? '5 minutes' : '30 seconds'}.`;
 	wrap.append(heading, actions, hint);
 	return wrap;
@@ -2486,44 +3646,117 @@ function writeAiSettings(next) {
 function aiAccessCard() {
 	const wrap = document.createElement('div');
 	wrap.className = 'settings';
+	const view = aiView();
+	const currentProvider = effectiveProvider(view);
 	const heading = document.createElement('p');
 	heading.className = 'hint';
 	heading.textContent = 'AI';
 	const status = document.createElement('p');
 	status.className = 'hint';
-	status.textContent = accessLabel(aiView());
+	status.textContent = accessLabel(view);
 	const form = document.createElement('form');
 	form.className = 'settings';
+	form.id = 'settings-ai-form';
+
+	const provLabel = document.createElement('label');
+	const provSpan = document.createElement('span');
+	provSpan.textContent = 'Provider';
+	const provSelect = document.createElement('select');
+	provSelect.name = 'provider';
+	for (const id of WEB_PROVIDERS) {
+		const opt = document.createElement('option');
+		opt.value = id;
+		opt.textContent = providerLabel(id);
+		if (id === currentProvider) opt.selected = true;
+		provSelect.append(opt);
+	}
+	provLabel.append(provSpan, provSelect);
+
+	const modelField = field('Model', 'model', view.model || '', defaultModelOf(currentProvider) || 'model name');
+	const modelInput = modelField.querySelector('input');
+
+	const baseUrlValue = currentProvider === 'HERMES'
+		? (view.hermesWebUrl || view.hermesBaseUrl || '')
+		: (view.hermesBaseUrl || '');
+	const baseField = field('Base URL (Hermes / OpenAI API)', 'baseUrl', baseUrlValue, 'https://example.com');
+	const baseInput = baseField.querySelector('input');
+	const syncBaseVisibility = () => {
+		const picked = provSelect.value;
+		modelInput.placeholder = defaultModelOf(picked) || 'model name';
+		baseField.classList.toggle('hidden', !providerNeedsBaseUrl(picked));
+	};
+	provSelect.addEventListener('change', syncBaseVisibility);
+	syncBaseVisibility();
+
 	form.addEventListener('submit', (event) => {
 		event.preventDefault();
-		const key = String(new FormData(form).get('apiKey') || '').trim();
+		const data = new FormData(form);
+		const provider = String(data.get('provider') || currentProvider).trim().toUpperCase();
+		const model = String(data.get('model') || '').trim();
+		const baseUrl = String(data.get('baseUrl') || '').trim();
+		const key = String(data.get('apiKey') || '').trim();
+		const nextSettings = {
+			...(state.doc?.settings || {}),
+			provider,
+			model,
+		};
+		if (provider === 'HERMES') nextSettings.hermesWebUrl = baseUrl;
+		else if (providerNeedsBaseUrl(provider)) nextSettings.hermesBaseUrl = baseUrl;
 		try {
 			if (key) localStorage.setItem(LOCAL_AI_KEY, key);
-			else localStorage.removeItem(LOCAL_AI_KEY);
+			else if (baseInput && !key && form.dataset.clearKey === 'true') localStorage.removeItem(LOCAL_AI_KEY);
 		} catch {
 			/* private mode */
 		}
-		if (key) {
-			if (state.includeAi) {
-				ensureDoc();
-				mutate({ settings: { ...(state.doc.settings || {}), apiKey: key } });
-			}
-		} else if (state.doc?.settings?.apiKey) {
-			mutate({ settings: { ...(state.doc.settings || {}), apiKey: '' } });
+		if (key && state.includeAi) {
+			nextSettings.apiKey = key;
+		} else if (form.dataset.clearKey === 'true') {
+			nextSettings.apiKey = '';
 		}
-		setStatus(key ? 'Saved an API key on this browser.' : 'Cleared the browser API key.');
+		delete form.dataset.clearKey;
+		suppressFormRestore = true;
+		ensureDoc();
+		mutate({ settings: nextSettings });
+		setStatus(key ? `Saved ${providerLabel(provider)} settings and browser API key.` : `Saved ${providerLabel(provider)} settings.`);
 	});
-	form.append(field('API key', 'apiKey', '', 'optional, stays here unless Include AI credentials is on', 'password'));
+
+	const keyField = field('API key', 'apiKey', '', 'optional, stays here unless Include AI credentials is on', 'password');
+	const actions = document.createElement('div');
+	actions.className = 'actions';
 	const save = document.createElement('button');
 	save.type = 'submit';
-	save.className = 'ghost';
-	save.textContent = 'save key';
-	form.append(save);
+	save.className = 'primary';
+	save.textContent = 'save AI';
+	const clearKey = button('clear key', () => {
+		try {
+			localStorage.removeItem(LOCAL_AI_KEY);
+		} catch {
+			/* private mode */
+		}
+		if (state.doc?.settings?.apiKey) {
+			suppressFormRestore = true;
+			mutate({ settings: { ...(state.doc.settings || {}), apiKey: '' } });
+		}
+		setStatus('Cleared the browser API key.');
+	}, 'ghost');
+	actions.append(save, clearKey);
+	form.append(provLabel, modelField, baseField, keyField, actions);
 	const hint = document.createElement('p');
 	hint.className = 'hint';
-	hint.textContent = 'Type ? and a question. The Worker forwards the key or OAuth token to the provider and does not store it. A home Hermes box on the LAN stays on the phone.';
+	hint.textContent = 'Type ? and a question, or /ai. The Worker forwards the key or OAuth token to the provider and does not store it. A home Hermes box on the LAN stays on the phone.';
 	wrap.append(heading, status, form, hint);
 	return wrap;
+}
+
+function startNewChat() {
+	state.chatId = null;
+	state.tab = 'chat';
+	state.prompt = '?';
+	state.draft = '';
+	state.menu = null;
+	pushNavState();
+	render();
+	app.querySelector('.command-input')?.focus({ preventScroll: true });
 }
 
 function openChat(id) {
@@ -2532,6 +3765,7 @@ function openChat(id) {
 	state.prompt = '?';
 	state.draft = '';
 	state.menu = null;
+	pushNavState();
 	render();
 }
 
@@ -2826,12 +4060,17 @@ function weatherCard() {
 	input.addEventListener('input', () => {
 		const q = input.value.trim();
 		state.weatherQuery = input.value;
+		clearTimeout(weatherDebounceTimer);
 		if (!q) {
 			state.weatherHits = [];
 			setWeatherSettings({ weatherPlace: '', weatherLat: null, weatherLon: null });
 			return;
 		}
-		searchWeatherPlaces(q);
+		if (q.length < 2) {
+			state.weatherHits = [];
+			return;
+		}
+		weatherDebounceTimer = setTimeout(() => searchWeatherPlaces(q), 300);
 	});
 	const hits = document.createElement('div');
 	for (const place of state.weatherHits) {
@@ -2999,6 +4238,7 @@ function weatherStat(label, value) {
 }
 
 let weatherSearchAt = 0;
+let weatherDebounceTimer = 0;
 
 async function searchWeatherPlaces(query) {
 	const token = ++weatherSearchAt;
@@ -3090,6 +4330,7 @@ async function submitAccount(form, mode) {
 		state.cookieAuthed = true;
 		saveAccount(state.account);
 		saveLocalOwner(res.email);
+		suppressFormRestore = true;
 		state.status = `Signed in as ${res.email}`;
 		await pull();
 	} catch (err) {
@@ -3114,33 +4355,55 @@ async function signOut() {
 	state.account = accountRecord({});
 	state.cookieAuthed = false;
 	clearLocalSnapshot();
+	suppressFormRestore = true;
 	setStatus('Signed out. Local snapshot cleared from this device.');
 }
 
 function showRow(show) {
-	return listRow({
-		title: show.title,
-		subtitle: show.author || '',
-		onClick: () => {
-			if (show.feedUrl === 'saved-articles') {
-				go('read');
-				return;
-			}
-			if (show.feedUrl === 'saved-videos') {
-				go('videos');
-				return;
-			}
-			state.showId = show.feedUrl;
-			go('show');
-		},
-		onContextMenu: () => {
-			if (show.feedUrl === 'saved-articles' || show.feedUrl === 'saved-videos') return;
-			const bag = podcastsOf(state.doc);
-			const key = feedKey(show.feedUrl);
-			const deletedShowAt = { ...(bag.deletedShowAt || {}), [key]: Date.now() };
-			mutate({ podcasts: { ...bag, ...unsubscribe(bag.shows, bag.episodes, bag.progress, show.feedUrl), deletedShowAt } });
-		},
+	const special = show.feedUrl === 'saved-articles' || show.feedUrl === 'saved-videos';
+	const openShowAction = () => {
+		if (show.feedUrl === 'saved-articles') {
+			go('read');
+			return;
+		}
+		if (show.feedUrl === 'saved-videos') {
+			go('videos');
+			return;
+		}
+		state.showId = show.feedUrl;
+		go('show');
+	};
+	if (special) {
+		return listRow({
+			title: show.title,
+			subtitle: show.author || '',
+			onClick: openShowAction,
+		});
+	}
+	const row = document.createElement('div');
+	row.className = 'row show-row';
+	const open = document.createElement('button');
+	open.type = 'button';
+	open.className = 'copy row-open';
+	const body = document.createElement('span');
+	body.className = 'body';
+	body.textContent = show.title;
+	open.append(body);
+	if (show.author) {
+		const sub = document.createElement('span');
+		sub.className = 'sub';
+		sub.textContent = show.author;
+		open.append(sub);
+	}
+	open.addEventListener('click', openShowAction);
+	const del = iconButton('unsubscribe show', 'M5 5l8 8M13 5L5 13', () => unsubscribeShow(show));
+	del.classList.add('danger');
+	row.append(open, del);
+	row.addEventListener('contextmenu', (event) => {
+		event.preventDefault();
+		unsubscribeShow(show);
 	});
+	return row;
 }
 
 function episodeRow(episode, show, progress, actions = {}) {
@@ -3154,6 +4417,7 @@ function episodeRow(episode, show, progress, actions = {}) {
 			state.tab = 'episode';
 			state.showId = episode.showId;
 			state.episodeId = episode.id;
+			pushNavState();
 			render();
 		},
 	});
@@ -3359,6 +4623,7 @@ function addNote(text) {
 	state.tab = 'note';
 	state.noteId = created.id;
 	state.noteMode = 'edit';
+	pushNavState();
 	render();
 }
 
@@ -3395,7 +4660,7 @@ function beginCompleteAnim(id, index) {
 	const timers = {};
 	timers.hold = setTimeout(() => {
 		leavingComplete.add(id);
-		const row = app.querySelector(`[data-todo-id="${id}"]`);
+		const row = app.querySelector(`[data-todo-id="${CSS.escape(String(id))}"]`);
 		if (row) row.classList.add('task-leaving');
 		else render();
 		timers.fade = setTimeout(() => {
@@ -3449,7 +4714,7 @@ function addStock(hit) {
 			name: hit.name,
 			exchange: hit.exchange || '',
 			currency: 'USD',
-		}),
+		}, stockInsertMode()),
 		deletedWatchAt,
 	});
 	state.hits = [];
@@ -3613,19 +4878,21 @@ async function refreshQuotes() {
 	const list = watchlist(state.doc);
 	if (!list.length) return;
 	const next = { ...state.quotes };
-	await Promise.all(
-		list.slice(0, 40).map(async (item) => {
-			try {
-				const url = state.api
-					? `/api/yahoo/chart?symbol=${encodeURIComponent(item.symbol)}`
-					: `${YAHOO_CHART}/${encodeURIComponent(item.symbol)}?interval=1d&range=1d`;
-				const quote = parseYahooChart(await fetchText(url));
-				if (quote) next[quote.symbol] = quote;
-			} catch {
-				/* keep backup price */
-			}
-		}),
-	);
+	for (const batch of chunkList(list, 40)) {
+		await Promise.all(
+			batch.map(async (item) => {
+				try {
+					const url = state.api
+						? `/api/yahoo/chart?symbol=${encodeURIComponent(item.symbol)}`
+						: `${YAHOO_CHART}/${encodeURIComponent(item.symbol)}?interval=1d&range=1d`;
+					const quote = parseYahooChart(await fetchText(url));
+					if (quote) next[quote.symbol] = quote;
+				} catch {
+					/* keep backup price */
+				}
+			}),
+		);
+	}
 	state.quotes = next;
 	if (state.tab === 'stocks') render();
 }
@@ -4004,20 +5271,27 @@ function updatePlayerChrome() {
 function bindScrub(el, onFraction) {
 	const read = (event) => {
 		const rect = el.getBoundingClientRect();
+		if (!(rect.width > 0)) return;
 		const x = (event.touches ? event.touches[0].clientX : event.clientX) - rect.left;
 		onFraction(Math.min(1, Math.max(0, x / rect.width)));
 	};
 	el.addEventListener('pointerdown', (event) => {
 		event.preventDefault();
-		el.setPointerCapture?.(event.pointerId);
+		try {
+			el.setPointerCapture?.(event.pointerId);
+		} catch {
+			/* ignore capture errors */
+		}
 		read(event);
 		const move = (ev) => read(ev);
 		const up = () => {
 			el.removeEventListener('pointermove', move);
 			el.removeEventListener('pointerup', up);
+			el.removeEventListener('pointercancel', up);
 		};
 		el.addEventListener('pointermove', move);
 		el.addEventListener('pointerup', up);
+		el.addEventListener('pointercancel', up);
 	});
 }
 
@@ -4048,6 +5322,7 @@ function openStock(symbol) {
 	state.stockScrub = null;
 	state.hits = [];
 	state.prompt = '$';
+	pushNavState();
 	render();
 	loadStockChart();
 	loadStockDetails();
@@ -4059,11 +5334,12 @@ async function loadStockChart() {
 	const range = STOCK_RANGES.find((row) => row.label === state.stockRange) || STOCK_RANGES[0];
 	try {
 		const chart = await fetchYahooChart(symbol, range.range, range.interval);
-		if (state.stockSymbol !== symbol) return;
+		if (state.stockSymbol !== symbol || state.stockRange !== range.label) return;
 		state.stockChart = chart;
 		if (chart) state.quotes = { ...state.quotes, [chart.symbol]: chart };
 		if (state.tab === 'stock') render();
 	} catch (err) {
+		if (state.stockSymbol !== symbol || state.stockRange !== range.label) return;
 		if (state.tab === 'stock') setStatus(err.message || 'Chart failed');
 	}
 }
@@ -4202,12 +5478,31 @@ function statRow(row) {
 	const line = document.createElement('div');
 	line.className = 'stat-row';
 	const left = document.createElement('div');
-	left.innerHTML = `<span class="hint">${row.leftLabel}</span><div>${row.leftValue}</div>`;
+	const leftLabel = document.createElement('span');
+	leftLabel.className = 'hint';
+	leftLabel.textContent = String(row.leftLabel ?? '');
+	const leftVal = document.createElement('div');
+	leftVal.textContent = String(row.leftValue ?? '');
+	left.append(leftLabel, leftVal);
 	const right = document.createElement('div');
 	right.className = 'stat-right';
-	right.innerHTML = `<span class="hint">${row.rightLabel}</span><div>${row.rightValue}</div>`;
+	const rightLabel = document.createElement('span');
+	rightLabel.className = 'hint';
+	rightLabel.textContent = String(row.rightLabel ?? '');
+	const rightVal = document.createElement('div');
+	rightVal.textContent = String(row.rightValue ?? '');
+	right.append(rightLabel, rightVal);
 	line.append(left, right);
 	return line;
+}
+
+function stockChartCoords(points, w = 320, h = 140) {
+	const ys = points.map((p) => p.close);
+	const min = Math.min(...ys);
+	const max = Math.max(...ys);
+	const span = max - min || 1;
+	const dx = points.length > 1 ? w / (points.length - 1) : w;
+	return points.map((p, i) => [i * dx, h - ((p.close - min) / span) * h]);
 }
 
 function stockChartEl(points, up, selectedIndex) {
@@ -4219,39 +5514,48 @@ function stockChartEl(points, up, selectedIndex) {
 	}
 	const w = 320;
 	const h = 140;
-	const ys = points.map((p) => p.close);
-	const min = Math.min(...ys);
-	const max = Math.max(...ys);
-	const span = max - min || 1;
-	const dx = points.length > 1 ? w / (points.length - 1) : w;
-	const coords = points.map((p, i) => {
-		const x = i * dx;
-		const y = h - ((p.close - min) / span) * h;
-		return [x, y];
-	});
+	const coords = stockChartCoords(points, w, h);
 	const line = coords.map((c, i) => `${i ? 'L' : 'M'}${c[0].toFixed(1)},${c[1].toFixed(1)}`).join(' ');
 	const fill = `${line} L${w},${h} L0,${h} Z`;
 	const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
 	svg.setAttribute('viewBox', `0 0 ${w} ${h}`);
 	svg.setAttribute('preserveAspectRatio', 'none');
 	svg.innerHTML = `<path class="fill" d="${fill}"></path><path class="line" d="${line}"></path>`;
+	const hairline = document.createElementNS('http://www.w3.org/2000/svg', 'line');
+	hairline.id = 'stock-scrub-line';
+	hairline.setAttribute('class', 'mark');
+	hairline.setAttribute('y1', '0');
+	hairline.setAttribute('y2', String(h));
+	const dot = document.createElementNS('http://www.w3.org/2000/svg', 'circle');
+	dot.id = 'stock-scrub-dot';
+	dot.setAttribute('class', 'mark');
+	dot.setAttribute('r', '3.5');
 	if (selectedIndex != null && coords[selectedIndex]) {
 		const [x, y] = coords[selectedIndex];
-		svg.innerHTML += `<line class="mark" x1="${x}" x2="${x}" y1="0" y2="${h}"></line><circle class="mark" cx="${x}" cy="${y}" r="3.5"></circle>`;
+		hairline.setAttribute('x1', String(x));
+		hairline.setAttribute('x2', String(x));
+		dot.setAttribute('cx', String(x));
+		dot.setAttribute('cy', String(y));
+	} else {
+		hairline.setAttribute('visibility', 'hidden');
+		dot.setAttribute('visibility', 'hidden');
 	}
+	svg.append(hairline, dot);
 	bindScrub(box, (t) => {
 		state.stockScrub = indexAt(t * 100, 100, points.length);
-		paintStockScrub(points);
+		paintStockScrub(points, coords);
 	});
-	box.addEventListener('pointerup', () => {
+	const endScrub = () => {
 		state.stockScrub = null;
-		paintStockScrub(points);
-	});
+		paintStockScrub(points, coords);
+	};
+	box.addEventListener('pointerup', endScrub);
+	box.addEventListener('pointercancel', endScrub);
 	box.append(svg);
 	return box;
 }
 
-function paintStockScrub(points) {
+function paintStockScrub(points, coords = null) {
 	const live = stockQuote();
 	const mark = state.stockScrub != null ? points[state.stockScrub] : null;
 	const price = mark?.close ?? live.price;
@@ -4274,6 +5578,23 @@ function paintStockScrub(points) {
 		extEl.textContent = line;
 		extEl.classList.toggle('hidden', !line);
 	}
+	const hairline = document.getElementById('stock-scrub-line');
+	const dot = document.getElementById('stock-scrub-dot');
+	if (hairline && dot) {
+		const pts = coords || (points.length ? stockChartCoords(points) : []);
+		const pos = state.stockScrub != null ? pts[state.stockScrub] : null;
+		if (pos) {
+			hairline.setAttribute('x1', String(pos[0]));
+			hairline.setAttribute('x2', String(pos[0]));
+			hairline.removeAttribute('visibility');
+			dot.setAttribute('cx', String(pos[0]));
+			dot.setAttribute('cy', String(pos[1]));
+			dot.removeAttribute('visibility');
+		} else {
+			hairline.setAttribute('visibility', 'hidden');
+			dot.setAttribute('visibility', 'hidden');
+		}
+	}
 }
 
 function fileInput() {
@@ -4283,6 +5604,7 @@ function fileInput() {
 	input.addEventListener('change', async () => {
 		const file = input.files?.[0];
 		if (!file) return;
+		if (!confirmOverwriteLocal()) return;
 		try {
 			const buf = new Uint8Array(await file.arrayBuffer());
 			if (file.name.endsWith('.json') || decodeUtf8(buf.subarray(0, 1)) === '{') {
@@ -4293,9 +5615,10 @@ function fileInput() {
 			}
 			state.dirty = false;
 			saveSnapshot(state.doc);
+			armHabitReminders();
 			state.tab = 'home';
 			setStatus(pulledLabel(state.doc));
-			refreshQuotes();
+			hydrateMedia().catch(() => {});
 		} catch (err) {
 			setStatus(statusFromError(err));
 		}

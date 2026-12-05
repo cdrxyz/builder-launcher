@@ -4,7 +4,10 @@
 	--fg: #e8e4d9;
 	--muted: #8a867c;
 	--line: #2a2a2a;
+	--surface: #161616;
+	--surface-alt: #141414;
 	--accent: #b7c9a8;
+	--up: #8fbf8f;
 	--danger: #c47c7c;
 	--chrome-icon: 1.5rem;
 	--chrome-hit: 2.75rem;
@@ -15,6 +18,31 @@
 	--tap: 3.25rem;
 	--font: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, 'Liberation Mono', 'Courier New',
 		monospace;
+}
+
+:root[data-tone='light'] {
+	color-scheme: light;
+	--bg: #f4f1e8;
+	--fg: #1a1a1a;
+	--muted: #6a665c;
+	--line: #d4cfc4;
+	--surface: #ffffff;
+	--surface-alt: #ebe6da;
+	--accent: #008c28;
+	--up: #1e8e3e;
+	--danger: #c5221f;
+}
+
+:root[data-theme='plain'] {
+	--font: system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+}
+
+:root[data-theme='material'] {
+	--font: system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+}
+
+:root[data-theme='ios'] {
+	--font: -apple-system, BlinkMacSystemFont, 'SF Pro Text', system-ui, sans-serif;
 }
 
 * {
@@ -94,22 +122,22 @@ header.app-bar > .ghost.gear {
 	touch-action: manipulation;
 }
 
-/* The glyph stays put. A fixed pad is not clipped by the scrolling list, so a tap in the corner padding still hits. */
+/* Keep corner hit-pads anchored to their button inside #app's column on desktop and mobile. */
 header.app-bar > .ghost:first-child::before,
 header.app-bar > .ghost.gear::before {
 	content: '';
-	position: fixed;
-	top: 0;
-	width: 4.75rem;
-	height: calc(env(safe-area-inset-top, 0px) + 5.5rem);
+	position: absolute;
+	top: calc(-1 * (env(safe-area-inset-top, 0px) + 1rem));
+	bottom: -0.5rem;
+	width: 4.25rem;
 }
 
 header.app-bar > .ghost:first-child::before {
-	left: 0;
+	left: calc(-1 * var(--chrome-inset));
 }
 
 header.app-bar > .ghost.gear::before {
-	right: 0;
+	right: calc(-1 * var(--chrome-inset));
 }
 
 header.app-bar.wide-end > :last-child {
@@ -323,13 +351,13 @@ main.home-main {
 	position: absolute;
 }
 
-/* Reach the corner padding without covering the weather mark. Fixed so the list cannot clip it. */
+/* Reach the corner padding relative to the button without pinning to outer desktop viewport edges. */
 .podcast-mark::before {
-	position: fixed;
-	top: 0;
-	left: 0;
-	width: 4.75rem;
-	height: calc(env(safe-area-inset-top, 0px) + 3.75rem);
+	position: absolute;
+	top: -0.75rem;
+	left: calc(-1 * var(--chrome-inset));
+	right: -0.25rem;
+	bottom: -0.65rem;
 }
 
 .home-mark:not(.podcast-mark)::before {
@@ -350,7 +378,7 @@ main.home-main {
 }
 
 .home-side .pct.up {
-	color: #8fbf8f;
+	color: var(--up);
 }
 
 .home-side .pct.down {
@@ -362,6 +390,7 @@ main.home-main {
 	flex-direction: column;
 	align-items: center;
 	gap: 0.35rem;
+	cursor: pointer;
 }
 
 .clock-face {
@@ -374,9 +403,34 @@ main.home-main {
 	letter-spacing: 0.04em;
 }
 
+.clock-time-digital {
+	font-size: 2.8rem;
+	font-weight: 500;
+	line-height: 1.1;
+	padding: 0.5rem 0 0.15rem;
+}
+
 .clock-date {
 	color: var(--muted);
 	font-size: 0.85rem;
+}
+
+.home-pane-toggle {
+	display: flex;
+	align-items: center;
+	gap: 0.75rem;
+	margin-bottom: 0.25rem;
+}
+
+.home-pane-toggle .ghost {
+	color: var(--muted);
+	font-size: 0.85rem;
+	padding: 0.2rem 0;
+}
+
+.home-pane-toggle .ghost.active {
+	color: var(--accent);
+	border-bottom: 1px solid var(--accent);
 }
 
 .home-todos {
@@ -737,7 +791,7 @@ label span {
 }
 
 .meta.up {
-	color: #8fbf8f;
+	color: var(--up);
 }
 
 .meta.down {
@@ -928,7 +982,7 @@ form.settings input,
 .note-editor textarea {
 	min-height: calc(100dvh - 8rem);
 	resize: vertical;
-	background: #161616;
+	background: var(--surface);
 	border: 1px solid var(--line);
 	padding: 0.65rem 0.7rem;
 }
@@ -939,13 +993,23 @@ form.settings {
 	padding-top: 0.5rem;
 }
 
-form.settings input {
-	background: #161616;
+form.settings input,
+form.settings select,
+.clock-inline-form input,
+.clock-inline-form select,
+.csv-input {
+	background: var(--surface);
 	border: 1px solid var(--line);
+	color: var(--fg);
+	font: inherit;
+	font-size: 16px;
 	padding: 0.65rem 0.7rem;
+	width: 100%;
+	outline: none;
 }
 
-form.settings label {
+form.settings label,
+.stock-settings-drawer label {
 	display: grid;
 	gap: 0.3rem;
 }
@@ -995,7 +1059,7 @@ form.settings label {
 .chat-assistant code {
 	font: inherit;
 	color: var(--accent);
-	background: #161616;
+	background: var(--surface);
 	padding: 0.05rem 0.25rem;
 	border-radius: 2px;
 }
@@ -1004,7 +1068,7 @@ form.settings label {
 .chat-assistant pre {
 	margin: 0.55rem 0;
 	padding: 0.65rem 0.75rem;
-	background: #141414;
+	background: var(--surface-alt);
 	border: 1px solid var(--line);
 	overflow-x: auto;
 	line-height: 1.45;
@@ -1042,7 +1106,7 @@ form.settings label {
 .chat-assistant th {
 	color: var(--accent);
 	font-weight: 600;
-	background: #141414;
+	background: var(--surface-alt);
 }
 
 .note-preview blockquote,
@@ -1131,7 +1195,7 @@ details.s3-secondary summary {
 .speed-menu {
 	position: fixed;
 	z-index: 40;
-	background: #161616;
+	background: var(--surface);
 	border: 1px solid var(--line);
 	padding: 0.25rem;
 	display: flex;
@@ -1278,7 +1342,7 @@ details.s3-secondary summary {
 
 .stock-chart .line {
 	fill: none;
-	stroke: #8fbf8f;
+	stroke: var(--up);
 	stroke-width: 2;
 }
 
@@ -1287,7 +1351,7 @@ details.s3-secondary summary {
 }
 
 .stock-chart .fill {
-	fill: #8fbf8f;
+	fill: var(--up);
 	opacity: 0.18;
 }
 
@@ -1302,7 +1366,7 @@ details.s3-secondary summary {
 }
 
 .hint.up {
-	color: #8fbf8f;
+	color: var(--up);
 }
 
 .hint.down {
@@ -1390,4 +1454,87 @@ button.body.chat-open {
 	text-align: left;
 	padding: 0;
 	cursor: pointer;
+}
+
+.row-open {
+	background: none;
+	border: 0;
+	color: inherit;
+	font: inherit;
+	text-align: left;
+	padding: 0;
+	cursor: pointer;
+}
+
+.row.editing {
+	border-left: 2px solid var(--accent);
+	padding-left: 0.5rem;
+}
+
+.edit-banner {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 0.5rem;
+	padding: 0.2rem 0.5rem;
+	color: var(--accent);
+	font-size: 0.8rem;
+	border-top: 1px solid var(--line);
+}
+
+.note-tools {
+	display: inline-flex;
+	align-items: center;
+	gap: 0.25rem;
+}
+
+.clock-inline-form {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 0.45rem;
+	align-items: stretch;
+	margin: 0.45rem 0 0.75rem;
+}
+
+.clock-inline-form input,
+.clock-inline-form select {
+	flex: 1 1 9rem;
+	width: auto;
+	min-width: 0;
+}
+
+.clock-row {
+	align-items: center;
+}
+
+.clock-row-actions {
+	display: flex;
+	align-items: center;
+	gap: 0.25rem;
+	flex: none;
+}
+
+.timer-readout {
+	font-size: 1.15rem;
+	letter-spacing: 0.04em;
+}
+
+.zone-time {
+	font-size: 1rem;
+	color: var(--fg);
+}
+
+.screen-toolbar,
+.show-header {
+	margin-bottom: 0.35rem;
+}
+
+.stock-settings-drawer {
+	padding: 0.65rem 0;
+	border-bottom: 1px solid var(--line);
+	margin-bottom: 0.5rem;
+}
+
+.csv-input {
+	resize: vertical;
 }
