@@ -34,9 +34,81 @@ class VideosTest {
         assertEquals(213000L, picked?.durationMs)
         assertEquals(null, Videos.pick("""{"playabilityStatus":{"status":"LOGIN_REQUIRED","reason":"Sign in"}}"""))
         val attempts = Videos.playerAttempts("dQw4w9WgXcQ")
-        assertEquals(2, attempts.size)
-        assertTrue(attempts[0].second.contains("ANDROID"))
-        assertTrue(attempts[1].second.contains("IOS"))
+        assertEquals(4, attempts.size)
+        assertEquals(Videos.ANDROID_VR_UA, attempts[0].first)
+        assertTrue(attempts[0].second.contains("\"clientName\":\"ANDROID_VR\""))
+        assertTrue(attempts[0].second.contains("\"androidSdkVersion\":32"))
+        assertEquals(Videos.PLAYER_UA, attempts[1].first)
+        assertTrue(attempts[1].second.contains("\"clientName\":\"ANDROID\""))
+        assertEquals(Videos.IOS_UA, attempts[2].first)
+        assertTrue(attempts[2].second.contains("\"clientName\":\"IOS\""))
+        assertEquals(Videos.TV_EMBEDDED_UA, attempts[3].first)
+        assertTrue(attempts[3].second.contains("\"clientName\":\"TVHTML5_SIMPLY_EMBEDDED_PLAYER\""))
+        assertTrue(attempts[3].second.contains("\"embedUrl\":\"https://www.youtube.com/\""))
+    }
+
+    @Test
+    fun pickExtractsQualitiesChaptersDescriptionAndThumbnail() {
+        val body = """
+            {
+              "playabilityStatus": {"status": "OK"},
+              "videoDetails": {
+                "videoId": "dQw4w9WgXcQ",
+                "title": "Deep Dive",
+                "author": "Builder",
+                "lengthSeconds": "600",
+                "shortDescription": "Intro paragraph\n0:00 Intro\n1:30 - Architecture\nMain Demo (5:00)\n12:00 Beyond Duration",
+                "thumbnail": {
+                  "thumbnails": [
+                    {"url": "https://i.ytimg.com/small.jpg", "width": 168, "height": 94},
+                    {"url": "https://i.ytimg.com/max.jpg", "width": 1280, "height": 720}
+                  ]
+                }
+              },
+              "streamingData": {
+                "formats": [
+                  {"mimeType": "video/mp4; codecs=\"avc1.42001E, mp4a.40.2\"", "height": 360, "bitrate": 400000, "url": "https://example.test/360-muxed"}
+                ],
+                "adaptiveFormats": [
+                  {"mimeType": "audio/mp4; codecs=\"mp4a.40.2\"", "bitrate": 128000, "url": "https://example.test/audio"},
+                  {"mimeType": "video/mp4; codecs=\"av01.0.08M.08\"", "height": 1080, "bitrate": 3500000, "url": "https://example.test/1080-av1"},
+                  {"mimeType": "video/mp4; codecs=\"avc1.640028\"", "height": 1080, "bitrate": 2400000, "url": "https://example.test/1080-h264"},
+                  {"mimeType": "video/webm; codecs=\"vp9\"", "height": 720, "bitrate": 1800000, "url": "https://example.test/720-vp9"},
+                  {"mimeType": "video/mp4; codecs=\"avc1.4d401f\"", "height": 720, "bitrate": 1400000, "url": "https://example.test/720-h264"},
+                  {"mimeType": "video/mp4; codecs=\"avc1.42001E\"", "height": 360, "bitrate": 500000, "url": "https://example.test/360-adaptive"}
+                ]
+              }
+            }
+        """.trimIndent()
+        val picked = Videos.pick(body)
+        assertTrue(picked != null)
+        assertEquals("https://i.ytimg.com/max.jpg", picked!!.thumbnailUrl)
+        assertTrue(picked.description.contains("Intro paragraph"))
+        assertEquals(listOf("1080p", "720p", "360p"), picked.qualities.map { it.label })
+        assertEquals("https://example.test/1080-h264", picked.qualities[0].videoUrl)
+        assertEquals("https://example.test/audio", picked.qualities[0].audioUrl)
+        assertFalse(picked.qualities[0].muxed)
+        assertEquals("https://example.test/720-h264", picked.qualities[1].videoUrl)
+        assertEquals("https://example.test/360-muxed", picked.qualities[2].videoUrl)
+        assertTrue(picked.qualities[2].muxed)
+        assertEquals(3, picked.chapters.size)
+        assertEquals(VideoChapter("Intro", 0L), picked.chapters[0])
+        assertEquals(VideoChapter("Architecture", 90_000L), picked.chapters[1])
+        assertEquals(VideoChapter("Main Demo", 300_000L), picked.chapters[2])
+
+        val proved = VideoProofs.apply(picked, "tok")
+        assertTrue(proved.qualities[0].videoUrl.endsWith("?pot=tok"))
+        assertTrue(proved.qualities[0].audioUrl.endsWith("?pot=tok"))
+    }
+
+    @Test
+    fun formatTimeAndResumePositionHandleBoundaries() {
+        assertEquals("0:00", Videos.formatTime(0L))
+        assertEquals("1:05", Videos.formatTime(65_000L))
+        assertEquals("1:02:03", Videos.formatTime(3_723_000L))
+        assertEquals(42_000L, Videos.resumePositionMs(42_000L, 120_000L))
+        assertEquals(0L, Videos.resumePositionMs(118_000L, 120_000L))
+        assertEquals(0L, Videos.resumePositionMs(-5L, 120_000L))
     }
 
     @Test

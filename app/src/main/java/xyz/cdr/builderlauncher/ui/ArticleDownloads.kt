@@ -48,6 +48,12 @@ internal class ArticleDownloads(
 
     fun isDownloaded(id: String): Boolean = id in downloaded()
 
+    fun retry(article: ReadArticle) {
+        setTransfers(transfers() - article.id)
+        setAudio(audio() - article.id)
+        prepare(article)
+    }
+
     fun probe(article: ReadArticle) {
         scope.launch(Dispatchers.IO) {
             val hash = Reads.speechHash(article.text)

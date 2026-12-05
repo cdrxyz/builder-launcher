@@ -49,6 +49,12 @@ object VideoProofs {
     fun apply(picked: PickedVideo, pot: String): PickedVideo = picked.copy(
         audioUrl = withStreamProof(picked.audioUrl, pot),
         videoUrl = withStreamProof(picked.videoUrl, pot),
+        qualities = picked.qualities.map { quality ->
+            quality.copy(
+                videoUrl = withStreamProof(quality.videoUrl, pot),
+                audioUrl = withStreamProof(quality.audioUrl, pot),
+            )
+        },
     )
 
     private fun field(text: String, name: String): String? {

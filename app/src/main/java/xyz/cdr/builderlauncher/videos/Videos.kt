@@ -1,15 +1,17 @@
 package xyz.cdr.builderlauncher.videos
 
 import kotlinx.serialization.Serializable
-import xyz.cdr.builderlauncher.podcasts.PodcastShow
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.intOrNull
-import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
-import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.longOrNull
+import xyz.cdr.builderlauncher.podcasts.PodcastShow
+import java.util.Locale
 
 @Serializable
 data class SavedVideo(
@@ -37,6 +39,30 @@ data class VideoBackup(
     val deletedAt: Map<String, Long> = emptyMap(),
 )
 
+data class VideoQuality(
+    val label: String,
+    val height: Int,
+    val videoUrl: String,
+    val audioUrl: String,
+    val muxed: Boolean,
+    val videoType: String = "",
+    val audioType: String = "",
+)
+
+data class VideoChapter(
+    val title: String,
+    val startMs: Long,
+)
+
+data class VideoSearchHit(
+    val id: String,
+    val url: String,
+    val title: String,
+    val author: String = "",
+    val durationMs: Long = 0L,
+    val thumbnailUrl: String = "",
+)
+
 data class PickedVideo(
     val id: String,
     val title: String,
@@ -45,6 +71,10 @@ data class PickedVideo(
     val audioUrl: String,
     val videoUrl: String,
     val muxed: Boolean,
+    val qualities: List<VideoQuality> = emptyList(),
+    val description: String = "",
+    val chapters: List<VideoChapter> = emptyList(),
+    val thumbnailUrl: String = "",
 )
 
 object Videos {
@@ -59,9 +89,20 @@ object Videos {
     const val FAILED = "Could not play that video."
     const val MAX_VIDEOS = 100
     const val PLAYER_KEY = "AIzaSyA8eiZmM1FaDVjRy-df2KTyQ_vz_yYM39w"
+    const val ANDROID_VR_UA = "com.google.android.apps.youtube.vr.oculus/1.60.19 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip"
     const val PLAYER_UA = "com.google.android.youtube/20.10.38 (Linux; U; Android 14) gzip"
     const val IOS_UA = "com.google.ios.youtube/20.10.4 (iPhone16,2; U; CPU iOS 18_1 like Mac OS X)"
+    const val TV_EMBEDDED_UA = "Mozilla/5.0 (ChromiumStylePlatform) Cobalt/Version"
     private val idPattern = Regex("^[A-Za-z0-9_-]{11}$")
+    private val muxedAudioCodecs = Regex("mp4a|opus", RegexOption.IGNORE_CASE)
+    private val heightFromLabel = Regex("""(\d{3,4})p""", RegexOption.IGNORE_CASE)
+    private val av1Codec = Regex("av01|av1", RegexOption.IGNORE_CASE)
+    private val avcCodec = Regex("avc1|h264", RegexOption.IGNORE_CASE)
+    private val vpCodec = Regex("vp9|vp8", RegexOption.IGNORE_CASE)
+    private val chapterLeading = Regex("""^\s*(?:[-–—•*]|\d+[.)])?\s*(?:\[|\()?(\d{1,2}:\d{2}(?::\d{2})?)(?:\]|\))?\s*(?:[-–—:|]\s*)?(.+?)\s*$""")
+    private val chapterTrailing = Regex("""^\s*(?:[-–—•*]|\d+[.)])?\s*(.+?)\s*(?:[-–—:|]\s*(?:\[|\()?(\d{1,2}:\d{2}(?::\d{2})?)(?:\]|\))?|(?:\[|\()(\d{1,2}:\d{2}(?::\d{2})?)(?:\]|\)))\s*$""")
+    private val trimLeadTitle = Regex("""^[-–—:|•*\s]+""")
+    private val trimTrailTitle = Regex("""[-–—:|\s]+$""")
     private val json = Json { ignoreUnknownKeys = true }
 
     fun youtubeId(raw: String): String {
@@ -95,15 +136,23 @@ object Videos {
 
     fun playerUrl(): String = "https://www.youtube.com/youtubei/v1/player?key=$PLAYER_KEY&prettyPrint=false"
 
+    fun androidVrBody(youtubeId: String): String =
+        """{"context":{"client":{"clientName":"ANDROID_VR","clientVersion":"1.60.19","deviceMake":"Oculus","deviceModel":"Quest 3","osName":"Android","osVersion":"12L","androidSdkVersion":32,"hl":"en","gl":"US"}},"videoId":"$youtubeId","contentCheckOk":true,"racyCheckOk":true}"""
+
     fun playerBody(youtubeId: String): String =
         """{"context":{"client":{"clientName":"ANDROID","clientVersion":"20.10.38","hl":"en","gl":"US","androidSdkVersion":34}},"videoId":"$youtubeId","contentCheckOk":true,"racyCheckOk":true}"""
 
     fun iosBody(youtubeId: String): String =
         """{"context":{"client":{"clientName":"IOS","clientVersion":"20.10.4","hl":"en","gl":"US"}},"videoId":"$youtubeId","contentCheckOk":true,"racyCheckOk":true}"""
 
+    fun tvEmbeddedBody(youtubeId: String): String =
+        """{"context":{"client":{"clientName":"TVHTML5_SIMPLY_EMBEDDED_PLAYER","clientVersion":"2.0","hl":"en","gl":"US"},"thirdParty":{"embedUrl":"https://www.youtube.com/"}},"videoId":"$youtubeId","contentCheckOk":true,"racyCheckOk":true}"""
+
     fun playerAttempts(youtubeId: String): List<Pair<String, String>> = listOf(
+        ANDROID_VR_UA to androidVrBody(youtubeId),
         PLAYER_UA to playerBody(youtubeId),
         IOS_UA to iosBody(youtubeId),
+        TV_EMBEDDED_UA to tvEmbeddedBody(youtubeId),
     )
 
     fun pick(body: String): PickedVideo? {
@@ -114,21 +163,99 @@ object Videos {
         val streaming = root.obj("streamingData") ?: return null
         val formats = (streaming.arr("formats") + streaming.arr("adaptiveFormats")).mapNotNull { it as? JsonObject }
         val audio = best(formats) { mime(it) == "audio/mp4" } ?: best(formats) { mime(it).startsWith("audio/") }
-        val muxed = best(formats) { mime(it).startsWith("video/") && it.str("mimeType").orEmpty().contains(Regex("mp4a|opus")) }
+        val isMuxedFormat: (JsonObject) -> Boolean = {
+            mime(it).startsWith("video/") && muxedAudioCodecs.containsMatchIn(it.str("mimeType").orEmpty())
+        }
+        val muxed = best(formats, isMuxedFormat)
         val picture = muxed ?: best(formats) { mime(it) == "video/mp4" } ?: best(formats) { mime(it).startsWith("video/") }
-        val chosenAudio = audio ?: picture ?: return null
-        val chosenPicture = picture ?: return null
+        if (audio == null && picture == null) return null
+        val audioUrl = audio?.str("url") ?: picture?.str("url").orEmpty()
+        val videoUrl = picture?.str("url").orEmpty()
+        if (audioUrl.isBlank() && videoUrl.isBlank()) return null
         val seconds = details?.str("lengthSeconds")?.toLongOrNull() ?: 0L
+        val durationMs = seconds.coerceAtLeast(0L) * 1000L
         val youtubeId = details?.str("videoId").orEmpty()
+        val description = details?.str("shortDescription").orEmpty()
+        val thumbnailUrl = bestThumbnail(details?.obj("thumbnail")?.arr("thumbnails").orEmpty())
+        val chapters = parseChapters(description, durationMs)
+        val videoFormats = playable(formats).filter { mime(it).startsWith("video/") }
+        val qualities = buildQualities(videoFormats, audio, isMuxedFormat)
         return PickedVideo(
             id = savedId(youtubeId),
             title = details?.str("title").orEmpty().ifBlank { "Video" },
             author = details?.str("author").orEmpty(),
-            durationMs = seconds * 1000L,
-            audioUrl = chosenAudio.str("url").orEmpty(),
-            videoUrl = chosenPicture.str("url").orEmpty(),
+            durationMs = durationMs,
+            audioUrl = audioUrl,
+            videoUrl = videoUrl,
             muxed = muxed != null,
+            qualities = qualities,
+            description = description,
+            chapters = chapters,
+            thumbnailUrl = thumbnailUrl,
         )
+    }
+
+    fun parseTimestampMs(raw: String): Long {
+        val parts = raw.trim().split(':').map { it.toLongOrNull() ?: return -1L }
+        if (parts.size !in 2..3 || parts.any { it < 0L }) return -1L
+        return if (parts.size == 2) {
+            val (m, s) = parts
+            if (s >= 60L) -1L else (m * 60L + s) * 1000L
+        } else {
+            val (h, m, s) = parts
+            if (m >= 60L || s >= 60L) -1L else (h * 3600L + m * 60L + s) * 1000L
+        }
+    }
+
+    fun parseChapters(description: String, durationMs: Long = 0L): List<VideoChapter> {
+        if (description.isBlank()) return emptyList()
+        val maxMs = if (durationMs > 0L) durationMs else 0L
+        val byStart = LinkedHashMap<Long, VideoChapter>()
+        for (line in description.lineSequence()) {
+            val trimmed = line.trim()
+            if (trimmed.isEmpty()) continue
+            var ts = ""
+            var title = ""
+            val lead = chapterLeading.matchEntire(trimmed)
+            if (lead != null) {
+                ts = lead.groupValues[1]
+                title = lead.groupValues[2]
+            } else {
+                val trail = chapterTrailing.matchEntire(trimmed)
+                if (trail != null) {
+                    title = trail.groupValues[1]
+                    ts = trail.groupValues[2].ifEmpty { trail.groupValues[3] }
+                }
+            }
+            if (ts.isEmpty()) continue
+            val startMs = parseTimestampMs(ts)
+            if (startMs < 0L) continue
+            if (maxMs > 0L && startMs > 0L && startMs >= maxMs) continue
+            val clean = title.replace(trimLeadTitle, "").replace(trimTrailTitle, "").trim()
+            if (clean.isEmpty()) continue
+            if (!byStart.containsKey(startMs)) {
+                byStart[startMs] = VideoChapter(title = clean, startMs = startMs)
+            }
+        }
+        return byStart.values.sortedBy { it.startMs }
+    }
+
+    fun formatTime(ms: Long): String {
+        val totalSeconds = (ms.coerceAtLeast(0L) / 1000L)
+        val hours = totalSeconds / 3600L
+        val minutes = (totalSeconds % 3600L) / 60L
+        val seconds = totalSeconds % 60L
+        return if (hours > 0L) {
+            String.format(Locale.US, "%d:%02d:%02d", hours, minutes, seconds)
+        } else {
+            String.format(Locale.US, "%d:%02d", minutes, seconds)
+        }
+    }
+
+    fun resumePositionMs(savedPositionMs: Long, durationMs: Long): Long {
+        if (savedPositionMs <= 0L) return 0L
+        if (durationMs > 0L && savedPositionMs >= durationMs - 3_000L) return 0L
+        return savedPositionMs
     }
 
     fun sorted(videos: List<SavedVideo>): List<SavedVideo> = videos.sortedByDescending { it.addedAt }
@@ -228,19 +355,106 @@ object Videos {
         }
     }
 
-    private fun best(formats: List<JsonObject>, test: (JsonObject) -> Boolean): JsonObject? =
-        formats.filter { it.str("url") != null && it.str("signatureCipher") == null && it.str("cipher") == null && test(it) }
-            .maxByOrNull { it.long("bitrate") }
+    private data class RankedQuality(
+        val rank: Int,
+        val muxed: Boolean,
+        val bitrate: Long,
+        val entry: VideoQuality,
+    )
 
-    private fun mime(format: JsonObject): String = format.str("mimeType").orEmpty().substringBefore(';').trim().lowercase()
+    internal fun playable(formats: List<JsonObject>): List<JsonObject> =
+        formats.filter { !it.str("url").isNullOrBlank() && it.str("signatureCipher") == null && it.str("cipher") == null }
+
+    internal fun best(formats: List<JsonObject>, test: (JsonObject) -> Boolean): JsonObject? =
+        playable(formats).filter(test).maxByOrNull { it.long("bitrate") }
+
+    internal fun mime(format: JsonObject): String = format.str("mimeType").orEmpty().substringBefore(';').trim().lowercase()
+
+    internal fun bestThumbnail(thumbnails: List<JsonElement>): String {
+        var bestUrl = ""
+        var bestArea = -1L
+        for (item in thumbnails) {
+            val obj = item as? JsonObject ?: continue
+            val url = obj.str("url").orEmpty().trim()
+            if (url.isEmpty()) continue
+            val area = obj.long("width").coerceAtLeast(0L) * obj.long("height").coerceAtLeast(0L)
+            if (area >= bestArea) {
+                bestArea = area
+                bestUrl = url
+            }
+        }
+        return bestUrl
+    }
+
+    private fun formatHeight(format: JsonObject): Int {
+        val direct = format.long("height").toInt()
+        if (direct > 0) return direct
+        val label = format.str("qualityLabel") ?: format.str("quality").orEmpty()
+        val match = heightFromLabel.find(label) ?: return 0
+        return match.groupValues[1].toIntOrNull() ?: 0
+    }
+
+    private fun videoCodecRank(format: JsonObject): Int {
+        val raw = "${format.str("mimeType").orEmpty()} ${format.str("codec").orEmpty()}".lowercase()
+        val type = mime(format)
+        if (av1Codec.containsMatchIn(raw)) return 1
+        if (type == "video/mp4" && avcCodec.containsMatchIn(raw)) return 4
+        if (type == "video/mp4") return 3
+        if (type == "video/webm" && vpCodec.containsMatchIn(raw)) return 2
+        return 1
+    }
+
+    internal fun buildQualities(
+        videoFormats: List<JsonObject>,
+        audio: JsonObject?,
+        isMuxedFn: (JsonObject) -> Boolean,
+    ): List<VideoQuality> {
+        val byHeight = LinkedHashMap<Int, RankedQuality>()
+        for (format in videoFormats) {
+            val url = format.str("url").orEmpty()
+            if (url.isBlank()) continue
+            val height = formatHeight(format)
+            if (height <= 0) continue
+            val isMuxed = isMuxedFn(format)
+            val rank = videoCodecRank(format)
+            val bitrate = format.long("bitrate")
+            val prev = byHeight[height]
+            val better = prev == null ||
+                rank > prev.rank ||
+                (rank == prev.rank && isMuxed && !prev.muxed) ||
+                (rank == prev.rank && isMuxed == prev.muxed && bitrate > prev.bitrate)
+            if (better) {
+                val videoType = mime(format)
+                val audioUrl = audio?.str("url").orEmpty().ifBlank { if (isMuxed) url else "" }
+                val audioType = if (audio != null) mime(audio) else if (isMuxed) videoType else ""
+                byHeight[height] = RankedQuality(
+                    rank = rank,
+                    muxed = isMuxed,
+                    bitrate = bitrate,
+                    entry = VideoQuality(
+                        label = "${height}p",
+                        height = height,
+                        videoUrl = url,
+                        audioUrl = audioUrl,
+                        muxed = isMuxed,
+                        videoType = videoType,
+                        audioType = audioType,
+                    ),
+                )
+            }
+        }
+        return byHeight.values
+            .sortedByDescending { it.entry.height }
+            .map { it.entry }
+    }
 
     private fun JsonObject.obj(key: String): JsonObject? = this[key] as? JsonObject
 
-    private fun JsonObject.arr(key: String) = (this[key] as? kotlinx.serialization.json.JsonArray)?.toList().orEmpty()
+    private fun JsonObject.arr(key: String) = (this[key] as? JsonArray)?.toList().orEmpty()
 
-    private fun JsonObject.str(key: String): String? = this[key]?.jsonPrimitive?.contentOrNull
+    private fun JsonObject.str(key: String): String? = (this[key] as? JsonPrimitive)?.contentOrNull
 
-    private fun JsonObject.long(key: String): Long = this[key]?.jsonPrimitive?.longOrNull
-        ?: this[key]?.jsonPrimitive?.intOrNull?.toLong()
+    private fun JsonObject.long(key: String): Long = (this[key] as? JsonPrimitive)?.longOrNull
+        ?: (this[key] as? JsonPrimitive)?.intOrNull?.toLong()
         ?: 0L
 }

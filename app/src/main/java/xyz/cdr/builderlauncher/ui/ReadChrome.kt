@@ -80,6 +80,7 @@ fun ReadListChrome(
     downloadLabel: (ReadArticle) -> String = { "" },
     downloadVisible: (ReadArticle) -> Boolean = { false },
     downloaded: (ReadArticle) -> Boolean = { false },
+    onRetryAudio: (ReadArticle) -> Unit = {},
 ) {
     Column(Modifier.fillMaxSize()) {
         ScreenHeader(
@@ -125,11 +126,34 @@ fun ReadListChrome(
                         }
                         val speech = audio[article.id].orEmpty()
                         if (speech.isNotBlank()) {
-                            Text(
-                                speech,
-                                color = if (speech.startsWith("audio failed")) Loss else Dim,
-                                style = MaterialTheme.typography.bodyMedium,
-                            )
+                            if (speech.startsWith("audio failed")) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    modifier = Modifier
+                                        .clickable { onRetryAudio(article) }
+                                        .padding(vertical = 2.dp),
+                                ) {
+                                    Text(
+                                        speech,
+                                        color = Loss,
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        modifier = Modifier.weight(1f, fill = false),
+                                    )
+                                    Text(
+                                        "retry",
+                                        color = Accent,
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        modifier = Modifier.semantics { contentDescription = "retry audio" },
+                                    )
+                                }
+                            } else {
+                                Text(
+                                    speech,
+                                    color = Dim,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                )
+                            }
                         }
                     }
                     ArticleDownloadMark(
@@ -171,6 +195,7 @@ fun ReadPlayerChrome(
     articleKey: String = "",
     savedPositionMs: Long = 0L,
     onReadingPlace: (Long) -> Unit = {},
+    onRetryAudio: () -> Unit = {},
 ) {
     val scroll = rememberScrollState()
     val sample = remember(articleKey) { ReadingSample() }
@@ -260,11 +285,34 @@ fun ReadPlayerChrome(
             Text(title, color = Paper, style = MaterialTheme.typography.headlineLarge)
             if (audioLabel.isNotBlank()) {
                 Spacer(Modifier.height(4.dp))
-                Text(
-                    audioLabel,
-                    color = if (audioLabel.startsWith("audio failed")) Loss else Dim,
-                    style = MaterialTheme.typography.bodyMedium,
-                )
+                if (audioLabel.startsWith("audio failed")) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        modifier = Modifier
+                            .clickable(onClick = onRetryAudio)
+                            .padding(vertical = 4.dp),
+                    ) {
+                        Text(
+                            audioLabel,
+                            color = Loss,
+                            style = MaterialTheme.typography.bodyMedium,
+                            modifier = Modifier.weight(1f, fill = false),
+                        )
+                        Text(
+                            "retry",
+                            color = Accent,
+                            style = MaterialTheme.typography.bodyMedium,
+                            modifier = Modifier.semantics { contentDescription = "retry audio" },
+                        )
+                    }
+                } else {
+                    Text(
+                        audioLabel,
+                        color = Dim,
+                        style = MaterialTheme.typography.bodyMedium,
+                    )
+                }
             }
             Spacer(Modifier.height(12.dp))
             Row(
@@ -474,6 +522,7 @@ fun ColumnScope.ReadHost(
         onSlash = { onEvent(ReadEvent.Slash(it)) },
         audio = audio,
         onDownload = { downloads.queue(it) },
+        onRetryAudio = { downloads.retry(it) },
         downloadLabel = { article ->
             val audioLabel = audio[article.id].orEmpty()
             if (!Reads.articleDownloadVisible(audioLabel)) {
@@ -544,6 +593,7 @@ fun ColumnScope.ReadOverlay(
     downloaded: (ReadArticle) -> Boolean = { false },
     voice: @Composable () -> Unit = {},
     onReadingPlace: (Long) -> Unit = {},
+    onRetryAudio: (ReadArticle) -> Unit = {},
 ) {
     var speedMenu by remember(article?.id) { mutableStateOf(false) }
     Column(Modifier.weight(1f)) {
@@ -559,6 +609,7 @@ fun ColumnScope.ReadOverlay(
                 downloadLabel,
                 downloadVisible,
                 downloaded,
+                onRetryAudio,
             )
         } else if (article == null) {
             ScreenBack(Reads.BACK, onBack = onBackList)
@@ -588,6 +639,7 @@ fun ColumnScope.ReadOverlay(
                 articleKey = article.id,
                 savedPositionMs = positionMs,
                 onReadingPlace = onReadingPlace,
+                onRetryAudio = { onRetryAudio(article) },
                 speed = {
                     PodcastSpeedMenu(
                         speed = speed,

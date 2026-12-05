@@ -1,10 +1,13 @@
 package xyz.cdr.builderlauncher
 
 import android.Manifest
+import android.app.PictureInPictureParams
+import android.content.Intent
 import android.content.pm.PackageManager
+import android.content.res.Configuration
 import android.os.Build
 import android.os.Bundle
-import android.content.Intent
+import android.util.Rational
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -15,6 +18,7 @@ import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
 import androidx.core.view.WindowCompat
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import xyz.cdr.builderlauncher.ai.LlmClient
 import xyz.cdr.builderlauncher.ai.oauth.OAuthService
 import xyz.cdr.builderlauncher.apps.InstalledApps
@@ -28,6 +32,7 @@ import xyz.cdr.builderlauncher.data.HabitScheduler
 import xyz.cdr.builderlauncher.home.HomeGesture
 import xyz.cdr.builderlauncher.home.HomeRole
 import xyz.cdr.builderlauncher.ui.BuilderRoot
+import xyz.cdr.builderlauncher.ui.FloatingVideoLogic
 import xyz.cdr.builderlauncher.ui.theme.BuilderTheme
 import xyz.cdr.builderlauncher.ui.theme.accentColor
 import xyz.cdr.builderlauncher.backup.AccountSync
@@ -48,6 +53,8 @@ class MainActivity : ComponentActivity() {
     ) { }
     private val homePresses = MutableStateFlow(0)
     private val nowPlayingRequests = MutableStateFlow(0)
+    private val _inPip = MutableStateFlow(false)
+    val inPictureInPicture = _inPip.asStateFlow()
     private var stopped = true
     private var speaker: ReadSpeaker? = null
     private var articlePlayer: ArticlePlayer? = null
@@ -92,6 +99,7 @@ class MainActivity : ComponentActivity() {
         ArticleMedia.bind(grok, reader)
         VideoMedia.bind(picture)
         VideoMedia.videos = videos
+        picture.onProgress = { id, pos, dur -> videos.saveProgress(id, pos, dur) }
         speaker = reader
         articlePlayer = grok
         videoPlayer = picture
@@ -131,6 +139,8 @@ class MainActivity : ComponentActivity() {
                     backup = backup,
                     homePresses = homePresses,
                     nowPlayingRequests = nowPlayingRequests,
+                    inPictureInPicture = inPictureInPicture,
+                    onEnterPip = { enterVideoPip() },
                     onRequestHome = { askToBeHome(fromSettings = true) },
                 )
             }
@@ -138,10 +148,40 @@ class MainActivity : ComponentActivity() {
         applyNowPlaying(intent)
     }
 
+    override fun onPictureInPictureModeChanged(
+        isInPictureInPictureMode: Boolean,
+        newConfig: Configuration,
+    ) {
+        super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig)
+        _inPip.value = isInPictureInPictureMode
+    }
+
+    override fun onUserLeaveHint() {
+        super.onUserLeaveHint()
+        val state = videoPlayer?.state?.value ?: return
+        if (FloatingVideoLogic.shouldAutoEnterPip(state)) {
+            enterVideoPip()
+        }
+    }
+
+    fun enterVideoPip(): Boolean {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return false
+        if (!packageManager.hasSystemFeature(PackageManager.FEATURE_PICTURE_IN_PICTURE)) return false
+        val state = videoPlayer?.state?.value ?: return false
+        if (state.videoId.isNullOrBlank() || state.audioOnly || !state.hasPicture) return false
+        return runCatching {
+            val params = PictureInPictureParams.Builder()
+                .setAspectRatio(Rational(16, 9))
+                .build()
+            enterPictureInPictureMode(params)
+        }.getOrDefault(false)
+    }
+
     override fun onStop() {
         super.onStop()
         stopped = true
         PodcastPlayer.persist()
+        videoPlayer?.persist()
         speaker?.pause()
         if (Reads.pausesArticleWhenLeavingScreen()) articlePlayer?.pause() else articlePlayer?.persist()
         AccountSync.pulse()
