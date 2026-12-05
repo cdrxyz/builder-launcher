@@ -12,6 +12,7 @@ import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
+import xyz.cdr.builderlauncher.data.AtomicFileWrite
 import xyz.cdr.builderlauncher.net.HttpClients
 import java.io.File
 
@@ -90,7 +91,6 @@ class VideosRepository(
     }
 
     private fun persist() {
-        file.parentFile?.mkdirs()
-        file.writeText(json.encodeToString(exportBackup()))
+        AtomicFileWrite.writeText(file, json.encodeToString(exportBackup()))
     }
 }

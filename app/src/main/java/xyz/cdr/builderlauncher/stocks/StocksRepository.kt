@@ -15,6 +15,7 @@ import kotlinx.serialization.json.Json
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import xyz.cdr.builderlauncher.data.AtomicFileWrite
 import xyz.cdr.builderlauncher.data.StockInsert
 import xyz.cdr.builderlauncher.net.HttpClients
 import java.io.File
@@ -35,6 +36,7 @@ class StocksRepository(
     context: Context,
     private val http: OkHttpClient = HttpClients.shared,
 ) {
+    private val watchLock = Any()
     private val file = File(context.applicationContext.filesDir, "watchlist.json")
     private val deletedFile = File(context.applicationContext.filesDir, "watchlist-deleted.json")
     private val json = Json { ignoreUnknownKeys = true; prettyPrint = true }
@@ -69,57 +71,68 @@ class StocksRepository(
     suspend fun add(query: String, insert: StockInsert = StockInsert.TOP): WatchItem? {
         val q = query.trim()
         if (q.isBlank()) return null
-        val current = _watch.value
-        val existing = current.firstOrNull { it.symbol.equals(q, ignoreCase = true) }
+        val initial = _watch.value
+        val existing = initial.firstOrNull { it.symbol.equals(q, ignoreCase = true) }
         if (existing != null) return existing
-        if (current.size >= Stocks.MAX) return null
+        if (initial.size >= Stocks.MAX) return null
         val hits = search(q)
         val hit = hits.firstOrNull { it.symbol.equals(q, ignoreCase = true) }
             ?: hits.singleOrNull()
             ?: hits.firstOrNull()
         val symbol = (hit?.symbol ?: q.takeIf { Stocks.looksLikeSymbol(it) }?.uppercase()) ?: return null
-        if (current.any { it.symbol.equals(symbol, ignoreCase = true) }) {
-            return current.first { it.symbol.equals(symbol, ignoreCase = true) }
+        val (item, isNew) = synchronized(watchLock) {
+            val current = _watch.value
+            val already = current.firstOrNull { it.symbol.equals(symbol, ignoreCase = true) }
+            if (already != null) return@synchronized already to false
+            if (current.size >= Stocks.MAX) return@synchronized null to false
+            val created = WatchItem(symbol = symbol, name = hit?.name ?: symbol, exchange = hit?.exchange.orEmpty())
+            clearDeleted(listOf(symbol))
+            persist(Stocks.place(current, created, insert))
+            created to true
         }
-        val item = WatchItem(symbol = symbol, name = hit?.name ?: symbol, exchange = hit?.exchange.orEmpty())
-        clearDeleted(listOf(symbol))
-        persist(Stocks.place(current, item, insert))
-        refreshOne(symbol)
+        if (item == null) return null
+        if (isNew) refreshOne(symbol)
         return item
     }
 
     fun importHits(hits: List<StockHit>, insert: StockInsert = StockInsert.TOP): Int {
         if (hits.isEmpty()) return 0
-        val current = _watch.value
-        val added = mutableListOf<WatchItem>()
-        for (hit in hits) {
-            if (current.size + added.size >= Stocks.MAX) break
-            val symbol = hit.symbol.uppercase()
-            if (!Stocks.looksLikeSymbol(symbol)) continue
-            if (current.any { it.symbol.equals(symbol, ignoreCase = true) }) continue
-            if (added.any { it.symbol.equals(symbol, ignoreCase = true) }) continue
-            added += WatchItem(
-                symbol = symbol,
-                name = hit.name.ifBlank { symbol },
-                exchange = hit.exchange,
-            )
+        return synchronized(watchLock) {
+            val current = _watch.value
+            val added = mutableListOf<WatchItem>()
+            for (hit in hits) {
+                if (current.size + added.size >= Stocks.MAX) break
+                val symbol = hit.symbol.uppercase()
+                if (!Stocks.looksLikeSymbol(symbol)) continue
+                if (current.any { it.symbol.equals(symbol, ignoreCase = true) }) continue
+                if (added.any { it.symbol.equals(symbol, ignoreCase = true) }) continue
+                added += WatchItem(
+                    symbol = symbol,
+                    name = hit.name.ifBlank { symbol },
+                    exchange = hit.exchange,
+                )
+            }
+            if (added.isEmpty()) return@synchronized 0
+            clearDeleted(added.map { it.symbol })
+            persist(Stocks.placeAll(current, added, insert))
+            added.size
         }
-        if (added.isEmpty()) return 0
-        clearDeleted(added.map { it.symbol })
-        persist(Stocks.placeAll(current, added, insert))
-        return added.size
     }
 
     fun move(from: Int, to: Int) {
-        persist(Stocks.move(_watch.value, from, to))
+        synchronized(watchLock) {
+            persist(Stocks.move(_watch.value, from, to))
+        }
     }
 
     fun replaceAll(next: List<WatchItem>, deletedAt: Map<String, Long> = _deletedWatchAt.value) {
-        persistDeleted(deletedAt)
-        persist(next)
+        synchronized(watchLock) {
+            persistDeleted(deletedAt)
+            persist(next)
+        }
     }
 
-    fun replaceHits(hits: List<StockHit>): Int {
+    fun replaceHits(hits: List<StockHit>): Int = synchronized(watchLock) {
         val next = hits.mapNotNull { hit ->
             val symbol = hit.symbol.uppercase()
             if (!Stocks.looksLikeSymbol(symbol)) null
@@ -140,14 +153,16 @@ class StocksRepository(
         persistDeleted(updatedDeleted)
         persist(next)
         _quotes.value = _quotes.value.filterKeys { it in keep }
-        return next.size
+        next.size
     }
 
     fun remove(symbol: String, now: Long = System.currentTimeMillis()) {
-        val sym = symbol.uppercase()
-        persistDeleted(_deletedWatchAt.value + (sym to now))
-        persist(_watch.value.filterNot { it.symbol.equals(symbol, ignoreCase = true) })
-        _quotes.value = _quotes.value - sym
+        synchronized(watchLock) {
+            val sym = symbol.uppercase()
+            persistDeleted(_deletedWatchAt.value + (sym to now))
+            persist(_watch.value.filterNot { it.symbol.equals(symbol, ignoreCase = true) })
+            _quotes.value = _quotes.value - sym
+        }
     }
 
     suspend fun refreshQuotes() {
@@ -164,19 +179,21 @@ class StocksRepository(
             }
         }
         if (fetched.isEmpty()) return
-        _quotes.value = _quotes.value + fetched
-        persist(
-            _watch.value.map { item ->
-                val quote = fetched[item.symbol] ?: return@map item
-                item.copy(
-                    name = quote.name.ifBlank { item.name },
-                    price = quote.price,
-                    changePercent = quote.changePercent,
-                    previousClose = quote.previousClose,
-                    currency = quote.currency,
-                )
-            },
-        )
+        synchronized(watchLock) {
+            _quotes.value = _quotes.value + fetched
+            persist(
+                _watch.value.map { item ->
+                    val quote = fetched[item.symbol] ?: return@map item
+                    item.copy(
+                        name = quote.name.ifBlank { item.name },
+                        price = quote.price,
+                        changePercent = quote.changePercent,
+                        previousClose = quote.previousClose,
+                        currency = quote.currency,
+                    )
+                },
+            )
+        }
     }
 
     suspend fun chart(symbol: String, range: StockRange): StockChartData? = fetchChart(symbol, range)
@@ -210,19 +227,21 @@ class StocksRepository(
 
     private suspend fun refreshOne(symbol: String) {
         val quote = fetchChart(symbol, StockRange.D1)?.quote ?: return
-        _quotes.value = _quotes.value + (quote.symbol to quote)
-        persist(
-            _watch.value.map { item ->
-                if (!item.symbol.equals(quote.symbol, ignoreCase = true)) item
-                else item.copy(
-                    name = quote.name.ifBlank { item.name },
-                    price = quote.price,
-                    changePercent = quote.changePercent,
-                    previousClose = quote.previousClose,
-                    currency = quote.currency,
-                )
-            },
-        )
+        synchronized(watchLock) {
+            _quotes.value = _quotes.value + (quote.symbol to quote)
+            persist(
+                _watch.value.map { item ->
+                    if (!item.symbol.equals(quote.symbol, ignoreCase = true)) item
+                    else item.copy(
+                        name = quote.name.ifBlank { item.name },
+                        price = quote.price,
+                        changePercent = quote.changePercent,
+                        previousClose = quote.previousClose,
+                        currency = quote.currency,
+                    )
+                },
+            )
+        }
     }
 
     private suspend fun fetchChart(symbol: String, range: StockRange): StockChartData? =
@@ -290,7 +309,7 @@ class StocksRepository(
 
     private fun persistDeleted(next: Map<String, Long>) {
         _deletedWatchAt.value = next
-        deletedFile.writeText(json.encodeToString(next))
+        AtomicFileWrite.writeText(deletedFile, json.encodeToString(next))
     }
 
     private fun loadDeleted(): Map<String, Long> {
@@ -302,7 +321,7 @@ class StocksRepository(
 
     private fun persist(next: List<WatchItem>) {
         _watch.value = next
-        file.writeText(json.encodeToString(next))
+        AtomicFileWrite.writeText(file, json.encodeToString(next))
     }
 
     private fun load(): List<WatchItem> {

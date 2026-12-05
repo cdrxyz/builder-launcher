@@ -39,7 +39,7 @@ class LocalLists internal constructor(
     val items: StateFlow<List<LocalItem>> = _items.asStateFlow()
 
     fun add(kind: String, text: String): String {
-        val id = System.currentTimeMillis().toString(36)
+        val id = AtomicFileWrite.newId()
         val next = listOf(
             LocalItem(
                 id = id,
@@ -89,12 +89,12 @@ class LocalLists internal constructor(
 
     private fun persist(next: List<LocalItem>) {
         _items.value = next
-        file.writeText(json.encodeToString(next))
+        AtomicFileWrite.writeText(file, json.encodeToString(next))
     }
 
     private fun persistDeleted(next: List<String>) {
         _deleted.value = next
-        deletedFile.writeText(json.encodeToString(next))
+        AtomicFileWrite.writeText(deletedFile, json.encodeToString(next))
     }
 
     private fun loadDeleted(): List<String> {
@@ -113,7 +113,7 @@ class LocalLists internal constructor(
         val drop = _deleted.value.toSet()
         val next = migrated.filterNot { it.id in drop }
         if (next != raw) {
-            runCatching { file.writeText(json.encodeToString(next)) }
+            runCatching { AtomicFileWrite.writeText(file, json.encodeToString(next)) }
         }
         return next
     }

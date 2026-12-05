@@ -488,4 +488,45 @@ class ClockTest {
         assertFalse(after.find { it.id == "eggs" }!!.running)
         assertFalse(after.find { it.id == "pasta" }!!.running)
     }
+
+    @Test
+    fun oneShotAlarmDisablesOnAcknowledgeButStaysEnabledOnSnooze() {
+        val now = 4_000_000L
+        val oneShot = ClockAlarm(id = "once", hour = 7, minute = 30, enabled = true, days = emptySet())
+        val fired = Clock.fireAlarm(oneShot, now)
+        assertTrue(fired.alarm.enabled)
+        val snoozed = Clock.snooze(fired.alarm, now + 1_000L)
+        assertTrue(snoozed.enabled)
+        assertEquals(now + 1_000L + Clock.SNOOZE_MS, snoozed.snoozeUntil)
+        assertTrue(Clock.catchUpDue(snoozed, now + 1_000L + Clock.SNOOZE_MS))
+        val dismissed = Clock.acknowledge(snoozed, now + 2_000L)
+        assertFalse(dismissed.enabled)
+        assertNull(dismissed.snoozeUntil)
+        assertEquals(now + 2_000L, dismissed.updatedAt)
+
+        val repeating = ClockAlarm(id = "rep", hour = 7, minute = 30, enabled = true, days = setOf(1, 3, 5))
+        val ackedRepeating = Clock.acknowledge(repeating, now + 2_000L)
+        assertTrue(ackedRepeating.enabled)
+        assertEquals(now + 2_000L, ackedRepeating.updatedAt)
+    }
+
+    @Test
+    fun fractionalTimezoneOffsetsFormatCleanly() {
+        assertEquals("+0h", Clock.formatOffset(0L))
+        assertEquals("+2h", Clock.formatOffset(120L))
+        assertEquals("-4h", Clock.formatOffset(-240L))
+        assertEquals("+5:30", Clock.formatOffset(330L))
+        assertEquals("-3:30", Clock.formatOffset(-210L))
+        assertEquals("-0:30", Clock.formatOffset(-30L))
+        assertEquals("+5:45", Clock.formatOffset(345L))
+
+        val utc = ZoneId.of("UTC")
+        val summer = ZonedDateTime.of(2026, 9, 8, 12, 0, 0, 0, utc).toInstant().toEpochMilli()
+        val winter = ZonedDateTime.of(2026, 1, 15, 12, 0, 0, 0, utc).toInstant().toEpochMilli()
+        assertTrue(Clock.formatZoneDate("Asia/Kolkata", summer, utc).endsWith("  +5:30"))
+        assertTrue(Clock.formatZoneDate("America/St_Johns", winter, utc).endsWith("  -3:30"))
+        assertTrue(Clock.formatZoneDate("America/New_York", summer, utc).endsWith("  -4h"))
+        assertEquals(330L, Clock.offsetMinutes("Asia/Kolkata", summer, utc))
+        assertEquals(-210L, Clock.offsetMinutes("America/St_Johns", winter, utc))
+    }
 }

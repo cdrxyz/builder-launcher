@@ -40,6 +40,7 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import android.os.SystemClock
 import xyz.cdr.builderlauncher.backup.AccountSync
+import xyz.cdr.builderlauncher.backup.BackupService
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.contentDescription
@@ -51,10 +52,13 @@ import androidx.compose.ui.unit.dp
 import xyz.cdr.builderlauncher.commands.SlashCommand
 import xyz.cdr.builderlauncher.podcasts.PodcastPlayer
 import xyz.cdr.builderlauncher.podcasts.Podcasts
+import xyz.cdr.builderlauncher.read.ArticleControls
+import xyz.cdr.builderlauncher.read.ArticleDownload
+import xyz.cdr.builderlauncher.read.ArticleMedia
+import xyz.cdr.builderlauncher.read.ArticlePlaybackService
 import xyz.cdr.builderlauncher.read.ReadArticle
 import xyz.cdr.builderlauncher.read.ReadPlayback
 import xyz.cdr.builderlauncher.read.ReadProgress
-import xyz.cdr.builderlauncher.read.ArticleControls
 import xyz.cdr.builderlauncher.read.ReadSpeaker
 import xyz.cdr.builderlauncher.read.Reads
 import xyz.cdr.builderlauncher.read.ReadsRepository
@@ -382,7 +386,9 @@ fun ColumnScope.ReadHost(
     setAudio: (Map<String, String>) -> Unit = {},
     prepareSpeech: (ReadArticle) -> Unit = {},
     settings: () -> xyz.cdr.builderlauncher.data.BuilderSettings = { xyz.cdr.builderlauncher.data.BuilderSettings() },
+    backup: BackupService? = null,
 ) {
+    val ctx = LocalContext.current
     val article = articles.find { it.id == articleId }
     val voice by reads.voice.collectAsState()
     var voiceMenu by remember { mutableStateOf(false) }
@@ -391,17 +397,22 @@ fun ColumnScope.ReadHost(
         audio = audio,
         setAudio = setAudio,
         prepare = prepareSpeech,
-        context = LocalContext.current,
+        context = ctx,
         scope = rememberCoroutineScope(),
         settings = settings,
         voice = { reads.voice.value },
+        backup = backup,
     )
     val playingThis = playback.articleId == article?.id
     val saved = article?.let { progress[it.id]?.positionMs } ?: 0L
     val pos = if (playingThis) playback.positionMs else saved
-    val duration = article?.let { Reads.durationMs(it.text) } ?: 0L
+    val duration = remember(article?.id, article?.text) {
+        article?.let { Reads.durationMs(it.text) } ?: 0L
+    }
+    val rows = remember(article?.id, article?.text) {
+        article?.let { Reads.chunks(it.text) }.orEmpty()
+    }
     val chunk = if (playingThis && article != null) {
-        val rows = Reads.chunks(article.text)
         rows.getOrNull(Reads.chunkIndexAt(rows, pos))
     } else {
         null
@@ -442,7 +453,12 @@ fun ColumnScope.ReadHost(
         onRemove = {
             val row = article
             if (row != null) {
-                speaker.pause()
+                if (playback.articleId == row.id) {
+                    speaker.pause()
+                    ArticleMedia.player?.clear(row.id)
+                    ArticlePlaybackService.stop(ctx)
+                }
+                ArticleDownload(ctx).deleteCached(row.id)
                 reads.remove(row.id)
                 onEvent(ReadEvent.List)
             }

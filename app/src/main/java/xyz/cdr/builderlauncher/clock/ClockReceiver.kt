@@ -8,7 +8,10 @@ class ClockReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         val store = ClockStore.get(context)
         when (intent.action) {
-            Intent.ACTION_BOOT_COMPLETED, Intent.ACTION_LOCKED_BOOT_COMPLETED -> {
+            Intent.ACTION_BOOT_COMPLETED,
+            Intent.ACTION_TIME_CHANGED,
+            Intent.ACTION_TIMEZONE_CHANGED,
+            Intent.ACTION_MY_PACKAGE_REPLACED -> {
                 ClockScheduler.reconcile(context, store)
             }
             ClockScheduler.ACTION_TIMER -> {
@@ -26,9 +29,10 @@ class ClockReceiver : BroadcastReceiver() {
             }
             ClockScheduler.ACTION_ALARM -> {
                 val now = System.currentTimeMillis()
+                val snap = store.snapshot()
                 val id = intent.getStringExtra(ClockScheduler.EXTRA_ALARM_ID)
-                val alarm = store.snapshot().alarms.find { it.id == id }
-                if (alarm != null && !Clock.occurrenceHandled(alarm, now)) {
+                val alarm = snap.alarms.find { it.id == id }
+                if (alarm != null && !Clock.occurrenceHandled(alarm, now) && snap.alert == null) {
                     val fired = Clock.fireAlarm(alarm, now)
                     store.replaceAlarm(fired.alarm)
                     store.setAlert(fired.alert)

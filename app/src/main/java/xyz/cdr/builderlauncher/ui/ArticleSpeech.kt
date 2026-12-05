@@ -4,27 +4,27 @@ import android.content.Context
 import android.net.Uri
 import android.os.Build
 import android.os.Handler
-import android.provider.MediaStore
 import android.os.Looper
+import android.provider.MediaStore
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.withContext
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.setValue
 import okhttp3.WebSocket
-import xyz.cdr.builderlauncher.ai.oauth.CredentialResolver
 import xyz.cdr.builderlauncher.backup.AccountClient
+import xyz.cdr.builderlauncher.backup.BackupService
 import xyz.cdr.builderlauncher.data.BuilderSettings
-import xyz.cdr.builderlauncher.data.LlmProvider
 import xyz.cdr.builderlauncher.read.ArticleDownload
 import xyz.cdr.builderlauncher.read.PreparedGrok
 import xyz.cdr.builderlauncher.read.ReadArticle
 import xyz.cdr.builderlauncher.read.Reads
-import xyz.cdr.builderlauncher.read.SpeechStream
+import java.io.File
+import java.util.concurrent.ConcurrentHashMap
 
 internal object ArticleSpeechProgress {
     var bytes by mutableStateOf<Map<String, Long>>(emptyMap())
@@ -42,11 +42,19 @@ internal class ArticleSpeech(
     private val context: Context,
     private val settings: () -> BuilderSettings,
     private val voice: () -> String = { Reads.GROK_VOICE },
+    private val backup: BackupService? = null,
 ) {
-    private val ready = mutableMapOf<String, PreparedGrok>()
-    private val loads = mutableMapOf<String, Deferred<PreparedGrok>>()
-    private val sockets = mutableMapOf<String, WebSocket>()
-    private val writing = mutableMapOf<String, Boolean>()
+    private val accountClient = AccountClient()
+    private val loadLock = Any()
+    private val ready = ConcurrentHashMap<Pair<String, String>, PreparedGrok>()
+    private val loads = ConcurrentHashMap<Pair<String, String>, Deferred<PreparedGrok>>()
+    private val sockets = ConcurrentHashMap<String, WebSocket>()
+    private val writing = ConcurrentHashMap<String, Boolean>()
+
+    private fun <T> withAccountToken(block: (String) -> T): T {
+        val svc = backup
+        return if (svc != null) svc.withAccount(block) else block(settings().accountToken)
+    }
 
     fun stillWriting(id: String): Boolean = writing[id] == true
 
@@ -56,53 +64,72 @@ internal class ArticleSpeech(
     }
 
     fun load(article: ReadArticle, onFirst: ((PreparedGrok) -> Unit)? = null): Deferred<PreparedGrok> {
-        ready[article.id]?.let { stored ->
-            onFirst?.invoke(stored)
-            return scope.async { stored }
+        val spoken = Reads.voiceId(voice())
+        val key = article.id to spoken
+        ready[key]?.let { stored ->
+            val valid = if (stored.uri.scheme == "file") {
+                val f = File(stored.uri.path.orEmpty())
+                f.exists() && Reads.localAudioPlayable(f.length())
+            } else {
+                true
+            }
+            if (valid) {
+                onFirst?.invoke(stored)
+                return CompletableDeferred(stored)
+            }
+            ready.remove(key, stored)
         }
-        loads[article.id]?.takeIf { it.isActive }?.let { return it }
-        val job = scope.async(Dispatchers.IO) {
-            val current = settings()
-            val spoken = Reads.voiceId(voice())
-            val hash = Reads.speechHash(article.text)
-            val saver = ArticleDownload(context)
-            val cached = saver.playableFile(article.id, spoken, hash)
-            val local = cached ?: saver.localFile(article.id, hash, spoken)
-            val downloaded = findDownloaded(Reads.mediaStoreName(article.title, spoken))
-            if (cached == null && downloaded != null) {
-                val copied = runCatching {
-                    context.contentResolver.openInputStream(downloaded)?.use { local.writeBytes(it.readBytes()) }
-                    Reads.localAudioPlayable(local.length())
-                }.getOrDefault(false)
-                if (!copied) {
-                    return@async PreparedGrok(downloaded, emptyMap(), complete = true).also {
-                        ready[article.id] = it
+        return synchronized(loadLock) {
+            loads[key]?.takeIf { it.isActive }?.let { return@synchronized it }
+            val job = scope.async(Dispatchers.IO) {
+                val current = settings()
+                val hash = Reads.speechHash(article.text)
+                val saver = ArticleDownload(context)
+                val cached = saver.playableFile(article.id, spoken, hash)
+                val local = cached ?: saver.localFile(article.id, hash, spoken)
+                val downloaded = findDownloaded(Reads.mediaStoreName(article.title, spoken))
+                if (cached == null && downloaded != null) {
+                    val copied = runCatching {
+                        context.contentResolver.openInputStream(downloaded)?.use { local.writeBytes(it.readBytes()) }
+                        Reads.localAudioPlayable(local.length())
+                    }.getOrDefault(false)
+                    if (!copied) {
+                        return@async PreparedGrok(downloaded, emptyMap(), complete = true).also {
+                            ready[key] = it
+                            onFirst?.invoke(it)
+                        }
+                    }
+                }
+                if (Reads.localAudioPlayable(local.length())) {
+                    return@async PreparedGrok(Uri.fromFile(local), emptyMap(), complete = true).also {
+                        ready[key] = it
                         onFirst?.invoke(it)
                     }
                 }
-            }
-            if (Reads.localAudioPlayable(local.length())) {
+                if (current.accountToken.isBlank()) error("Sign in to play saved audio.")
+                val stored = runCatching {
+                    withAccountToken { token ->
+                        accountClient.storedArticleIndexes(token, article.id, spoken, hash)
+                    }
+                }.getOrDefault(emptyList())
+                if (!Reads.storedAudioReady(stored)) {
+                    withAccountToken { token ->
+                        accountClient.prepareArticleAudio(token, article.id, article.text, spoken, "")
+                    }
+                }
+                val bytes = withAccountToken { token ->
+                    saver.fetch(token, article.id, hash, spoken) { _, _ -> }
+                }
+                if (bytes == null || !saver.keepPlayable(local, bytes)) error("Could not load saved audio.")
                 return@async PreparedGrok(Uri.fromFile(local), emptyMap(), complete = true).also {
-                    ready[article.id] = it
+                    ready[key] = it
                     onFirst?.invoke(it)
                 }
             }
-            val account = current.accountToken
-            if (account.isBlank()) error("Sign in to play saved audio.")
-            val client = AccountClient()
-            val stored = runCatching { client.storedArticleIndexes(account, article.id, spoken, hash) }.getOrDefault(emptyList())
-            if (!Reads.storedAudioReady(stored)) {
-                client.prepareArticleAudio(account, article.id, article.text, spoken, "")
-            }
-            val bytes = saver.fetch(account, article.id, hash, spoken) { _, _ -> }
-            if (bytes == null || !saver.keepPlayable(local, bytes)) error("Could not load saved audio.")
-            return@async PreparedGrok(Uri.fromFile(local), emptyMap(), complete = true).also {
-                ready[article.id] = it
-                onFirst?.invoke(it)
-            }
+            loads[key] = job
+            job.invokeOnCompletion { loads.remove(key, job) }
+            job
         }
-        loads[article.id] = job
-        return job
     }
 
     private fun findDownloaded(name: String): Uri? {

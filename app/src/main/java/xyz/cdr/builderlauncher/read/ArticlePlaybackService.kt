@@ -32,11 +32,16 @@ class ArticlePlaybackService : Service() {
     private var session: MediaSession? = null
     private var scope: CoroutineScope? = null
     private var title = ""
+    private var ready = false
+    private var inForeground = false
+    private var lastTitle: String? = null
+    private var lastPlaying: Boolean? = null
 
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onCreate() {
         super.onCreate()
+        ensureChannel(this)
         AccountSync.install(this)
         val created = MediaSession(this, "saved-articles")
         created.setSessionActivity(PodcastPlaybackService.nowPlayingIntent(this))
@@ -56,7 +61,7 @@ class ArticlePlaybackService : Service() {
                 override fun onStop() {
                     ArticleMedia.player?.pause()
                     AccountSync.pulse()
-                    stopSelf()
+                    stopForegroundAndSelf()
                 }
 
                 override fun onSeekTo(pos: Long) {
@@ -96,19 +101,30 @@ class ArticlePlaybackService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        if (intent?.action == ACTION_STOP) {
-            startInForeground()
-            stopForeground(STOP_FOREGROUND_REMOVE)
-            stopSelf()
+        if (intent == null || intent.action == ACTION_STOP) {
+            ready = false
+            ensureForeground()
+            stopForegroundAndSelf()
             return START_NOT_STICKY
         }
-        title = intent?.getStringExtra(EXTRA_TITLE).orEmpty().ifBlank { ArticleMedia.title }
-        startInForeground()
+        ready = true
+        title = intent.getStringExtra(EXTRA_TITLE).orEmpty().ifBlank { ArticleMedia.title }
+        ensureForeground()
+        val playback = ArticleMedia.player?.state?.value
+        if (playback == null || playback.articleId.isNullOrBlank()) {
+            ready = false
+            stopForegroundAndSelf()
+            return START_NOT_STICKY
+        }
         publish()
-        return START_STICKY
+        return START_NOT_STICKY
     }
 
     override fun onDestroy() {
+        ready = false
+        inForeground = false
+        lastTitle = null
+        lastPlaying = null
         scope?.cancel()
         scope = null
         Podcasts.releaseForegroundPlayback(
@@ -123,7 +139,12 @@ class ArticlePlaybackService : Service() {
     }
 
     private fun publish() {
-        val playback = ArticleMedia.player?.state?.value ?: return
+        if (!ready) return
+        val playback = ArticleMedia.player?.state?.value
+        if (playback == null) {
+            if (inForeground) stopForegroundAndSelf()
+            return
+        }
         val playing = playback.playing
         val active = !playback.articleId.isNullOrBlank()
         session?.setPlaybackState(
@@ -149,20 +170,45 @@ class ArticlePlaybackService : Service() {
                 .build(),
         )
         if (!active) {
-            stopForeground(STOP_FOREGROUND_REMOVE)
-            stopSelf()
+            stopForegroundAndSelf()
             return
         }
-        startInForeground()
+        updateNotification(playing)
     }
 
-    private fun startInForeground() {
-        val notification = notification(this, title, session, ArticleMedia.player?.state?.value?.playing == true)
+    private fun ensureForeground() {
+        if (inForeground) return
+        val playing = ArticleMedia.player?.state?.value?.playing == true
+        val notif = notification(this, title, session, playing)
         if (Build.VERSION.SDK_INT >= 34) {
-            ServiceCompat.startForeground(this, NOTIFY, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK)
+            ServiceCompat.startForeground(this, NOTIFY, notif, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK)
         } else {
-            startForeground(NOTIFY, notification)
+            startForeground(NOTIFY, notif)
         }
+        inForeground = true
+        lastTitle = title
+        lastPlaying = playing
+    }
+
+    private fun updateNotification(playing: Boolean) {
+        if (!inForeground) {
+            ensureForeground()
+            return
+        }
+        if (title == lastTitle && playing == lastPlaying) return
+        lastTitle = title
+        lastPlaying = playing
+        val notif = notification(this, title, session, playing)
+        getSystemService(NotificationManager::class.java)?.notify(NOTIFY, notif)
+    }
+
+    private fun stopForegroundAndSelf() {
+        if (!inForeground) ensureForeground()
+        stopForeground(STOP_FOREGROUND_REMOVE)
+        inForeground = false
+        lastTitle = null
+        lastPlaying = null
+        stopSelf()
     }
 
     private fun skip(forward: Boolean) {
@@ -190,11 +236,18 @@ class ArticlePlaybackService : Service() {
             }
         }
 
-        private fun notification(context: Context, title: String, session: MediaSession?, playing: Boolean): Notification {
+        private fun ensureChannel(context: Context) {
+            if (Build.VERSION.SDK_INT < 26) return
             val manager = context.getSystemService(NotificationManager::class.java)
-            if (Build.VERSION.SDK_INT >= 26) {
-                manager.createNotificationChannel(NotificationChannel(CHANNEL, Reads.SAVED_ARTICLES, NotificationManager.IMPORTANCE_LOW))
+            if (manager.getNotificationChannel(CHANNEL) == null) {
+                manager.createNotificationChannel(
+                    NotificationChannel(CHANNEL, Reads.SAVED_ARTICLES, NotificationManager.IMPORTANCE_LOW),
+                )
             }
+        }
+
+        private fun notification(context: Context, title: String, session: MediaSession?, playing: Boolean): Notification {
+            ensureChannel(context)
             val builder = if (Build.VERSION.SDK_INT >= 26) Notification.Builder(context, CHANNEL) else {
                 @Suppress("DEPRECATION")
                 Notification.Builder(context)

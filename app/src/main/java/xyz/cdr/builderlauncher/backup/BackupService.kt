@@ -29,7 +29,9 @@ import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
-import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.locks.ReentrantLock
+import kotlin.concurrent.withLock
 
 class BackupService(
     private val context: Context,
@@ -51,11 +53,12 @@ class BackupService(
         encodeDefaults = true
     },
 ) {
-    @Volatile private var applying = false
+    private val applyingCount = AtomicInteger(0)
     @Volatile private var dirty = false
     @Volatile private var lastPullAtEpochMs = 0L
     @Volatile private var lastStamp: String? = null
-    private val busy = AtomicBoolean(false)
+    private val syncLock = ReentrantLock()
+    private val refreshLock = Any()
 
     fun document(nowMs: Long = System.currentTimeMillis()): BackupDocument {
         val snap = clock.snapshot()
@@ -88,27 +91,44 @@ class BackupService(
 
     fun decode(text: String): BackupDocument = BackupStamps.decodeDocument(text, json)
 
-    fun upload(nowMs: Long = System.currentTimeMillis()): String {
+    fun upload(nowMs: Long = System.currentTimeMillis()): String = syncLock.withLock {
+        uploadLocked(nowMs)
+    }
+
+    private fun uploadLocked(nowMs: Long): String {
         val s = settings.settings.value
         if (s.accountToken.isNotBlank()) return syncUp(nowMs)
         requireReady(s)
-        val plain = encode(document(nowMs = nowMs)).toByteArray(Charsets.UTF_8)
+        val remote = try {
+            val blob = s3.get(s.s3Endpoint, s.s3Bucket, s.s3AccessKey, s.s3SecretKey, nowMs)
+            decode(BackupCrypto.decrypt(blob, s.s3EncryptionKey).decodeToString())
+        } catch (e: IllegalStateException) {
+            if (e.message == "No backup in that bucket") null else throw e
+        }
+        val local = document(nowMs = nowMs)
+        val merged = BackupMerge.join(local, remote).copy(exportedAt = maxOf(nowMs, local.exportedAt))
+        val plain = encode(merged).toByteArray(Charsets.UTF_8)
         val blob = BackupCrypto.encrypt(plain, s.s3EncryptionKey)
         s3.put(s.s3Endpoint, s.s3Bucket, s.s3AccessKey, s.s3SecretKey, blob, nowMs)
+        if (remote != null) {
+            apply(BackupMerge.join(document(nowMs = System.currentTimeMillis()), merged))
+        }
         settings.markBackup(nowMs)
         rememberSynced()
         return "Uploaded encrypted backup"
     }
 
-    fun restore(): String {
+    fun restore(): String = syncLock.withLock {
         val s = settings.settings.value
-        if (s.accountToken.isNotBlank()) return syncDown()
+        if (s.accountToken.isNotBlank()) return@withLock syncDown()
         requireReady(s)
         val blob = s3.get(s.s3Endpoint, s.s3Bucket, s.s3AccessKey, s.s3SecretKey)
         val plain = BackupCrypto.decrypt(blob, s.s3EncryptionKey)
         val remote = decode(plain.decodeToString())
         apply(remote)
-        return "Restored ${summary(remote)}"
+        settings.markBackup(System.currentTimeMillis())
+        rememberSynced()
+        "Restored ${summary(remote)}"
     }
 
     fun joinWaitlist(email: String): String {
@@ -118,52 +138,81 @@ class BackupService(
 
     fun signup(email: String, password: String, code: String): String {
         val session = account.signup(email, password, code)
-        saveSession(session)
+        saveSession(session, clearError = true)
+        resetSyncState()
         return "Created ${session.email}"
     }
 
     fun login(email: String, password: String): String {
         val session = account.login(email, password)
-        saveSession(session)
+        saveSession(session, clearError = true)
+        resetSyncState()
         return "Signed in as ${session.email}"
     }
 
     fun logout(): String {
         val s = settings.settings.value
         if (s.accountToken.isNotBlank() || s.accountRefresh.isNotBlank()) account.logout(s.accountToken, s.accountRefresh)
-        settings.update { it.copy(accountEmail = "", accountToken = "", accountRefresh = "") }
+        settings.update {
+            it.copy(
+                accountEmail = "",
+                accountToken = "",
+                accountRefresh = "",
+                lastSyncError = "",
+                lastSyncErrorAtEpochMs = 0L,
+            )
+        }
+        resetSyncState()
         return "Signed out"
     }
 
-    private fun saveSession(session: AccountSession) {
+    private fun resetSyncState() {
+        lastPullAtEpochMs = 0L
+        lastStamp = null
+        dirty = false
+    }
+
+    private fun saveSession(session: AccountSession, clearError: Boolean = false) {
         settings.update {
             it.copy(
                 accountEmail = session.email.ifBlank { it.accountEmail },
                 accountToken = session.token,
                 accountRefresh = session.refreshToken.ifBlank { it.accountRefresh },
+                lastSyncError = if (clearError) "" else it.lastSyncError,
+                lastSyncErrorAtEpochMs = if (clearError) 0L else it.lastSyncErrorAtEpochMs,
             )
         }
     }
 
-    private fun <T> withAccount(block: (String) -> T): T {
+    fun <T> withAccount(block: (String) -> T): T {
+        val token = settings.settings.value.accountToken
         try {
-            return block(settings.settings.value.accountToken)
+            return block(token)
         } catch (err: IllegalStateException) {
             if (!AccountRefresh.shouldRetry(err.message, settings.settings.value.accountRefresh)) throw err
-            val next = try {
-                account.refresh(settings.settings.value.accountRefresh)
-            } catch (refreshErr: IllegalStateException) {
-                if (AccountRefresh.isExpired(refreshErr.message)) {
-                    // The refresh token is dead: no auto sync can ever succeed again.
-                    // Drop the tokens (keep the email for the sign-in form) so the
-                    // settings screen stops claiming a live session.
-                    settings.update { it.copy(accountToken = "", accountRefresh = "") }
-                    throw IllegalStateException("Session expired. Sign in again to resume sync.", refreshErr)
+            val nextToken = synchronized(refreshLock) {
+                val latest = settings.settings.value
+                if (latest.accountToken.isNotBlank() && latest.accountToken != token) {
+                    latest.accountToken
+                } else {
+                    if (!AccountRefresh.shouldRetry(err.message, latest.accountRefresh)) throw err
+                    val next = try {
+                        account.refresh(latest.accountRefresh)
+                    } catch (refreshErr: IllegalStateException) {
+                        if (AccountRefresh.isExpired(refreshErr.message)) {
+                            // The refresh token is dead: no auto sync can ever succeed again.
+                            // Drop the tokens (keep the email for the sign-in form) so the
+                            // settings screen stops claiming a live session.
+                            settings.update { it.copy(accountToken = "", accountRefresh = "") }
+                            throw IllegalStateException("Session expired. Sign in again to resume sync.", refreshErr)
+                        }
+                        throw refreshErr
+                    }
+                    saveSession(next)
+                    next.token
                 }
-                throw refreshErr
             }
-            saveSession(next)
-            return block(next.token)
+            return block(nextToken)
         }
     }
 
@@ -181,9 +230,9 @@ class BackupService(
         return "Synced to builder.cdr.xyz"
     }
 
-    fun mergeAccount(): String {
+    fun mergeAccount(): String = syncLock.withLock {
         val changed = pullAccount(System.currentTimeMillis())
-        return if (changed) "Merged with builder.cdr.xyz" else "Already matched builder.cdr.xyz"
+        if (changed) "Merged with builder.cdr.xyz" else "Already matched builder.cdr.xyz"
     }
 
     private fun syncDown(): String {
@@ -199,7 +248,7 @@ class BackupService(
     }
 
     fun apply(doc: BackupDocument) {
-        applying = true
+        applyingCount.incrementAndGet()
         try {
             val dropItems = doc.deletedIds.toSet()
             lists.replaceAll(doc.items.filterNot { it.id in dropItems }, doc.deletedIds)
@@ -233,32 +282,32 @@ class BackupService(
             HabitScheduler.reconcile(context, habits)
             settings.applyBackup(doc.settings)
         } finally {
-            applying = false
+            applyingCount.decrementAndGet()
         }
     }
 
     fun localWrites(): Flow<Unit> = merge(
-        lists.items.map { },
-        lists.deletedIds.map { },
-        chats.threads.map { },
-        chats.deletedIds.map { },
-        pins.packages.map { },
-        pins.changes.map { },
-        stocks.watch.map { },
-        stocks.deletedWatchAt.map { },
-        podcasts.shows.map { },
-        podcasts.deletedShowAt.map { },
-        podcasts.progress.map { },
-        reads.articles.map { },
-        reads.progress.map { },
-        videos.videos.map { },
-        clock.state.map { it.alarms to it.zones }.distinctUntilChanged().map { },
-        habits.state.map { },
-        settings.settings.map { },
-    ).drop(1)
+        lists.items.drop(1).map { },
+        lists.deletedIds.drop(1).map { },
+        chats.threads.drop(1).map { },
+        chats.deletedIds.drop(1).map { },
+        pins.packages.drop(1).map { },
+        pins.changes.drop(1).map { },
+        stocks.watch.drop(1).map { },
+        stocks.deletedWatchAt.drop(1).map { },
+        podcasts.shows.drop(1).map { },
+        podcasts.deletedShowAt.drop(1).map { },
+        podcasts.progress.drop(1).map { },
+        reads.articles.drop(1).map { },
+        reads.progress.drop(1).map { },
+        videos.videos.drop(1).map { },
+        clock.state.map { it.alarms to it.zones }.distinctUntilChanged().drop(1).map { },
+        habits.state.drop(1).map { },
+        settings.settings.drop(1).map { },
+    )
 
     fun markLocalChange() {
-        if (applying) return
+        if (applyingCount.get() > 0) return
         val stamp = contentStamp()
         if (stamp == lastStamp) return
         dirty = true
@@ -276,11 +325,11 @@ class BackupService(
             ready = true,
         )
         if (action == BackupAuto.Action.NONE) return false
-        if (!busy.compareAndSet(false, true)) return false
+        if (!syncLock.tryLock()) return false
         return try {
             when (action) {
                 BackupAuto.Action.PUSH -> {
-                    upload(nowMs)
+                    uploadLocked(nowMs)
                     lastPullAtEpochMs = nowMs
                     true
                 }
@@ -289,7 +338,7 @@ class BackupService(
                     lastPullAtEpochMs = nowMs
                     val stillEmpty = settings.settings.value.lastBackupAtEpochMs <= 0L
                     if (!applied && stillEmpty) {
-                        upload(nowMs)
+                        uploadLocked(nowMs)
                         true
                     } else {
                         applied
@@ -301,7 +350,7 @@ class BackupService(
             settings.markSyncError(err.message ?: "Sync failed", nowMs)
             false
         } finally {
-            busy.set(false)
+            syncLock.unlock()
         }
     }
 
@@ -374,12 +423,33 @@ class BackupService(
             throw e
         }
         val remote = decode(BackupCrypto.decrypt(blob, s.s3EncryptionKey).decodeToString())
-        if (remote.exportedAt <= s.lastBackupAtEpochMs) {
+        val local = document(nowMs)
+        val localKey = stampOf(local)
+        val remoteKey = stampOf(remote)
+        val merged = BackupMerge.join(local, remote)
+        val mergedKey = stampOf(merged)
+        val outcome = BackupAuto.pullOutcome(localKey, remoteKey, mergedKey)
+        if (outcome == BackupAuto.Outcome.MATCHED) {
+            if (remote.exportedAt > s.lastBackupAtEpochMs) settings.markBackup(remote.exportedAt)
             rememberSynced()
             return false
         }
-        apply(remote)
-        settings.markBackup(remote.exportedAt)
+        val stamped = merged.copy(exportedAt = maxOf(nowMs, remote.exportedAt, local.exportedAt))
+        if (outcome == BackupAuto.Outcome.PUSH_LOCAL) {
+            val plain = encode(stamped).toByteArray(Charsets.UTF_8)
+            val outBlob = BackupCrypto.encrypt(plain, s.s3EncryptionKey)
+            s3.put(s.s3Endpoint, s.s3Bucket, s.s3AccessKey, s.s3SecretKey, outBlob, nowMs)
+            settings.markBackup(stamped.exportedAt)
+            rememberSynced()
+            return false
+        }
+        apply(stamped)
+        if (mergedKey != remoteKey) {
+            val plain = encode(stamped).toByteArray(Charsets.UTF_8)
+            val outBlob = BackupCrypto.encrypt(plain, s.s3EncryptionKey)
+            s3.put(s.s3Endpoint, s.s3Bucket, s.s3AccessKey, s.s3SecretKey, outBlob, nowMs)
+        }
+        settings.markBackup(stamped.exportedAt)
         rememberSynced()
         return true
     }
@@ -401,13 +471,15 @@ class BackupService(
         val s = settings.settings.value
         if (s.backupFrequency == BackupFrequency.AUTO) return null
         if (!s.backupFrequency.due(nowMs, s.lastBackupAtEpochMs)) return null
-        if (s.accountToken.isNotBlank()) {
-            return runCatching { upload(nowMs) }.getOrElse { it.message }
-        }
-        if (!S3Signer.ready(s.s3Endpoint, s.s3Bucket, s.s3AccessKey, s.s3SecretKey, s.s3EncryptionKey)) {
+        if (s.accountToken.isBlank() && !S3Signer.ready(s.s3Endpoint, s.s3Bucket, s.s3AccessKey, s.s3SecretKey, s.s3EncryptionKey)) {
             return null
         }
-        return runCatching { upload(nowMs) }.getOrElse { it.message }
+        if (!syncLock.tryLock()) return null
+        return try {
+            runCatching { uploadLocked(nowMs) }.getOrElse { it.message }
+        } finally {
+            syncLock.unlock()
+        }
     }
 
     fun probe(): S3Access.Done {

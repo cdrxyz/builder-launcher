@@ -83,7 +83,7 @@ class ChatStore(context: Context) {
     ): ChatThread {
         if (id == null) {
             val created = ChatThread(
-                id = now.toString(36),
+                id = AtomicFileWrite.newId(now),
                 createdAt = now,
                 updatedAt = now,
                 messages = listOf(message),
@@ -113,7 +113,7 @@ class ChatStore(context: Context) {
 
     private fun persistDeleted(next: List<String>) {
         _deletedIds.value = next
-        deletedFile.writeText(json.encodeToString(next))
+        AtomicFileWrite.writeText(deletedFile, json.encodeToString(next))
     }
 
     private fun loadDeleted(): List<String> {
@@ -125,7 +125,7 @@ class ChatStore(context: Context) {
 
     private fun persist(next: List<ChatThread>) {
         _threads.value = next
-        file.writeText(json.encodeToString(next))
+        AtomicFileWrite.writeText(file, json.encodeToString(next))
     }
 
     private fun load(): List<ChatThread> {

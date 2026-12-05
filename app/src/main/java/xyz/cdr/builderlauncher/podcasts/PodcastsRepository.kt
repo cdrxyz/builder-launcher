@@ -126,18 +126,20 @@ class PodcastsRepository internal constructor(
         )
 
     fun importBackup(backup: PodcastBackup) {
-        val feeds = backup.shows.map { it.feedUrl.lowercase() }.toSet()
-        _shows.value = backup.shows
-        _episodes.value = if (backup.episodes.isEmpty()) {
-            _episodes.value.filter { it.showId.lowercase() in feeds }
-        } else {
-            backup.episodes
+        snapshotLock.withLock {
+            val feeds = backup.shows.map { it.feedUrl.lowercase() }.toSet()
+            _shows.value = backup.shows
+            _episodes.value = if (backup.episodes.isEmpty()) {
+                _episodes.value.filter { it.showId.lowercase() in feeds }
+            } else {
+                backup.episodes
+            }
+            _progress.value = backup.progress.associateBy { it.episodeId }
+            if (backup.cacheBytes > 0L) _cacheBytes.value = backup.cacheBytes
+            _deletedShowAt.value = backup.deletedShowAt
+            backup.playbackSpeed?.let { _playbackSpeed.value = Podcasts.snapSpeed(it) }
+            backup.skipSilence?.let { _skipSilence.value = it }
         }
-        _progress.value = backup.progress.associateBy { it.episodeId }
-        if (backup.cacheBytes > 0L) _cacheBytes.value = backup.cacheBytes
-        _deletedShowAt.value = backup.deletedShowAt
-        backup.playbackSpeed?.let { _playbackSpeed.value = Podcasts.snapSpeed(it) }
-        backup.skipSilence?.let { _skipSilence.value = it }
         persist(replaceCatalogs = true)
     }
 
@@ -163,24 +165,32 @@ class PodcastsRepository internal constructor(
     }
 
     fun setCacheBytes(bytes: Long) {
-        _cacheBytes.value = bytes.coerceAtLeast(1L * 1024 * 1024)
+        snapshotLock.withLock {
+            _cacheBytes.value = bytes.coerceAtLeast(1L * 1024 * 1024)
+        }
         persist()
         evict()
     }
 
     fun setPlaybackSpeed(speed: Float) {
-        _playbackSpeed.value = Podcasts.snapSpeed(speed)
+        snapshotLock.withLock {
+            _playbackSpeed.value = Podcasts.snapSpeed(speed)
+        }
         persist()
     }
 
     fun setSkipSilence(on: Boolean) {
-        _skipSilence.value = on
+        snapshotLock.withLock {
+            _skipSilence.value = on
+        }
         persist()
     }
 
     fun setEpisodeOrder(feedUrl: String, order: EpisodeOrder) {
-        _shows.value = _shows.value.map {
-            if (it.feedUrl.equals(feedUrl, ignoreCase = true)) it.copy(episodeOrder = order) else it
+        snapshotLock.withLock {
+            _shows.value = _shows.value.map {
+                if (it.feedUrl.equals(feedUrl, ignoreCase = true)) it.copy(episodeOrder = order) else it
+            }
         }
         persist()
     }
@@ -205,33 +215,42 @@ class PodcastsRepository internal constructor(
     suspend fun subscribe(feedUrl: String, title: String = "", author: String = "", artworkUrl: String = ""): PodcastShow? {
         val url = feedUrl.trim()
         if (!Podcasts.looksLikeFeedUrl(url)) return null
-        val existing = show(url)
-        if (existing != null) {
+        val placeholder = snapshotLock.withLock {
+            val existing = show(url)
+            if (existing != null) return@withLock null to true
+            if (_shows.value.size >= Podcasts.MAX_SHOWS) return@withLock null to false
+            val created = PodcastShow(
+                feedUrl = url,
+                title = title.ifBlank { url },
+                author = author,
+                artworkUrl = artworkUrl,
+                subscribedAt = System.currentTimeMillis(),
+            )
+            _shows.value = _shows.value + created
+            _deletedShowAt.value = _deletedShowAt.value - url.lowercase()
+            created to false
+        }
+        val (created, alreadySubscribed) = placeholder
+        if (alreadySubscribed) {
             refreshShow(url)
             return show(url)
         }
-        if (_shows.value.size >= Podcasts.MAX_SHOWS) return null
-        val placeholder = PodcastShow(
-            feedUrl = url,
-            title = title.ifBlank { url },
-            author = author,
-            artworkUrl = artworkUrl,
-            subscribedAt = System.currentTimeMillis(),
-        )
-        _shows.value = _shows.value + placeholder
-        _deletedShowAt.value = _deletedShowAt.value - url.lowercase()
+        if (created == null) return null
         persist()
         refreshShow(url)
-        return show(url) ?: placeholder
+        return show(url) ?: created
     }
 
     fun unsubscribe(feedUrl: String, now: Long = System.currentTimeMillis()) {
-        val next = Podcasts.withoutShow(_shows.value, _episodes.value, _progress.value, feedUrl)
-        _shows.value = next.shows
-        _episodes.value = next.episodes
-        _progress.value = next.progress
-        _deletedShowAt.value = _deletedShowAt.value + (feedUrl.lowercase() to now)
-        _downloads.value = _downloads.value.filterKeys { it !in next.removedIds }
+        val next = snapshotLock.withLock {
+            val removed = Podcasts.withoutShow(_shows.value, _episodes.value, _progress.value, feedUrl)
+            _shows.value = removed.shows
+            _episodes.value = removed.episodes
+            _progress.value = removed.progress
+            _deletedShowAt.value = _deletedShowAt.value + (feedUrl.lowercase() to now)
+            _downloads.value = _downloads.value.filterKeys { it !in removed.removedIds }
+            removed
+        }
         if (next.removedIds.isNotEmpty()) {
             _downloadProgress.update { it - next.removedIds }
         }
@@ -265,40 +284,49 @@ class PodcastsRepository internal constructor(
     suspend fun refreshShow(feedUrl: String) = withContext(Dispatchers.IO) {
         val xml = fetchText(feedUrl) ?: return@withContext
         val feed = PodcastRss.parse(xml, feedUrl) ?: return@withContext
-        val mergedShow = Podcasts.mergeShow(show(feedUrl), feed.show)
-        _shows.value = _shows.value.map {
-            if (it.feedUrl.equals(feedUrl, ignoreCase = true)) mergedShow else it
+        val updated = snapshotLock.withLock {
+            val existing = _shows.value.find { it.feedUrl.equals(feedUrl, ignoreCase = true) }
+                ?: return@withLock false
+            val mergedShow = Podcasts.mergeShow(existing, feed.show)
+            _shows.value = _shows.value.map {
+                if (it.feedUrl.equals(feedUrl, ignoreCase = true)) mergedShow else it
+            }
+            val keepOther = _episodes.value.filterNot { it.showId.equals(feedUrl, ignoreCase = true) }
+            val byId = _episodes.value.associateBy { it.id }
+            val incoming = feed.episodes.map { ep ->
+                val old = byId[ep.id]
+                if (old == null) ep
+                else ep.copy(
+                    durationMs = if (ep.durationMs > 0) ep.durationMs else old.durationMs,
+                    description = ep.description.ifBlank { old.description },
+                )
+            }
+            _episodes.value = keepOther + incoming
+            true
         }
-        val keepOther = _episodes.value.filterNot { it.showId.equals(feedUrl, ignoreCase = true) }
-        val byId = _episodes.value.associateBy { it.id }
-        val incoming = feed.episodes.map { ep ->
-            val old = byId[ep.id]
-            if (old == null) ep
-            else ep.copy(
-                durationMs = if (ep.durationMs > 0) ep.durationMs else old.durationMs,
-                description = ep.description.ifBlank { old.description },
-            )
-        }
-        _episodes.value = keepOther + incoming
-        persist(feedUrl = feedUrl)
+        if (updated) persist(feedUrl = feedUrl)
     }
 
     fun saveProgress(episodeId: String, positionMs: Long, durationMs: Long, finished: Boolean = false) {
         val now = System.currentTimeMillis()
-        val prev = _progress.value[episodeId]
-        val dur = durationMs.takeIf { it > 0L } ?: prev?.durationMs ?: 0L
-        val pos = positionMs.coerceAtLeast(0L)
-        val done = finished || Podcasts.finished(
-            EpisodeProgress(episodeId, pos, dur, now, finished),
-        )
-        _progress.value = _progress.value + (episodeId to EpisodeProgress(
-            episodeId = episodeId,
-            positionMs = if (done) dur else pos,
-            durationMs = dur,
-            lastPlayedAt = now,
-            finished = done,
-            skipped = if (done) false else (prev?.skipped == true),
-        ))
+        val done = snapshotLock.withLock {
+            val prev = _progress.value[episodeId]
+            val dur = durationMs.takeIf { it > 0L } ?: prev?.durationMs ?: 0L
+            val pos = positionMs.coerceAtLeast(0L)
+            val isDone = finished || Podcasts.finished(
+                EpisodeProgress(episodeId, pos, dur, now, finished),
+            )
+            _progress.value = _progress.value + (episodeId to EpisodeProgress(
+                episodeId = episodeId,
+                positionMs = if (isDone) dur else pos,
+                durationMs = dur,
+                lastPlayedAt = now,
+                finished = isDone,
+                skipped = if (isDone) false else (prev?.skipped == true),
+                savedAt = prev?.savedAt ?: 0L,
+            ))
+            isDone
+        }
         persist()
         if (done) {
             Podcasts.playedDownloadsToDelete(_downloads.value.keys, _progress.value)
@@ -307,36 +335,41 @@ class PodcastsRepository internal constructor(
     }
 
     fun checkpoint(episodeId: String, positionMs: Long, durationMs: Long) {
-        val next = Podcasts.checkpointProgress(
-            previous = _progress.value[episodeId],
-            episodeId = episodeId,
-            positionMs = positionMs,
-            durationMs = durationMs,
-            now = System.currentTimeMillis(),
-        )
-        val prev = _progress.value[episodeId]
-        if (prev != null &&
-            prev.positionMs == next.positionMs &&
-            prev.durationMs == next.durationMs &&
-            !prev.finished &&
-            !prev.skipped
-        ) {
-            return
+        val changed = snapshotLock.withLock {
+            val prev = _progress.value[episodeId]
+            val next = Podcasts.checkpointProgress(
+                previous = prev,
+                episodeId = episodeId,
+                positionMs = positionMs,
+                durationMs = durationMs,
+                now = System.currentTimeMillis(),
+            )
+            if (prev != null &&
+                prev.positionMs == next.positionMs &&
+                prev.durationMs == next.durationMs &&
+                !prev.finished &&
+                !prev.skipped
+            ) {
+                return@withLock false
+            }
+            _progress.value = _progress.value + (episodeId to next)
+            true
         }
-        _progress.value = _progress.value + (episodeId to next)
-        persist()
+        if (changed) persist()
     }
 
     fun setSkipped(episodeId: String, skipped: Boolean, durationMs: Long = 0L) {
-        val prev = _progress.value[episodeId]
-        val dur = durationMs.takeIf { it > 0L } ?: prev?.durationMs ?: 0L
-        _progress.value = _progress.value + (episodeId to Podcasts.progressAfterSkip(
-            previous = prev,
-            episodeId = episodeId,
-            durationMs = dur,
-            now = System.currentTimeMillis(),
-            skipped = skipped,
-        ))
+        snapshotLock.withLock {
+            val prev = _progress.value[episodeId]
+            val dur = durationMs.takeIf { it > 0L } ?: prev?.durationMs ?: 0L
+            _progress.value = _progress.value + (episodeId to Podcasts.progressAfterSkip(
+                previous = prev,
+                episodeId = episodeId,
+                durationMs = dur,
+                now = System.currentTimeMillis(),
+                skipped = skipped,
+            ))
+        }
         persist()
         if (skipped) {
             deleteDownload(episodeId)
@@ -347,13 +380,15 @@ class PodcastsRepository internal constructor(
 
     fun saveToRecent(episodeId: String, durationMs: Long = 0L) {
         if (episodeId.isBlank()) return
-        val prev = _progress.value[episodeId]
-        _progress.value = _progress.value + (episodeId to Podcasts.savedProgress(
-            previous = prev,
-            episodeId = episodeId,
-            durationMs = durationMs,
-            now = System.currentTimeMillis(),
-        ))
+        snapshotLock.withLock {
+            val prev = _progress.value[episodeId]
+            _progress.value = _progress.value + (episodeId to Podcasts.savedProgress(
+                previous = prev,
+                episodeId = episodeId,
+                durationMs = durationMs,
+                now = System.currentTimeMillis(),
+            ))
+        }
         persist()
     }
 
@@ -439,23 +474,29 @@ class PodcastsRepository internal constructor(
 
     fun deleteDownload(episodeId: String) {
         File(cacheDir, Podcasts.cacheFileName(episodeId)).delete()
-        _downloads.value = _downloads.value - episodeId
+        snapshotLock.withLock {
+            _downloads.value = _downloads.value - episodeId
+        }
         persist()
     }
 
     fun cacheUsedBytes(): Long = _downloads.value.values.sumOf { it.bytes }
 
     private fun touchDownload(episodeId: String, bytes: Long) {
-        if (abandonDownload(episodeId)) {
+        val kept = snapshotLock.withLock {
+            if (abandonDownload(episodeId)) return@withLock false
+            _downloads.value = _downloads.value + (episodeId to PodcastDownload(
+                episodeId = episodeId,
+                bytes = bytes,
+                lastAccessAt = System.currentTimeMillis(),
+            ))
+            true
+        }
+        if (!kept) {
             File(cacheDir, Podcasts.cacheFileName(episodeId)).delete()
             File(cacheDir, Podcasts.cacheFileName(episodeId) + ".part").delete()
             return
         }
-        _downloads.value = _downloads.value + (episodeId to PodcastDownload(
-            episodeId = episodeId,
-            bytes = bytes,
-            lastAccessAt = System.currentTimeMillis(),
-        ))
         persist()
     }
 

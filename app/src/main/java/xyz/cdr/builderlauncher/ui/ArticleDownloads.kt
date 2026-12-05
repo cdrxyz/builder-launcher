@@ -13,6 +13,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import xyz.cdr.builderlauncher.backup.AccountClient
+import xyz.cdr.builderlauncher.backup.AccountSync
+import xyz.cdr.builderlauncher.backup.BackupService
 import xyz.cdr.builderlauncher.data.BuilderSettings
 import xyz.cdr.builderlauncher.read.ArticleDownload
 import xyz.cdr.builderlauncher.read.ReadArticle
@@ -30,7 +32,15 @@ internal class ArticleDownloads(
     private val setDownloaded: (Set<String>) -> Unit,
     private val prepare: (ReadArticle) -> Unit,
     private val voice: () -> String = { Reads.GROK_VOICE },
+    private val backup: BackupService? = null,
 ) {
+    private val accountClient = AccountClient()
+
+    private fun <T> withAccountToken(block: (String) -> T): T {
+        val svc = backup
+        return if (svc != null) svc.withAccount(block) else block(settings().accountToken)
+    }
+
     fun label(id: String): String {
         val transfer = transfers()[id]
         return Reads.articleDownloadLabel(audio()[id].orEmpty(), transfer?.first ?: -1L, transfer?.second ?: 0L)
@@ -46,9 +56,11 @@ internal class ArticleDownloads(
             val kept = saver.onDevice(article.id, spoken, hash, article.title)
             val current = audio()[article.id].orEmpty()
             val stored = if (kept) false else runCatching {
-                val token = settings().accountToken
-                token.isNotBlank() && Reads.storedAudioReady(
-                    AccountClient().storedArticleIndexes(token, article.id, spoken, hash),
+                if (settings().accountToken.isBlank()) return@runCatching false
+                Reads.storedAudioReady(
+                    withAccountToken { token ->
+                        accountClient.storedArticleIndexes(token, article.id, spoken, hash)
+                    },
                 )
             }.getOrDefault(false)
             val ready = Reads.deviceFileCountsAsReady(kept, current) ||
@@ -71,9 +83,11 @@ internal class ArticleDownloads(
             val saver = ArticleDownload(context)
             val local = saver.localFile(article.id, hash, spoken)
             val stored = runCatching {
-                val token = settings().accountToken
-                token.isNotBlank() && Reads.storedAudioReady(
-                    AccountClient().storedArticleIndexes(token, article.id, spoken, hash),
+                if (settings().accountToken.isBlank()) return@runCatching false
+                Reads.storedAudioReady(
+                    withAccountToken { token ->
+                        accountClient.storedArticleIndexes(token, article.id, spoken, hash)
+                    },
                 )
             }.getOrDefault(false)
             if (local.length() < 64L && saver.playableFile(article.id, spoken, hash) == null && !stored) {
@@ -83,12 +97,19 @@ internal class ArticleDownloads(
                 }
                 return@launch
             }
-            val bytes = if (saver.playableFile(article.id, spoken, hash) != null) {
-                (saver.playableFile(article.id, spoken, hash) ?: local).readBytes()
-            } else saver.fetch(settings().accountToken, article.id, hash, spoken) { received, total ->
-                scope.launch(Dispatchers.Main) {
-                    setTransfers(transfers() + (article.id to (received to total)))
-                }
+            val playable = saver.playableFile(article.id, spoken, hash)
+            val bytes = if (playable != null) {
+                playable.readBytes()
+            } else {
+                runCatching {
+                    withAccountToken { token ->
+                        saver.fetch(token, article.id, hash, spoken) { received, total ->
+                            scope.launch(Dispatchers.Main) {
+                                setTransfers(transfers() + (article.id to (received to total)))
+                            }
+                        }
+                    }
+                }.getOrNull()
             }
             val saved = bytes != null && saver.keepPlayable(local, bytes) && saver.save(Reads.mediaStoreName(article.title, spoken), bytes)
             withContext(Dispatchers.Main) {
@@ -115,12 +136,16 @@ internal fun rememberArticleDownloads(
     scope: CoroutineScope,
     settings: () -> BuilderSettings,
     voice: () -> String = { Reads.GROK_VOICE },
+    backup: BackupService? = null,
 ): ArticleDownloads {
     var transfers by remember { mutableStateOf<Map<String, Pair<Long, Long>>>(emptyMap()) }
     var saved by remember { mutableStateOf<Set<String>>(emptySet()) }
     val audioNow = remember { mutableStateOf(audio) }
     audioNow.value = audio
-    val downloads = remember(context, scope) {
+    val resolvedBackup = remember(context, backup) {
+        backup ?: runCatching { AccountSync.stores(context).backup }.getOrNull()
+    }
+    val downloads = remember(context, scope, resolvedBackup) {
         ArticleDownloads(
             context = context,
             scope = scope,
@@ -133,9 +158,11 @@ internal fun rememberArticleDownloads(
             setDownloaded = { saved = it },
             prepare = prepare,
             voice = voice,
+            backup = resolvedBackup,
         )
     }
-    LaunchedEffect(articles, audio) {
+    val currentVoice = Reads.voiceId(voice())
+    LaunchedEffect(articles, currentVoice) {
         articles.forEach { downloads.probe(it) }
     }
     return downloads

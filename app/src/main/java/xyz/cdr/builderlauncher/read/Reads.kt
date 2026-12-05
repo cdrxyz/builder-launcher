@@ -4,6 +4,7 @@ import kotlinx.serialization.Serializable
 import xyz.cdr.builderlauncher.podcasts.PodcastShow
 import xyz.cdr.builderlauncher.podcasts.Podcasts
 import java.net.URI
+import java.util.Locale
 
 @Serializable
 data class ReadArticle(
@@ -209,6 +210,22 @@ object Reads {
 
     fun shouldSpeakStored(hasLocal: Boolean, useGrok: Boolean): Boolean = hasLocal || useGrok
 
+    fun shouldControlStored(
+        activeStoredId: String?,
+        articleId: String?,
+        hasLocal: Boolean,
+        useGrok: Boolean,
+    ): Boolean {
+        if (activeStoredId != null && (articleId == null || activeStoredId == articleId)) return true
+        return shouldSpeakStored(hasLocal, useGrok)
+    }
+
+    fun activePlayback(grok: ReadPlayback, system: ReadPlayback): ReadPlayback = when {
+        system.playing && !grok.playing -> system
+        grok.articleId != null -> grok
+        else -> system
+    }
+
     fun cacheFileName(articleId: String, voice: String, hash: String): String =
         "article-$articleId-${voiceId(voice)}-$hash.mp3"
 
@@ -319,14 +336,17 @@ object Reads {
         return out.toString()
     }
 
-    private fun jsonEscape(text: String): String = buildString(text.length) {
+    internal fun jsonEscape(text: String): String = buildString(text.length) {
         for (ch in text) {
-            when (ch) {
-                '\\' -> append("\\\\")
-                '"' -> append("\\\"")
-                '\n' -> append("\\n")
-                '\r' -> append("\\r")
-                '\t' -> append("\\t")
+            when {
+                ch == '\\' -> append("\\\\")
+                ch == '"' -> append("\\\"")
+                ch == '\b' -> append("\\b")
+                ch == '\u000C' -> append("\\f")
+                ch == '\n' -> append("\\n")
+                ch == '\r' -> append("\\r")
+                ch == '\t' -> append("\\t")
+                ch.code < 0x20 -> append("\\u%04x".format(Locale.US, ch.code))
                 else -> append(ch)
             }
         }

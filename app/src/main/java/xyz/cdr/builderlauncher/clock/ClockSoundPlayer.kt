@@ -89,11 +89,27 @@ object ClockSoundPlayer {
         synchronized(lock) {
             if (!preview && mode == Mode.ALERT && playing) return
             haltLocked()
-            val resId = rawId(sound) ?: return
+            val resId = rawId(sound)
+            if (resId == null) {
+                if (preview) return
+                runCatching { holdWake(context) }
+                if (vibrate) buzz(context)
+                playing = true
+                mode = Mode.ALERT
+                return
+            }
             val am = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
             val level = peak.coerceIn(0f, 1f)
             if (!preview && level > 0f) runCatching { ensureAlarmAudible(am) }
-            val next = runCatching { buildPlayer(context, resId, loop, preview) }.getOrNull() ?: return
+            val next = runCatching { buildPlayer(context, resId, loop, preview) }.getOrNull()
+            if (next == null) {
+                if (preview) return
+                runCatching { holdWake(context) }
+                if (vibrate) buzz(context)
+                playing = true
+                mode = Mode.ALERT
+                return
+            }
             requestFocus(am, preview)
             if (!preview) runCatching { holdWake(context) }
             if (vibrate) buzz(context)
