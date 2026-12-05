@@ -6,22 +6,30 @@ TEMPLATE = app
 
 HEADERS += \
     src/backend.h \
+    src/crypto.h \
     src/http.h \
     src/library.h \
     src/merge.h \
+    src/s3.h \
     src/theme.h \
-    src/translator.h
+    src/translator.h \
+    src/video_extractor.h
 
 SOURCES += \
     src/main.cpp \
     src/backend.cpp \
     src/backend_remote.cpp \
     src/backend_sync.cpp \
+    src/crypto.cpp \
     src/http.cpp \
     src/library.cpp \
+    src/s3.cpp \
     src/stock.cpp \
     src/merge.cpp \
     src/theme.cpp \
-    src/translator.cpp
+    src/translator.cpp \
+    src/video_extractor.cpp
+
+LIBS += -lcrypto
 
 RESOURCES += src/resources.qrc

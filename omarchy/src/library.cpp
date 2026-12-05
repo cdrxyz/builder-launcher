@@ -1601,6 +1601,59 @@ qint64 speechDurationMs(const QString &text) {
     return words * 60000LL / 160;
 }
 
+QString fnv1a64Hex(const QString &text) {
+    const QByteArray bytes = text.toUtf8();
+    quint64 hash = 0xcbf29ce484222325ULL;
+    for (unsigned char byte : bytes) {
+        hash ^= byte;
+        hash *= 0x100000001b3ULL;
+    }
+    return QString::number(hash, 16).rightJustified(16, QLatin1Char('0'));
+}
+
+QString speechHash(const QString &text) {
+    return fnv1a64Hex(QStringLiteral("60000\nclean\n") + text);
+}
+
+QStringList storedPieces(const QString &text) {
+    constexpr int kSpeakStore = 60000;
+    const QString source = text.trimmed();
+    if (source.isEmpty())
+        return {};
+    QStringList rows;
+    int start = 0;
+    const int total = source.size();
+    while (start < total) {
+        int end = qMin(total, start + kSpeakStore);
+        if (end < total) {
+            const QString window = source.mid(start, end - start);
+            int dot = window.lastIndexOf(QStringLiteral(". "));
+            dot = qMax(dot, window.lastIndexOf(QStringLiteral("! ")));
+            dot = qMax(dot, window.lastIndexOf(QStringLiteral("? ")));
+            dot = qMax(dot, window.lastIndexOf(QLatin1Char('\n')));
+            if (dot > 80)
+                end = start + dot + 1;
+        }
+        const QString slice = source.mid(start, end - start).trimmed();
+        if (!slice.isEmpty())
+            rows.append(slice);
+        start = end;
+        while (start < total && source.at(start).isSpace())
+            ++start;
+    }
+    return rows;
+}
+
+QStringList articleVoiceIds() {
+    return {QStringLiteral("leo"), QStringLiteral("eve"),   QStringLiteral("ara"),  QStringLiteral("rex"),
+            QStringLiteral("sal"), QStringLiteral("orion"), QStringLiteral("luna"), QStringLiteral("atlas")};
+}
+
+QString normalizeArticleVoice(const QString &raw) {
+    const QString id = raw.trimmed().toLower();
+    return articleVoiceIds().contains(id) ? id : QStringLiteral("leo");
+}
+
 qint64 articlePositionMs(const QJsonObject &doc, const QString &articleId) {
     if (articleId.isEmpty())
         return 0;

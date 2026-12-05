@@ -11,11 +11,11 @@ Sign-in merges this desk with the account. It does not replace either side.
 
 Checking a task on the desk, or the circle in the bar panel, fills the mark and keeps the row in place. The row then slowly leaves. A second press of the circle, or Space, restores the task, and a click on the title renames it instead. Tasks, Notes, and Stocks can be reordered by dragging a row. /keybindings lists the shortcuts.
 
-A note can be deleted from the list or from the open note, and a podcast can be removed from its list. The row holds, then slowly leaves. Pressing the ×, Delete, or X again keeps it. Print or Ctrl+P prints the open note with headings, lists, and emphasis.
+A note can be deleted from the list or from the open note, and a podcast can be removed from its list. The row holds, then slowly leaves. Pressing the ×, Delete, or X again keeps it. **Preview** or `Ctrl+E` toggles formatted Markdown preview on the open note, and **Print** or `Ctrl+P` prints it with headings, lists, and emphasis.
 
 Clicking a ticker, or pressing Enter on the stocks list, opens the chart with ranges 1D/1W/1M/3M/1Y/5Y (`1`–`6`), keyboard and pointer scrub (`Left`/`Right`), 1D session stats preserved across ranges, and CAGR. The header back button or `Esc` steps up one level. Typing a ticker or a company name lists the matches. Enter adds the highlighted one. Delete or Backspace, with an empty bar, removes the selected stock. The same keys remove the stock that is open on its chart.
 
-Saved videos play inline when a muxed stream is available and fall back to audio-only otherwise. Podcasts support RSS and Atom feeds, newest/oldest episode order, and now-playing controls (`-15s`, play/pause, `+30s`, seek bar, and `0.8×`–`2×` speed). Scrolling a saved article writes reading progress back to your synced vault. Weather shows hourly rows, feels-like, humidity, wind, UV, sunrise/sunset, AQI, and a `°C`/`°F` toggle in Settings alongside local JSON backup export. Clock adds alarm chimes, countdown timers (`5m tea` or header presets), and live world clocks (`zone Tokyo`), while Habits displays a 14-day completion chart.
+Saved videos support local `yt-dlp` extraction and YouTube search (with direct residential-IP InnerTube and Worker fallbacks), dual-synced adaptive HD playback (`1080p`/`720p`/`480p`/`360p`), audio-only mode, clickable chapters, synced resume progress, a draggable in-app mini-player, and an always-on-top pop-out window. Podcasts support RSS and Atom feeds, newest/oldest episode order, and now-playing controls (`-15s`, play/pause, `+30s`, seek bar, and `0.8×`–`2×` speed). Saved articles support full speech playback (**Listen / Pause**, **Retry**, and 8 voices) with top-bar playback controls and synced reading progress. Weather shows hourly rows, feels-like, humidity, wind, UV, sunrise/sunset, AQI, and a `°C`/`°F` toggle in Settings alongside local JSON backup export and end-to-end encrypted S3 backup (`S3 Pull` / `S3 Push`, byte-compatible with Android and the web app). Clock adds alarm chimes, countdown timers (`5m tea` or header presets), and live world clocks (`zone Tokyo`), while Habits displays a 14-day completion chart.
 
 ## Install
 
@@ -52,4 +52,14 @@ Open **Settings**. Sign in with the same email as the phone. Create account appe
 A signed-in desk pulls every 5 minutes, including while the window is hidden, and a pull that already matches stays quiet.
 
 Turn on **Include AI credentials** before `?` can use a synced key. A home Hermes box on the LAN stays on the phone.
+
+## Optional `yt-dlp` and Hyprland pop-out video
+
+Install `yt-dlp` (`omarchy-pkg-add yt-dlp`) for fast local YouTube resolution and search. To keep the pop-out video window floating and pinned across workspaces in Hyprland, add to `~/.config/hypr/hyprland.conf`:
+
+```ini
+windowrulev2 = float, title:^(Builder Launcher — Video)$
+windowrulev2 = pin, title:^(Builder Launcher — Video)$
+windowrulev2 = keepaspectratio, title:^(Builder Launcher — Video)$
+```
 

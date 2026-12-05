@@ -1,10 +1,15 @@
 #include "backend.h"
 
 #include "library.h"
+#include "video_extractor.h"
 
 #include <QDateTime>
+#include <QDir>
+#include <QFile>
+#include <QFileInfo>
 #include <QJsonArray>
 #include <QJsonDocument>
+#include <QSaveFile>
 #include <QTimeZone>
 #include <QUrl>
 #include <QUrlQuery>
@@ -461,10 +466,23 @@ void Backend::saveArticle(const QString &url) {
             m_detailId = id;
             m_page = QStringLiteral("article");
             rebuild();
+            probeArticleAudio(id, true);
         });
 }
 
+bool Backend::useLocalVideoExtraction() const {
+    if (!m_localVideoExtract)
+        return false;
+    if (m_api.startsWith(QLatin1String("http://127.0.0.1")) || m_api.startsWith(QLatin1String("http://localhost")))
+        return false;
+    return true;
+}
+
 void Backend::saveVideo(const QString &url) {
+    saveVideoWithMeta(url, url, {}, 0);
+}
+
+void Backend::saveVideoWithMeta(const QString &url, const QString &title, const QString &author, qint64 durationMs) {
     const QString youtube = youtubeIdOf(url);
     const QString id = savedVideoId(url);
     if (id.isEmpty()) {
@@ -480,8 +498,10 @@ void Backend::saveVideo(const QString &url) {
     QJsonObject video;
     video.insert(QStringLiteral("id"), id);
     video.insert(QStringLiteral("url"), QStringLiteral("https://www.youtube.com/watch?v=") + youtube);
-    video.insert(QStringLiteral("title"), url);
-    video.insert(QStringLiteral("author"), QString());
+    video.insert(QStringLiteral("title"), title.trimmed().isEmpty() ? url : title.trimmed());
+    video.insert(QStringLiteral("author"), author.trimmed());
+    if (durationMs > 0)
+        video.insert(QStringLiteral("durationMs"), double(durationMs));
     video.insert(QStringLiteral("addedAt"), double(QDateTime::currentMSecsSinceEpoch()));
     kept.prepend(video);
     QJsonArray deleted;
@@ -507,72 +527,759 @@ void Backend::resolveVideo(const QString &id) {
         setStatus(tr("Paste a YouTube URL."));
         return;
     }
+    const int gen = ++m_videoResolveGen;
+    if (m_ytDlpResolveProc) {
+        m_ytDlpResolveProc->disconnect(this);
+        m_ytDlpResolveProc->kill();
+        m_ytDlpResolveProc->deleteLater();
+        m_ytDlpResolveProc = nullptr;
+    }
     setStatus(tr("Opening the video…"));
-    const QString query = QStringLiteral("https://www.youtube.com/watch?v=") + youtube;
-    api(QStringLiteral("GET"), QStringLiteral("/api/videos/resolve?url=") + QString::fromUtf8(QUrl::toPercentEncoding(query)), {}, true,
-        [this, id](QJsonObject body, QString error) {
-            if (!error.isEmpty()) {
+    if (useLocalVideoExtraction()) {
+        const QString ytdlp = VideoExtractor::findYtDlpExecutable();
+        if (!ytdlp.isEmpty()) {
+            auto *proc = new QProcess(this);
+            m_ytDlpResolveProc = proc;
+            auto *timer = new QTimer(proc);
+            timer->setSingleShot(true);
+            connect(timer, &QTimer::timeout, proc, [proc] { proc->kill(); });
+            timer->start(20000);
+            connect(proc, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished), this,
+                    [this, proc, id, youtube, gen](int exitCode, QProcess::ExitStatus exitStatus) {
+                        const QByteArray stdoutData = proc->readAllStandardOutput();
+                        if (m_ytDlpResolveProc == proc)
+                            m_ytDlpResolveProc = nullptr;
+                        proc->deleteLater();
+                        if (gen != m_videoResolveGen)
+                            return;
+                        if (exitStatus == QProcess::NormalExit && exitCode == 0) {
+                            const ResolvedVideo parsed = VideoExtractor::parseYtDlpInfo(stdoutData);
+                            if (parsed.ok) {
+                                applyResolvedVideo(id, parsed);
+                                return;
+                            }
+                        }
+                        resolveVideoInnerTube(id, youtube, gen);
+                    });
+            connect(proc, &QProcess::errorOccurred, this, [this, proc, id, youtube, gen](QProcess::ProcessError) {
+                if (m_ytDlpResolveProc != proc)
+                    return;
+                m_ytDlpResolveProc = nullptr;
+                proc->deleteLater();
+                if (gen != m_videoResolveGen)
+                    return;
+                resolveVideoInnerTube(id, youtube, gen);
+            });
+            proc->start(ytdlp, {QStringLiteral("--dump-single-json"), QStringLiteral("--no-playlist"),
+                                QStringLiteral("--no-warnings"),
+                                QStringLiteral("https://www.youtube.com/watch?v=") + youtube});
+            return;
+        }
+        resolveVideoInnerTube(id, youtube, gen);
+        return;
+    }
+    resolveVideoWorker(id, youtube, gen);
+}
+
+void Backend::resolveVideoInnerTube(const QString &id, const QString &youtubeId, int gen) {
+    const auto attempts = VideoExtractor::innerTubePlayerAttempts(youtubeId, m_innerTubeBase);
+    auto step = std::make_shared<std::function<void(int)>>();
+    *step = [this, id, youtubeId, gen, attempts, step](int index) {
+        if (gen != m_videoResolveGen)
+            return;
+        if (index >= attempts.size()) {
+            resolveVideoWorker(id, youtubeId, gen);
+            return;
+        }
+        const auto &req = attempts.at(index);
+        m_http.request(QStringLiteral("POST"), req.url, req.body, {}, QByteArrayLiteral("application/json"), 15000,
+                       nullptr,
+                       [this, id, gen, index, step](int status, const QString &, const QByteArray &payload,
+                                                    const QString &) {
+                           if (gen != m_videoResolveGen)
+                               return;
+                           if (status >= 200 && status < 300) {
+                               const ResolvedVideo parsed = VideoExtractor::parseInnerTubePlayer(payload);
+                               if (parsed.ok) {
+                                   applyResolvedVideo(id, parsed);
+                                   return;
+                               }
+                           }
+                           (*step)(index + 1);
+                       },
+                       req.userAgent);
+    };
+    (*step)(0);
+}
+
+void Backend::resolveVideoWorker(const QString &id, const QString &youtubeId, int gen) {
+    const QString query = QStringLiteral("https://www.youtube.com/watch?v=") + youtubeId;
+    QString path = QStringLiteral("/api/videos/resolve?url=") + QString::fromUtf8(QUrl::toPercentEncoding(query));
+    const QString resolver = m_doc.value(QStringLiteral("settings")).toObject().value(QStringLiteral("videoResolverUrl")).toString().trimmed();
+    if (!resolver.isEmpty())
+        path += QStringLiteral("&resolver=") + QString::fromUtf8(QUrl::toPercentEncoding(resolver));
+    api(QStringLiteral("GET"), path, {}, true, [this, id, gen](QJsonObject body, QString error) {
+        if (gen != m_videoResolveGen)
+            return;
+        if (!error.isEmpty()) {
+            setStatus(error);
+            return;
+        }
+        const ResolvedVideo parsed = VideoExtractor::parseWorkerVideoResponse(body, m_api);
+        if (!parsed.ok) {
+            stopVideoPlayer();
+            m_videoHasPicture = false;
+            m_lastVideoVisible = videoVisible();
+            m_lastVideoFloating = videoFloatingActive();
+            emit playbackChanged();
+            setStatus(tr("Nothing to play."));
+            return;
+        }
+        applyResolvedVideo(id, parsed);
+    });
+}
+
+void Backend::applyResolvedVideo(const QString &id, const ResolvedVideo &resolved) {
+    auto videos = m_doc.value(QStringLiteral("videos")).toObject();
+    QJsonArray list;
+    for (const auto &value : videos.value(QStringLiteral("videos")).toArray()) {
+        auto video = value.toObject();
+        if (video.value(QStringLiteral("id")).toString() != id) {
+            list.append(video);
+            continue;
+        }
+        if (!resolved.title.isEmpty())
+            video.insert(QStringLiteral("title"), resolved.title);
+        if (!resolved.author.isEmpty())
+            video.insert(QStringLiteral("author"), resolved.author);
+        if (resolved.durationMs > 0)
+            video.insert(QStringLiteral("durationMs"), double(resolved.durationMs));
+        list.append(video);
+    }
+    videos.insert(QStringLiteral("videos"), list);
+    auto next = m_doc;
+    next.insert(QStringLiteral("videos"), videos);
+    mutate(touchExported(next, QDateTime::currentMSecsSinceEpoch()));
+
+    m_resolvedVideo = resolved;
+    m_videoId = id;
+    m_videoAudioOnly = false;
+    m_videoQuality.clear();
+    for (const auto &q : resolved.qualities) {
+        if (q.videoUrl == resolved.videoUrl) {
+            m_videoQuality = q.label;
+            break;
+        }
+    }
+    if (m_videoQuality.isEmpty() && !resolved.qualities.isEmpty())
+        m_videoQuality = resolved.qualities.first().label;
+
+    const qint64 resumeMs = videoResumeMs(m_doc, id);
+    startVideoPlayback(resumeMs, true);
+}
+
+void Backend::startVideoPlayback(qint64 resumeMs, bool openVideoPage) {
+    if (!m_episodeId.isEmpty() || !m_articleAudioId.isEmpty())
+        checkpointPlayback(true, false);
+    stopVideoPlayer();
+    m_episodeId.clear();
+    m_articleAudioId.clear();
+
+    const QString displayTitle = m_resolvedVideo.title.isEmpty() ? m_videoId : m_resolvedVideo.title;
+    const QString displayAuthor = m_resolvedVideo.author.isEmpty() ? tr("Saved Videos") : m_resolvedVideo.author;
+    const QString videoUrl = m_resolvedVideo.videoUrl;
+    const QString audioUrl = m_resolvedVideo.audioUrl;
+    const bool muxed = m_resolvedVideo.muxed;
+
+    m_resumeMs = qMax<qint64>(0, resumeMs);
+    m_playSavedAt = 0;
+    m_playSavedPos = 0;
+
+    const bool wantPicture = !m_videoAudioOnly && !videoUrl.isEmpty() && (muxed || !audioUrl.isEmpty());
+    if (wantPicture) {
+        m_videoHasPicture = true;
+        if (openVideoPage && !m_videoPoppedOut) {
+            m_detailId = m_videoId;
+            m_page = QStringLiteral("video");
+        }
+        if (muxed) {
+            m_splitVideo = false;
+            m_videoPlayer.setVideoSink(nullptr);
+            m_player.setVideoSink(m_activeVideoSink);
+            m_player.setSource(QUrl(videoUrl));
+            m_player.setPlaybackRate(m_playbackRate);
+            m_player.play();
+        } else {
+            m_splitVideo = true;
+            m_player.setVideoSink(nullptr);
+            m_player.setAudioOutput(&m_audio);
+            m_player.setSource(QUrl(audioUrl));
+            m_player.setPlaybackRate(m_playbackRate);
+
+            m_videoPlayer.setAudioOutput(nullptr);
+            m_videoPlayer.setVideoSink(m_activeVideoSink);
+            m_videoPlayer.setSource(QUrl(videoUrl));
+            m_videoPlayer.setPlaybackRate(m_playbackRate);
+
+            m_player.play();
+            m_videoPlayer.play();
+            m_videoSyncTimer.start();
+        }
+        m_nowPlaying = displayTitle + QStringLiteral(" — ") + displayAuthor;
+        m_lastVideoVisible = videoVisible();
+        m_lastVideoFloating = videoFloatingActive();
+        emit playbackChanged();
+        scheduleBar();
+        setStatus(tr("Playing."));
+        if (openVideoPage)
+            rebuild();
+        return;
+    }
+
+    if (audioUrl.isEmpty()) {
+        m_videoHasPicture = false;
+        m_videoPoppedOut = false;
+        m_lastVideoVisible = videoVisible();
+        m_lastVideoFloating = videoFloatingActive();
+        emit playbackChanged();
+        setStatus(tr("Nothing to play."));
+        return;
+    }
+
+    m_videoHasPicture = false;
+    m_videoPoppedOut = false;
+    m_splitVideo = false;
+    m_player.setVideoSink(nullptr);
+    m_player.setSource(QUrl(audioUrl));
+    m_player.setPlaybackRate(m_playbackRate);
+    m_player.play();
+    m_nowPlaying = displayTitle + QStringLiteral(" — ") + displayAuthor;
+    m_lastVideoVisible = videoVisible();
+    m_lastVideoFloating = videoFloatingActive();
+    emit playbackChanged();
+    scheduleBar();
+    setStatus(tr("Audio only."));
+}
+
+void Backend::searchVideos(const QString &query) {
+    const QString trimmed = query.trimmed();
+    if (trimmed.isEmpty())
+        return;
+    const int gen = ++m_videoSearchGen;
+    if (m_ytDlpSearchProc) {
+        m_ytDlpSearchProc->disconnect(this);
+        m_ytDlpSearchProc->kill();
+        m_ytDlpSearchProc->deleteLater();
+        m_ytDlpSearchProc = nullptr;
+    }
+    setStatus(tr("Searching YouTube…"));
+    if (useLocalVideoExtraction()) {
+        const QString ytdlp = VideoExtractor::findYtDlpExecutable();
+        if (!ytdlp.isEmpty()) {
+            auto *proc = new QProcess(this);
+            m_ytDlpSearchProc = proc;
+            auto *timer = new QTimer(proc);
+            timer->setSingleShot(true);
+            connect(timer, &QTimer::timeout, proc, [proc] { proc->kill(); });
+            timer->start(20000);
+            connect(proc, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished), this,
+                    [this, proc, trimmed, gen](int exitCode, QProcess::ExitStatus exitStatus) {
+                        const QByteArray stdoutData = proc->readAllStandardOutput();
+                        if (m_ytDlpSearchProc == proc)
+                            m_ytDlpSearchProc = nullptr;
+                        proc->deleteLater();
+                        if (gen != m_videoSearchGen)
+                            return;
+                        if (exitStatus == QProcess::NormalExit && exitCode == 0) {
+                            const auto hits = VideoExtractor::parseYtDlpSearch(stdoutData);
+                            if (!hits.isEmpty()) {
+                                m_videoHits.clear();
+                                for (const auto &hit : hits) {
+                                    m_videoHits.append(QVariantMap{
+                                        {QStringLiteral("id"), hit.id},
+                                        {QStringLiteral("url"), hit.url},
+                                        {QStringLiteral("title"), hit.title},
+                                        {QStringLiteral("subtitle"), hit.author},
+                                        {QStringLiteral("trailing"), VideoExtractor::formatDurationClock(hit.durationMs)},
+                                        {QStringLiteral("durationMs"), double(hit.durationMs)},
+                                        {QStringLiteral("kind"), QStringLiteral("video-hit")}});
+                                }
+                                m_showVideoHits = true;
+                                m_page = QStringLiteral("videos");
+                                m_prompt = QStringLiteral(">");
+                                m_selected = 0;
+                                setStatus(tr("Enter saves and plays the selected video."));
+                                rebuild();
+                                return;
+                            }
+                        }
+                        searchVideosInnerTube(trimmed, gen);
+                    });
+            connect(proc, &QProcess::errorOccurred, this, [this, proc, trimmed, gen](QProcess::ProcessError) {
+                if (m_ytDlpSearchProc != proc)
+                    return;
+                m_ytDlpSearchProc = nullptr;
+                proc->deleteLater();
+                if (gen != m_videoSearchGen)
+                    return;
+                searchVideosInnerTube(trimmed, gen);
+            });
+            proc->start(ytdlp, {QStringLiteral("--flat-playlist"), QStringLiteral("--dump-single-json"),
+                                QStringLiteral("--no-warnings"), QStringLiteral("ytsearch10:") + trimmed});
+            return;
+        }
+        searchVideosInnerTube(trimmed, gen);
+        return;
+    }
+    searchVideosWorker(trimmed, gen);
+}
+
+void Backend::searchVideosInnerTube(const QString &query, int gen) {
+    const auto req = VideoExtractor::innerTubeSearchRequest(query, m_innerTubeBase);
+    m_http.request(QStringLiteral("POST"), req.url, req.body, {}, QByteArrayLiteral("application/json"), 15000, nullptr,
+                   [this, query, gen](int status, const QString &, const QByteArray &payload, const QString &) {
+                       if (gen != m_videoSearchGen)
+                           return;
+                       if (status >= 200 && status < 300) {
+                           const auto hits = VideoExtractor::parseInnerTubeSearch(payload);
+                           if (!hits.isEmpty()) {
+                               m_videoHits.clear();
+                               for (const auto &hit : hits) {
+                                   m_videoHits.append(QVariantMap{
+                                       {QStringLiteral("id"), hit.id},
+                                       {QStringLiteral("url"), hit.url},
+                                       {QStringLiteral("title"), hit.title},
+                                       {QStringLiteral("subtitle"), hit.author},
+                                       {QStringLiteral("trailing"), VideoExtractor::formatDurationClock(hit.durationMs)},
+                                       {QStringLiteral("durationMs"), double(hit.durationMs)},
+                                       {QStringLiteral("kind"), QStringLiteral("video-hit")}});
+                               }
+                               m_showVideoHits = true;
+                               m_page = QStringLiteral("videos");
+                               m_prompt = QStringLiteral(">");
+                               m_selected = 0;
+                               setStatus(tr("Enter saves and plays the selected video."));
+                               rebuild();
+                               return;
+                           }
+                       }
+                       searchVideosWorker(query, gen);
+                   },
+                   req.userAgent);
+}
+
+void Backend::searchVideosWorker(const QString &query, int gen) {
+    QString path = QStringLiteral("/api/videos/search?q=") + QString::fromUtf8(QUrl::toPercentEncoding(query));
+    const QString resolver = m_doc.value(QStringLiteral("settings")).toObject().value(QStringLiteral("videoResolverUrl")).toString().trimmed();
+    if (!resolver.isEmpty())
+        path += QStringLiteral("&resolver=") + QString::fromUtf8(QUrl::toPercentEncoding(resolver));
+    api(QStringLiteral("GET"), path, {}, true, [this, gen](QJsonObject body, QString error) {
+        if (gen != m_videoSearchGen)
+            return;
+        m_videoHits.clear();
+        m_showVideoHits = false;
+        if (!error.isEmpty()) {
+            setStatus(error);
+            rebuild();
+            return;
+        }
+        const auto hits = VideoExtractor::parseWorkerSearchResponse(body);
+        if (hits.isEmpty()) {
+            setStatus(tr("No video matches."));
+            rebuild();
+            return;
+        }
+        for (const auto &hit : hits) {
+            m_videoHits.append(QVariantMap{
+                {QStringLiteral("id"), hit.id},
+                {QStringLiteral("url"), hit.url},
+                {QStringLiteral("title"), hit.title},
+                {QStringLiteral("subtitle"), hit.author},
+                {QStringLiteral("trailing"), VideoExtractor::formatDurationClock(hit.durationMs)},
+                {QStringLiteral("durationMs"), double(hit.durationMs)},
+                {QStringLiteral("kind"), QStringLiteral("video-hit")}});
+        }
+        m_showVideoHits = true;
+        m_page = QStringLiteral("videos");
+        m_prompt = QStringLiteral(">");
+        m_selected = 0;
+        setStatus(tr("Enter saves and plays the selected video."));
+        rebuild();
+    });
+}
+
+QString Backend::xaiFallbackBearer() const {
+    const auto settings = m_doc.value(QStringLiteral("settings")).toObject();
+    const QString provider = settings.value(QStringLiteral("provider")).toString(QStringLiteral("XAI")).toUpper();
+    const qint64 now = QDateTime::currentMSecsSinceEpoch();
+    if (oauthValid(settings, now))
+        return settings.value(QStringLiteral("oauthAccess")).toString().trimmed();
+    if (provider == QLatin1String("XAI"))
+        return settings.value(QStringLiteral("apiKey")).toString().trimmed();
+    return {};
+}
+
+void Backend::setArticleVoice(const QString &voice) {
+    const QString nextVoice = normalizeArticleVoice(voice);
+    if (nextVoice == articleVoice())
+        return;
+    m_articleVoice = nextVoice;
+    saveSession();
+    auto reads = m_doc.value(QStringLiteral("reads")).toObject();
+    reads.insert(QStringLiteral("voice"), nextVoice);
+    auto next = m_doc;
+    next.insert(QStringLiteral("reads"), reads);
+    mutate(touchExported(next, QDateTime::currentMSecsSinceEpoch()));
+    if (m_page == QLatin1String("article") && !m_detailId.isEmpty()) {
+        m_articleAudioStatus.clear();
+        m_articleAudioError.clear();
+        m_articleReadyPieces.clear();
+        emit playbackChanged();
+        probeArticleAudio(m_detailId, false);
+    }
+}
+
+void Backend::prepareArticleAudio() {
+    if (m_page != QLatin1String("article") || m_detailId.isEmpty())
+        return;
+    probeArticleAudio(m_detailId, true);
+}
+
+void Backend::retryArticleAudio() {
+    if (m_page != QLatin1String("article") || m_detailId.isEmpty())
+        return;
+    m_articleAudioError.clear();
+    m_articleAutoPlay = true;
+    probeArticleAudio(m_detailId, true);
+}
+
+void Backend::playArticleAudio() {
+    if (m_page != QLatin1String("article") || m_detailId.isEmpty())
+        return;
+    if (!m_articleAudioId.isEmpty() && m_articleAudioId == m_detailId && !m_nowPlaying.isEmpty()) {
+        playPause();
+        return;
+    }
+    const auto article = findById(m_doc.value(QStringLiteral("reads")).toObject().value(QStringLiteral("articles")).toArray(), m_detailId);
+    const QString text = article.value(QStringLiteral("text")).toString();
+    const QStringList pieces = storedPieces(text);
+    if (pieces.isEmpty()) {
+        setStatus(tr("Nothing to play."));
+        return;
+    }
+    if (!signedIn()) {
+        setStatus(tr("Sign in to listen to articles."));
+        return;
+    }
+    const QString voice = articleVoice();
+    const QString hash = speechHash(text);
+
+    // Compute piece timelines matching article-audio.js storedRows().
+    m_articlePieceTexts = pieces;
+    m_articlePieceStartsMs.clear();
+    m_articlePieceDurationsMs.clear();
+    qint64 cursor = 0;
+    for (const QString &piece : pieces) {
+        const qint64 slice = qMax<qint64>(1, speechDurationMs(piece));
+        m_articlePieceStartsMs.append(cursor);
+        m_articlePieceDurationsMs.append(slice);
+        cursor += slice;
+    }
+    const qint64 savedMs = articlePositionMs(m_doc, m_detailId);
+    int targetPiece = 0;
+    qint64 intoPieceMs = 0;
+    for (int i = 0; i < pieces.size(); ++i) {
+        const qint64 start = m_articlePieceStartsMs.at(i);
+        const qint64 end = start + m_articlePieceDurationsMs.at(i);
+        if (savedMs < end || i == pieces.size() - 1) {
+            targetPiece = i;
+            intoPieceMs = qMax<qint64>(0, savedMs - start);
+            if (savedMs >= cursor && cursor > 0) {
+                targetPiece = 0;
+                intoPieceMs = 0;
+            }
+            break;
+        }
+    }
+
+    if (m_articleAudioHash == hash && m_articleAudioVoice == voice && m_articleReadyPieces.contains(targetPiece)) {
+        const int gen = ++m_articleAudioGen;
+        downloadAndPlayArticlePiece(m_detailId, voice, hash, targetPiece, intoPieceMs, gen);
+        return;
+    }
+
+    m_articleAutoPlay = true;
+    m_articlePendingSeekMs = savedMs;
+    probeArticleAudio(m_detailId, true);
+}
+
+void Backend::probeArticleAudio(const QString &articleId, bool autoPrepare) {
+    if (articleId.isEmpty())
+        return;
+    const auto article = findById(m_doc.value(QStringLiteral("reads")).toObject().value(QStringLiteral("articles")).toArray(), articleId);
+    const QString text = article.value(QStringLiteral("text")).toString();
+    const QStringList pieces = storedPieces(text);
+    if (pieces.isEmpty()) {
+        m_articleAudioStatus.clear();
+        m_articleAudioError.clear();
+        emit playbackChanged();
+        return;
+    }
+    if (!signedIn()) {
+        m_articleAudioStatus.clear();
+        m_articleAudioError.clear();
+        emit playbackChanged();
+        return;
+    }
+
+    const QString voice = articleVoice();
+    const QString hash = speechHash(text);
+    const int gen = ++m_articleAudioGen;
+    m_articleAudioHash = hash;
+    m_articleAudioVoice = voice;
+    m_articlePieceTexts = pieces;
+    m_articlePieceStartsMs.clear();
+    m_articlePieceDurationsMs.clear();
+    qint64 cursor = 0;
+    for (const QString &piece : pieces) {
+        const qint64 slice = qMax<qint64>(1, speechDurationMs(piece));
+        m_articlePieceStartsMs.append(cursor);
+        m_articlePieceDurationsMs.append(slice);
+        cursor += slice;
+    }
+    m_articleReadyPieces.clear();
+    m_articleAudioError.clear();
+    if (autoPrepare) {
+        m_articleAudioStatus = QStringLiteral("preparing");
+        emit playbackChanged();
+    }
+
+    const QString path = QStringLiteral("/api/articles/audio?id=%1&voice=%2&hash=%3")
+                             .arg(QString::fromUtf8(QUrl::toPercentEncoding(articleId)),
+                                  QString::fromUtf8(QUrl::toPercentEncoding(voice)),
+                                  QString::fromUtf8(QUrl::toPercentEncoding(hash)));
+    api(QStringLiteral("GET"), path, {}, true, [this, articleId, voice, hash, pieces, autoPrepare, gen](QJsonObject body, QString error) {
+        if (gen != m_articleAudioGen)
+            return;
+        if (!error.isEmpty()) {
+            if (autoPrepare || m_articleAutoPlay) {
+                m_articleAudioStatus = QStringLiteral("failed");
+                m_articleAudioError = error;
+                m_articleAutoPlay = false;
                 setStatus(error);
+                emit playbackChanged();
+            }
+            return;
+        }
+        m_articleReadyPieces.clear();
+        for (const auto &v : body.value(QStringLiteral("ready")).toArray())
+            m_articleReadyPieces.insert(v.toInt());
+
+        bool allReady = true;
+        for (int i = 0; i < pieces.size(); ++i) {
+            if (!m_articleReadyPieces.contains(i)) {
+                allReady = false;
+                break;
+            }
+        }
+        if (allReady) {
+            m_articleAudioStatus = QStringLiteral("ready");
+            m_articleAudioError.clear();
+            emit playbackChanged();
+            if (m_articleAutoPlay) {
+                m_articleAutoPlay = false;
+                const qint64 savedMs = articlePositionMs(m_doc, articleId);
+                int targetPiece = 0;
+                qint64 intoPieceMs = 0;
+                for (int i = 0; i < m_articlePieceStartsMs.size(); ++i) {
+                    const qint64 start = m_articlePieceStartsMs.at(i);
+                    const qint64 end = start + m_articlePieceDurationsMs.at(i);
+                    if (savedMs < end || i == m_articlePieceStartsMs.size() - 1) {
+                        targetPiece = i;
+                        intoPieceMs = qMax<qint64>(0, savedMs - start);
+                        break;
+                    }
+                }
+                downloadAndPlayArticlePiece(articleId, voice, hash, targetPiece, intoPieceMs, gen);
+            }
+            return;
+        }
+
+        // Not all pieces are ready yet: trigger POST /api/articles/audio to generate missing pieces.
+        m_articleAudioStatus = QStringLiteral("preparing");
+        m_articleAudioError.clear();
+        emit playbackChanged();
+        requestNextArticlePiece(articleId, voice, hash, gen);
+    });
+}
+
+void Backend::requestNextArticlePiece(const QString &articleId, const QString &voice, const QString &hash, int gen) {
+    if (gen != m_articleAudioGen)
+        return;
+    const auto article = findById(m_doc.value(QStringLiteral("reads")).toObject().value(QStringLiteral("articles")).toArray(), articleId);
+    const QString text = article.value(QStringLiteral("text")).toString();
+    const int total = m_articlePieceTexts.size();
+    int nextIndex = -1;
+    for (int i = 0; i < total; ++i) {
+        if (!m_articleReadyPieces.contains(i)) {
+            nextIndex = i;
+            break;
+        }
+    }
+    if (nextIndex < 0) {
+        m_articleAudioStatus = QStringLiteral("ready");
+        m_articleAudioError.clear();
+        emit playbackChanged();
+        return;
+    }
+
+    QJsonObject body;
+    body.insert(QStringLiteral("id"), articleId);
+    body.insert(QStringLiteral("text"), text);
+    body.insert(QStringLiteral("voice"), voice);
+    body.insert(QStringLiteral("index"), nextIndex);
+    const QString bearer = xaiFallbackBearer();
+    if (!bearer.isEmpty())
+        body.insert(QStringLiteral("bearer"), bearer);
+
+    api(QStringLiteral("POST"), QStringLiteral("/api/articles/audio"), body, true,
+        [this, articleId, voice, hash, nextIndex, total, gen](QJsonObject res, QString error) {
+            if (gen != m_articleAudioGen)
+                return;
+            if (!error.isEmpty()) {
+                m_articleAudioStatus = QStringLiteral("failed");
+                m_articleAudioError = error;
+                m_articleAutoPlay = false;
+                setStatus(error);
+                emit playbackChanged();
                 return;
             }
-            const QString title = body.value(QStringLiteral("title")).toString();
-            const QString author = body.value(QStringLiteral("author")).toString();
-            auto videos = m_doc.value(QStringLiteral("videos")).toObject();
-            QJsonArray list;
-            for (const auto &value : videos.value(QStringLiteral("videos")).toArray()) {
-                auto video = value.toObject();
-                if (video.value(QStringLiteral("id")).toString() != id) {
-                    list.append(video);
-                    continue;
-                }
-                if (!title.isEmpty())
-                    video.insert(QStringLiteral("title"), title);
-                if (!author.isEmpty())
-                    video.insert(QStringLiteral("author"), author);
-                if (body.contains(QStringLiteral("durationMs")))
-                    video.insert(QStringLiteral("durationMs"), body.value(QStringLiteral("durationMs")).toDouble());
-                list.append(video);
+            const int doneIndex = res.contains(QStringLiteral("index")) ? res.value(QStringLiteral("index")).toInt(nextIndex) : nextIndex;
+            m_articleReadyPieces.insert(doneIndex);
+            const bool allDone = res.value(QStringLiteral("ready")).toBool() || m_articleReadyPieces.size() >= total;
+            if (allDone) {
+                for (int i = 0; i < total; ++i)
+                    m_articleReadyPieces.insert(i);
+                m_articleAudioStatus = QStringLiteral("ready");
+                m_articleAudioError.clear();
+                emit playbackChanged();
             }
-            videos.insert(QStringLiteral("videos"), list);
-            auto next = m_doc;
-            next.insert(QStringLiteral("videos"), videos);
-            mutate(touchExported(next, QDateTime::currentMSecsSinceEpoch()));
-            const auto resolveStreamUrl = [this](const QString &raw) -> QString {
-                const QString trimmed = raw.trimmed();
-                if (trimmed.isEmpty())
-                    return {};
-                if (trimmed.startsWith(QLatin1Char('/'))) {
-                    QString base = m_api;
-                    while (base.endsWith(QLatin1Char('/')))
-                        base.chop(1);
-                    return base + trimmed;
+
+            if (m_articleAutoPlay) {
+                const qint64 savedMs = articlePositionMs(m_doc, articleId);
+                int targetPiece = 0;
+                qint64 intoPieceMs = 0;
+                for (int i = 0; i < m_articlePieceStartsMs.size(); ++i) {
+                    const qint64 start = m_articlePieceStartsMs.at(i);
+                    const qint64 end = start + m_articlePieceDurationsMs.at(i);
+                    if (savedMs < end || i == m_articlePieceStartsMs.size() - 1) {
+                        targetPiece = i;
+                        intoPieceMs = qMax<qint64>(0, savedMs - start);
+                        break;
+                    }
                 }
-                return trimmed;
-            };
-            const bool muxed = body.value(QStringLiteral("muxed")).toBool();
-            const QString videoUrl = resolveStreamUrl(body.value(QStringLiteral("videoUrl")).toString());
-            const QString audioUrl = resolveStreamUrl(body.value(QStringLiteral("audioUrl")).toString());
-            const QString displayTitle = title.isEmpty() ? id : title;
-            const QString displayAuthor = author.isEmpty() ? tr("Saved Videos") : author;
-            if (muxed && !videoUrl.isEmpty()) {
-                m_detailId = id;
-                m_page = QStringLiteral("video");
-                playUrl(videoUrl, displayTitle, displayAuthor, {}, true);
-                rebuild();
-                return;
-            }
-            if (audioUrl.isEmpty()) {
-                m_videoHasPicture = false;
-                if (m_lastVideoVisible) {
-                    m_lastVideoVisible = false;
-                    emit playbackChanged();
+                if (m_articleReadyPieces.contains(targetPiece)) {
+                    m_articleAutoPlay = false;
+                    downloadAndPlayArticlePiece(articleId, voice, hash, targetPiece, intoPieceMs, gen);
                 }
-                setStatus(tr("Nothing to play."));
-                return;
             }
-            playUrl(audioUrl, displayTitle, displayAuthor, {}, false);
-            setStatus(tr("Audio only."));
+
+            if (!allDone)
+                requestNextArticlePiece(articleId, voice, hash, gen);
         });
+}
+
+void Backend::downloadAndPlayArticlePiece(const QString &articleId, const QString &voice, const QString &hash,
+                                          int pieceIndex, qint64 seekIntoPieceMs, int gen) {
+    if (gen != m_articleAudioGen)
+        return;
+    const QString audioDir = deskDataDir() + QStringLiteral("/article-audio");
+    QDir().mkpath(audioDir);
+    const QString localPath =
+        QStringLiteral("%1/%2-%3-%4-%5.mp3").arg(audioDir, articleId, voice, hash).arg(pieceIndex);
+
+    auto startLocalPlayback = [this, articleId, pieceIndex, seekIntoPieceMs, localPath]() {
+        const auto article =
+            findById(m_doc.value(QStringLiteral("reads")).toObject().value(QStringLiteral("articles")).toArray(), articleId);
+        const QString title = article.value(QStringLiteral("title")).toString(tr("Articles"));
+        const QString pub = article.value(QStringLiteral("publication")).toString(tr("Articles"));
+        if (!m_episodeId.isEmpty() || !m_videoId.isEmpty())
+            checkpointPlayback(true, false);
+        stopVideoPlayer();
+        m_episodeId.clear();
+        m_videoId.clear();
+        m_videoQuality.clear();
+        m_resolvedVideo = {};
+        m_videoHasPicture = false;
+        m_videoAudioOnly = false;
+        m_videoPoppedOut = false;
+        m_articleAudioId = articleId;
+        m_articlePieceIndex = pieceIndex;
+        m_resumeMs = qMax<qint64>(0, seekIntoPieceMs);
+        m_playSavedAt = 0;
+        m_playSavedPos = 0;
+        m_player.setVideoSink(nullptr);
+        m_player.setSource(QUrl::fromLocalFile(localPath));
+        m_player.setPlaybackRate(m_playbackRate);
+        m_player.play();
+        m_nowPlaying = title + QStringLiteral(" — ") + pub;
+        m_lastVideoVisible = videoVisible();
+        m_lastVideoFloating = videoFloatingActive();
+        emit playbackChanged();
+        scheduleBar();
+        setStatus(tr("Playing."));
+    };
+
+    const QFileInfo cached(localPath);
+    if (cached.exists() && cached.size() > 0) {
+        startLocalPlayback();
+        return;
+    }
+
+    setStatus(tr("Downloading article audio…"));
+    const QString path = QStringLiteral("/api/articles/audio?id=%1&voice=%2&hash=%3&index=%4")
+                             .arg(QString::fromUtf8(QUrl::toPercentEncoding(articleId)),
+                                  QString::fromUtf8(QUrl::toPercentEncoding(voice)),
+                                  QString::fromUtf8(QUrl::toPercentEncoding(hash)))
+                             .arg(pieceIndex);
+    apiBytes(QStringLiteral("GET"), path, {}, QByteArrayLiteral("audio/mpeg, application/json"), true,
+             [this, localPath, gen, startLocalPlayback](QByteArray mp3, QString error) {
+                 if (gen != m_articleAudioGen)
+                     return;
+                 if (!error.isEmpty() || mp3.isEmpty()) {
+                     m_articleAudioStatus = QStringLiteral("failed");
+                     m_articleAudioError = error.isEmpty() ? tr("Could not download article audio.") : error;
+                     setStatus(m_articleAudioError);
+                     emit playbackChanged();
+                     return;
+                 }
+                 QSaveFile out(localPath);
+                 if (!out.open(QIODevice::WriteOnly) || out.write(mp3) != mp3.size() || !out.commit()) {
+                     m_articleAudioStatus = QStringLiteral("failed");
+                     m_articleAudioError = tr("Could not save article audio.");
+                     setStatus(m_articleAudioError);
+                     emit playbackChanged();
+                     return;
+                 }
+                 startLocalPlayback();
+             });
+}
+
+void Backend::onArticlePieceEnded() {
+    checkpointPlayback(true, true);
+    const int nextIndex = m_articlePieceIndex + 1;
+    if (nextIndex < m_articlePieceTexts.size() && !m_articleAudioId.isEmpty()) {
+        if (m_articleReadyPieces.contains(nextIndex)) {
+            downloadAndPlayArticlePiece(m_articleAudioId, m_articleAudioVoice, m_articleAudioHash, nextIndex, 0,
+                                        m_articleAudioGen);
+            return;
+        }
+        m_articleAutoPlay = true;
+        requestNextArticlePiece(m_articleAudioId, m_articleAudioVoice, m_articleAudioHash, m_articleAudioGen);
+        return;
+    }
+    scheduleBar();
+    emit playbackChanged();
 }
 
 void Backend::ask(const QString &question) {

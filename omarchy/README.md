@@ -37,7 +37,7 @@ To try it without installing the package:
 
 `./bin/test` checks the account merge against the web client's rules, verifies the i18n catalogs for duplicate, missing, or stale keys, and tests tasks, habits, alarms, timers, world clocks, podcasts, articles, weather, quotes, stocks, and theme/locale fallbacks.
 
-The top bar shows the Builder mark. Click it and a panel opens under the bar with a line to add a task, the first three open tasks, play and pause for the podcast that is on, the article that is open, and the watchlist. Enter on that line adds the task. A circle marks a task done. The row stays put, with the circle filled, for a little over a second, then slowly leaves. Click the circle again before it is gone, or press Space on that row, and the task comes back. The same pause runs on the home list and the tasks page. The title opens that page. Article speech is not on this desk, so an open article is shown as reading rather than as something playing. Clicks go through `bar/desk`, which uses this checkout's build when that binary is present.
+The top bar shows the Builder mark. Click it and a panel opens under the bar with a line to add a task, the first three open tasks, play/pause and `-15`/`+30` controls for active podcasts, videos, or spoken articles, the article that is open, and the watchlist. Enter on that line adds the task. A circle marks a task done. The row stays put, with the circle filled, for a little over a second, then slowly leaves. Click the circle again before it is gone, or press Space on that row, and the task comes back. The same pause runs on the home list and the tasks page. The title opens that page. Clicks go through `bar/desk`, which uses this checkout's build when that binary is present.
 
 After a later `git pull`, run `./bin/install` again. Sign in from Settings with the same account as the phone. Sign-in merges this desk with the account. It does not replace either side.
 
@@ -61,6 +61,7 @@ After a later `git pull`, run `./bin/install` again. Sign in from Settings with 
 | × | Hold, then delete that note or podcast. Press it again to keep the row. On an open note, the header × does this too |
 | `1`–`6` / Left / Right | On a stock chart, `1`–`6` switch between 1D/1W/1M/3M/1Y/5Y ranges and Left/Right scrub points |
 | Ctrl+P | Print the open note. Headings, lists, and emphasis are printed as formatted Markdown. The header Print button does this too |
+| Ctrl+E | Toggle formatted Markdown preview on the open note (or use the header Preview / Edit button) |
 | Ctrl+Z / Ctrl+Shift+Z | Undo / redo a local edit. Both stay off while a title is open. Ctrl+Y also redoes |
 | `/keybindings` | Show every shortcut. `/keys`, `/shortcuts`, and `/k` do the same. `/help` does too |
 | Ctrl+/ | Shortcuts |
@@ -69,7 +70,17 @@ After a later `git pull`, run `./bin/install` again. Sign in from Settings with 
 | Ctrl+Q | Quit. Asks first when a sync is still waiting |
 | Esc | Close the quit dialog or shortcuts overlay, clear stock chart scrub, or step up one level (`note -> notes`, `article -> articles`, `stock -> stocks`, `show -> podcasts`, `video -> videos`, otherwise home) |
 
-`?` in the command bar asks. `/keybindings` and Ctrl+/ show the shortcuts. Enter on the stocks list opens the selected ticker's chart with 1D session stats preserved across range switches. Typing a ticker or a company name there lists the matches. Enter adds the highlighted one. Delete or Backspace, with an empty bar, removes the selected stock, and does the same for the stock open on its chart. On articles, `1` opens the first article and scrolling saves your reading progress back to the vault. On videos, paste a YouTube link to play muxed video inline (or fall back to audio-only when no muxed stream is available). Podcast feeds support both RSS `<item>` and Atom `<entry>`, honor each show's newest/oldest episode order, and the now-playing bar includes `-15s`, play/pause, `+30s`, seek slider, and speed (`0.8×`–`2×`). Weather shows current conditions, feels-like, humidity, wind, UV, sunrise/sunset, AQI, hourly rows, and 7-day forecast, with a `°C`/`°F` toggle in Settings. Habits shows a 14-day completion chart. Settings also includes a local JSON backup export.
+`?` in the command bar asks. `/keybindings` and Ctrl+/ show the shortcuts. Enter on the stocks list opens the selected ticker's chart with 1D session stats preserved across range switches. Typing a ticker or a company name there lists the matches. Enter adds the highlighted one. Delete or Backspace, with an empty bar, removes the selected stock, and does the same for the stock open on its chart. On articles, `1` opens the first article, scrolling saves reading progress back to the vault, and the header **Listen / Pause**, **Retry**, and **Voice** controls synthesize and play saved articles with automatic multi-piece chaining and synced reading progress. On videos, paste a YouTube URL or type a search query to search YouTube directly from your residential IP (via local `yt-dlp` when installed, falling back to direct InnerTube and then the Worker), play muxed or dual-synced adaptive HD streams (`1080p`/`720p`/`480p`/`360p`) with chapters and synced resume progress, drag an in-app floating mini-player while browsing other pages, or pop the video out into an always-on-top floating window. Podcast feeds support both RSS `<item>` and Atom `<entry>`, honor each show's newest/oldest episode order, and the now-playing bar includes `-15s`, play/pause, `+30s`, seek slider, and speed (`0.8×`–`2×`). Weather shows current conditions, feels-like, humidity, wind, UV, sunrise/sunset, AQI, hourly rows, and 7-day forecast, with a `°C`/`°F` toggle in Settings. Habits shows a 14-day completion chart. Settings includes local JSON backup export and end-to-end encrypted S3 backup (`BLB1` AES-256-GCM + PBKDF2-HMAC-SHA256, compatible with Android and the web app; credentials are saved locally with `0600` permissions and never synced into the vault).
+
+### Optional `yt-dlp` & Hyprland Floating Video Tip
+
+Installing `yt-dlp` (`omarchy-pkg-add yt-dlp`) enables fast local YouTube resolution and search straight from your desktop IP. For the always-on-top pop-out video window under Hyprland, you can pin it across workspaces in `~/.config/hypr/hyprland.conf`:
+
+```ini
+windowrulev2 = float, title:^(Builder Launcher — Video)$
+windowrulev2 = pin, title:^(Builder Launcher — Video)$
+windowrulev2 = keepaspectratio, title:^(Builder Launcher — Video)$
+```
 
 ## Account
 
