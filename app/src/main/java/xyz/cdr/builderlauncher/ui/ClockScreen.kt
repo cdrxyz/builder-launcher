@@ -1,5 +1,7 @@
 package xyz.cdr.builderlauncher.ui
 
+import android.content.Context
+import android.widget.Toast
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -51,8 +53,17 @@ import androidx.compose.ui.zIndex
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import xyz.cdr.builderlauncher.clock.Clock
+import xyz.cdr.builderlauncher.clock.ClockAlertService
+import xyz.cdr.builderlauncher.clock.ClockScheduler
+import xyz.cdr.builderlauncher.clock.ClockStore
+import xyz.cdr.builderlauncher.clock.ParsedTimer
+import xyz.cdr.builderlauncher.commands.Command
+import xyz.cdr.builderlauncher.commands.CommandParser
+import xyz.cdr.builderlauncher.weather.WeatherRepository
 import xyz.cdr.builderlauncher.clock.ClockAlarm
 import xyz.cdr.builderlauncher.clock.ClockAlert
 import xyz.cdr.builderlauncher.clock.ClockAlertKind
@@ -537,4 +548,189 @@ private fun AlertAction(
             ),
         )
     }
+}
+
+internal fun clearClockAlertState(ctx: Context, clock: ClockStore) {
+    clock.setAlert(null)
+    ClockScheduler.reconcile(ctx, clock)
+    if (clock.snapshot().alert == null) {
+        ClockAlertService.stop(ctx)
+    }
+}
+
+internal fun dismissSnoozedClockAlarm(ctx: Context, clock: ClockStore, id: String) {
+    val now = System.currentTimeMillis()
+    val alarm = clock.snapshot().alarms.find { it.id == id } ?: return
+    clock.replaceAlarm(Clock.acknowledge(alarm, now))
+    if (clock.snapshot().alert?.alarmId == id) {
+        clearClockAlertState(ctx, clock)
+    }
+    ClockScheduler.sync(ctx, clock.snapshot())
+}
+
+internal fun addWorldClockZone(
+    ctx: Context,
+    clock: ClockStore,
+    place: WeatherPlace,
+    onDone: () -> Unit,
+) {
+    val zone = place.timezone
+    if (zone.isNullOrBlank()) {
+        Toast.makeText(ctx, "No timezone for ${place.name}", Toast.LENGTH_SHORT).show()
+        return
+    }
+    clock.addZone(place.name, zone)
+    onDone()
+}
+
+internal fun handleClockCommandInput(
+    ctx: Context,
+    scope: CoroutineScope,
+    clock: ClockStore,
+    weather: WeatherRepository,
+    clockTab: ClockTab,
+    zoneHits: List<WeatherPlace>,
+    line: String,
+    onZoneHits: (List<WeatherPlace>) -> Unit,
+    onClearBar: () -> Unit,
+): Boolean {
+    val parsed = CommandParser.parse(line)
+    if (parsed !is Command.LaunchApp && parsed !is Command.Empty) return false
+    val text = line.trim()
+    if (text.isEmpty()) {
+        onClearBar()
+        return true
+    }
+    when (clockTab) {
+        ClockTab.Timer -> {
+            val timer = Clock.parseTimerInput(text) ?: return false
+            clock.addTimer(timer)
+            ClockScheduler.sync(ctx, clock.snapshot())
+            onClearBar()
+            return true
+        }
+        ClockTab.Alarm -> {
+            val alarms = Clock.parseAlarmInputs(text)
+            if (alarms.isEmpty()) return false
+            clock.addAlarms(alarms)
+            ClockScheduler.sync(ctx, clock.snapshot())
+            onClearBar()
+            return true
+        }
+        ClockTab.Zones -> {
+            val hit = zoneHits.singleOrNull()
+                ?: zoneHits.find { it.label.equals(text, true) || it.name.equals(text, true) }
+            if (hit != null) {
+                addWorldClockZone(ctx, clock, hit) {
+                    onZoneHits(emptyList())
+                    onClearBar()
+                }
+                return true
+            }
+            scope.launch {
+                val hits = weather.suggest(text)
+                onZoneHits(hits)
+                val only = hits.singleOrNull()
+                if (only != null) {
+                    addWorldClockZone(ctx, clock, only) {
+                        onZoneHits(emptyList())
+                        onClearBar()
+                    }
+                }
+            }
+            return true
+        }
+    }
+}
+
+@Composable
+internal fun ClockPageHost(
+    ctx: Context,
+    clock: ClockStore,
+    snapshot: ClockSnapshot,
+    tab: ClockTab,
+    zoneHits: List<WeatherPlace>,
+    modifier: Modifier = Modifier,
+    onBack: () -> Unit,
+    onTab: (ClockTab) -> Unit,
+    onPickZone: (WeatherPlace) -> Unit,
+) {
+    ClockScreen(
+        snapshot = snapshot,
+        tab = tab,
+        zoneHits = zoneHits,
+        modifier = modifier,
+        onBack = onBack,
+        onTab = onTab,
+        onPreset = { min ->
+            clock.addTimer(ParsedTimer(min * 60_000L))
+            ClockScheduler.sync(ctx, clock.snapshot())
+        },
+        onStartPause = { id ->
+            val now = System.currentTimeMillis()
+            val snap = Clock.normalize(clock.snapshot())
+            val timer = snap.timers.find { it.id == id } ?: snap.timer
+            val next = if (timer.running) Clock.pause(timer, now) else Clock.start(timer, now)
+            clock.setTimer(next)
+            ClockScheduler.sync(ctx, clock.snapshot())
+        },
+        onReset = { id ->
+            val snap = Clock.normalize(clock.snapshot())
+            val timer = snap.timers.find { it.id == id } ?: snap.timer
+            clock.setTimer(Clock.reset(timer))
+            ClockScheduler.sync(ctx, clock.snapshot())
+        },
+        onRemoveTimer = { id ->
+            ClockScheduler.cancelTimer(ctx, id)
+            clock.removeTimer(id)
+            ClockScheduler.sync(ctx, clock.snapshot())
+        },
+        onToggleAlarm = { id ->
+            clock.toggleAlarm(id)
+            ClockScheduler.sync(ctx, clock.snapshot())
+        },
+        onRemoveAlarm = { id ->
+            clock.removeAlarm(id)
+            ClockScheduler.sync(ctx, clock.snapshot())
+        },
+        onDismissSnooze = { id -> dismissSnoozedClockAlarm(ctx, clock, id) },
+        onPickZone = onPickZone,
+        onRemoveZone = { clock.removeZone(it) },
+        onMoveZone = { from, to -> clock.moveZone(from, to) },
+    )
+}
+
+@Composable
+internal fun ClockAlertHost(
+    ctx: Context,
+    clock: ClockStore,
+    alert: ClockAlert,
+    sound: ClockSound,
+) {
+    ClockAlertScreen(
+        alert = alert,
+        sound = sound,
+        onStop = { clearClockAlertState(ctx, clock) },
+        onRunAgain = {
+            clock.setTimer(Clock.runAgain(alert, System.currentTimeMillis()))
+            clearClockAlertState(ctx, clock)
+            ClockScheduler.sync(ctx, clock.snapshot())
+        },
+        onDismiss = {
+            val alarm = clock.snapshot().alarms.find { it.id == alert.alarmId }
+            if (alarm != null) {
+                clock.replaceAlarm(Clock.acknowledge(alarm, System.currentTimeMillis()))
+            }
+            clearClockAlertState(ctx, clock)
+            ClockScheduler.sync(ctx, clock.snapshot())
+        },
+        onSnooze = {
+            val alarm = clock.snapshot().alarms.find { it.id == alert.alarmId }
+            if (alarm != null) {
+                clock.replaceAlarm(Clock.snooze(alarm, System.currentTimeMillis()))
+            }
+            clearClockAlertState(ctx, clock)
+            ClockScheduler.sync(ctx, clock.snapshot())
+        },
+    )
 }

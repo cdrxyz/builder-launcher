@@ -1,5 +1,6 @@
 package xyz.cdr.builderlauncher.ui
 
+import android.content.Context
 import android.view.SurfaceView
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -20,6 +21,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -33,6 +35,8 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -40,7 +44,9 @@ import androidx.compose.ui.zIndex
 import xyz.cdr.builderlauncher.ui.theme.Accent
 import xyz.cdr.builderlauncher.ui.theme.Line
 import xyz.cdr.builderlauncher.videos.VideoPlayback
+import xyz.cdr.builderlauncher.videos.VideoPlaybackService
 import xyz.cdr.builderlauncher.videos.VideoPlayer
+import xyz.cdr.builderlauncher.videos.Videos
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
@@ -90,6 +96,7 @@ fun PipVideoSurface(
     player: VideoPlayer,
     modifier: Modifier = Modifier,
 ) {
+    val playback by player.state.collectAsState()
     var surfaceRef by remember { mutableStateOf<SurfaceView?>(null) }
     DisposableEffect(player) {
         onDispose { player.detach(surfaceRef) }
@@ -113,6 +120,15 @@ fun PipVideoSurface(
             },
             modifier = Modifier.fillMaxSize(),
         )
+        if (playback.captionsEnabled && playback.activeCaptionText.isNotBlank()) {
+            CaptionOverlayPill(
+                text = playback.activeCaptionText,
+                compact = true,
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .padding(horizontal = 8.dp, vertical = 6.dp),
+            )
+        }
     }
 }
 
@@ -204,6 +220,15 @@ fun FloatingVideoOverlay(
                 },
                 modifier = Modifier.fillMaxSize(),
             )
+            if (playback.captionsEnabled && playback.activeCaptionText.isNotBlank()) {
+                CaptionOverlayPill(
+                    text = playback.activeCaptionText,
+                    compact = true,
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .padding(start = 6.dp, end = 6.dp, bottom = 28.dp),
+                )
+            }
             Row(
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
@@ -252,4 +277,57 @@ fun FloatingVideoOverlay(
             }
         }
     }
+}
+
+@Composable
+internal fun FloatingVideoHost(
+    ctx: Context,
+    player: VideoPlayer,
+    playback: VideoPlayback,
+    onExpand: (String) -> Unit,
+    onPip: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    FloatingVideoOverlay(
+        player = player,
+        playback = playback,
+        onTogglePlay = {
+            if (playback.playing) {
+                player.pause()
+            } else {
+                pauseOtherMedia(ctx)
+                player.resume()
+                VideoPlaybackService.start(ctx, playback.title.ifBlank { Videos.TITLE })
+            }
+        },
+        onExpand = { playback.videoId?.let(onExpand) },
+        onPip = onPip,
+        onClose = {
+            onDismiss()
+            player.pause()
+        },
+    )
+}
+
+@Composable
+internal fun CaptionOverlayPill(
+    text: String,
+    compact: Boolean = false,
+    modifier: Modifier = Modifier,
+) {
+    val shape = RoundedCornerShape(4.dp)
+    Text(
+        text = text,
+        color = Color.White,
+        style = if (compact) MaterialTheme.typography.labelSmall else MaterialTheme.typography.bodyMedium,
+        textAlign = TextAlign.Center,
+        maxLines = if (compact) 2 else 3,
+        overflow = TextOverflow.Ellipsis,
+        modifier = modifier
+            .background(Color.Black.copy(alpha = 0.74f), shape)
+            .padding(
+                horizontal = if (compact) 6.dp else 10.dp,
+                vertical = if (compact) 2.dp else 4.dp,
+            ),
+    )
 }

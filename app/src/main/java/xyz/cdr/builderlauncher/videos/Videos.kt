@@ -94,6 +94,13 @@ data class VideoSearchHit(
     val thumbnailUrl: String = "",
 )
 
+data class CaptionTrack(
+    val languageCode: String,
+    val name: String,
+    val url: String,
+    val isAuto: Boolean = false,
+)
+
 data class PickedVideo(
     val id: String,
     val title: String,
@@ -106,6 +113,8 @@ data class PickedVideo(
     val description: String = "",
     val chapters: List<VideoChapter> = emptyList(),
     val thumbnailUrl: String = "",
+    val channelId: String = "",
+    val captionTracks: List<CaptionTrack> = emptyList(),
 )
 
 object Videos {
@@ -125,6 +134,9 @@ object Videos {
     const val IOS_UA = "com.google.ios.youtube/20.10.4 (iPhone16,2; U; CPU iOS 18_1 like Mac OS X)"
     const val TV_EMBEDDED_UA = "Mozilla/5.0 (ChromiumStylePlatform) Cobalt/Version"
     private val idPattern = Regex("^[A-Za-z0-9_-]{11}$")
+    private val channelIdPattern = Regex("^UC[A-Za-z0-9_-]{1,64}$")
+    private val channelPathPattern = Regex("/channel/(UC[A-Za-z0-9_-]{1,64})")
+    private val channelQueryPattern = Regex("(?:^|[?&])channel_id=(UC[A-Za-z0-9_-]{1,64})")
     private val muxedAudioCodecs = Regex("mp4a|opus", RegexOption.IGNORE_CASE)
     private val heightFromLabel = Regex("""(\d{3,4})p""", RegexOption.IGNORE_CASE)
     private val av1Codec = Regex("av01|av1", RegexOption.IGNORE_CASE)
@@ -171,6 +183,15 @@ object Videos {
 
     fun canonicalUrl(youtubeId: String): String =
         if (idPattern.matches(youtubeId)) "https://www.youtube.com/watch?v=$youtubeId" else ""
+
+    fun extractChannelId(raw: String): String {
+        val text = raw.trim()
+        if (text.isEmpty()) return ""
+        if (channelIdPattern.matches(text)) return text
+        channelPathPattern.find(text)?.groupValues?.getOrNull(1)?.let { return it }
+        channelQueryPattern.find(text)?.groupValues?.getOrNull(1)?.let { return it }
+        return ""
+    }
 
     fun channelFeedUrl(channelId: String): String {
         val clean = channelId.trim()
@@ -229,7 +250,7 @@ object Videos {
         )
     }
 
-    private fun decodeXmlEntities(text: String): String = xmlEntity.replace(text) { m ->
+    internal fun decodeXmlEntities(text: String): String = xmlEntity.replace(text) { m ->
         val ent = m.groupValues[1]
         when {
             ent == "amp" -> "&"
@@ -304,9 +325,11 @@ object Videos {
         val seconds = details?.str("lengthSeconds")?.toLongOrNull() ?: 0L
         val durationMs = seconds.coerceAtLeast(0L) * 1000L
         val youtubeId = details?.str("videoId").orEmpty()
+        val channelId = extractChannelId(details?.str("channelId").orEmpty())
         val description = details?.str("shortDescription").orEmpty()
         val thumbnailUrl = bestThumbnail(details?.obj("thumbnail")?.arr("thumbnails").orEmpty())
         val chapters = parseChapters(description, durationMs)
+        val captionTracks = extractCaptionTracks(root)
         val videoFormats = playable(formats).filter { mime(it).startsWith("video/") }
         val qualities = buildQualities(videoFormats, audio, isMuxedFormat)
         return PickedVideo(
@@ -321,7 +344,49 @@ object Videos {
             description = description,
             chapters = chapters,
             thumbnailUrl = thumbnailUrl,
+            channelId = channelId,
+            captionTracks = captionTracks,
         )
+    }
+
+    private fun extractCaptionTracks(root: JsonObject): List<CaptionTrack> {
+        val tracks = root.obj("captions")
+            ?.obj("playerCaptionsTracklistRenderer")
+            ?.arr("captionTracks")
+            .orEmpty()
+        if (tracks.isEmpty()) return emptyList()
+        val out = ArrayList<CaptionTrack>(tracks.size)
+        for (item in tracks) {
+            val obj = item as? JsonObject ?: continue
+            val url = (obj.str("baseUrl") ?: obj.str("url")).orEmpty().trim()
+            if (url.isEmpty()) continue
+            val languageCode = obj.str("languageCode").orEmpty().trim()
+            val name = captionText(obj["name"]).ifEmpty { languageCode }.ifEmpty { "Captions" }
+            val isAuto = obj.str("kind").equals("asr", ignoreCase = true)
+            out += CaptionTrack(
+                languageCode = languageCode,
+                name = name,
+                url = url,
+                isAuto = isAuto,
+            )
+        }
+        return out
+    }
+
+    private fun captionText(node: JsonElement?): String = when (node) {
+        is JsonPrimitive -> node.contentOrNull.orEmpty().trim()
+        is JsonObject -> {
+            val simple = node.str("simpleText")
+            if (!simple.isNullOrBlank()) {
+                simple.trim()
+            } else {
+                node.arr("runs")
+                    .mapNotNull { (it as? JsonObject)?.str("text") }
+                    .joinToString("")
+                    .trim()
+            }
+        }
+        else -> ""
     }
 
     fun parseTimestampMs(raw: String): Long {

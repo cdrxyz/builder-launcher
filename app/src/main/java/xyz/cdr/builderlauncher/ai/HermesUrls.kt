@@ -35,8 +35,8 @@ object HermesUrls {
 
     fun openInBrowser(settings: BuilderSettings): String? {
         val web = webUi(settings)
-        if (web.isNotEmpty()) return "$web/"
-        return null
+        if (web.isEmpty()) return null
+        return if (web.contains('?')) web else "$web/"
     }
 
     fun webUiPlaceholder(api: String): String {

@@ -72,6 +72,23 @@ class HermesUrlsTest {
     }
 
     @Test
+    fun webUiPort8787MapsCleanlyToApiPort8642() {
+        val fromWeb = BuilderSettings(
+            provider = LlmProvider.HERMES,
+            hermesWebUrl = "http://192.168.1.10:8787",
+        )
+        assertEquals("http://192.168.1.10:8642", HermesUrls.apiBase(fromWeb))
+        assertEquals("http://192.168.1.10:8787", HermesUrls.webUi(fromWeb))
+
+        val fromBase = BuilderSettings(
+            provider = LlmProvider.HERMES,
+            hermesBaseUrl = "http://192.168.1.10:8787",
+        )
+        assertEquals("http://192.168.1.10:8642", HermesUrls.apiBase(fromBase))
+        assertEquals("http://192.168.1.10:8787", HermesUrls.webUi(fromBase))
+    }
+
+    @Test
     fun emptySettingsHaveNoOpenUrl() {
         assertNull(HermesUrls.openInBrowser(BuilderSettings(provider = LlmProvider.HERMES)))
     }

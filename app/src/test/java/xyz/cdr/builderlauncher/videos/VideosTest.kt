@@ -54,6 +54,7 @@ class VideosTest {
               "playabilityStatus": {"status": "OK"},
               "videoDetails": {
                 "videoId": "dQw4w9WgXcQ",
+                "channelId": "UC_x5XG1OV2P6uZZ5FSM9Ttw",
                 "title": "Deep Dive",
                 "author": "Builder",
                 "lengthSeconds": "600",
@@ -62,6 +63,14 @@ class VideosTest {
                   "thumbnails": [
                     {"url": "https://i.ytimg.com/small.jpg", "width": 168, "height": 94},
                     {"url": "https://i.ytimg.com/max.jpg", "width": 1280, "height": 720}
+                  ]
+                }
+              },
+              "captions": {
+                "playerCaptionsTracklistRenderer": {
+                  "captionTracks": [
+                    {"baseUrl": "https://www.youtube.com/api/timedtext?v=dQw4w9WgXcQ&lang=en", "languageCode": "en", "name": {"simpleText": "English"}},
+                    {"baseUrl": "https://www.youtube.com/api/timedtext?v=dQw4w9WgXcQ&lang=en&kind=asr", "languageCode": "en", "kind": "asr", "name": {"runs": [{"text": "English (auto-generated)"}]}}
                   ]
                 }
               },
@@ -95,6 +104,12 @@ class VideosTest {
         assertEquals(VideoChapter("Intro", 0L), picked.chapters[0])
         assertEquals(VideoChapter("Architecture", 90_000L), picked.chapters[1])
         assertEquals(VideoChapter("Main Demo", 300_000L), picked.chapters[2])
+        assertEquals("UC_x5XG1OV2P6uZZ5FSM9Ttw", picked.channelId)
+        assertEquals(2, picked.captionTracks.size)
+        assertEquals("en", picked.captionTracks[0].languageCode)
+        assertEquals("English", picked.captionTracks[0].name)
+        assertFalse(picked.captionTracks[0].isAuto)
+        assertTrue(picked.captionTracks[1].isAuto)
 
         val proved = VideoProofs.apply(picked, "tok")
         assertTrue(proved.qualities[0].videoUrl.endsWith("?pot=tok"))
