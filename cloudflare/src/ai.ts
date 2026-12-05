@@ -30,7 +30,7 @@ import {
 	ttsSpeed,
 	voiceId,
 } from '../../website/public/web/ai.js';
-import { isSafeHttpsUrl, jsonError, readBoundedBytes, safeFetch } from './safe';
+import { isSafeHttpsUrl, jsonError, readBoundedBytes, safeFetch } from './safe.ts';
 
 type Turn = { role: string; content: string };
 type Plan = {
@@ -62,10 +62,48 @@ export async function handleAi(request: Request, url: URL): Promise<Response | n
 const SPEECH_TIMEOUT_MS = 5 * 60 * 1000;
 const SPEECH_MAX_BYTES = 32_000_000;
 
+export class SpeechHttpError extends Error {
+	status: number;
+	detail: string;
+
+	constructor(status: number, detail = '') {
+		const clean = detail.trim();
+		super(clean ? `Speech HTTP ${status}: ${clean}` : `Speech HTTP ${status}`);
+		this.name = 'SpeechHttpError';
+		this.status = status;
+		this.detail = clean;
+	}
+}
+
+export function speechErrorDetail(raw: string): string {
+	const trimmed = String(raw || '').trim();
+	if (!trimmed || /^<(?:!doctype|html)/i.test(trimmed)) return '';
+	try {
+		const data = JSON.parse(trimmed) as Record<string, unknown>;
+		const err = data.error;
+		const nested =
+			err && typeof err === 'object' && 'message' in err ? String((err as { message?: unknown }).message || '') : '';
+		const msg =
+			(typeof err === 'string' ? err : nested) ||
+			(typeof data.message === 'string' ? data.message : '') ||
+			(typeof data.code === 'string' ? data.code : '');
+		const flat = msg.replace(/\s+/g, ' ').trim();
+		if (flat && !/[<>]/.test(flat)) return flat.slice(0, 120);
+	} catch {
+		// Non-JSON upstream error body.
+	}
+	return '';
+}
+
 export async function xaiSpeechBytes(text: string, voice: string, bearer: string, speed = 1): Promise<ArrayBuffer> {
 	const res = await fetch('https://api.x.ai/v1/tts', {
 		method: 'POST',
-		headers: { authorization: `Bearer ${bearer}`, 'content-type': 'application/json', accept: 'audio/mpeg' },
+		headers: {
+			authorization: `Bearer ${bearer}`,
+			'content-type': 'application/json',
+			accept: 'audio/mpeg',
+			'user-agent': SEARCH_UA,
+		},
 		body: JSON.stringify({
 			text,
 			voice_id: voiceId(voice),
@@ -76,7 +114,10 @@ export async function xaiSpeechBytes(text: string, voice: string, bearer: string
 		}),
 		signal: AbortSignal.timeout(SPEECH_TIMEOUT_MS),
 	});
-	if (!res.ok) throw new Error(`Speech HTTP ${res.status}`);
+	if (!res.ok) {
+		const raw = await res.text().catch(() => '');
+		throw new SpeechHttpError(res.status, speechErrorDetail(raw));
+	}
 	const audio = await res.arrayBuffer();
 	if (audio.byteLength < 64 || audio.byteLength > SPEECH_MAX_BYTES) throw new Error('Speech reply was empty');
 	return audio;

@@ -16,9 +16,11 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.withContext
 import okhttp3.WebSocket
+import xyz.cdr.builderlauncher.ai.oauth.CredentialResolver
 import xyz.cdr.builderlauncher.backup.AccountClient
 import xyz.cdr.builderlauncher.backup.BackupService
 import xyz.cdr.builderlauncher.data.BuilderSettings
+import xyz.cdr.builderlauncher.data.LlmProvider
 import xyz.cdr.builderlauncher.read.ArticleDownload
 import xyz.cdr.builderlauncher.read.PreparedGrok
 import xyz.cdr.builderlauncher.read.ReadArticle
@@ -113,8 +115,13 @@ internal class ArticleSpeech(
                     }
                 }.getOrDefault(emptyList())
                 if (!Reads.storedAudioReady(stored)) {
+                    val fallbackBearer = if (current.provider == LlmProvider.XAI) {
+                        CredentialResolver.bearer(current).orEmpty()
+                    } else {
+                        ""
+                    }
                     withAccountToken { token ->
-                        accountClient.prepareArticleAudio(token, article.id, article.text, spoken, "")
+                        accountClient.prepareArticleAudio(token, article.id, article.text, spoken, fallbackBearer)
                     }
                 }
                 val bytes = withAccountToken { token ->
