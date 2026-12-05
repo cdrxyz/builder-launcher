@@ -821,8 +821,14 @@ internal class PodcastActions(
         PodcastPlayer.attach(ctx)
         PodcastPlayer.setSpeed(podcasts.playbackSpeed.value)
         PodcastPlayer.setSkipSilence(podcasts.skipSilence.value)
-        PodcastPlayer.play(episode, file, start)
         val show = podcasts.show(episode.showId)
+        PodcastPlayer.play(
+            episode = episode,
+            source = file,
+            startMs = start,
+            showTitle = show?.title.orEmpty(),
+            artworkUrl = show?.artworkUrl.orEmpty(),
+        )
         PodcastPlaybackService.start(ctx, show?.title ?: "Podcast", episode.title, show?.artworkUrl.orEmpty())
     }
 

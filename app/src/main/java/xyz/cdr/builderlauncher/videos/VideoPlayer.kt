@@ -6,10 +6,13 @@ import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
 import android.view.SurfaceView
+import androidx.annotation.OptIn
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
+import androidx.media3.common.MediaMetadata
 import androidx.media3.common.Player
+import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.exoplayer.ExoPlayer
@@ -25,6 +28,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import xyz.cdr.builderlauncher.podcasts.Podcasts
 import java.io.File
 
 data class VideoPlayback(
@@ -60,6 +64,7 @@ class VideoPlayer(context: Context) {
     private var picked: PickedVideo? = null
     private var localFile: File? = null
     private var selectedQuality: VideoQuality? = null
+    private var currentMetadata: MediaMetadata = MediaMetadata.EMPTY
     private var sponsorBlockEnabled: Boolean = true
     private var defaultCaptionsEnabled: Boolean = false
     private var skipSegments: List<SkipSegment> = emptyList()
@@ -129,6 +134,8 @@ class VideoPlayer(context: Context) {
             }
         }
     }
+
+    internal fun currentExoPlayer(): ExoPlayer? = player
 
     fun currentPicked(): PickedVideo? = picked
 
@@ -244,16 +251,22 @@ class VideoPlayer(context: Context) {
             picked.qualities.any { it.videoUrl.isNotBlank() }
         val effectiveAudioOnly = audioOnly || !hasPicture
         val start = startMs.coerceAtLeast(0L)
+        val metadata = buildMediaMetadata(
+            title = video.title.ifBlank { picked.title },
+            author = video.author.ifBlank { picked.author },
+            thumbnailUrl = picked.thumbnailUrl,
+        )
         val mediaSource = if (downloaded != null) {
-            localSource(downloaded)
+            localSource(downloaded, metadata)
         } else {
-            source(picked, null, effectiveAudioOnly)
+            source(picked, null, effectiveAudioOnly, metadata)
         } ?: return
 
         resetAuxiliaryJobs()
         this.picked = picked
         this.localFile = downloaded
         this.selectedQuality = null
+        this.currentMetadata = metadata
         val speed = _state.value.speed.coerceIn(MIN_SPEED, MAX_SPEED)
         val dur = picked.durationMs.takeIf { it > 0L } ?: video.durationMs.coerceAtLeast(0L)
         exo.setMediaSource(mediaSource)
@@ -313,12 +326,17 @@ class VideoPlayer(context: Context) {
         }
         val exo = obtain() ?: return
         val start = startMs.coerceAtLeast(0L)
-        val mediaSource = localSource(file) ?: return
+        val metadata = buildMediaMetadata(
+            title = video.title.ifBlank { Videos.TITLE },
+            author = video.author,
+        )
+        val mediaSource = localSource(file, metadata) ?: return
 
         resetAuxiliaryJobs()
         this.picked = null
         this.localFile = file
         this.selectedQuality = null
+        this.currentMetadata = metadata
         val speed = _state.value.speed.coerceIn(MIN_SPEED, MAX_SPEED)
         val dur = video.durationMs.coerceAtLeast(0L)
         exo.setMediaSource(mediaSource)
@@ -486,6 +504,7 @@ class VideoPlayer(context: Context) {
         picked = null
         localFile = null
         selectedQuality = null
+        currentMetadata = MediaMetadata.EMPTY
         player?.stop()
         _state.value = VideoPlayback(
             speed = _state.value.speed,
@@ -502,6 +521,7 @@ class VideoPlayer(context: Context) {
         picked = null
         localFile = null
         selectedQuality = null
+        currentMetadata = MediaMetadata.EMPTY
         player?.clearVideoSurface()
         player?.release()
         player = null
@@ -560,9 +580,9 @@ class VideoPlayer(context: Context) {
         val id = current.videoId ?: return
         val downloaded = localFile
         val src = if (useLocal && downloaded != null) {
-            localSource(downloaded)
+            localSource(downloaded, currentMetadata)
         } else {
-            source(cached, quality, audioOnly)
+            source(cached, quality, audioOnly, currentMetadata)
         } ?: return
         val pos = currentPos(exo, current.positionMs)
         val dur = durationOf(exo, current.durationMs)
@@ -591,34 +611,67 @@ class VideoPlayer(context: Context) {
         if (wasPlaying) scheduleTick() else stopTick()
     }
 
-    private fun localSource(file: File): ProgressiveMediaSource? {
-        if (!file.exists()) return null
-        val factory = DefaultDataSource.Factory(app)
-        return ProgressiveMediaSource.Factory(factory).createMediaSource(MediaItem.fromUri(Uri.fromFile(file)))
+    private fun buildMediaMetadata(
+        title: String,
+        author: String,
+        thumbnailUrl: String = "",
+    ): MediaMetadata {
+        val resolvedTitle = title.ifBlank { Videos.TITLE }
+        val resolvedArtist = author.ifBlank { Videos.TITLE }
+        return MediaMetadata.Builder()
+            .setTitle(resolvedTitle)
+            .setArtist(resolvedArtist)
+            .setAlbumTitle(Videos.TITLE)
+            .apply {
+                if (thumbnailUrl.isNotBlank()) setArtworkUri(Uri.parse(thumbnailUrl))
+            }
+            .build()
     }
 
-    private fun source(picked: PickedVideo, quality: VideoQuality?, audioOnly: Boolean): MediaSource? = when {
-        audioOnly -> item(quality?.audioUrl?.ifBlank { picked.audioUrl } ?: picked.audioUrl)
+    @OptIn(UnstableApi::class)
+    private fun localSource(file: File, metadata: MediaMetadata): ProgressiveMediaSource? {
+        if (!file.exists()) return null
+        val factory = DefaultDataSource.Factory(app)
+        val mediaItem = MediaItem.Builder()
+            .setUri(Uri.fromFile(file))
+            .setMediaMetadata(metadata)
+            .build()
+        return ProgressiveMediaSource.Factory(factory).createMediaSource(mediaItem)
+    }
+
+    @OptIn(UnstableApi::class)
+    private fun source(
+        picked: PickedVideo,
+        quality: VideoQuality?,
+        audioOnly: Boolean,
+        metadata: MediaMetadata,
+    ): MediaSource? = when {
+        audioOnly -> item(quality?.audioUrl?.ifBlank { picked.audioUrl } ?: picked.audioUrl, metadata)
         quality != null -> when {
-            quality.muxed -> item(quality.videoUrl)
+            quality.muxed -> item(quality.videoUrl, metadata)
             else -> {
-                val picture = item(quality.videoUrl)
-                val audio = item(quality.audioUrl.ifBlank { picked.audioUrl })
+                val picture = item(quality.videoUrl, metadata)
+                val audio = item(quality.audioUrl.ifBlank { picked.audioUrl }, metadata)
                 if (picture != null && audio != null) MergingMediaSource(picture, audio) else picture ?: audio
             }
         }
-        picked.muxed -> item(picked.videoUrl)
+        picked.muxed -> item(picked.videoUrl, metadata)
         else -> {
-            val picture = item(picked.videoUrl)
-            val audio = item(picked.audioUrl)
+            val picture = item(picked.videoUrl, metadata)
+            val audio = item(picked.audioUrl, metadata)
             if (picture != null && audio != null) MergingMediaSource(picture, audio) else picture ?: audio
         }
     }
 
-    private fun item(url: String): ProgressiveMediaSource? {
+    @OptIn(UnstableApi::class)
+    private fun item(url: String, metadata: MediaMetadata): ProgressiveMediaSource? {
         if (url.isBlank()) return null
         val factory = DefaultHttpDataSource.Factory().setUserAgent(Videos.PLAYER_UA)
-        return ProgressiveMediaSource.Factory(factory).createMediaSource(MediaItem.fromUri(Uri.parse(url)))
+        val mediaItem = MediaItem.Builder()
+            .setUri(Uri.parse(url))
+            .setMediaMetadata(metadata)
+            .build()
+        return ProgressiveMediaSource.Factory(factory).createMediaSource(mediaItem)
     }
 
     private fun scheduleTick() {
@@ -651,11 +704,16 @@ class VideoPlayer(context: Context) {
         return if (d == C.TIME_UNSET || d <= 0L) fallback.coerceAtLeast(0L) else d
     }
 
+    @OptIn(UnstableApi::class)
     private fun obtain(): ExoPlayer? {
         player?.let { return it }
         return runCatching {
             ExoPlayer.Builder(app)
+                .setLooper(Looper.getMainLooper())
                 .setHandleAudioBecomingNoisy(true)
+                .setWakeMode(C.WAKE_MODE_NETWORK)
+                .setSeekBackIncrementMs(Podcasts.SKIP_MS)
+                .setSeekForwardIncrementMs(Podcasts.SKIP_MS)
                 .setAudioAttributes(
                     AudioAttributes.Builder()
                         .setUsage(C.USAGE_MEDIA)

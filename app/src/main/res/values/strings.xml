@@ -1,4 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">Builder Launcher</string>
+    <string name="media_notification_channel">Media playback</string>
 </resources>

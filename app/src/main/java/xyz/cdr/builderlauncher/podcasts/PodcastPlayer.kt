@@ -5,12 +5,15 @@ import android.net.Uri
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
+import androidx.annotation.OptIn
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
+import androidx.media3.common.MediaMetadata
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
+import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -51,7 +54,15 @@ object PodcastPlayer {
         app = context.applicationContext
     }
 
-    fun play(episode: PodcastEpisode, source: File?, startMs: Long = 0L) {
+    internal fun currentExoPlayer(): ExoPlayer? = player
+
+    fun play(
+        episode: PodcastEpisode,
+        source: File?,
+        startMs: Long = 0L,
+        showTitle: String = "",
+        artworkUrl: String = "",
+    ) {
         val id = episode.id
         val current = _state.value
         if (current.episodeId == id && player != null) {
@@ -65,7 +76,21 @@ object PodcastPlayer {
         } else {
             Uri.parse(episode.enclosureUrl)
         }
-        exo.setMediaItem(MediaItem.fromUri(uri))
+        val resolvedTitle = episode.title.ifBlank { "Podcast" }
+        val resolvedShow = showTitle.ifBlank { "Podcast" }
+        val metadata = MediaMetadata.Builder()
+            .setTitle(resolvedTitle)
+            .setArtist(resolvedShow)
+            .setAlbumTitle(resolvedShow)
+            .apply {
+                if (artworkUrl.isNotBlank()) setArtworkUri(Uri.parse(artworkUrl))
+            }
+            .build()
+        val mediaItem = MediaItem.Builder()
+            .setUri(uri)
+            .setMediaMetadata(metadata)
+            .build()
+        exo.setMediaItem(mediaItem)
         exo.prepare()
         val start = startMs.coerceAtLeast(0L)
         if (start > 0L) runCatching { exo.seekTo(start) }
@@ -231,11 +256,16 @@ object PodcastPlayer {
         }
     }
 
+    @OptIn(UnstableApi::class)
     private fun obtain(): ExoPlayer? {
         player?.let { return it }
         val ctx = app ?: return null
         val created = ExoPlayer.Builder(ctx)
+            .setLooper(Looper.getMainLooper())
             .setHandleAudioBecomingNoisy(true)
+            .setWakeMode(C.WAKE_MODE_NETWORK)
+            .setSeekBackIncrementMs(Podcasts.SKIP_MS)
+            .setSeekForwardIncrementMs(Podcasts.SKIP_MS)
             .build()
         created.setAudioAttributes(
             AudioAttributes.Builder()
