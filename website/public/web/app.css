@@ -602,8 +602,34 @@ main.home-main {
 	max-height: min(44dvh, 360px);
 }
 
-.video-author {
+.video-frame::cue {
+	background: rgba(0, 0, 0, 0.78);
+	color: #fff;
+	font-size: 0.95rem;
+	line-height: 1.35;
+}
+
+.floating-video-stage .video-frame::cue {
+	font-size: 0.7rem;
+}
+
+.video-author-row {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 0.5rem;
 	margin: 0.15rem 0 0.4rem;
+}
+
+.video-author {
+	margin: 0;
+}
+
+.video-channels,
+.video-channel-feed {
+	margin-bottom: 0.75rem;
+	padding-bottom: 0.5rem;
+	border-bottom: 1px solid var(--line);
 }
 
 .video-selectors {
@@ -1739,4 +1765,42 @@ button.body.chat-open {
 
 .csv-input {
 	resize: vertical;
+}
+
+.settings-check {
+	display: flex;
+	align-items: center;
+	gap: 0.55rem;
+	cursor: pointer;
+	padding: 0.25rem 0;
+}
+
+.settings-check input[type='checkbox'] {
+	width: auto;
+	flex: none;
+	margin: 0;
+	accent-color: var(--accent);
+}
+
+.hermes-handoff-bar {
+	margin-top: 0;
+	margin-bottom: 0.25rem;
+}
+
+a.hermes-handoff {
+	display: inline-flex;
+	align-items: center;
+	text-decoration: none;
+	border: 1px solid var(--line);
+	padding: 0.35rem 0.7rem;
+	color: var(--accent);
+	font-size: 0.85rem;
+}
+
+a.hermes-handoff:hover {
+	border-color: var(--accent);
+}
+
+.hermes-probe-status {
+	margin: 0.25rem 0 0;
 }

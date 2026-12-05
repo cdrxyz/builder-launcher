@@ -1,9 +1,19 @@
-const CACHE = 'builder-launcher-web-v72';
+const CACHE = 'builder-launcher-web-v73';
 const SHELL = [
 	'./',
 	'./index.html',
 	'./app.css',
 	'./app.js',
+	'./dom-ui.js',
+	'./home-ui.js',
+	'./ai-ui.js',
+	'./notes-ui.js',
+	'./reads-ui.js',
+	'./podcasts-ui.js',
+	'./tasks-ui.js',
+	'./stocks-weather-ui.js',
+	'./settings-ui.js',
+	'./video-controller.js',
 	'./s3.js',
 	'./crypto.js',
 	'./items.js',

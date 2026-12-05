@@ -13,7 +13,7 @@ Changing provider, URL, key, model, or sign-in runs an access test and shows **A
 
 ## Hermes
 
-Web UI URL, example `http://192.168.1.10:8787` (Hermes Web UI). `?` logs in with the Web UI password (`/api/auth/login` session cookie) and also sends it as `Authorization: Bearer` when a password is set. `hermes dashboard` on `:9119` is not the Web UI — if login returns 401, `?` retries the API server on `:8642` with the same password as a Bearer token. Password optional if the Web UI is open. Cleartext LAN URLs are allowed so a home box works.
+Configure **Hermes Web UI URL** (e.g. `https://hermes.example.com` or `http://192.168.1.10:8787`) and an optional **Hermes API Base URL** (if left blank, ports `:9119` / `:8787` auto-derive to `:8642`). `?` logs in with the Web UI password (`/api/auth/login` session cookie) and also sends it as `Authorization: Bearer` when a password is set. `hermes dashboard` on `:9119` is not the Web UI — if login returns 401, `?` retries the API server on `:8642` with the same password as a Bearer token. Password optional if the Web UI is open. Cleartext LAN URLs are allowed on Android and Omarchy so a home box works; on the web PWA, use a public HTTPS URL and click **Test Hermes access** in Settings to verify reachability through the Worker (`/api/ai/hermes/probe`), or click **Open in Hermes** in `?` chat to hand off the prompt (`?q=...`) directly to your Hermes Web UI.
 
 **Open question in** chooses where the Hermes mark on `?` chat sends the current prompt:
 

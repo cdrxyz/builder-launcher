@@ -1,17 +1,15 @@
 import { decrypt, encrypt, decodeUtf8, encodeUtf8 } from './crypto.js';
-import { credentialsReady, ready, s3Get, s3Put } from './s3.js';
+import { ready, s3Get, s3Put } from './s3.js';
 import {
 	accountRecord,
 	apiFetch,
 	apiJson,
-	applyPasswordManagerAttrs,
 	confirmOverwriteLocal,
 	fillAccountForm,
 	requestAccountCredential,
 	setAccountRefresher,
 	shouldWipeLocalSnapshot,
 	storeAccountCredential,
-	signupCodeOpens,
 	syncStatusFromError,
 	VAULT_TIMEOUT_MS,
 } from './account.js';
@@ -20,10 +18,8 @@ import { PLAY_SAVE_MS, WRITE_QUIET_MS, autoSyncDelay, settlePushedDoc, syncReady
 import {
 	TASK_COMPLETE_FADE_MS,
 	TASK_COMPLETE_HOLD_MS,
-	displayDoneTodos,
 	displayOpenTodos,
 	newId,
-	noteTitle,
 	notesByEdited,
 	openTodos,
 	seedNote,
@@ -31,19 +27,13 @@ import {
 	moveOpenItems,
 	moveNotes,
 } from './items.js';
-import { renderMarkdown } from './markdown.js';
 import { articleAudioJobFromResponse, articleAudioSeekSec, articleDownloadLabel, articleDownloadVisible, articleGenerationLabel, articleResumeMs, audioProgressLabel, expectedSpeechBytes, mediaErrorStopsPlayback, nextSpeechIndex, playbackKind, playedWordMs, shouldCheckpointArticle, speechHash, staleMediaError, storedPieces, storedRows } from './article-audio.js';
 import {
 	AI_TIMEOUT_MS,
-	WEB_PROVIDERS,
 	accessLabel,
 	applyRefresh,
 	chatPlan,
-	chatTitle,
-	chatDisplay,
-	defaultModelOf,
 	dropThread,
-	editedLabel,
 	effectiveProvider,
 	needsRefresh,
 	providerLabel,
@@ -54,16 +44,11 @@ import {
 	SPEECH_WAIT_MS,
 	XAI_VOICES,
 	DEFAULT_VOICE,
-	threadsOf,
 	upsertThread,
 } from './ai.js';
 import {
-	COMMON_ZONES,
-	TIMER_PRESETS_MIN,
-	formatAlarmDays,
 	formatAlarmTime,
 	formatTimer,
-	formatZoneDate,
 	formatZoneTime,
 	parseAlarmInput,
 	parseTimerInput,
@@ -71,44 +56,25 @@ import {
 	remainingTimerMs,
 	resetTimerState,
 	resolveZoneInput,
-	sortAlarms,
 	startTimerState,
 } from './clock.js';
-import {
-	CLOCK_FACES,
-	HOME_TODO_MAX,
-	HOME_TODO_MIN,
-	UI_THEMES,
-	UI_TONES,
-	normalizeAccentHex,
-	resolveThemeSettings,
-} from './theme.js';
+import { resolveThemeSettings } from './theme.js';
 import {
 	HINT as HABIT_HINT,
-	dayLabel,
 	dueReminder,
-	graph as habitGraph,
 	habitRemindersOn,
 	habitSoundName,
-	HABIT_SOUNDS,
-	isDone,
 	nextReminderAt,
-	openSlot,
-	pageAfterSwipe,
 	parseHabit,
 	phrase as habitPhrase,
 	applyEdit as applyHabitEdit,
-	recentDayStarts,
 	scheduleLabel,
 	toggleMark,
 } from './habits.js';
 import {
 	DEFAULT_PROMPT,
-	webPrefixes,
 	builtinPage,
-	isModePrompt,
 	pagePrompt,
-	slashMatches,
 	slashResolve,
 	typeMode,
 } from './commands.js';
@@ -116,31 +82,15 @@ import {
 	addTicker,
 	avgVolume,
 	beta,
-	cagrStats,
 	chunkList,
 	clampSkipSeconds,
-	decode as decodeHtml,
 	feedKey,
 	finished,
-	catalogEpisodes,
-	inRecent,
-	recentEpisodes,
-	savedProgress,
-	formatDuration,
-	formatPercent,
 	formatPosition,
-	formatPrice,
 	formatSpeed,
-	formatChange,
-	formatChartTime,
-	formatExtended,
-	homeRows,
 	podcastIndexShowsArticle,
 	sessionPlayStartsArticle,
 	applyCheckedFeeds,
-	homePodcastMark,
-	HOME_MARK_IDLE_MS,
-	indexAt,
 	looksLikeFeedUrl,
 	looksLikeSymbol,
 	MARKET_SYMBOL,
@@ -150,7 +100,6 @@ import {
 	parseOpml,
 	parseRss,
 	parseTimeseries,
-	parseWatchlistCsv,
 	parseYahooChart,
 	parseYahooSearch,
 	performance,
@@ -163,14 +112,11 @@ import {
 	compactCatalog,
 	showsInFeedOrder,
 	showsNeedingFeed,
-	quoteStats,
 	removeTicker,
-	scrubBaseline,
-	skipped,
 	progressAfterSkip,
+	savedProgress,
 	SPEED_STEPS,
 	STOCK_RANGES,
-	timestamps,
 	unsubscribe,
 	upsertProgress,
 	watchlist,
@@ -196,32 +142,7 @@ import {
 	shouldSaveReading,
 	upsertReadProgress,
 } from './reads.js';
-import {
-	addVideo,
-	deleteVideo,
-	deletedAtAfterAdd as deletedVideoAtAfterAdd,
-	deletedIdsAfterAdd as deletedVideoIdsAfterAdd,
-	upsertVideoProgress,
-	videoPlaybackPlan,
-	videoProgressFor,
-	videosOf,
-} from './videos.js';
-import {
-	VIDEO_SPEED_STEPS,
-	activeChapterIndex,
-	buildVideoResolveUrl,
-	buildVideoScreen,
-	buildVideoSearchUrl,
-	buildVideosScreen,
-	canUseBrowserPip,
-	createFloatingVideoController,
-	isVideoUrlInput,
-	selectVideoQualityPlan,
-	shouldCheckpointVideo,
-	videoResolverQuery,
-	videoResumeSeconds,
-	videoTimeLabel,
-} from './video-ui.js';
+import { videosOf } from './videos.js';
 import {
 	bindOfflineListeners,
 	offlineBannerState,
@@ -231,30 +152,62 @@ import {
 import {
 	GEOCODE,
 	airUrl,
-	aqiLabel,
-	cloud,
-	daySummary,
 	forecastUrl,
-	homeTemperature,
-	hourLabel,
-	humidity,
-	kindOfCode,
 	parseAqi,
 	parseForecast,
 	parseGeocode,
-	playPauseSvg,
-	podcastMarkSvg,
-	precipChance,
-	pressure,
-	temp,
-	todayIso,
-	uvLabel,
-	visibility,
-	weatherGlyphSvg,
-	weatherLabel,
-	weekday,
-	wind,
 } from './weather.js';
+import {
+	button,
+	empty,
+	mediaNowPlaying,
+	setScrub,
+} from './dom-ui.js';
+import {
+	buildCommandDock,
+	buildHeader,
+	buildHelpScreen,
+	buildHomeScreen,
+	buildPodcastMark,
+	buildTickerMark,
+	buildWeatherMark,
+} from './home-ui.js';
+import { createVideoController } from './video-controller.js';
+import { buildNoteScreen, buildNotesScreen } from './notes-ui.js';
+import { buildArticleScreen, buildReadScreen } from './reads-ui.js';
+import { buildChatHistoryScreen, buildChatScreen, hermesHandoffHref } from './ai-ui.js';
+import {
+	buildEpisodeScreen,
+	buildPodcastCatalogScreen,
+	buildPodsScreen,
+	buildShowScreen,
+} from './podcasts-ui.js';
+import {
+	buildClockScreen,
+	buildHabitRow,
+	buildHabitsScreen,
+	buildTasksScreen,
+	buildTodoRow,
+} from './tasks-ui.js';
+import {
+	buildStockDetailScreen,
+	buildStocksScreen,
+	buildWeatherScreen,
+	paintStockScrub as paintStockScrubDom,
+} from './stocks-weather-ui.js';
+import {
+	buildAccountCard,
+	buildAiAccessCard,
+	buildAppearanceCard,
+	buildAutoSyncCard,
+	buildBackupCard,
+	buildIncludeAiCard,
+	buildS3Card,
+	buildSettingsScreen,
+	buildVideoSettingsCard,
+	buildWeatherCard,
+	probeHermesAccess,
+} from './settings-ui.js';
 
 const CREDS_KEY = 'builder-launcher-web-creds';
 const SNAP_KEY = 'builder-launcher-web-snapshot';
@@ -323,6 +276,9 @@ const state = {
 	videoSearchQuery: '',
 	videoSearchHits: [],
 	videoSearching: false,
+	channelFeeds: {},
+	channelFeedLoading: false,
+	hermesProbeStatus: '',
 	online: typeof navigator !== 'undefined' ? navigator.onLine !== false : true,
 	lastSyncError: '',
 	autoSync: loadAutoSync(),
@@ -351,6 +307,41 @@ const state = {
 };
 
 const app = document.getElementById('app');
+
+const videoCtrl = createVideoController({
+	state,
+	audio,
+	getPlaybackOwner: () => playbackOwner,
+	setPlaybackOwner: (owner) => {
+		playbackOwner = owner;
+	},
+	readStop,
+	ensureDoc,
+	mutate,
+	saveSnapshot,
+	maybeSyncSave,
+	go,
+	render,
+	setStatus,
+	noteStatus,
+	sameMediaSrc,
+	publishVideoSession,
+});
+const {
+	videoEl,
+	videoAudio,
+	videoSpeak,
+	syncFloatingVideo,
+	checkpointVideo,
+	pauseSavedVideo,
+	resumeSavedVideo,
+	playSavedVideo,
+	submitVideo,
+	removeVideo,
+	refreshChannelFeeds,
+	videosScreen,
+	videoScreen,
+} = videoCtrl;
 
 if ('serviceWorker' in navigator) {
 	navigator.serviceWorker.register('./sw.js').catch(() => {});
@@ -1321,104 +1312,23 @@ function mountOfflineBanner() {
 }
 
 function header() {
-	const el = document.createElement('header');
-	el.className = 'app-bar';
-	if (state.tab === 'note' || state.tab === 'chat') el.classList.add('wide-end');
-	if (state.tab === 'note') {
-		el.append(button('<', () => go('notes'), 'ghost'));
-		el.append(title('note'));
-		const tools = document.createElement('span');
-		tools.className = 'app-bar-slot note-tools';
-		tools.append(
-			button(state.noteMode === 'edit' ? 'view' : 'edit', () => {
-				state.noteMode = state.noteMode === 'edit' ? 'view' : 'edit';
-				render();
-			}, 'ghost'),
-			button('×', () => confirmDeleteNote(state.noteId), 'ghost danger'),
-		);
-		tools.lastChild.setAttribute('aria-label', 'delete note');
-		el.append(tools);
-		return el;
-	}
-	if (state.tab === 'settings') {
-		el.append(button('<', () => go('home'), 'ghost'));
-		el.append(title('settings'));
-		el.append(headerSlot());
-		return el;
-	}
-	if (state.tab === 'chat' || state.tab === 'chats') {
-		const back = state.tab === 'chats' ? () => (state.chatId ? openChat(state.chatId) : go('home')) : () => go('home');
-		el.append(button('<', back, 'ghost'));
-		el.append(title(state.tab === 'chats' ? 'chats' : 'chat'));
-		if (state.tab === 'chat') {
-			const tools = document.createElement('span');
-			tools.className = 'app-bar-slot chat-tools';
-			const view = aiView();
-			const provider = button(providerLabel(effectiveProvider(view)), () => go('settings'), 'ghost');
-			provider.title = accessLabel(view);
-			provider.setAttribute('aria-label', 'AI settings');
-			const fresh = button('new', () => startNewChat(), 'ghost');
-			fresh.setAttribute('aria-label', 'new chat');
-			tools.append(fresh, provider, button('hist', () => go('chats'), 'ghost'));
-			el.append(tools);
-		} else {
-			el.append(headerSlot());
-		}
-		return el;
-	}
-	const back = state.tab === 'show' || state.tab === 'recent' || state.tab === 'next'
-		? () => go('pods')
-		: state.tab === 'article'
-			? () => go('read')
-			: state.tab === 'video'
-				? () => go('videos')
-		: state.tab === 'stock'
-			? () => go('stocks')
-			: state.tab === 'episode'
-				? () => (state.showId ? go('show') : go('pods'))
-				: () => go('home');
-	el.append(button('<', back, 'ghost'));
-	const heading = state.tab === 'pods'
-		? 'podcasts'
-		: state.tab === 'read' || state.tab === 'article'
-			? 'articles'
-		: state.tab === 'videos' || state.tab === 'video'
-			? 'videos'
-		: state.tab === 'tasks'
-			? 'tasks'
-			: state.tab === 'stock'
-				? (state.stockSymbol || 'stock')
-				: state.tab === 'recent'
-					? 'recent'
-					: state.tab === 'next'
-						? 'next'
-						: state.tab;
-	el.append(title(heading));
-	el.append(gearButton());
-	return el;
-}
-
-function headerSlot() {
-	const el = document.createElement('span');
-	el.className = 'app-bar-slot';
-	return el;
-}
-
-function gearButton() {
-	const el = document.createElement('button');
-	el.type = 'button';
-	el.className = 'ghost gear';
-	el.setAttribute('aria-label', 'settings');
-	el.innerHTML = '<svg viewBox="0 0 18 18" aria-hidden="true"><path d="M7.2 1.6h3.6l.55 2.05 1.85-.5 1.8 1.8-.5 1.85 2.05.55v3.6l-2.05.55.5 1.85-1.8 1.8-1.85-.5-.55 2.05H7.2l-.55-2.05-1.85.5-1.8-1.8.5-1.85L1.6 10.8V7.2l2.05-.55-.5-1.85 1.8-1.8 1.85.5.55-2.05z" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/><circle cx="9" cy="9" r="2.15" fill="none" stroke="currentColor" stroke-width="1.5"/></svg>';
-	el.addEventListener('click', () => go('settings'));
-	return el;
-}
-
-function title(text) {
-	const h = document.createElement('h1');
-	h.className = 'screen-title';
-	h.textContent = text;
-	return h;
+	return buildHeader({
+		tab: state.tab,
+		noteMode: state.noteMode,
+		noteId: state.noteId,
+		chatId: state.chatId,
+		showId: state.showId,
+		stockSymbol: state.stockSymbol,
+		aiSettings: aiView(),
+		onGo: (tab) => go(tab),
+		onToggleNoteMode: () => {
+			state.noteMode = state.noteMode === 'edit' ? 'view' : 'edit';
+			render();
+		},
+		onDeleteNote: confirmDeleteNote,
+		onOpenChat: openChat,
+		onStartNewChat: startNewChat,
+	});
 }
 
 function statusLine(className = 'status') {
@@ -1484,341 +1394,100 @@ function go(tab, prompt, opts = {}) {
 	if (changingPage && (tab === 'pods' || tab === 'show')) {
 		refreshPodcastFeeds({ rerender: true }).catch(() => {});
 	}
+	if (changingPage && tab === 'videos') {
+		refreshChannelFeeds(false).catch(() => {});
+	}
 	render();
 }
 
 function homeScreen() {
-	const wrap = document.createElement('div');
-	wrap.className = 'home';
-	const hero = document.createElement('div');
-	hero.className = 'home-hero';
-	const left = document.createElement('div');
-	left.className = 'home-side';
-	left.append(podcastMark(), weatherMark());
-	const cluster = document.createElement('div');
-	cluster.className = 'home-clock';
-	cluster.append(analogClock(), statusLine('clock-status'));
-	const right = document.createElement('div');
-	right.className = 'home-side right';
-	const ticker = tickerMark();
-	if (ticker) right.append(ticker);
-	right.append(gearButton());
-	hero.append(left, cluster, right);
-	wrap.append(hero);
-	if (!state.menu) {
-		const theme = resolveThemeSettings(state.doc?.settings);
-		const limit = theme.homeTodoCount;
-		const switcher = document.createElement('div');
-		switcher.className = 'home-pane-toggle';
-		const tasksBtn = button('tasks', () => {
-			if (state.homePane === 0) return;
-			state.homePane = 0;
+	return buildHomeScreen({
+		doc: state.doc,
+		items: items(),
+		pendingComplete,
+		menu: state.menu,
+		homePane: state.homePane,
+		statusEl: statusLine('clock-status'),
+		podcastMarkEl: buildPodcastMark({
+			doc: state.doc,
+			readSpeak,
+			audio,
+			episodeId: state.episodeId,
+			pausedAt: state.pausedAt,
+			onToggleArticle: readToggle,
+			onToggleEpisode: togglePlay,
+			onOpenPods: () => go('pods'),
+		}),
+		weatherMarkEl: buildWeatherMark({
+			weather: state.weather,
+			units: weatherUnits(),
+			onOpenWeather: () => go('weather'),
+		}),
+		tickerMarkEl: buildTickerMark({
+			doc: state.doc,
+			quotes: state.quotes,
+			tickerAt: state.tickerAt,
+			onOpenStocks: () => go('stocks'),
+		}),
+		renderTodoRow: todoRow,
+		renderHabitRow: habitRow,
+		onSetHomePane: (pane) => {
+			state.homePane = pane;
 			render();
-		}, state.homePane === 0 ? 'ghost active' : 'ghost');
-		tasksBtn.setAttribute('aria-pressed', state.homePane === 0 ? 'true' : 'false');
-		const habitsBtn = button('habits', () => {
-			if (state.homePane === 1) return;
-			state.homePane = 1;
-			render();
-		}, state.homePane === 1 ? 'ghost active' : 'ghost');
-		habitsBtn.setAttribute('aria-pressed', state.homePane === 1 ? 'true' : 'false');
-		switcher.append(tasksBtn, habitsBtn);
-		wrap.append(switcher);
-
-		const swipe = document.createElement('div');
-		swipe.className = 'home-swipe';
-		let startX = 0;
-		let startY = 0;
-		swipe.addEventListener('pointerdown', (event) => {
-			startX = event.clientX;
-			startY = event.clientY;
-		});
-		swipe.addEventListener('pointerup', (event) => {
-			const dx = event.clientX - startX;
-			const dy = event.clientY - startY;
-			if (Math.abs(dx) <= Math.abs(dy) * 1.2) return;
-			const next = pageAfterSwipe(state.homePane || 0, dx, 48);
-			if (next === state.homePane) return;
-			state.homePane = next;
-			render();
-		});
-		const todos = document.createElement('div');
-		todos.className = 'home-todos';
-		if (limit > 0) {
-			if (state.homePane === 1) {
-				const zone = Intl.DateTimeFormat().resolvedOptions().timeZone;
-				const now = Date.now();
-				const rows = (state.doc?.habits || [])
-					.map((habit) => ({ habit, slot: openSlot(habit, now, zone) }))
-					.filter((row) => row.slot != null)
-					.sort((a, b) => Number(isDone(state.doc.habitMarks, a.habit.id, a.slot)) - Number(isDone(state.doc.habitMarks, b.habit.id, b.slot)))
-					.slice(0, limit);
-				if (!rows.length) todos.append(empty('No habits yet.'));
-				for (const row of rows) todos.append(habitRow(row.habit, row.slot, false));
-			} else {
-				for (const item of displayOpenTodos(items(), pendingComplete).slice(0, limit)) {
-					todos.append(todoRow(item, item.completedAt != null, false));
-				}
-			}
-		}
-		swipe.append(todos);
-		wrap.append(swipe);
-		const more = button(state.homePane === 1 ? '… more habits >' : '… more tasks >', () => go(state.homePane === 1 ? 'habits' : 'tasks'), 'more-link');
-		wrap.append(more);
-	}
-	return wrap;
-}
-
-function podcastMark() {
-	const article = readSpeak.playing && readSpeak.article ? readSpeak.article : null;
-	const playing = article ? true : Boolean(audio.src) && !audio.paused;
-	const loaded = article ? true : Boolean(state.episodeId && audio.src);
-	const pausedFor = article ? null : (state.pausedAt ? Date.now() - state.pausedAt : null);
-	const mark = homePodcastMark(playing, loaded, pausedFor, HOME_MARK_IDLE_MS);
-	const btn = document.createElement('button');
-	btn.type = 'button';
-	btn.className = 'home-mark podcast-mark';
-	btn.title = mark === 'PAUSE' ? 'pause' : mark === 'PLAY' ? 'play' : 'podcasts';
-	btn.setAttribute('aria-label', btn.title);
-	btn.innerHTML = podcastMarkSvg(mark);
-	btn.addEventListener('click', () => {
-		if (article && mark !== 'HEADPHONES') {
-			readToggle(article);
-			return;
-		}
-		if (mark === 'HEADPHONES') go('pods');
-		else if (state.episodeId) {
-			const ep = podcastsOf(state.doc).episodes.find((row) => row.id === state.episodeId);
-			if (ep) togglePlay(ep);
-			else go('pods');
-		} else go('pods');
+		},
+		onGo: (tab) => go(tab),
 	});
-	return btn;
-}
-
-function weatherMark() {
-	const snap = state.weather?.current;
-	if (!snap) return document.createElement('div');
-	const units = weatherUnits();
-	const btn = document.createElement('button');
-	btn.type = 'button';
-	btn.className = 'home-mark weather-mark';
-	const kind = kindOfCode(snap.code);
-	const icon = document.createElement('span');
-	icon.className = 'weather-glyph';
-	icon.innerHTML = weatherGlyphSvg(kind, snap.isDay);
-	const temp = document.createElement('div');
-	temp.textContent = homeTemperature(snap.temperatureC, units);
-	btn.append(icon, temp);
-	btn.title = `${homeTemperature(snap.temperatureC, units)} ${weatherLabel(snap.code)}`;
-	btn.setAttribute('aria-label', btn.title);
-	btn.addEventListener('click', () => go('weather'));
-	return btn;
-}
-
-function tickerMark() {
-	const list = watchlist(state.doc);
-	if (!list.length) return null;
-	const item = list[state.tickerAt % list.length];
-	const live = state.quotes[String(item.symbol).toUpperCase()];
-	const pct = live?.changePercent ?? item.changePercent;
-	const wrap = document.createElement('button');
-	wrap.type = 'button';
-	wrap.className = 'home-mark ticker-mark';
-	const name = document.createElement('div');
-	name.textContent = item.symbol;
-	const change = document.createElement('div');
-	change.className = `pct${pct == null ? '' : pct >= 0 ? ' up' : ' down'}`;
-	change.textContent = formatPercent(pct) || '—';
-	wrap.append(name, change);
-	wrap.addEventListener('click', () => go('stocks'));
-	return wrap;
-}
-
-function analogClock() {
-	const now = new Date();
-	const theme = resolveThemeSettings(state.doc?.settings);
-	const wrap = document.createElement('div');
-	wrap.className = `clock${theme.clockFace === 'DIGITAL' ? ' clock-digital' : ''}`;
-	wrap.setAttribute('role', 'button');
-	wrap.setAttribute('aria-label', 'open clock');
-	wrap.tabIndex = 0;
-	wrap.addEventListener('click', () => go('clock'));
-	wrap.addEventListener('keydown', (event) => {
-		if (event.key === 'Enter' || event.key === ' ') {
-			event.preventDefault();
-			go('clock');
-		}
-	});
-	const time = document.createElement('div');
-	time.className = theme.clockFace === 'DIGITAL' ? 'clock-time clock-time-digital' : 'clock-time';
-	time.textContent = now.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
-	const date = document.createElement('div');
-	date.className = 'clock-date';
-	date.textContent = now.toLocaleDateString([], { weekday: 'short', month: 'short', day: 'numeric' });
-	if (theme.clockFace !== 'DIGITAL') {
-		const h = now.getHours() % 12;
-		const m = now.getMinutes();
-		const s = now.getSeconds();
-		const hour = (h + m / 60) * 30;
-		const minute = (m + s / 60) * 6;
-		const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
-		svg.setAttribute('class', 'clock-face');
-		svg.setAttribute('viewBox', '0 0 100 100');
-		svg.innerHTML = `
-			<circle cx="50" cy="50" r="46" fill="none" stroke="var(--line)" stroke-width="2"/>
-			<circle cx="50" cy="50" r="2.5" fill="var(--accent)"/>
-			<line x1="50" y1="50" x2="50" y2="28" stroke="var(--fg)" stroke-width="3" stroke-linecap="round" transform="rotate(${hour} 50 50)"/>
-			<line x1="50" y1="50" x2="50" y2="18" stroke="var(--accent)" stroke-width="2" stroke-linecap="round" transform="rotate(${minute} 50 50)"/>
-		`;
-		wrap.append(svg);
-	}
-	wrap.append(time, date);
-	return wrap;
 }
 
 function helpScreen() {
-	const wrap = document.createElement('div');
-	wrap.className = 'help';
-	const pre = document.createElement('pre');
-	pre.textContent = [
-		'-  todo',
-		'+  note',
-		'$  stock',
-		'?  ask AI',
-		'/  slash (ai articles clock habits help home notes podcasts pull push settings stocks tasks videos weather)',
-		'',
-		'Tap the prompt glyph for the prefix menu.',
-		'Tap the clock on home for alarms, timers, and world clock.',
-		'On podcasts, > searches shows or subscribes to an RSS / OPML URL.',
-		'On articles, > takes a URL. 1 opens the first article.',
-		'On videos, > takes a YouTube URL.',
-		'On clock, > adds an alarm (7:30 weekdays gym), timer (5m tea), or timezone (Tokyo).',
-		'Shortcuts: Esc cancels edit / closes menus / goes back. ← → switches Tasks & Habits on home.',
-	].join('\n');
-	wrap.append(pre);
-	return wrap;
+	return buildHelpScreen();
 }
 
 function commandDock() {
-	const dock = document.createElement('div');
-	dock.className = 'command-dock';
-	if (state.menu === 'prefix') dock.append(prefixMenu());
-	else if (state.menu === 'slash') dock.append(slashMenu());
-	if (state.editTodoId || state.editHabitId) {
-		const bar = document.createElement('div');
-		bar.className = 'edit-banner';
-		const label = document.createElement('span');
-		label.textContent = state.editHabitId ? 'editing habit · Esc to cancel' : 'editing task · Esc to cancel';
-		const cancel = button('×', () => cancelEdit(), 'ghost');
-		cancel.setAttribute('aria-label', 'cancel edit');
-		bar.append(label, cancel);
-		dock.append(bar);
-	}
-	dock.append(commandBar());
-	return dock;
-}
-
-function prefixMenu() {
-	const list = document.createElement('div');
-	list.className = 'command-list';
-	for (const row of webPrefixes()) {
-		const btn = document.createElement('button');
-		btn.type = 'button';
-		btn.className = 'row';
-		const mark = document.createElement('span');
-		mark.className = 'mark';
-		mark.textContent = row.glyph;
-		const body = document.createElement('span');
-		body.className = 'body';
-		body.textContent = row.label;
-		btn.append(mark, body);
-		btn.addEventListener('click', () => pickPrefix(row.glyph));
-		list.append(btn);
-	}
-	return list;
-}
-
-function slashMenu() {
-	const list = document.createElement('div');
-	list.className = 'command-list';
-	for (const row of slashMatches(state.draft)) {
-		const btn = document.createElement('button');
-		btn.type = 'button';
-		btn.className = 'row';
-		const mark = document.createElement('span');
-		mark.className = 'mark';
-		mark.textContent = '/';
-		const body = document.createElement('span');
-		body.className = 'body';
-		body.textContent = `${row.name}  ${row.label}`;
-		btn.append(mark, body);
-		btn.addEventListener('click', () => runSlash(row.name));
-		list.append(btn);
-	}
-	return list;
-}
-
-function commandBar() {
-	const form = document.createElement('form');
-	form.className = 'command-bar';
-	const glyph = document.createElement('button');
-	glyph.type = 'button';
-	glyph.className = 'prompt-glyph';
-	glyph.textContent = state.prompt;
-	glyph.addEventListener('click', () => {
-		if (state.tab === 'home' && isModePrompt(state.prompt) && state.prompt !== DEFAULT_PROMPT && !state.draft) {
-			state.prompt = DEFAULT_PROMPT;
-			state.menu = null;
+	return buildCommandDock({
+		tab: state.tab,
+		prompt: state.prompt,
+		draft: state.draft,
+		menu: state.menu,
+		editTodoId: state.editTodoId,
+		editHabitId: state.editHabitId,
+		onPickPrefix: pickPrefix,
+		onRunSlash: runSlash,
+		onCancelEdit: cancelEdit,
+		onGlyphClick: (resetHome, curMenu) => {
+			if (resetHome) {
+				state.prompt = DEFAULT_PROMPT;
+				state.menu = null;
+				render();
+				return;
+			}
+			state.menu = curMenu === 'prefix' ? null : 'prefix';
 			render();
-			return;
-		}
-		state.menu = state.menu === 'prefix' ? null : 'prefix';
-		render();
+		},
+		onInput: (next) => {
+			const promptChanged = next.prompt !== state.prompt;
+			state.prompt = next.prompt;
+			state.draft = next.input;
+			let clearedEdit = false;
+			if (!state.draft.trim() && (state.editTodoId || state.editHabitId)) {
+				state.editTodoId = null;
+				state.editHabitId = null;
+				clearedEdit = true;
+			}
+			if (next.prompt === '/') state.menu = 'slash';
+			else if (state.menu === 'slash') state.menu = null;
+			if (state.tab === 'chat') {
+				const link = app.querySelector('#hermes-open-link');
+				if (link) {
+					const thread = (state.doc?.chats || []).find((row) => row.id === state.chatId);
+					const href = hermesHandoffHref(aiView(), state.draft, thread?.messages || []);
+					if (href) link.href = href;
+				}
+			}
+			if (promptChanged || next.prompt === '/' || clearedEdit) render();
+		},
+		onSubmit: submitCommand,
 	});
-	const input = document.createElement('input');
-	input.className = 'command-input';
-	input.value = state.draft;
-	input.autocomplete = 'off';
-	input.autocapitalize = state.prompt === '$' ? 'off' : 'sentences';
-	input.spellcheck = state.prompt === '-' || state.prompt === '+';
-	input.enterKeyHint = promptEnterHint();
-	input.addEventListener('input', () => {
-		const next = typeMode(state.prompt, input.value);
-		const promptChanged = next.prompt !== state.prompt;
-		state.prompt = next.prompt;
-		state.draft = next.input;
-		let clearedEdit = false;
-		if (!state.draft.trim() && (state.editTodoId || state.editHabitId)) {
-			state.editTodoId = null;
-			state.editHabitId = null;
-			clearedEdit = true;
-		}
-		if (next.prompt === '/') state.menu = 'slash';
-		else if (state.menu === 'slash') state.menu = null;
-		if (promptChanged || next.prompt === '/' || clearedEdit) render();
-	});
-	input.addEventListener('keydown', (event) => {
-		if (event.key === 'Escape' && (state.editTodoId || state.editHabitId)) {
-			event.preventDefault();
-			cancelEdit();
-			return;
-		}
-		if (event.key !== 'Enter' || event.isComposing) return;
-		event.preventDefault();
-		submitCommand();
-	});
-	const submit = document.createElement('button');
-	submit.type = 'submit';
-	submit.className = 'command-submit';
-	submit.setAttribute('aria-label', commandSubmitKind(state.prompt) === 'check' ? 'save task' : 'run command');
-	submit.append(commandSubmitIcon(commandSubmitKind(state.prompt)));
-	form.append(glyph, input, submit);
-	form.addEventListener('submit', (event) => {
-		event.preventDefault();
-		submitCommand();
-	});
-	return form;
 }
 
 function pickPrefix(glyph) {
@@ -2003,107 +1672,29 @@ function runSlash(name) {
 }
 
 function habitsScreen() {
-	const wrap = document.createElement('div');
-	const zone = Intl.DateTimeFormat().resolvedOptions().timeZone;
-	const now = Date.now();
-	const habits = state.doc?.habits || [];
-	const marks = state.doc?.habitMarks || [];
-	const stats = habitGraph(habits, marks, recentDayStarts(now, 14, zone), zone);
-	const today = stats[stats.length - 1];
-	const chart = document.createElement('div');
-	chart.className = 'habit-chart';
-	chart.setAttribute('aria-label', today ? `habits chart ${dayLabel(today)}` : 'habits chart');
-	const max = Math.max(1, ...stats.map((stat) => stat.completed));
-	const dayFmt = new Intl.DateTimeFormat('en-US', { timeZone: zone, month: 'short', day: 'numeric' });
-	for (const stat of stats) {
-		const bar = document.createElement('span');
-		bar.style.height = `${(stat.completed / max) * 100}%`;
-		const dateText = dayFmt.format(new Date(stat.startMs + 12 * 3600_000));
-		const tip = `${dateText} · ${dayLabel(stat)}`;
-		bar.title = tip;
-		bar.setAttribute('aria-label', tip);
-		chart.append(bar);
-	}
-	wrap.append(chart);
-	if (stats.length) {
-		const axis = document.createElement('div');
-		axis.className = 'habit-chart-axis';
-		const first = document.createElement('span');
-		first.textContent = dayFmt.format(new Date(stats[0].startMs + 12 * 3600_000));
-		const mid = document.createElement('span');
-		mid.textContent = dayFmt.format(new Date(stats[Math.floor(stats.length / 2)].startMs + 12 * 3600_000));
-		const last = document.createElement('span');
-		last.textContent = dayFmt.format(new Date(stats[stats.length - 1].startMs + 12 * 3600_000));
-		axis.append(first, mid, last);
-		wrap.append(axis);
-	}
-	if (today) wrap.append(section(dayLabel(today)));
-	wrap.append(habitReminderControls());
-	if (!habits.length) {
-		wrap.append(empty('No habits yet.'));
-		wrap.append(empty(HABIT_HINT));
-		return wrap;
-	}
-	for (const habit of habits) wrap.append(habitRow(habit, openSlot(habit, now, zone), true));
-	return wrap;
+	return buildHabitsScreen({
+		doc: state.doc,
+		editHabitId: state.editHabitId,
+		onSetHabitSettings: setHabitSettings,
+		onPreviewHabitSound: previewHabitSound,
+		onToggleHabitMark: (habitId, slot) => {
+			mutate({ habitMarks: toggleMark(state.doc.habitMarks, habitId, slot, Date.now()) });
+		},
+		onBeginHabitEdit: beginHabitEdit,
+		onRemoveHabit: removeHabit,
+	});
 }
 
 function habitRow(habit, slot, details) {
-	const done = slot != null && isDone(state.doc?.habitMarks, habit.id, slot);
-	const editing = details && state.editHabitId === habit.id;
-	const row = document.createElement('div');
-	row.className = `row${done ? ' done' : ''}${editing ? ' editing' : ''}`;
-	const body = document.createElement('button');
-	body.type = 'button';
-	body.className = 'body todo-text';
-	body.textContent = habit.name;
-	const sub = document.createElement('span');
-	sub.className = 'sub';
-	sub.textContent = scheduleLabel(habit);
-	body.append(document.createElement('br'), sub);
-	const check = () => {
-		if (slot == null) return;
-		mutate({ habitMarks: toggleMark(state.doc.habitMarks, habit.id, slot, Date.now()) });
-	};
-	row.append(taskCheckButton(done, check));
-	if (details) {
-		body.addEventListener('click', () => beginHabitEdit(habit));
-	} else {
-		body.addEventListener('click', check);
-	}
-	row.append(body);
-	if (details) row.append(button('×', () => removeHabit(habit.id), 'ghost'));
-	return row;
-}
-
-function habitReminderControls() {
-	const settings = state.doc?.settings || {};
-	const on = habitRemindersOn(settings);
-	const sound = habitSoundName(settings);
-	const wrap = document.createElement('div');
-	const reminders = document.createElement('div');
-	reminders.className = 'actions';
-	reminders.append(section('alarms'));
-	reminders.append(button('on', () => setHabitSettings({ habitReminders: true }), on ? 'primary' : 'ghost'));
-	reminders.append(button('off', () => setHabitSettings({ habitReminders: false }), on ? 'ghost' : 'primary'));
-	const tones = document.createElement('div');
-	tones.className = 'actions';
-	tones.append(section('tone'));
-	for (const name of HABIT_SOUNDS) {
-		tones.append(
-			button(name.toLowerCase(), () => {
-				setHabitSettings({ habitSound: name });
-				previewHabitSound(name);
-			}, sound === name ? 'primary' : 'ghost'),
-		);
-	}
-	const hint = document.createElement('p');
-	hint.className = 'hint';
-	hint.textContent = on
-		? `A reminder plays ${sound.toLowerCase()} when a slot is due.`
-		: 'Habits stay on the list. No reminder.';
-	wrap.append(reminders, tones, hint);
-	return wrap;
+	return buildHabitRow(habit, slot, details, {
+		habitMarks: state.doc?.habitMarks || [],
+		editHabitId: state.editHabitId,
+		onToggleHabitMark: (habitId, s) => {
+			mutate({ habitMarks: toggleMark(state.doc.habitMarks, habitId, s, Date.now()) });
+		},
+		onBeginHabitEdit: beginHabitEdit,
+		onRemoveHabit: removeHabit,
+	});
 }
 
 function setHabitSettings(next) {
@@ -2247,198 +1838,23 @@ function armHabitReminders() {
 const firedAlarms = new Set();
 
 function clockScreen() {
-	const wrap = document.createElement('div');
-	wrap.className = 'clock-screen';
-
-	// Timers section
-	wrap.append(section('timers'));
-	const presets = document.createElement('div');
-	presets.className = 'actions';
-	for (const mins of TIMER_PRESETS_MIN) {
-		presets.append(button(`${mins}m`, () => addAndStartTimer(mins * 60_000, `${mins}m`), 'ghost'));
-	}
-	wrap.append(presets);
-
-	const timerForm = document.createElement('form');
-	timerForm.className = 'clock-inline-form';
-	timerForm.id = 'clock-timer-form';
-	const timerInput = document.createElement('input');
-	timerInput.name = 'timerInput';
-	timerInput.type = 'text';
-	timerInput.placeholder = '5m tea, 1h 30m, 90s';
-	timerInput.autocomplete = 'off';
-	const timerAdd = document.createElement('button');
-	timerAdd.type = 'submit';
-	timerAdd.className = 'primary';
-	timerAdd.textContent = 'start';
-	timerForm.append(timerInput, timerAdd);
-	timerForm.addEventListener('submit', (event) => {
-		event.preventDefault();
-		const parsed = parseTimerInput(timerInput.value);
-		if (!parsed) {
-			setStatus('Enter a duration like 5m, 90s, or 10m tea.');
-			return;
-		}
-		suppressFormRestore = true;
-		addAndStartTimer(parsed.durationMs, parsed.label);
+	return buildClockScreen({
+		doc: state.doc,
+		timers: state.timers,
+		onAddTimer: addAndStartTimer,
+		onToggleTimer: toggleTimer,
+		onResetTimer: resetTimer,
+		onRemoveTimer: removeTimer,
+		onAddAlarm: addAlarm,
+		onToggleAlarm: toggleAlarm,
+		onRemoveAlarm: removeAlarm,
+		onAddZone: addZone,
+		onRemoveZone: removeZone,
+		onStatus: setStatus,
+		onSuppressFormRestore: () => {
+			suppressFormRestore = true;
+		},
 	});
-	wrap.append(timerForm);
-
-	const now = Date.now();
-	if (!state.timers.length) {
-		wrap.append(empty('No timers running. Pick a preset or enter a duration.'));
-	} else {
-		for (const timer of state.timers) {
-			const row = document.createElement('div');
-			row.className = 'row clock-row';
-			const copy = document.createElement('div');
-			copy.className = 'copy';
-			const display = document.createElement('span');
-			display.className = 'body timer-readout';
-			display.dataset.timerId = timer.id;
-			display.textContent = formatTimer(remainingTimerMs(timer, now));
-			copy.append(display);
-			if (timer.label) {
-				const sub = document.createElement('span');
-				sub.className = 'sub';
-				sub.textContent = timer.label;
-				copy.append(sub);
-			}
-			const controls = document.createElement('div');
-			controls.className = 'clock-row-actions';
-			controls.append(
-				button(timer.running ? 'pause' : 'start', () => toggleTimer(timer.id), timer.running ? 'primary' : 'ghost'),
-				button('reset', () => resetTimer(timer.id), 'ghost'),
-				button('×', () => removeTimer(timer.id), 'ghost danger'),
-			);
-			controls.lastChild.setAttribute('aria-label', 'delete timer');
-			row.append(copy, controls);
-			wrap.append(row);
-		}
-	}
-
-	// Alarms section
-	wrap.append(section('alarms'));
-	const alarmForm = document.createElement('form');
-	alarmForm.className = 'clock-inline-form';
-	alarmForm.id = 'clock-alarm-form';
-	const alarmInput = document.createElement('input');
-	alarmInput.name = 'alarmInput';
-	alarmInput.type = 'text';
-	alarmInput.placeholder = '7:30 weekdays gym';
-	alarmInput.autocomplete = 'off';
-	const alarmAdd = document.createElement('button');
-	alarmAdd.type = 'submit';
-	alarmAdd.className = 'primary';
-	alarmAdd.textContent = 'add';
-	alarmForm.append(alarmInput, alarmAdd);
-	alarmForm.addEventListener('submit', (event) => {
-		event.preventDefault();
-		const parsed = parseAlarmInput(alarmInput.value);
-		if (!parsed) {
-			setStatus('Enter an alarm like 7:30, 7:30am, or 7:30 weekdays gym.');
-			return;
-		}
-		suppressFormRestore = true;
-		addAlarm(parsed);
-	});
-	wrap.append(alarmForm);
-
-	const alarms = sortAlarms(state.doc?.alarms || []);
-	if (!alarms.length) {
-		wrap.append(empty('No alarms yet. Add one above (e.g. 7:30 weekdays).'));
-	} else {
-		for (const alarm of alarms) {
-			const enabled = alarm.enabled !== false;
-			const row = document.createElement('div');
-			row.className = `row clock-row${enabled ? '' : ' done'}`;
-			const check = taskCheckButton(enabled, () => toggleAlarm(alarm.id));
-			check.setAttribute('aria-label', enabled ? 'disable alarm' : 'enable alarm');
-			const copy = document.createElement('div');
-			copy.className = 'copy';
-			const time = document.createElement('span');
-			time.className = 'body';
-			time.textContent = formatAlarmTime(alarm.hour, alarm.minute);
-			const sub = document.createElement('span');
-			sub.className = 'sub';
-			const daysText = formatAlarmDays(alarm.days);
-			sub.textContent = alarm.label ? `${daysText} · ${alarm.label}` : daysText;
-			copy.append(time, sub);
-			const del = button('×', () => removeAlarm(alarm.id), 'ghost danger');
-			del.setAttribute('aria-label', 'delete alarm');
-			row.append(check, copy, del);
-			wrap.append(row);
-		}
-	}
-
-	// World clock zones section
-	wrap.append(section('world clock'));
-	const zoneForm = document.createElement('form');
-	zoneForm.className = 'clock-inline-form';
-	zoneForm.id = 'clock-zone-form';
-	const zoneSelect = document.createElement('select');
-	zoneSelect.name = 'zonePreset';
-	zoneSelect.setAttribute('aria-label', 'timezone preset');
-	const placeholderOpt = document.createElement('option');
-	placeholderOpt.value = '';
-	placeholderOpt.textContent = 'Pick a city…';
-	zoneSelect.append(placeholderOpt);
-	for (const z of COMMON_ZONES) {
-		const opt = document.createElement('option');
-		opt.value = z.zoneId;
-		opt.textContent = `${z.label} (${z.zoneId})`;
-		zoneSelect.append(opt);
-	}
-	const zoneInput = document.createElement('input');
-	zoneInput.name = 'zoneInput';
-	zoneInput.type = 'text';
-	zoneInput.placeholder = 'or IANA zone (Asia/Tokyo)';
-	zoneInput.autocomplete = 'off';
-	const zoneAdd = document.createElement('button');
-	zoneAdd.type = 'submit';
-	zoneAdd.className = 'primary';
-	zoneAdd.textContent = 'add';
-	zoneForm.append(zoneSelect, zoneInput, zoneAdd);
-	zoneForm.addEventListener('submit', (event) => {
-		event.preventDefault();
-		const raw = zoneInput.value.trim() || zoneSelect.value.trim();
-		const resolved = resolveZoneInput(raw);
-		if (!resolved) {
-			setStatus('Enter a city or valid IANA timezone like America/New_York or Asia/Tokyo.');
-			return;
-		}
-		suppressFormRestore = true;
-		addZone(resolved);
-	});
-	wrap.append(zoneForm);
-
-	const zones = state.doc?.zones || [];
-	if (!zones.length) {
-		wrap.append(empty('No world clocks yet.'));
-	} else {
-		for (const z of zones) {
-			const row = document.createElement('div');
-			row.className = 'row clock-row';
-			const copy = document.createElement('div');
-			copy.className = 'copy';
-			const titleEl = document.createElement('span');
-			titleEl.className = 'body';
-			titleEl.textContent = z.label || z.zoneId;
-			const sub = document.createElement('span');
-			sub.className = 'sub';
-			sub.textContent = `${z.zoneId} · ${formatZoneDate(z.zoneId, now)}`;
-			copy.append(titleEl, sub);
-			const localTime = document.createElement('span');
-			localTime.className = 'meta zone-time';
-			localTime.dataset.zoneId = z.zoneId;
-			localTime.textContent = formatZoneTime(z.zoneId, now);
-			const del = button('×', () => removeZone(z.id), 'ghost danger');
-			del.setAttribute('aria-label', 'delete timezone');
-			row.append(copy, localTime, del);
-			wrap.append(row);
-		}
-	}
-	return wrap;
 }
 
 function submitClockCommand(text) {
@@ -2621,73 +2037,52 @@ function tickClock() {
 	}
 }
 
+let suppressTodoEdit = false;
+
+function beginEditTodo(item) {
+	state.editTodoId = item.id;
+	state.tab = 'tasks';
+	state.prompt = '-';
+	state.draft = item.text;
+	state.menu = null;
+	render();
+	app.querySelector('.command-input')?.focus({ preventScroll: true });
+}
+
 function tasksScreen() {
-	const wrap = document.createElement('div');
-	const open = displayOpenTodos(items(), pendingComplete);
-	const done = displayDoneTodos(items(), pendingComplete);
-	const movable = open.filter((item) => item.completedAt == null);
-	if (!open.length && !done.length) wrap.append(empty('No tasks yet. Sync your account or type -buy milk.'));
-	for (const item of open) {
-		const row = todoRow(item, item.completedAt != null, true, { settled: false });
-		if (item.completedAt == null && movable.length > 1) {
-			const index = movable.findIndex((rowItem) => rowItem.id === item.id);
-			row.append(taskMoveButtons(item.id, index, movable.length));
-			attachTaskDrag(row, item.id);
-		}
-		wrap.append(row);
-	}
-	if (done.length) {
-		wrap.append(section('done'));
-		for (const item of done) wrap.append(todoRow(item, true, true, { settled: true }));
-	}
-	return wrap;
+	return buildTasksScreen({
+		items: items(),
+		getItems: items,
+		pendingComplete,
+		leavingComplete,
+		enteringComplete,
+		editTodoId: state.editTodoId,
+		getSuppressEdit: () => suppressTodoEdit,
+		setSuppressEdit: (val) => {
+			suppressTodoEdit = Boolean(val);
+		},
+		onToggleTodo: toggleTodo,
+		onBeginEditTodo: beginEditTodo,
+		onMoveTodo: moveTodo,
+		onRemoveItem: removeItem,
+	});
 }
 
 function todoRow(item, done, details, opts = {}) {
-	const row = document.createElement('div');
-	const editing = details && !done && state.editTodoId === item.id;
-	row.className = `row${done ? ' done' : ''}${editing ? ' editing' : ''}`;
-	row.dataset.todoId = item.id;
-	if (leavingComplete.has(item.id)) row.classList.add('task-leaving');
-	if (enteringComplete.has(item.id)) row.classList.add('task-enter');
-	const body = document.createElement('button');
-	body.type = 'button';
-	body.className = 'body todo-text';
-	body.textContent = item.text;
-	noFocusScroll(body);
-	const settled = Boolean(opts.settled);
-	if (details) {
-		row.append(taskCheckButton(done, () => toggleTodo(item.id)));
-		if (done) {
-			body.addEventListener('click', () => toggleTodo(item.id));
-		} else {
-			body.addEventListener('click', (event) => {
-				if (suppressTodoEdit) {
-					suppressTodoEdit = false;
-					event.preventDefault();
-					event.stopPropagation();
-					return;
-				}
-				state.editTodoId = item.id;
-				state.tab = 'tasks';
-				state.prompt = '-';
-				state.draft = item.text;
-				state.menu = null;
-				render();
-				app.querySelector('.command-input')?.focus({ preventScroll: true });
-			});
-		}
-	} else {
-		body.addEventListener('click', () => toggleTodo(item.id));
-	}
-	row.append(body);
-	if (details && settled && done) {
-		row.append(iconButton('delete task', 'M5 5l8 8M13 5L5 13', () => removeItem(item.id)));
-	}
-	return row;
+	return buildTodoRow(item, done, details, {
+		settled: Boolean(opts.settled),
+		editTodoId: state.editTodoId,
+		leavingComplete,
+		enteringComplete,
+		getSuppressEdit: () => suppressTodoEdit,
+		setSuppressEdit: (val) => {
+			suppressTodoEdit = Boolean(val);
+		},
+		onToggleTodo: toggleTodo,
+		onBeginEditTodo: beginEditTodo,
+		onRemoveItem: removeItem,
+	});
 }
-
-let suppressTodoEdit = false;
 
 function moveTodo(id, delta) {
 	const open = openTodos(items());
@@ -2697,117 +2092,6 @@ function moveTodo(id, delta) {
 	if (to < 0 || to >= open.length) return;
 	holdSync('order');
 	setItems(moveOpenItems(items(), from, to));
-}
-
-function taskMoveButtons(id, index, count) {
-	const box = document.createElement('div');
-	box.className = 'task-move';
-	box.append(
-		iconButton('move task up', 'M5 11.5L9 6.5l4 5', () => moveTodo(id, -1), index === 0),
-		iconButton('move task down', 'M5 6.5L9 11.5l4-5', () => moveTodo(id, 1), index === count - 1),
-	);
-	return box;
-}
-
-function attachTaskDrag(row, id) {
-	let timer = 0;
-	let pointerId = null;
-	let startY = 0;
-	let startX = 0;
-	let dragging = false;
-	let origin = 0;
-	let lastTo = 0;
-	let rowH = 0;
-	const clear = () => window.clearTimeout(timer);
-	const resetDragStyles = () => {
-		const scroller = row.closest('main');
-		if (scroller) scroller.style.overflow = '';
-		row.classList.remove('task-dragging');
-		row.style.transform = '';
-	};
-	row.addEventListener('pointerdown', (event) => {
-		if (event.button != null && event.button !== 0) return;
-		if (event.target.closest('.task-check, .task-move')) return;
-		pointerId = event.pointerId;
-		startY = event.clientY;
-		startX = event.clientX;
-		origin = openTodos(items()).findIndex((item) => item.id === id);
-		lastTo = origin;
-		dragging = false;
-		clear();
-		timer = window.setTimeout(() => {
-			if (origin < 0 || pointerId == null) return;
-			try {
-				row.setPointerCapture(pointerId);
-			} catch {
-				resetDragStyles();
-				pointerId = null;
-				return;
-			}
-			dragging = true;
-			suppressTodoEdit = true;
-			row.classList.add('task-dragging');
-			const box = row.getBoundingClientRect();
-			rowH = box.height + 6;
-			const scroller = row.closest('main');
-			if (scroller) scroller.style.overflow = 'hidden';
-		}, 320);
-	});
-	row.addEventListener(
-		'pointermove',
-		(event) => {
-			if (event.pointerId !== pointerId) return;
-			const dy = event.clientY - startY;
-			const dx = event.clientX - startX;
-			if (!dragging) {
-				if (Math.hypot(dx, dy) > 8) clear();
-				return;
-			}
-			event.preventDefault();
-			row.style.transform = `translateY(${dy}px)`;
-			const count = openTodos(items()).length;
-			const shift = rowH > 1 ? Math.round(dy / rowH) : 0;
-			lastTo = Math.max(0, Math.min(count - 1, origin + shift));
-		},
-		{ passive: false },
-	);
-	const finish = (event) => {
-		if (event.pointerId !== pointerId) return;
-		clear();
-		pointerId = null;
-		resetDragStyles();
-		if (!dragging) return;
-		dragging = false;
-		suppressTodoEdit = true;
-		window.setTimeout(() => {
-			suppressTodoEdit = false;
-		}, 0);
-		if (event.type === 'pointerup' && lastTo !== origin) moveTodo(id, lastTo - origin);
-	};
-	row.addEventListener('pointerup', finish);
-	row.addEventListener('pointercancel', finish);
-	row.addEventListener('lostpointercapture', finish);
-}
-
-function taskCheckButton(done, onClick) {
-	const el = document.createElement('button');
-	el.type = 'button';
-	el.className = 'ghost row-icon task-check';
-	el.setAttribute('aria-label', done ? 'reopen task' : 'complete task');
-	const mark = done
-		? '<path d="M6 9.2l2 2.2 4.2-5" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>'
-		: '';
-	el.innerHTML = `<svg viewBox="0 0 18 18" width="18" height="18" aria-hidden="true"><path d="M4 4h10v10H4z" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>${mark}</svg>`;
-	noFocusScroll(el);
-	el.addEventListener('click', (event) => {
-		event.stopPropagation();
-		onClick();
-	});
-	return el;
-}
-
-function noFocusScroll(el) {
-	el.addEventListener('pointerdown', (event) => event.preventDefault());
 }
 
 let suppressNoteOpen = false;
@@ -2829,164 +2113,33 @@ function moveNote(id, delta) {
 	setItems(moveNotes(items(), from, to));
 }
 
-function noteMoveButtons(id, index, count) {
-	const box = document.createElement('div');
-	box.className = 'task-move';
-	box.append(
-		iconButton('move note up', 'M5 11.5L9 6.5l4 5', () => moveNote(id, -1), index === 0),
-		iconButton('move note down', 'M5 6.5L9 11.5l4-5', () => moveNote(id, 1), index === count - 1),
-	);
-	return box;
-}
-
-function attachNoteDrag(row, id) {
-	let timer = 0;
-	let pointerId = null;
-	let startY = 0;
-	let startX = 0;
-	let dragging = false;
-	let origin = 0;
-	let lastTo = 0;
-	let rowH = 0;
-	const clear = () => window.clearTimeout(timer);
-	const resetDragStyles = () => {
-		const scroller = row.closest('main');
-		if (scroller) scroller.style.overflow = '';
-		row.classList.remove('task-dragging');
-		row.style.transform = '';
-	};
-	row.addEventListener('pointerdown', (event) => {
-		if (event.button != null && event.button !== 0) return;
-		if (event.target.closest('.task-move, .row-icon, .danger')) return;
-		pointerId = event.pointerId;
-		startY = event.clientY;
-		startX = event.clientX;
-		origin = notesByEdited(items()).findIndex((item) => item.id === id);
-		lastTo = origin;
-		dragging = false;
-		clear();
-		timer = window.setTimeout(() => {
-			if (origin < 0 || pointerId == null) return;
-			try {
-				row.setPointerCapture(pointerId);
-			} catch {
-				resetDragStyles();
-				pointerId = null;
-				return;
-			}
-			dragging = true;
-			suppressNoteOpen = true;
-			row.classList.add('task-dragging');
-			const box = row.getBoundingClientRect();
-			rowH = box.height + 6;
-			const scroller = row.closest('main');
-			if (scroller) scroller.style.overflow = 'hidden';
-		}, 320);
-	});
-	row.addEventListener(
-		'pointermove',
-		(event) => {
-			if (event.pointerId !== pointerId) return;
-			const dy = event.clientY - startY;
-			const dx = event.clientX - startX;
-			if (!dragging) {
-				if (Math.hypot(dx, dy) > 8) clear();
-				return;
-			}
-			event.preventDefault();
-			row.style.transform = `translateY(${dy}px)`;
-			const count = notesByEdited(items()).length;
-			const shift = rowH > 1 ? Math.round(dy / rowH) : 0;
-			lastTo = Math.max(0, Math.min(count - 1, origin + shift));
-		},
-		{ passive: false },
-	);
-	const finish = (event) => {
-		if (event.pointerId !== pointerId) return;
-		clear();
-		pointerId = null;
-		resetDragStyles();
-		if (!dragging) return;
-		dragging = false;
-		suppressNoteOpen = true;
-		window.setTimeout(() => {
-			suppressNoteOpen = false;
-		}, 0);
-		if (event.type === 'pointerup' && lastTo !== origin) moveNote(id, lastTo - origin);
-	};
-	row.addEventListener('pointerup', finish);
-	row.addEventListener('pointercancel', finish);
-	row.addEventListener('lostpointercapture', finish);
-}
-
 function notesScreen() {
-	const wrap = document.createElement('div');
-	const notes = notesByEdited(items());
-	if (!notes.length) wrap.append(empty('No notes yet. Sync your account or type +.'));
-	notes.forEach((item, index) => {
-		const when = item.updatedAt || item.createdAt;
-		const row = document.createElement('div');
-		row.className = 'row';
-		row.dataset.noteId = item.id;
-		const open = document.createElement('button');
-		open.type = 'button';
-		open.className = 'copy row-open';
-		const body = document.createElement('span');
-		body.className = 'body';
-		body.textContent = noteTitle(item.text);
-		open.append(body);
-		if (when) {
-			const sub = document.createElement('span');
-			sub.className = 'sub';
-			sub.textContent = new Date(when).toLocaleDateString();
-			open.append(sub);
-		}
-		open.addEventListener('click', (event) => {
-			if (suppressNoteOpen) {
-				suppressNoteOpen = false;
-				event.preventDefault();
-				event.stopPropagation();
-				return;
-			}
+	return buildNotesScreen({
+		items: items(),
+		getItems: items,
+		getSuppressOpen: () => suppressNoteOpen,
+		setSuppressOpen: (val) => {
+			suppressNoteOpen = Boolean(val);
+		},
+		onOpenNote: (id) => {
 			state.tab = 'note';
-			state.noteId = item.id;
+			state.noteId = id;
 			state.noteMode = 'view';
 			pushNavState();
 			render();
-		});
-		row.append(open);
-		if (notes.length > 1) {
-			row.append(noteMoveButtons(item.id, index, notes.length));
-			attachNoteDrag(row, item.id);
-		}
-		const del = iconButton('delete note', 'M5 5l8 8M13 5L5 13', () => confirmDeleteNote(item.id));
-		del.classList.add('danger');
-		row.append(del);
-		wrap.append(row);
+		},
+		onMoveNote: moveNote,
+		onDeleteNote: confirmDeleteNote,
 	});
-	return wrap;
 }
 
 function noteScreen() {
 	const item = items().find((entry) => entry.id === state.noteId);
-	const wrap = document.createElement('div');
-	wrap.className = 'note-editor';
-	if (!item) {
-		wrap.append(empty('Note missing.'));
-		return wrap;
-	}
-	if (state.noteMode === 'view') {
-		const preview = document.createElement('div');
-		preview.className = 'note-preview';
-		preview.innerHTML = renderMarkdown(item.text);
-		wrap.append(preview);
-		return wrap;
-	}
-	const area = document.createElement('textarea');
-	area.value = item.text;
-	area.addEventListener('input', () => updateNote(item.id, area.value));
-	wrap.append(area);
-	return wrap;
+	return buildNoteScreen({
+		item,
+		noteMode: state.noteMode,
+		onUpdateNote: updateNote,
+	});
 }
 
 function removeStockTicker(symbol) {
@@ -3009,45 +2162,23 @@ function stockInsertMode() {
 	return String(state.doc?.settings?.stockInsert || 'TOP').toUpperCase() === 'BOTTOM' ? 'BOTTOM' : 'TOP';
 }
 
-function stockSettingsDrawer(list) {
-	const box = document.createElement('div');
-	box.className = 'settings stock-settings-drawer';
-	const insertRow = document.createElement('div');
-	insertRow.className = 'actions';
-	insertRow.append(section('new ticker position'));
-	const mode = stockInsertMode();
-	for (const opt of ['TOP', 'BOTTOM']) {
-		insertRow.append(
-			button(opt.toLowerCase(), () => {
-				ensureDoc();
-				mutate({ settings: { ...(state.doc.settings || {}), stockInsert: opt } });
-			}, mode === opt ? 'primary' : 'ghost'),
-		);
-	}
-	box.append(insertRow);
-
-	const csvLabel = document.createElement('label');
-	const csvSpan = document.createElement('span');
-	csvSpan.textContent = 'Watchlist CSV (comma or newline separated)';
-	const csvArea = document.createElement('textarea');
-	csvArea.name = 'stockCsv';
-	csvArea.className = 'csv-input';
-	csvArea.rows = 3;
-	csvArea.value = watchlistToCsv(list);
-	csvArea.placeholder = 'AAPL, MSFT, NVDA';
-	csvLabel.append(csvSpan, csvArea);
-	box.append(csvLabel);
-
-	const csvActions = document.createElement('div');
-	csvActions.className = 'actions';
-	csvActions.append(
-		button('copy CSV', () => copyText(watchlistToCsv(watchlist(state.doc))), 'ghost'),
-		button('add from CSV', () => {
-			const parsed = parseWatchlistCsv(csvArea.value);
-			if (!parsed.length) {
-				setStatus('No valid tickers found in CSV.');
-				return;
-			}
+function stocksScreen() {
+	return buildStocksScreen({
+		doc: state.doc,
+		quotes: state.quotes,
+		hits: state.hits,
+		stockSettingsOpen: state.stockSettingsOpen,
+		insertMode: stockInsertMode(),
+		onToggleSettings: () => {
+			state.stockSettingsOpen = !state.stockSettingsOpen;
+			render();
+		},
+		onSetInsertMode: (opt) => {
+			ensureDoc();
+			mutate({ settings: { ...(state.doc.settings || {}), stockInsert: opt } });
+		},
+		onCopyCsv: () => copyText(watchlistToCsv(watchlist(state.doc))),
+		onImportCsv: (parsed) => {
 			let next = watchlist(state.doc);
 			const deletedWatchAt = { ...(state.doc?.deletedWatchAt || {}) };
 			const insert = stockInsertMode();
@@ -3059,13 +2190,8 @@ function stockSettingsDrawer(list) {
 			mutate({ watchlist: next, deletedWatchAt });
 			setStatus(`Imported ${parsed.length} tickers.`);
 			refreshQuotes();
-		}, 'ghost'),
-		button('replace watchlist', () => {
-			const parsed = parseWatchlistCsv(csvArea.value);
-			if (!parsed.length) {
-				setStatus('No valid tickers found in CSV.');
-				return;
-			}
+		},
+		onReplaceCsv: (parsed) => {
 			if (typeof window !== 'undefined' && typeof window.confirm === 'function' && !window.confirm(`Replace watchlist with ${parsed.length} tickers?`)) {
 				return;
 			}
@@ -3081,186 +2207,53 @@ function stockSettingsDrawer(list) {
 			mutate({ watchlist: parsed, deletedWatchAt });
 			setStatus(`Replaced watchlist with ${parsed.length} tickers.`);
 			refreshQuotes();
-		}, 'ghost danger'),
-	);
-	box.append(csvActions);
-	return box;
+		},
+		onStatus: setStatus,
+		onOpenStock: openStock,
+		onMoveTicker: moveStockTicker,
+		onRemoveTicker: removeStockTicker,
+		onAddStockHit: addStock,
+	});
 }
 
-function stocksScreen() {
-	const wrap = document.createElement('div');
-	const list = watchlist(state.doc);
-	const topBar = document.createElement('div');
-	topBar.className = 'actions screen-toolbar';
-	topBar.append(
-		button(state.stockSettingsOpen ? 'close stock settings' : 'stock settings', () => {
-			state.stockSettingsOpen = !state.stockSettingsOpen;
-			render();
-		}, state.stockSettingsOpen ? 'primary' : 'ghost'),
-	);
-	wrap.append(topBar);
-	if (state.stockSettingsOpen) wrap.append(stockSettingsDrawer(list));
-	if (!list.length && !state.hits.length) wrap.append(empty('No tickers yet. Sync your account or type $AAPL.'));
-	list.forEach((item, index) => {
-		const live = state.quotes[String(item.symbol).toUpperCase()];
-		const price = live?.price ?? item.price;
-		const pct = live?.changePercent ?? item.changePercent;
-		const row = document.createElement('div');
-		row.className = 'row stock-row';
-		const open = document.createElement('button');
-		open.type = 'button';
-		open.className = 'copy row-open';
-		const symEl = document.createElement('span');
-		symEl.className = 'body';
-		symEl.textContent = item.symbol;
-		open.append(symEl);
-		if (item.name) {
-			const sub = document.createElement('span');
-			sub.className = 'sub';
-			sub.textContent = item.name;
-			open.append(sub);
-		}
-		open.addEventListener('click', () => openStock(item.symbol));
-		const trail = stockTrail(
-			formatPrice(price, live?.currency || item.currency),
-			formatPercent(pct),
-			pct == null ? 'meta' : pct >= 0 ? 'meta up' : 'meta down',
-		);
-		row.append(open, trail);
-		if (state.stockSettingsOpen && list.length > 1) {
-			const move = document.createElement('div');
-			move.className = 'task-move';
-			move.append(
-				iconButton('move ticker up', 'M5 11.5L9 6.5l4 5', () => moveStockTicker(item.symbol, -1), index === 0),
-				iconButton('move ticker down', 'M5 6.5L9 11.5l4-5', () => moveStockTicker(item.symbol, 1), index === list.length - 1),
-			);
-			row.append(move);
-		}
-		const del = iconButton('remove ticker', 'M5 5l8 8M13 5L5 13', () => removeStockTicker(item.symbol));
-		del.classList.add('danger');
-		row.append(del);
-		row.addEventListener('contextmenu', (event) => {
-			event.preventDefault();
-			removeStockTicker(item.symbol);
-		});
-		wrap.append(row);
-	});
-	for (const hit of state.hits) {
-		wrap.append(
-			listRow({
-				title: hit.symbol,
-				subtitle: hit.name,
-				meta: hit.exchange || 'add',
-				onClick: () => addStock(hit),
-			}),
-		);
-	}
-	return wrap;
+function openEpisodeScreen(episode) {
+	state.tab = 'episode';
+	state.showId = episode.showId;
+	state.episodeId = episode.id;
+	pushNavState();
+	render();
 }
 
 function podsScreen() {
-	const wrap = document.createElement('div');
-	const now = nowPlayingBar();
-	if (now) wrap.append(now);
-	const bag = podcastsOf(state.doc);
-	if (state.hits.length) {
-		wrap.append(section('search'));
-		for (const hit of state.hits) wrap.append(podcastHitRow(hit));
-	}
-	const articles = readsOf(state.doc).articles;
-	if (articles.length && !state.hits.length) {
-		wrap.append(showRow({ feedUrl: 'saved-articles', title: 'Saved Articles', author: `${articles.length} saved` }));
-	}
-	const videos = videosOf(state.doc).videos;
-	if (videos.length && !state.hits.length) {
-		wrap.append(showRow({ feedUrl: 'saved-videos', title: 'Saved Videos', author: `${videos.length} saved` }));
-	}
-	const rows = homeRows(bag.shows, bag.episodes, bag.progress, playingId());
-	if (!rows.length && !state.hits.length && !articles.length && !videos.length) {
-		wrap.append(empty('No shows yet. Sync your account, search a name, or paste an RSS / OPML URL.'));
-	}
-	for (const row of rows) {
-		if (row.kind === 'header') {
-			wrap.append(section(row.title));
-			continue;
-		}
-		if (row.kind === 'more') {
-			wrap.append(button(row.label, () => go(row.label.includes('recent') ? 'recent' : 'next'), 'more-link'));
-			continue;
-		}
-		if (row.kind === 'subscription') {
-			wrap.append(showRow(row.show));
-			continue;
-		}
-		wrap.append(episodeRow(row.episode, row.show, row.progress, { download: true, dismiss: true }));
-	}
-	return wrap;
+	return buildPodsScreen({
+		doc: state.doc,
+		hits: state.hits,
+		nowPlaying: nowPlayingBar(),
+		playingId: playingId(),
+		onGoTab: (tab) => go(tab),
+		onOpenShow: (feedUrl) => {
+			state.showId = feedUrl;
+			go('show');
+		},
+		onOpenEpisode: openEpisodeScreen,
+		onSubscribeHit: subscribeHit,
+		onUnsubscribe: unsubscribeShow,
+		onDownload: downloadEpisode,
+		onDismiss: dismissEpisode,
+	});
 }
 
 function podcastCatalogScreen(kind) {
-	const wrap = document.createElement('div');
-	const bag = podcastsOf(state.doc);
-	const byId = progressMap(bag.progress);
-	const episodes = kind === 'recent'
-		? recentEpisodes(bag.shows, bag.episodes, bag.progress)
-		: catalogEpisodes(bag.shows, bag.episodes);
-	const shows = new Map((bag.shows || []).map((show) => [feedKey(show.feedUrl), show]));
-	if (!episodes.length) wrap.append(empty(kind === 'recent' ? 'No recent episodes.' : 'No episodes yet.'));
-	appendWindow(wrap, episodes, (episode) => {
-		const progress = byId.get(episode.id);
-		const plus = kind === 'next' && !inRecent(progress)
-			? button('+', () => saveEpisodeToRecent(episode), 'ghost')
-			: null;
-		if (plus) {
-			plus.setAttribute('aria-label', 'add to recent');
-			plus.addEventListener('click', (event) => event.stopPropagation());
-		}
-		return listRow({
-			title: episode.title,
-			subtitle: shows.get(feedKey(episode.showId))?.title || '',
-			trail: episodeActions(episode, progress, {
-				download: kind === 'recent',
-				plus,
-				dismiss: true,
-			}),
-			dim: finished(progress) || skipped(progress),
-			onClick: () => {
-				state.tab = 'episode';
-				state.showId = episode.showId;
-				state.episodeId = episode.id;
-				pushNavState();
-				render();
-			},
-		});
+	return buildPodcastCatalogScreen({
+		kind,
+		doc: state.doc,
+		listScroll,
+		activeObservers,
+		onSaveToRecent: saveEpisodeToRecent,
+		onDownload: downloadEpisode,
+		onDismiss: dismissEpisode,
+		onOpenEpisode: openEpisodeScreen,
 	});
-	return wrap;
-}
-
-function appendWindow(wrap, rows, renderRow) {
-	if (!rows.length) return;
-	const page = 40;
-	const need = Math.max(page, Math.ceil((listScroll + 1400) / 72));
-	let shown = 0;
-	const sentinel = document.createElement('div');
-	sentinel.className = 'list-sentinel';
-	let io = null;
-	const fill = (count) => {
-		const batch = rows.slice(shown, shown + count);
-		for (const row of batch) wrap.insertBefore(renderRow(row), sentinel);
-		shown += batch.length;
-		if (shown >= rows.length) {
-			sentinel.remove();
-			io?.disconnect();
-		}
-	};
-	wrap.append(sentinel);
-	fill(need);
-	if (shown >= rows.length || typeof IntersectionObserver !== 'function') return;
-	io = new IntersectionObserver((entries) => {
-		if (entries.some((entry) => entry.isIntersecting)) fill(page);
-	}, { root: null, rootMargin: '640px' });
-	io.observe(sentinel);
-	activeObservers.push(io);
 }
 
 function dismissEpisode(episode, restore = false) {
@@ -3273,28 +2266,6 @@ function dismissEpisode(episode, restore = false) {
 		if (playbackOwner === 'podcast' && navigator.mediaSession) navigator.mediaSession.playbackState = 'paused';
 	}
 	mutate({ podcasts: { ...bag, progress: upsertProgress(bag.progress, next) } });
-}
-
-function episodeActions(episode, progress, { download = false, plus = null, dismiss = false } = {}) {
-	const trail = document.createElement('span');
-	trail.className = 'trail episode-actions';
-	const icons = document.createElement('span');
-	icons.className = 'episode-icons';
-	if (download && episode.enclosureUrl) {
-		icons.append(iconButton('download', 'M9 3v7M6.2 7.2 9 10l2.8-2.8M4 12.2V15h10v-2.8', () => downloadEpisode(episode)));
-	}
-	if (plus) icons.append(plus);
-	if (dismiss) {
-		const gone = skipped(progress);
-		icons.append(iconButton(
-			gone ? 'restore episode' : 'dismiss episode',
-			'M5 5l8 8M13 5L5 13',
-			() => dismissEpisode(episode, gone),
-		));
-	}
-	if (!icons.childElementCount) return null;
-	trail.append(icons);
-	return trail;
 }
 
 function saveEpisodeToRecent(episode) {
@@ -3342,262 +2313,96 @@ function unsubscribeShow(show) {
 }
 
 function showScreen() {
-	const wrap = document.createElement('div');
-	const bag = podcastsOf(state.doc);
-	const show = bag.shows.find((item) => feedKey(item.feedUrl) === feedKey(state.showId));
-	if (!show) {
-		wrap.append(empty('Show missing.'));
-		return wrap;
-	}
-	const head = document.createElement('div');
-	head.className = 'show-header';
-	head.append(section(show.title));
-	const newest = show.episodeOrder !== 'OLDEST';
-	const controls = document.createElement('div');
-	controls.className = 'actions';
-	controls.append(
-		button(newest ? 'order: newest' : 'order: oldest', () => setShowEpisodeOrder(show.feedUrl, newest ? 'OLDEST' : 'NEWEST'), 'ghost'),
-		button('unsubscribe', () => unsubscribeShow(show), 'ghost danger'),
-	);
-	head.append(controls);
-	wrap.append(head);
-	const byId = progressMap(bag.progress);
-	const targetKey = feedKey(show.feedUrl);
-	const list = bag.episodes
-		.filter((item) => feedKey(item.showId) === targetKey)
-		.sort((a, b) => (newest ? (b.pubDate || 0) - (a.pubDate || 0) : (a.pubDate || 0) - (b.pubDate || 0)));
-	if (!list.length) {
-		const failed = feedFailed.has(targetKey);
-		wrap.append(empty(
-			!feedInFlight && failed
-				? 'Could not refresh this feed. Leave and reopen the show to retry.'
-				: 'No episodes yet.',
-		));
-	}
-	appendWindow(wrap, list, (episode) => episodeRow(episode, show, byId.get(episode.id), { download: true, dismiss: true }));
-	return wrap;
+	return buildShowScreen({
+		doc: state.doc,
+		showId: state.showId,
+		feedFailed,
+		feedInFlight,
+		listScroll,
+		activeObservers,
+		onSetOrder: setShowEpisodeOrder,
+		onUnsubscribe: unsubscribeShow,
+		onDownload: downloadEpisode,
+		onDismiss: dismissEpisode,
+		onOpenEpisode: openEpisodeScreen,
+	});
 }
 
 function episodeScreen() {
-	const wrap = document.createElement('div');
-	wrap.className = 'player';
-	const bag = podcastsOf(state.doc);
-	const episode = bag.episodes.find((item) => item.id === state.episodeId);
-	if (!episode) {
-		wrap.append(empty('Episode missing.'));
-		return wrap;
-	}
-	const show = bag.shows.find((item) => feedKey(item.feedUrl) === feedKey(episode.showId));
-	const showLine = document.createElement('p');
-	showLine.className = 'hint';
-	showLine.textContent = show?.title || '';
-	const h = document.createElement('h2');
-	h.textContent = episode.title;
-	wrap.append(showLine, h);
-	if (episode.enclosureUrl) {
-		loadPodcastEpisode(episode, bag);
-		const durMs = playerDurationMs(episode);
-		const savedPos = progressMap(bag.progress).get(episode.id)?.positionMs || 0;
-		const posMs = audio.readyState >= 1 ? audio.currentTime * 1000 : savedPos;
-		const posRow = document.createElement('div');
-		posRow.className = 'player-meta';
-		const pos = document.createElement('p');
-		pos.className = 'hint';
-		pos.id = 'play-pos';
-		pos.textContent = formatPosition(posMs, durMs);
-		const speedWrap = document.createElement('div');
-		speedWrap.className = 'speed-wrap';
-		const speedTrigger = button(formatSpeed(state.speed), () => {
+	return buildEpisodeScreen({
+		doc: state.doc,
+		episodeId: state.episodeId,
+		audio,
+		speed: state.speed,
+		speedMenu: state.speedMenu,
+		getDurationMs: playerDurationMs,
+		onLoadEpisode: loadPodcastEpisode,
+		onToggleSpeedMenu: () => {
 			state.speedMenu = !state.speedMenu;
 			render();
-		}, 'ghost speed-trigger');
-		speedTrigger.setAttribute('aria-label', `playback speed ${formatSpeed(state.speed)}`);
-		speedTrigger.setAttribute('aria-haspopup', 'listbox');
-		speedTrigger.setAttribute('aria-expanded', state.speedMenu ? 'true' : 'false');
-		speedTrigger.setAttribute('aria-controls', 'speed-menu');
-		speedWrap.append(speedTrigger);
-		posRow.append(pos, speedWrap);
-		const scrub = document.createElement('div');
-		scrub.className = 'scrub';
-		scrub.id = 'play-scrub';
-		const fill = document.createElement('div');
-		fill.className = 'scrub-fill';
-		fill.id = 'play-scrub-fill';
-		const knob = document.createElement('div');
-		knob.className = 'scrub-knob';
-		knob.id = 'play-scrub-knob';
-		scrub.append(fill, knob);
-		bindScrub(scrub, (t) => seekTo(t * durMs));
-		setScrub(durMs ? posMs / durMs : 0, fill, knob);
-		const controls = document.createElement('div');
-		controls.className = 'player-controls';
-		controls.append(
-			button('−15', () => skipBy(-15_000), 'ghost'),
-			playPauseButton(audio.paused, () => togglePlay(episode)),
-			button('+15', () => skipBy(15_000), 'ghost'),
-		);
-		wrap.append(posRow, scrub, controls);
-	} else {
-		wrap.append(empty('No audio URL in this episode.'));
-	}
-	if (episode.description) {
-		const notes = document.createElement('div');
-		notes.className = 'note-preview';
-		const plain = decodeHtml(episode.description.replace(/<[^>]+>/g, ''));
-		notes.append(notesWithTimestamps(plain));
-		wrap.append(section('Show notes'), notes);
-	}
-	return wrap;
+		},
+		onSeekMs: seekTo,
+		onSkipMs: skipBy,
+		onTogglePlay: togglePlay,
+	});
 }
 
 function settingsScreen() {
-	const wrap = document.createElement('div');
-	wrap.className = 'settings';
-	wrap.append(accountCard(), autoSyncCard(), appearanceCard(), weatherCard(), videoSettingsCard(), includeAiCard(), aiAccessCard(), backupCard(), s3Card());
-	const note = document.createElement('p');
-	note.className = 'footer-note';
-	note.innerHTML = `Preferred: a <strong>builder.cdr.xyz</strong> account. Sign-in merges local data when anonymous or signing back into the same account, and wipes local data when signing out or switching accounts. Opt in below so the phone includes the API key and OAuth tokens for ?. S3 is optional. <a href="${DOCS}">Manual</a>. Built by <a href="https://cdr.xyz">Cedar Labs</a>.`;
-	wrap.append(note);
-	return wrap;
+	return buildSettingsScreen({
+		docsUrl: DOCS,
+		cards: [
+			accountCard(),
+			autoSyncCard(),
+			appearanceCard(),
+			weatherCard(),
+			videoSettingsCard(),
+			includeAiCard(),
+			aiAccessCard(),
+			backupCard(),
+			s3Card(),
+		],
+	});
 }
 
 function videoSettingsCard() {
-	const wrap = document.createElement('div');
-	wrap.className = 'settings';
-	const heading = document.createElement('p');
-	heading.className = 'hint';
-	heading.textContent = 'Videos';
-	const form = document.createElement('form');
-	form.className = 'settings';
-	form.id = 'settings-video-form';
-	const current = String(state.doc?.settings?.videoResolverUrl || '').trim();
-	const resolverField = field(
-		'Video resolver URL',
-		'videoResolverUrl',
-		current,
-		'https://pipedapi.kavin.rocks (optional)',
-		'url',
-	);
-	const actions = document.createElement('div');
-	actions.className = 'actions';
-	const save = document.createElement('button');
-	save.type = 'submit';
-	save.className = 'primary';
-	save.textContent = 'save resolver';
-	const clear = button('clear', () => {
-		suppressFormRestore = true;
-		ensureDoc();
-		mutate({ settings: { ...(state.doc.settings || {}), videoResolverUrl: '' } });
-		setStatus('Cleared video resolver URL.');
-	}, 'ghost');
-	actions.append(save, clear);
-	form.append(resolverField, actions);
-	form.addEventListener('submit', (event) => {
-		event.preventDefault();
-		const raw = String(new FormData(form).get('videoResolverUrl') || '').trim();
-		const clean = videoResolverQuery(raw);
-		if (raw && !clean) {
-			setStatus('Video resolver URL must start with https://.');
-			return;
-		}
-		suppressFormRestore = true;
-		ensureDoc();
-		mutate({ settings: { ...(state.doc.settings || {}), videoResolverUrl: clean } });
-		setStatus(clean ? 'Saved video resolver URL.' : 'Cleared video resolver URL.');
+	return buildVideoSettingsCard({
+		settings: state.doc?.settings || {},
+		onSaveResolver: (clean) => {
+			suppressFormRestore = true;
+			ensureDoc();
+			mutate({ settings: { ...(state.doc.settings || {}), videoResolverUrl: clean } });
+			setStatus(clean ? 'Saved video resolver URL.' : 'Cleared video resolver URL.');
+		},
+		onClearResolver: () => {
+			suppressFormRestore = true;
+			ensureDoc();
+			mutate({ settings: { ...(state.doc.settings || {}), videoResolverUrl: '' } });
+			setStatus('Cleared video resolver URL.');
+		},
+		onToggleSponsorBlock: (enabled) => {
+			ensureDoc();
+			mutate({ settings: { ...(state.doc.settings || {}), sponsorBlockEnabled: Boolean(enabled) } });
+			noteStatus(enabled ? 'SponsorBlock enabled.' : 'SponsorBlock disabled.');
+		},
+		onStatus: setStatus,
 	});
-	const hint = document.createElement('p');
-	hint.className = 'hint';
-	hint.textContent = 'Optional Piped API instance (e.g. https://pipedapi.kavin.rocks) used as fallback for YouTube search and video playback.';
-	wrap.append(heading, form, hint);
-	return wrap;
 }
 
 function appearanceCard() {
-	const wrap = document.createElement('div');
-	wrap.className = 'settings';
-	const theme = resolveThemeSettings(state.doc?.settings);
-	const heading = document.createElement('p');
-	heading.className = 'hint';
-	heading.textContent = 'Appearance & Home';
-
-	const themeRow = document.createElement('div');
-	themeRow.className = 'actions';
-	themeRow.append(section('theme'));
-	for (const id of UI_THEMES) {
-		themeRow.append(
-			button(id.toLowerCase(), () => {
-				ensureDoc();
-				mutate({ settings: { ...(state.doc.settings || {}), uiTheme: id } });
-			}, theme.theme === id ? 'primary' : 'ghost'),
-		);
-	}
-
-	const toneRow = document.createElement('div');
-	toneRow.className = 'actions';
-	toneRow.append(section('tone'));
-	for (const id of UI_TONES) {
-		toneRow.append(
-			button(id.toLowerCase(), () => {
-				ensureDoc();
-				mutate({ settings: { ...(state.doc.settings || {}), uiTone: id } });
-			}, theme.tone === id ? 'primary' : 'ghost'),
-		);
-	}
-
-	const accentForm = document.createElement('form');
-	accentForm.className = 'clock-inline-form';
-	accentForm.id = 'settings-accent-form';
-	const accentInput = document.createElement('input');
-	accentInput.name = 'accentHex';
-	accentInput.type = 'text';
-	accentInput.value = theme.accentHex;
-	accentInput.placeholder = '#B7C9A8 (optional hex)';
-	accentInput.autocomplete = 'off';
-	const accentSave = document.createElement('button');
-	accentSave.type = 'submit';
-	accentSave.className = 'ghost';
-	accentSave.textContent = 'set accent';
-	accentForm.append(accentInput, accentSave);
-	accentForm.addEventListener('submit', (event) => {
-		event.preventDefault();
-		const raw = accentInput.value.trim();
-		const normalized = normalizeAccentHex(raw);
-		if (raw && !normalized) {
-			setStatus('Accent must be a 6-digit hex color like #B7C9A8.');
-			return;
-		}
-		suppressFormRestore = true;
-		ensureDoc();
-		mutate({ settings: { ...(state.doc.settings || {}), accentHex: normalized } });
-		setStatus(normalized ? `Accent set to ${normalized}.` : 'Reset accent to theme default.');
+	return buildAppearanceCard({
+		settings: state.doc?.settings || {},
+		onUpdateSettings: (patch) => {
+			ensureDoc();
+			mutate({ settings: { ...(state.doc.settings || {}), ...patch } });
+		},
+		onSetAccent: (normalized) => {
+			suppressFormRestore = true;
+			ensureDoc();
+			mutate({ settings: { ...(state.doc.settings || {}), accentHex: normalized } });
+			setStatus(normalized ? `Accent set to ${normalized}.` : 'Reset accent to theme default.');
+		},
+		onStatus: setStatus,
 	});
-
-	const faceRow = document.createElement('div');
-	faceRow.className = 'actions';
-	faceRow.append(section('clock face'));
-	for (const face of CLOCK_FACES) {
-		faceRow.append(
-			button(face.toLowerCase(), () => {
-				ensureDoc();
-				mutate({ settings: { ...(state.doc.settings || {}), clockFace: face } });
-			}, theme.clockFace === face ? 'primary' : 'ghost'),
-		);
-	}
-
-	const countRow = document.createElement('div');
-	countRow.className = 'actions';
-	countRow.append(section('home tasks'));
-	for (let n = HOME_TODO_MIN; n <= HOME_TODO_MAX; n += 1) {
-		countRow.append(
-			button(String(n), () => {
-				ensureDoc();
-				mutate({ settings: { ...(state.doc.settings || {}), homeTodoCount: n } });
-			}, theme.homeTodoCount === n ? 'primary' : 'ghost'),
-		);
-	}
-
-	wrap.append(heading, themeRow, toneRow, accentForm, faceRow, countRow);
-	return wrap;
 }
 
 function exportBackupJson() {
@@ -3615,88 +2420,22 @@ function exportBackupJson() {
 }
 
 function backupCard() {
-	const wrap = document.createElement('div');
-	wrap.className = 'settings';
-	const heading = document.createElement('p');
-	heading.className = 'hint';
-	heading.textContent = 'Backup file';
-	const actions = document.createElement('div');
-	actions.className = 'actions';
-	actions.append(
-		button('export JSON backup', () => exportBackupJson(), 'ghost'),
-		button('import backup file', () => fileInput(), 'ghost'),
-	);
-	const hint = document.createElement('p');
-	hint.className = 'hint';
-	hint.textContent = 'Download a local JSON snapshot or import a .json / .enc backup file.';
-	wrap.append(heading, actions, hint);
-	return wrap;
+	return buildBackupCard({
+		onExportBackup: exportBackupJson,
+		onImportFile: fileInput,
+	});
 }
 
 function accountCard() {
-	const form = document.createElement('form');
-	form.className = 'settings';
-	form.id = 'builder-account-form';
-	form.method = 'post';
-	form.action = '/api/auth/login';
-	form.autocomplete = 'on';
-	const heading = document.createElement('p');
-	heading.className = 'hint';
-	heading.textContent = signedIn() ? `Signed in as ${state.account.email}` : 'Builder account (recommended)';
-	form.append(heading);
-	// The sign-in form stays reachable even while a session looks live: a
-	// saved email is not proof the token works, and hiding these fields is
-	// how a dead session blocked its own replacement.
-	form.append(
-		field('Email', 'email', state.account.email, 'you@example.com', 'email'),
-		field('Password', 'password', '', '8+ characters', 'password'),
-		field('Code', 'code', '', 'invite code', 'text'),
-	);
-	promptAccountPassword(form);
-	const actions = document.createElement('div');
-	actions.className = 'actions';
-	if (signedIn()) {
-		actions.append(
-			button('sync now', () => pull(), 'primary'),
-			button('sign out', () => signOut(), 'ghost'),
-		);
-	}
-	{
-		const gate = document.createElement('button');
-		gate.className = 'ghost';
-		gate.type = 'button';
-		const codeInput = form.querySelector('[name="code"]');
-		const paintGate = () => {
-			const open = signupCodeOpens(codeInput?.value);
-			gate.textContent = open ? 'create account' : 'join waitlist';
-			gate.onclick = () => {
-				if (signupCodeOpens(codeInput?.value)) {
-					const passwordInput = form.querySelector('[name="password"]');
-					if (passwordInput) applyPasswordManagerAttrs(passwordInput, 'password', 'password', 'signup');
-					submitAccount(form, 'signup');
-				} else {
-					joinWaitlist(form);
-				}
-			};
-		};
-		codeInput?.addEventListener('input', paintGate);
-		paintGate();
-		const signIn = document.createElement('button');
-		signIn.className = 'primary';
-		signIn.type = 'submit';
-		signIn.name = 'intent';
-		signIn.value = 'login';
-		signIn.textContent = 'sign in';
-		form.addEventListener('submit', (event) => {
-			event.preventDefault();
-			const passwordInput = form.querySelector('[name="password"]');
-			if (passwordInput) applyPasswordManagerAttrs(passwordInput, 'password', 'password', 'login');
-			submitAccount(form, 'login');
-		});
-		actions.append(signIn, gate);
-	}
-	form.append(actions);
-	return form;
+	return buildAccountCard({
+		account: state.account,
+		signedIn: signedIn(),
+		onPromptAccountPassword: promptAccountPassword,
+		onPull: () => pull(),
+		onSignOut: () => signOut(),
+		onSubmitAccount: submitAccount,
+		onJoinWaitlist: joinWaitlist,
+	});
 }
 
 function promptAccountPassword(form) {
@@ -3708,67 +2447,37 @@ function promptAccountPassword(form) {
 }
 
 function autoSyncCard() {
-	const wrap = document.createElement('div');
-	wrap.className = 'settings';
-	const heading = document.createElement('p');
-	heading.className = 'hint';
-	heading.textContent = 'Auto-sync';
-	const actions = document.createElement('div');
-	actions.className = 'actions';
-	for (const item of AUTOSYNC) {
-		actions.append(
-			button(item.label, () => {
-				saveAutoSync(item.id);
-				render();
-			}, state.autoSync === item.id ? 'primary' : 'ghost'),
-		);
-	}
-	const hint = document.createElement('p');
-	hint.className = 'hint';
-	hint.textContent = state.autoSync === 'off'
-		? 'Off. Use sync now in the account card, or /pull and /push.'
-		: state.autoSync === 'save'
-			? 'Pushes shortly after you edit (waiting while typing or reordering). Pulls when you open the app, every 5 minutes while it is open, or when you tap sync now.'
-			: `Pushes when dirty, otherwise pulls, every ${state.autoSync === '5m' ? '5 minutes' : '30 seconds'}.`;
-	wrap.append(heading, actions, hint);
-	return wrap;
+	return buildAutoSyncCard({
+		autoSync: state.autoSync,
+		options: AUTOSYNC,
+		onSelectAutoSync: (id) => {
+			saveAutoSync(id);
+			render();
+		},
+	});
 }
 
 function includeAiCard() {
-	const wrap = document.createElement('div');
-	wrap.className = 'settings';
-	const row = document.createElement('button');
-	row.type = 'button';
-	row.className = 'row';
-	const body = document.createElement('span');
-	body.className = 'body';
-	body.textContent = state.includeAi ? '[x] Include AI credentials' : '[ ] Include AI credentials';
-	row.append(body);
-	row.addEventListener('click', () => {
-		const next = !state.includeAi;
-		saveIncludeAi(next);
-		if (next) {
-			let local = '';
-			try {
-				local = String(localStorage.getItem(LOCAL_AI_KEY) || '').trim();
-			} catch {
-				local = '';
+	return buildIncludeAiCard({
+		includeAi: state.includeAi,
+		onToggleIncludeAi: (next) => {
+			saveIncludeAi(next);
+			if (next) {
+				let local = '';
+				try {
+					local = String(localStorage.getItem(LOCAL_AI_KEY) || '').trim();
+				} catch {
+					local = '';
+				}
+				if (local) {
+					ensureDoc();
+					mutate({ settings: { ...(state.doc.settings || {}), apiKey: local } });
+					return;
+				}
 			}
-			if (local) {
-				ensureDoc();
-				mutate({ settings: { ...(state.doc.settings || {}), apiKey: local } });
-				return;
-			}
-		}
-		render();
+			render();
+		},
 	});
-	const hint = document.createElement('p');
-	hint.className = 'hint';
-	hint.textContent = state.includeAi
-		? 'On. The phone includes the current provider API key and OAuth tokens in Builder account sync, S3, and JSON share so this web app can use ?. A key saved below is included on the next sync.'
-		: 'Off. API keys and OAuth tokens stay out of uploads from a device with this off. Credentials already in the snapshot are kept so a phone that opted in is not wiped.';
-	wrap.append(row, hint);
-	return wrap;
 }
 
 function aiView() {
@@ -3798,108 +2507,60 @@ function writeAiSettings(next) {
 }
 
 function aiAccessCard() {
-	const wrap = document.createElement('div');
-	wrap.className = 'settings';
-	const view = aiView();
-	const currentProvider = effectiveProvider(view);
-	const heading = document.createElement('p');
-	heading.className = 'hint';
-	heading.textContent = 'AI';
-	const status = document.createElement('p');
-	status.className = 'hint';
-	status.textContent = accessLabel(view);
-	const form = document.createElement('form');
-	form.className = 'settings';
-	form.id = 'settings-ai-form';
-
-	const provLabel = document.createElement('label');
-	const provSpan = document.createElement('span');
-	provSpan.textContent = 'Provider';
-	const provSelect = document.createElement('select');
-	provSelect.name = 'provider';
-	for (const id of WEB_PROVIDERS) {
-		const opt = document.createElement('option');
-		opt.value = id;
-		opt.textContent = providerLabel(id);
-		if (id === currentProvider) opt.selected = true;
-		provSelect.append(opt);
-	}
-	provLabel.append(provSpan, provSelect);
-
-	const modelField = field('Model', 'model', view.model || '', defaultModelOf(currentProvider) || 'model name');
-	const modelInput = modelField.querySelector('input');
-
-	const baseUrlValue = currentProvider === 'HERMES'
-		? (view.hermesWebUrl || view.hermesBaseUrl || '')
-		: (view.hermesBaseUrl || '');
-	const baseField = field('Base URL (Hermes / OpenAI API)', 'baseUrl', baseUrlValue, 'https://example.com');
-	const baseInput = baseField.querySelector('input');
-	const syncBaseVisibility = () => {
-		const picked = provSelect.value;
-		modelInput.placeholder = defaultModelOf(picked) || 'model name';
-		baseField.classList.toggle('hidden', !providerNeedsBaseUrl(picked));
-	};
-	provSelect.addEventListener('change', syncBaseVisibility);
-	syncBaseVisibility();
-
-	form.addEventListener('submit', (event) => {
-		event.preventDefault();
-		const data = new FormData(form);
-		const provider = String(data.get('provider') || currentProvider).trim().toUpperCase();
-		const model = String(data.get('model') || '').trim();
-		const baseUrl = String(data.get('baseUrl') || '').trim();
-		const key = String(data.get('apiKey') || '').trim();
-		const nextSettings = {
-			...(state.doc?.settings || {}),
-			provider,
-			model,
-		};
-		if (provider === 'HERMES') nextSettings.hermesWebUrl = baseUrl;
-		else if (providerNeedsBaseUrl(provider)) nextSettings.hermesBaseUrl = baseUrl;
-		try {
-			if (key) localStorage.setItem(LOCAL_AI_KEY, key);
-			else if (baseInput && !key && form.dataset.clearKey === 'true') localStorage.removeItem(LOCAL_AI_KEY);
-		} catch {
-			/* private mode */
-		}
-		if (key && state.includeAi) {
-			nextSettings.apiKey = key;
-		} else if (form.dataset.clearKey === 'true') {
-			nextSettings.apiKey = '';
-		}
-		delete form.dataset.clearKey;
-		suppressFormRestore = true;
-		ensureDoc();
-		mutate({ settings: nextSettings });
-		setStatus(key ? `Saved ${providerLabel(provider)} settings and browser API key.` : `Saved ${providerLabel(provider)} settings.`);
-	});
-
-	const keyField = field('API key', 'apiKey', '', 'optional, stays here unless Include AI credentials is on', 'password');
-	const actions = document.createElement('div');
-	actions.className = 'actions';
-	const save = document.createElement('button');
-	save.type = 'submit';
-	save.className = 'primary';
-	save.textContent = 'save AI';
-	const clearKey = button('clear key', () => {
-		try {
-			localStorage.removeItem(LOCAL_AI_KEY);
-		} catch {
-			/* private mode */
-		}
-		if (state.doc?.settings?.apiKey) {
+	return buildAiAccessCard({
+		view: aiView(),
+		probeStatus: state.hermesProbeStatus,
+		onSaveAi: ({ provider, model, hermesWebUrl, hermesBaseUrl, key, clearKey }) => {
+			const nextSettings = {
+				...(state.doc?.settings || {}),
+				provider,
+				model,
+			};
+			if (provider === 'HERMES') {
+				nextSettings.hermesWebUrl = hermesWebUrl;
+				nextSettings.hermesBaseUrl = hermesBaseUrl;
+			} else if (providerNeedsBaseUrl(provider)) {
+				nextSettings.hermesBaseUrl = hermesBaseUrl;
+			}
+			try {
+				if (key) localStorage.setItem(LOCAL_AI_KEY, key);
+				else if (clearKey) localStorage.removeItem(LOCAL_AI_KEY);
+			} catch {
+				/* private mode */
+			}
+			if (key && state.includeAi) {
+				nextSettings.apiKey = key;
+			} else if (clearKey) {
+				nextSettings.apiKey = '';
+			}
 			suppressFormRestore = true;
-			mutate({ settings: { ...(state.doc.settings || {}), apiKey: '' } });
-		}
-		setStatus('Cleared the browser API key.');
-	}, 'ghost');
-	actions.append(save, clearKey);
-	form.append(provLabel, modelField, baseField, keyField, actions);
-	const hint = document.createElement('p');
-	hint.className = 'hint';
-	hint.textContent = 'Type ? and a question, or /ai. The Worker forwards the key or OAuth token to the provider and does not store it. A home Hermes box on the LAN stays on the phone.';
-	wrap.append(heading, status, form, hint);
-	return wrap;
+			ensureDoc();
+			mutate({ settings: nextSettings });
+			setStatus(key ? `Saved ${providerLabel(provider)} settings and browser API key.` : `Saved ${providerLabel(provider)} settings.`);
+		},
+		onClearKey: () => {
+			try {
+				localStorage.removeItem(LOCAL_AI_KEY);
+			} catch {
+				/* private mode */
+			}
+			if (state.doc?.settings?.apiKey) {
+				suppressFormRestore = true;
+				mutate({ settings: { ...(state.doc.settings || {}), apiKey: '' } });
+			}
+			setStatus('Cleared the browser API key.');
+		},
+		onProbeHermes: async ({ webUrl, apiBase, apiKey }) => {
+			const result = await probeHermesAccess({
+				webUrl,
+				apiBase,
+				apiKey,
+				token: state.account?.token || '',
+			});
+			state.hermesProbeStatus = result.message;
+			return result;
+		},
+	});
 }
 
 function startNewChat() {
@@ -3924,77 +2585,28 @@ function openChat(id) {
 }
 
 function chatScreen() {
-	const wrap = document.createElement('div');
-	wrap.className = 'chat-log';
-	const thread = (state.doc?.chats || []).find((row) => row.id === state.chatId);
-	const messages = thread?.messages || [];
-	if (!messages.length && !state.asking) wrap.append(empty('Ask a question.'));
-	for (const msg of messages) {
-		if (String(msg.role).toLowerCase() === 'user') {
-			const p = document.createElement('p');
-			p.className = 'chat-user';
-			p.textContent = msg.content;
-			p.title = 'tap to copy';
-			p.addEventListener('click', () => copyText(msg.content));
-			wrap.append(p);
-		} else if (String(msg.role).toLowerCase() !== 'notice') {
-			const body = document.createElement('div');
-			body.className = 'chat-assistant';
-			body.innerHTML = renderMarkdown(chatDisplay(msg.content));
-			body.title = 'tap to copy';
-			body.addEventListener('click', () => copyText(msg.content));
-			wrap.append(body);
-		}
-	}
-	if (state.asking) {
-		if (state.searchLines?.length) wrap.append(searchActivity(state.searchLines));
-		else wrap.append(empty('…'));
-	}
-	return wrap;
-}
-
-function searchActivity(lines) {
-	const box = document.createElement('div');
-	box.className = 'chat-search';
-	for (const line of lines) {
-		const row = document.createElement('p');
-		row.textContent = line;
-		box.append(row);
-	}
-	return box;
+	return buildChatScreen({
+		chats: state.doc?.chats || [],
+		chatId: state.chatId,
+		asking: state.asking,
+		searchLines: state.searchLines || [],
+		aiSettings: aiView(),
+		draft: state.draft,
+		onCopyText: copyText,
+	});
 }
 
 function chatHistoryScreen() {
-	const wrap = document.createElement('div');
-	const rows = threadsOf(state.doc?.chats);
-	if (!rows.length) {
-		wrap.append(empty('No conversations yet.'));
-		return wrap;
-	}
-	for (const row of rows) {
-		const line = document.createElement('div');
-		line.className = 'row';
-		const body = document.createElement('button');
-		body.type = 'button';
-		body.className = 'body chat-open';
-		const title = document.createElement('span');
-		title.textContent = chatTitle(row.messages);
-		const when = document.createElement('span');
-		when.className = 'sub';
-		when.textContent = editedLabel(row.updatedAt || row.createdAt);
-		body.append(title, when);
-		body.addEventListener('click', () => openChat(row.id));
-		const del = button('×', () => {
+	return buildChatHistoryScreen({
+		chats: state.doc?.chats || [],
+		onOpenChat: openChat,
+		onDeleteChat: (id) => {
 			ensureDoc();
-			if (state.chatId === row.id) state.chatId = null;
-			const deletedChatIds = [...new Set([...(state.doc.deletedChatIds || []), row.id])];
-			mutate({ chats: dropThread(state.doc.chats, row.id), deletedChatIds });
-		}, 'ghost danger');
-		del.setAttribute('aria-label', 'delete chat');
-		line.append(body, del);
-		wrap.append(line);
-	}
-	return wrap;
+			if (state.chatId === id) state.chatId = null;
+			const deletedChatIds = [...new Set([...(state.doc.deletedChatIds || []), id])];
+			mutate({ chats: dropThread(state.doc.chats, id), deletedChatIds });
+		},
+	});
 }
 
 async function copyText(text) {
@@ -4123,70 +2735,28 @@ function finishAsk(thread, text) {
 }
 
 function s3Card() {
-	const details = document.createElement('details');
-	details.className = 's3-secondary';
-	if (readyCreds(state.creds) && !signedIn()) details.open = true;
-	const summary = document.createElement('summary');
-	summary.textContent = 'S3 backup (optional)';
-	const form = document.createElement('form');
-	form.className = 'settings';
-	form.addEventListener('submit', (event) => {
-		event.preventDefault();
-		if (!confirmOverwriteLocal()) return;
-		const data = new FormData(form);
-		state.creds = {
-			endpoint: String(data.get('endpoint') || '').trim(),
-			bucket: String(data.get('bucket') || '').trim(),
-			accessKey: String(data.get('accessKey') || '').trim(),
-			secretKey: String(data.get('secretKey') || '').trim(),
-			encryptionKey: String(data.get('encryptionKey') || ''),
-		};
-		saveCreds(state.creds);
-		setStatus(
-			credentialsReady(state.creds.endpoint, state.creds.bucket, state.creds.accessKey, state.creds.secretKey)
-				? 'Saved S3 on this device. Pull to load the snapshot.'
-				: 'Need endpoint, bucket, access key, and secret key.',
-		);
-		if (readyCreds(state.creds) && !signedIn()) pull({ overwrite: true });
+	return buildS3Card({
+		creds: state.creds,
+		readyCreds: readyCreds(state.creds),
+		signedIn: signedIn(),
+		onSaveS3: (nextCreds, ok) => {
+			if (!confirmOverwriteLocal()) return;
+			state.creds = nextCreds;
+			saveCreds(state.creds);
+			setStatus(
+				ok
+					? 'Saved S3 on this device. Pull to load the snapshot.'
+					: 'Need endpoint, bucket, access key, and secret key.',
+			);
+			if (readyCreds(state.creds) && !signedIn()) pull({ overwrite: true });
+		},
+		onOpenFile: fileInput,
+		onForgetS3: () => {
+			localStorage.removeItem(CREDS_KEY);
+			state.creds = loadCreds();
+			setStatus('Cleared S3 credentials on this device.');
+		},
 	});
-	form.append(
-		field('Endpoint', 'endpoint', state.creds.endpoint, 'https://….r2.cloudflarestorage.com'),
-		field('Bucket', 'bucket', state.creds.bucket, 'my-bucket'),
-		field('Access key', 'accessKey', state.creds.accessKey, ''),
-		field('Secret key', 'secretKey', state.creds.secretKey, '', 'password'),
-		field('Encryption key', 'encryptionKey', state.creds.encryptionKey, '', 'password'),
-	);
-	const actions = document.createElement('div');
-	actions.className = 'actions';
-	const save = document.createElement('button');
-	save.className = 'primary';
-	save.type = 'submit';
-	save.textContent = 'save & pull';
-	const fileBtn = button('open file', () => fileInput(), 'ghost');
-	const forget = button('forget S3', () => {
-		localStorage.removeItem(CREDS_KEY);
-		state.creds = loadCreds();
-		setStatus('Cleared S3 credentials on this device.');
-	}, 'ghost danger');
-	actions.append(save, fileBtn, forget);
-	form.append(actions);
-	details.append(summary, form);
-	return details;
-}
-
-// iOS enterkeyhint=done is a check that dismisses the keyboard without adding the task.
-function promptEnterHint() {
-	return 'go';
-}
-
-function commandSubmitKind(prompt) {
-	return prompt === '-' ? 'check' : 'send';
-}
-
-function commandSubmitIcon(kind) {
-	const mark = document.createElement('span');
-	mark.textContent = kind === 'check' ? '✓' : '→';
-	return mark;
 }
 
 function weatherSettings() {
@@ -4204,191 +2774,47 @@ function setWeatherSettings(next) {
 }
 
 function weatherCard() {
-	const wrap = document.createElement('div');
-	wrap.className = 'settings';
-	const heading = document.createElement('p');
-	heading.className = 'hint';
-	heading.textContent = 'Weather';
-	const loc = field('Weather location', 'weatherPlace', state.weatherQuery || weatherSettings().weatherPlace || '', 'Kitchener');
-	const input = loc.querySelector('input');
-	input.addEventListener('input', () => {
-		const q = input.value.trim();
-		state.weatherQuery = input.value;
-		clearTimeout(weatherDebounceTimer);
-		if (!q) {
-			state.weatherHits = [];
-			setWeatherSettings({ weatherPlace: '', weatherLat: null, weatherLon: null });
-			return;
-		}
-		if (q.length < 2) {
-			state.weatherHits = [];
-			return;
-		}
-		weatherDebounceTimer = setTimeout(() => searchWeatherPlaces(q), 300);
-	});
-	const hits = document.createElement('div');
-	for (const place of state.weatherHits) {
-		hits.append(
-			button(place.label, () => {
+	return buildWeatherCard({
+		settings: weatherSettings(),
+		units: weatherUnits(),
+		weatherQuery: state.weatherQuery,
+		weatherHits: state.weatherHits,
+		onQueryInput: (val) => {
+			const q = val.trim();
+			state.weatherQuery = val;
+			clearTimeout(weatherDebounceTimer);
+			if (!q) {
 				state.weatherHits = [];
-				state.weatherQuery = place.label;
-				setWeatherSettings({
-					weatherPlace: place.label,
-					weatherLat: place.latitude,
-					weatherLon: place.longitude,
-				});
-			}, 'row'),
-		);
-	}
-	const units = document.createElement('div');
-	units.className = 'actions';
-	for (const item of ['METRIC', 'IMPERIAL']) {
-		units.append(
-			button(item.toLowerCase(), () => setWeatherSettings({ weatherUnits: item }), weatherUnits() === item ? 'primary' : 'ghost'),
-		);
-	}
-	const hint = document.createElement('p');
-	hint.className = 'hint';
-	hint.textContent = weatherSettings().weatherLat
-		? `${weatherSettings().weatherPlace}. Tap the home mark for the forecast. Units ${weatherUnits().toLowerCase()}.`
-		: 'Type a city and pick a match. No GPS. Open-Meteo.';
-	wrap.append(heading, loc, hits, units, hint);
-	return wrap;
+				setWeatherSettings({ weatherPlace: '', weatherLat: null, weatherLon: null });
+				return;
+			}
+			if (q.length < 2) {
+				state.weatherHits = [];
+				return;
+			}
+			weatherDebounceTimer = setTimeout(() => searchWeatherPlaces(q), 300);
+		},
+		onPickPlace: (place) => {
+			state.weatherHits = [];
+			state.weatherQuery = place.label;
+			setWeatherSettings({
+				weatherPlace: place.label,
+				weatherLat: place.latitude,
+				weatherLon: place.longitude,
+			});
+		},
+		onSetUnits: (item) => setWeatherSettings({ weatherUnits: item }),
+	});
 }
 
 function weatherScreen() {
-	const wrap = document.createElement('div');
-	wrap.className = 'weather';
-	const snap = state.weather;
-	const place = String(weatherSettings().weatherPlace || '').trim();
-	if (!weatherSettings().weatherLat) {
-		wrap.append(empty('Set a city in settings.'));
-		wrap.append(button('settings', () => go('settings'), 'linkish'));
-		return wrap;
-	}
-	if (!snap?.current) {
-		wrap.append(empty('Waiting on forecast…'));
-		refreshWeather();
-		return wrap;
-	}
-	const units = weatherUnits();
-	const now = snap.current;
-	const today = (snap.daily || [])[0];
-	const placeEl = document.createElement('p');
-	placeEl.className = 'weather-place';
-	placeEl.textContent = place || 'Here';
-	const hero = document.createElement('div');
-	hero.className = 'weather-hero';
-	const tempEl = document.createElement('div');
-	tempEl.className = 'weather-temp';
-	tempEl.textContent = String(temp(now.temperatureC, units)).replace(/°$/, '');
-	const glyph = document.createElement('span');
-	glyph.className = 'weather-glyph hero';
-	glyph.innerHTML = weatherGlyphSvg(kindOfCode(now.code), now.isDay);
-	glyph.setAttribute('aria-label', weatherLabel(now.code));
-	hero.append(tempEl, glyph);
-	const cond = document.createElement('p');
-	cond.className = 'weather-cond';
-	cond.textContent = weatherLabel(now.code);
-	wrap.append(placeEl, hero, cond);
-	if (today) {
-		const hl = document.createElement('p');
-		hl.className = 'weather-hl';
-		hl.textContent = `H ${temp(today.highC, units)}  L ${temp(today.lowC, units)}`;
-		wrap.append(hl);
-	}
-	const stats = document.createElement('div');
-	stats.className = 'weather-stats';
-	stats.append(
-		weatherStat('Feels', temp(now.feelsC, units)),
-		weatherStat('Precip', precipChance(now.precipProb)),
-		weatherStat('Wind', wind(now.windKmh, now.windDir, units)),
-	);
-	wrap.append(stats);
-	const hours = document.createElement('div');
-	hours.className = 'weather-hours';
-	for (const hour of snap.hourly || []) {
-		const col = document.createElement('div');
-		col.className = 'weather-hour';
-		const when = document.createElement('span');
-		when.className = 'weather-hour-label';
-		when.textContent = hourLabel(hour.epochMs, snap.timezone);
-		const icon = document.createElement('span');
-		icon.className = 'weather-glyph sm';
-		icon.innerHTML = weatherGlyphSvg(kindOfCode(hour.code), hour.isDay);
-		const deg = document.createElement('span');
-		deg.className = 'weather-hour-temp';
-		deg.textContent = temp(hour.temperatureC, units);
-		const pop = document.createElement('span');
-		pop.className = 'weather-hour-pop';
-		pop.textContent = precipChance(hour.precipProb);
-		col.append(when, icon, deg, pop);
-		hours.append(col);
-	}
-	wrap.append(hours);
-	const days = document.createElement('div');
-	days.className = 'weather-days';
-	const todayKey = todayIso();
-	for (const day of (snap.daily || []).slice(0, 7)) {
-		const row = document.createElement('div');
-		row.className = 'weather-day';
-		const name = document.createElement('span');
-		name.className = 'weather-day-name';
-		name.textContent = weekday(day.date, todayKey);
-		const icon = document.createElement('span');
-		icon.className = 'weather-glyph sm';
-		icon.innerHTML = weatherGlyphSvg(kindOfCode(day.code), true);
-		const note = document.createElement('span');
-		note.className = 'weather-day-note';
-		note.textContent = daySummary(day, units);
-		const hi = document.createElement('span');
-		hi.className = 'weather-day-hi';
-		hi.textContent = `${temp(day.highC, units)}  ${temp(day.lowC, units)}`;
-		row.append(name, icon, note, hi);
-		days.append(row);
-	}
-	wrap.append(days);
-	const details = document.createElement('div');
-	details.className = 'weather-details';
-	const rows = [
-		['Humidity', humidity(now.humidity)],
-		['Dew point', now.dewC == null ? '—' : temp(now.dewC, units)],
-		['UV index', uvLabel(now.uv ?? today?.uv)],
-		['Pressure', pressure(now.pressureHpa, units)],
-		['Visibility', visibility(now.visibilityM, units)],
-		['Cloud cover', cloud(now.cloud)],
-		['Sunrise', today?.sunrise || '—'],
-		['Sunset', today?.sunset || '—'],
-		['Wind', wind(now.windKmh, now.windDir, units)],
-		['Gusts', now.gustKmh == null ? '—' : wind(now.gustKmh, null, units)],
-		['Air quality', aqiLabel(snap.aqi)],
-	];
-	for (const [label, value] of rows) {
-		const row = document.createElement('div');
-		row.className = 'stat-row weather-detail';
-		const left = document.createElement('span');
-		left.className = 'hint';
-		left.textContent = label;
-		const right = document.createElement('span');
-		right.textContent = value;
-		row.append(left, right);
-		details.append(row);
-	}
-	wrap.append(details);
-	return wrap;
-}
-
-function weatherStat(label, value) {
-	const col = document.createElement('div');
-	col.className = 'weather-stat';
-	const name = document.createElement('span');
-	name.className = 'weather-stat-label';
-	name.textContent = label.toUpperCase();
-	const val = document.createElement('span');
-	val.className = 'weather-stat-value';
-	val.textContent = value;
-	col.append(name, val);
-	return col;
+	return buildWeatherScreen({
+		weather: state.weather,
+		settings: weatherSettings(),
+		units: weatherUnits(),
+		onOpenSettings: () => go('settings'),
+		onRefreshWeather: () => refreshWeather(),
+	});
 }
 
 let weatherSearchAt = 0;
@@ -4513,172 +2939,6 @@ async function signOut() {
 	setStatus('Signed out. Local snapshot cleared from this device.');
 }
 
-function showRow(show) {
-	const special = show.feedUrl === 'saved-articles' || show.feedUrl === 'saved-videos';
-	const openShowAction = () => {
-		if (show.feedUrl === 'saved-articles') {
-			go('read');
-			return;
-		}
-		if (show.feedUrl === 'saved-videos') {
-			go('videos');
-			return;
-		}
-		state.showId = show.feedUrl;
-		go('show');
-	};
-	if (special) {
-		return listRow({
-			title: show.title,
-			subtitle: show.author || '',
-			onClick: openShowAction,
-		});
-	}
-	const row = document.createElement('div');
-	row.className = 'row show-row';
-	const open = document.createElement('button');
-	open.type = 'button';
-	open.className = 'copy row-open';
-	const body = document.createElement('span');
-	body.className = 'body';
-	body.textContent = show.title;
-	open.append(body);
-	if (show.author) {
-		const sub = document.createElement('span');
-		sub.className = 'sub';
-		sub.textContent = show.author;
-		open.append(sub);
-	}
-	open.addEventListener('click', openShowAction);
-	const del = iconButton('unsubscribe show', 'M5 5l8 8M13 5L5 13', () => unsubscribeShow(show));
-	del.classList.add('danger');
-	row.append(open, del);
-	row.addEventListener('contextmenu', (event) => {
-		event.preventDefault();
-		unsubscribeShow(show);
-	});
-	return row;
-}
-
-function episodeRow(episode, show, progress, actions = {}) {
-	return listRow({
-		title: episode.title,
-		subtitle: show?.title || '',
-		meta: formatDuration(progress?.positionMs || episode.durationMs),
-		dim: finished(progress) || skipped(progress),
-		trail: episodeActions(episode, progress, actions),
-		onClick: () => {
-			state.tab = 'episode';
-			state.showId = episode.showId;
-			state.episodeId = episode.id;
-			pushNavState();
-			render();
-		},
-	});
-}
-
-function podcastHitRow(hit) {
-	return listRow({
-		title: hit.title,
-		subtitle: hit.author || 'subscribe',
-		onClick: () => subscribeHit(hit),
-	});
-}
-
-function listRow({ title, subtitle = '', meta = '', dim = false, trail = null, onClick, onContextMenu }) {
-	const row = document.createElement('button');
-	row.type = 'button';
-	row.className = `row${dim ? ' done' : ''}`;
-	const copy = document.createElement('span');
-	copy.className = 'copy';
-	const body = document.createElement('span');
-	body.className = 'body';
-	body.textContent = title;
-	copy.append(body);
-	if (subtitle) {
-		const sub = document.createElement('span');
-		sub.className = 'sub';
-		sub.textContent = subtitle;
-		copy.append(sub);
-	}
-	row.append(copy);
-	if (meta) {
-		const side = document.createElement('span');
-		side.className = 'meta';
-		side.textContent = meta;
-		row.append(side);
-	}
-	if (trail) row.append(trail);
-	if (onClick) row.addEventListener('click', onClick);
-	if (onContextMenu) {
-		row.addEventListener('contextmenu', (event) => {
-			event.preventDefault();
-			onContextMenu(event);
-		});
-	}
-	return row;
-}
-
-function stockTrail(priceText, pctText, pctClass) {
-	const trail = document.createElement('span');
-	trail.className = 'trail';
-	if (priceText) {
-		const price = document.createElement('span');
-		price.className = 'price';
-		price.textContent = priceText;
-		trail.append(price);
-	}
-	if (pctText) {
-		const pct = document.createElement('span');
-		pct.className = pctClass;
-		pct.textContent = pctText;
-		trail.append(pct);
-	}
-	return trail;
-}
-
-function field(labelText, name, value, placeholder, type = 'text') {
-	const label = document.createElement('label');
-	const span = document.createElement('span');
-	span.textContent = labelText;
-	const input = document.createElement('input');
-	input.name = name;
-	input.type = type;
-	input.value = value || '';
-	input.placeholder = placeholder || '';
-	applyPasswordManagerAttrs(input, name, type);
-	input.autocapitalize = 'off';
-	input.spellcheck = false;
-	label.append(span, input);
-	return label;
-}
-
-function button(label, onClick, className) {
-	const el = document.createElement('button');
-	el.type = 'button';
-	el.className = className;
-	el.textContent = label;
-	el.addEventListener('click', onClick);
-	return el;
-}
-
-function iconButton(label, path, onClick, disabled = false) {
-	const el = document.createElement('button');
-	el.type = 'button';
-	el.className = 'ghost row-icon';
-	el.setAttribute('aria-label', label);
-	el.innerHTML = `<svg viewBox="0 0 18 18" width="18" height="18" aria-hidden="true"><path d="${path}" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
-	if (disabled) {
-		el.disabled = true;
-		return el;
-	}
-	el.addEventListener('click', (event) => {
-		event.stopPropagation();
-		onClick();
-	});
-	return el;
-}
-
 function nowPlayingBar() {
 	const podcastPlaying = Boolean(audio.src) && !audio.paused;
 	if (videoSpeak.playing) {
@@ -4712,51 +2972,6 @@ function nowPlayingBar() {
 		state.episodeId = episode.id;
 		render();
 	}, () => togglePlay(episode));
-}
-
-function mediaNowPlaying(title, show, playing, onOpen, onToggle) {
-	const wrap = document.createElement('div');
-	wrap.className = 'now-playing';
-	const copy = document.createElement('button');
-	copy.type = 'button';
-	copy.className = 'copy';
-	const label = document.createElement('span');
-	label.className = 'label';
-	label.textContent = 'now playing';
-	const titleEl = document.createElement('span');
-	titleEl.className = 'title';
-	titleEl.textContent = title;
-	copy.append(label, titleEl);
-	if (show) {
-		const sub = document.createElement('span');
-		sub.className = 'sub';
-		sub.textContent = show;
-		copy.append(sub);
-	}
-	copy.addEventListener('click', onOpen);
-	const play = document.createElement('button');
-	play.type = 'button';
-	play.className = 'ghost play';
-	play.setAttribute('aria-label', playing ? 'pause' : 'play');
-	play.innerHTML = playPauseSvg(playing);
-	play.addEventListener('click', onToggle);
-	wrap.append(copy, play);
-	return wrap;
-}
-
-function empty(text) {
-	const p = document.createElement('p');
-	p.className = 'empty';
-	p.textContent = text;
-	return p;
-}
-
-function section(text) {
-	const h = document.createElement('p');
-	h.className = 'hint';
-	h.style.marginTop = '1.25rem';
-	h.textContent = text;
-	return h;
 }
 
 function addItem(kind, text) {
@@ -5246,16 +3461,6 @@ function loadSpeed() {
 	}
 }
 
-function playPauseButton(paused, onClick) {
-	const el = document.createElement('button');
-	el.type = 'button';
-	el.className = 'play-toggle';
-	el.setAttribute('aria-label', paused ? 'play' : 'pause');
-	el.innerHTML = playPauseSvg(!paused);
-	el.addEventListener('click', onClick);
-	return el;
-}
-
 function clearSpeedMenu() {
 	document.querySelectorAll('.speed-menu').forEach((el) => el.remove());
 }
@@ -5418,12 +3623,6 @@ function seekTo(ms) {
 	updatePlayerChrome();
 }
 
-function setScrub(t, fill, knob) {
-	const pct = `${Math.min(1, Math.max(0, t)) * 100}%`;
-	if (fill) fill.style.width = pct;
-	if (knob) knob.style.left = pct;
-}
-
 function updatePlayerChrome() {
 	const bag = podcastsOf(state.doc);
 	const episode = bag.episodes.find((item) => item.id === state.episodeId);
@@ -5432,51 +3631,6 @@ function updatePlayerChrome() {
 	const el = document.getElementById('play-pos');
 	if (el) el.textContent = formatPosition(posMs, durMs);
 	setScrub(durMs ? posMs / durMs : 0, document.getElementById('play-scrub-fill'), document.getElementById('play-scrub-knob'));
-}
-
-function bindScrub(el, onFraction) {
-	const read = (event) => {
-		const rect = el.getBoundingClientRect();
-		if (!(rect.width > 0)) return;
-		const x = (event.touches ? event.touches[0].clientX : event.clientX) - rect.left;
-		onFraction(Math.min(1, Math.max(0, x / rect.width)));
-	};
-	el.addEventListener('pointerdown', (event) => {
-		event.preventDefault();
-		try {
-			el.setPointerCapture?.(event.pointerId);
-		} catch {
-			/* ignore capture errors */
-		}
-		read(event);
-		const move = (ev) => read(ev);
-		const up = () => {
-			el.removeEventListener('pointermove', move);
-			el.removeEventListener('pointerup', up);
-			el.removeEventListener('pointercancel', up);
-		};
-		el.addEventListener('pointermove', move);
-		el.addEventListener('pointerup', up);
-		el.addEventListener('pointercancel', up);
-	});
-}
-
-function notesWithTimestamps(plain) {
-	const wrap = document.createElement('p');
-	const hits = timestamps(plain);
-	let i = 0;
-	for (const hit of hits) {
-		if (hit.start > i) wrap.append(plain.slice(i, hit.start));
-		const link = document.createElement('button');
-		link.type = 'button';
-		link.className = 'stamp';
-		link.textContent = hit.raw;
-		link.addEventListener('click', () => seekTo(hit.positionMs));
-		wrap.append(link);
-		i = hit.end;
-	}
-	if (i < plain.length) wrap.append(plain.slice(i));
-	return wrap;
 }
 
 function openStock(symbol) {
@@ -5580,187 +3734,42 @@ function stockQuote() {
 }
 
 function stockDetailScreen() {
-	const wrap = document.createElement('div');
-	wrap.className = 'stock-detail';
-	const list = watchlist(state.doc);
-	const item = list.find((row) => String(row.symbol).toUpperCase() === state.stockSymbol) || { symbol: state.stockSymbol, name: '' };
-	const live = stockQuote();
-	const points = state.stockChart?.points || [];
-	const mark = state.stockScrub != null ? points[state.stockScrub] : null;
-	const price = mark?.close ?? live.price ?? item.price;
-	const base = scrubBaseline(points, state.stockRange, live.previousClose);
-	const change = mark && base ? mark.close - base : live.change;
-	const pct = mark && base ? ((mark.close - base) / base) * 100 : live.changePercent ?? item.changePercent;
-	const up = (pct ?? 0) >= 0;
-	const symbol = document.createElement('h2');
-	symbol.textContent = live.symbol || state.stockSymbol;
-	const name = document.createElement('p');
-	name.className = 'hint';
-	name.textContent = live.name || item.name || '';
-	const priceEl = document.createElement('h2');
-	priceEl.id = 'stock-price';
-	priceEl.textContent = formatPrice(price, live.currency || item.currency);
-	const changeEl = document.createElement('p');
-	changeEl.id = 'stock-change';
-	changeEl.className = `hint ${up ? 'up' : 'down'}`;
-	changeEl.textContent = [formatChange(change), formatPercent(pct)].filter(Boolean).join('  ');
-	wrap.append(symbol, name, priceEl, changeEl);
-	const date = document.createElement('p');
-	date.className = 'hint';
-	date.id = 'stock-date';
-	date.textContent = mark ? formatChartTime(mark.time, state.stockRange) : '';
-	wrap.append(date);
-	const extended = document.createElement('p');
-	extended.id = 'stock-extended';
-	const extLine = mark ? '' : formatExtended(live);
-	extended.className = `hint ${(live.extendedChange ?? 0) >= 0 ? 'up' : 'down'}`;
-	extended.textContent = extLine;
-	if (!extLine) extended.classList.add('hidden');
-	wrap.append(extended);
-	wrap.append(stockChartEl(points, up, state.stockScrub));
-	const ranges = document.createElement('div');
-	ranges.className = 'ranges';
-	for (const row of STOCK_RANGES) {
-		const btn = button(row.label, () => {
-			state.stockRange = row.label;
+	return buildStockDetailScreen({
+		doc: state.doc,
+		stockSymbol: state.stockSymbol,
+		stockRange: state.stockRange,
+		stockChart: state.stockChart,
+		stockDetails: state.stockDetails,
+		stockScrub: state.stockScrub,
+		live: stockQuote(),
+		onSelectRange: (label) => {
+			state.stockRange = label;
 			state.stockScrub = null;
 			state.stockChart = null;
 			render();
 			loadStockChart();
-		}, row.label === state.stockRange ? 'primary' : 'ghost');
-		ranges.append(btn);
-	}
-	wrap.append(ranges);
-	for (const row of quoteStats(live)) wrap.append(statRow(row));
-	const cagrHead = document.createElement('p');
-	cagrHead.className = 'hint cagr-label';
-	cagrHead.textContent = 'CAGR';
-	wrap.append(cagrHead);
-	for (const row of cagrStats(state.stockDetails?.cagr)) wrap.append(statRow(row));
-	return wrap;
-}
-
-function statRow(row) {
-	const line = document.createElement('div');
-	line.className = 'stat-row';
-	const left = document.createElement('div');
-	const leftLabel = document.createElement('span');
-	leftLabel.className = 'hint';
-	leftLabel.textContent = String(row.leftLabel ?? '');
-	const leftVal = document.createElement('div');
-	leftVal.textContent = String(row.leftValue ?? '');
-	left.append(leftLabel, leftVal);
-	const right = document.createElement('div');
-	right.className = 'stat-right';
-	const rightLabel = document.createElement('span');
-	rightLabel.className = 'hint';
-	rightLabel.textContent = String(row.rightLabel ?? '');
-	const rightVal = document.createElement('div');
-	rightVal.textContent = String(row.rightValue ?? '');
-	right.append(rightLabel, rightVal);
-	line.append(left, right);
-	return line;
-}
-
-function stockChartCoords(points, w = 320, h = 140) {
-	const ys = points.map((p) => p.close);
-	const min = Math.min(...ys);
-	const max = Math.max(...ys);
-	const span = max - min || 1;
-	const dx = points.length > 1 ? w / (points.length - 1) : w;
-	return points.map((p, i) => [i * dx, h - ((p.close - min) / span) * h]);
-}
-
-function stockChartEl(points, up, selectedIndex) {
-	const box = document.createElement('div');
-	box.className = `stock-chart${up ? ' up' : ' down'}`;
-	if (!points.length) {
-		box.append(empty('Loading chart…'));
-		return box;
-	}
-	const w = 320;
-	const h = 140;
-	const coords = stockChartCoords(points, w, h);
-	const line = coords.map((c, i) => `${i ? 'L' : 'M'}${c[0].toFixed(1)},${c[1].toFixed(1)}`).join(' ');
-	const fill = `${line} L${w},${h} L0,${h} Z`;
-	const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
-	svg.setAttribute('viewBox', `0 0 ${w} ${h}`);
-	svg.setAttribute('preserveAspectRatio', 'none');
-	svg.innerHTML = `<path class="fill" d="${fill}"></path><path class="line" d="${line}"></path>`;
-	const hairline = document.createElementNS('http://www.w3.org/2000/svg', 'line');
-	hairline.id = 'stock-scrub-line';
-	hairline.setAttribute('class', 'mark');
-	hairline.setAttribute('y1', '0');
-	hairline.setAttribute('y2', String(h));
-	const dot = document.createElementNS('http://www.w3.org/2000/svg', 'circle');
-	dot.id = 'stock-scrub-dot';
-	dot.setAttribute('class', 'mark');
-	dot.setAttribute('r', '3.5');
-	if (selectedIndex != null && coords[selectedIndex]) {
-		const [x, y] = coords[selectedIndex];
-		hairline.setAttribute('x1', String(x));
-		hairline.setAttribute('x2', String(x));
-		dot.setAttribute('cx', String(x));
-		dot.setAttribute('cy', String(y));
-	} else {
-		hairline.setAttribute('visibility', 'hidden');
-		dot.setAttribute('visibility', 'hidden');
-	}
-	svg.append(hairline, dot);
-	bindScrub(box, (t) => {
-		state.stockScrub = indexAt(t * 100, 100, points.length);
-		paintStockScrub(points, coords);
+		},
+		onScrubIndex: (idx, points, coords) => {
+			state.stockScrub = idx;
+			paintStockScrubDom({
+				points,
+				coords,
+				live: stockQuote(),
+				stockRange: state.stockRange,
+				stockScrub: state.stockScrub,
+			});
+		},
+		onEndScrub: (points, coords) => {
+			state.stockScrub = null;
+			paintStockScrubDom({
+				points,
+				coords,
+				live: stockQuote(),
+				stockRange: state.stockRange,
+				stockScrub: state.stockScrub,
+			});
+		},
 	});
-	const endScrub = () => {
-		state.stockScrub = null;
-		paintStockScrub(points, coords);
-	};
-	box.addEventListener('pointerup', endScrub);
-	box.addEventListener('pointercancel', endScrub);
-	box.append(svg);
-	return box;
-}
-
-function paintStockScrub(points, coords = null) {
-	const live = stockQuote();
-	const mark = state.stockScrub != null ? points[state.stockScrub] : null;
-	const price = mark?.close ?? live.price;
-	const base = scrubBaseline(points, state.stockRange, live.previousClose);
-	const change = mark && base ? mark.close - base : live.change;
-	const pct = mark && base ? ((mark.close - base) / base) * 100 : live.changePercent;
-	const up = (pct ?? 0) >= 0;
-	const priceEl = document.getElementById('stock-price');
-	const changeEl = document.getElementById('stock-change');
-	const dateEl = document.getElementById('stock-date');
-	if (priceEl) priceEl.textContent = formatPrice(price, live.currency);
-	if (changeEl) {
-		changeEl.className = `hint ${up ? 'up' : 'down'}`;
-		changeEl.textContent = [formatChange(change), formatPercent(pct)].filter(Boolean).join('  ');
-	}
-	if (dateEl) dateEl.textContent = mark ? formatChartTime(mark.time, state.stockRange) : '';
-	const extEl = document.getElementById('stock-extended');
-	if (extEl) {
-		const line = mark ? '' : formatExtended(live);
-		extEl.textContent = line;
-		extEl.classList.toggle('hidden', !line);
-	}
-	const hairline = document.getElementById('stock-scrub-line');
-	const dot = document.getElementById('stock-scrub-dot');
-	if (hairline && dot) {
-		const pts = coords || (points.length ? stockChartCoords(points) : []);
-		const pos = state.stockScrub != null ? pts[state.stockScrub] : null;
-		if (pos) {
-			hairline.setAttribute('x1', String(pos[0]));
-			hairline.setAttribute('x2', String(pos[0]));
-			hairline.removeAttribute('visibility');
-			dot.setAttribute('cx', String(pos[0]));
-			dot.setAttribute('cy', String(pos[1]));
-			dot.removeAttribute('visibility');
-		} else {
-			hairline.setAttribute('visibility', 'hidden');
-			dot.setAttribute('visibility', 'hidden');
-		}
-	}
 }
 
 function fileInput() {
@@ -5790,709 +3799,6 @@ function fileInput() {
 		}
 	});
 	input.click();
-}
-
-const VIDEO_SPEED_KEY = 'builder-launcher-web-video-speed';
-const videoAudio = new Audio();
-videoAudio.preload = 'none';
-const videoEl = document.createElement('video');
-videoEl.className = 'video-frame';
-videoEl.controls = true;
-videoEl.playsInline = true;
-videoEl.preload = 'none';
-const videoSpeak = {
-	id: null,
-	playing: false,
-	title: '',
-	audioOnly: false,
-	picture: '',
-	audioUrl: '',
-	muxed: false,
-	picked: null,
-	quality: 'auto',
-	speed: loadVideoSpeed(),
-	floatingHidden: false,
-	returnTab: 'videos',
-	pendingSeekSec: 0,
-	lastSavedAt: 0,
-	lastSavedPos: -1,
-};
-let syncingVideo = false;
-let floatingVideoCtrl = null;
-
-function loadVideoSpeed() {
-	try {
-		const n = Number(localStorage.getItem(VIDEO_SPEED_KEY));
-		return VIDEO_SPEED_STEPS.includes(n) ? n : 1;
-	} catch {
-		return 1;
-	}
-}
-
-function getFloatingVideo() {
-	if (!floatingVideoCtrl) {
-		floatingVideoCtrl = createFloatingVideoController({
-			videoEl,
-			onTogglePlay: () => {
-				if (videoSpeak.playing) pauseSavedVideo();
-				else resumeSavedVideo().catch((err) => setStatus(err.message || 'Could not play that video.'));
-			},
-			onExpand: () => {
-				if (!videoSpeak.id) return;
-				state.videoId = videoSpeak.id;
-				go('video');
-			},
-			onTogglePip: () => {
-				toggleVideoPip().catch((err) => setStatus(err.message || 'Could not toggle Picture-in-Picture.'));
-			},
-			onClose: () => {
-				videoSpeak.floatingHidden = true;
-				pauseSavedVideo();
-				syncFloatingVideo();
-			},
-		});
-	}
-	return floatingVideoCtrl;
-}
-
-function isVideoPipActive() {
-	return typeof document !== 'undefined' && document.pictureInPictureElement === videoEl;
-}
-
-function syncFloatingVideo() {
-	if (typeof document === 'undefined' || !document.body) return;
-	getFloatingVideo().sync({
-		tab: state.tab,
-		videoSpeak,
-		pipSupported: canUseBrowserPip(document, videoEl),
-		pipActive: isVideoPipActive(),
-	});
-}
-
-function videoUsesMuxed() {
-	return Boolean(videoSpeak.muxed && !videoSpeak.audioOnly && videoSpeak.picture);
-}
-
-function videoUsesSplit() {
-	return Boolean(!videoSpeak.muxed && !videoSpeak.audioOnly && videoSpeak.picture && videoSpeak.audioUrl);
-}
-
-function videoCurrentTimeSec() {
-	const el = videoUsesMuxed() || videoUsesSplit() ? videoEl : videoAudio;
-	const t = Number(el?.currentTime);
-	return Number.isFinite(t) && t > 0 ? t : 0;
-}
-
-function videoDurationSec(video = null) {
-	const el = videoUsesMuxed() || videoUsesSplit() ? videoEl : videoAudio;
-	if (Number.isFinite(el?.duration) && el.duration > 0) return el.duration;
-	const ms = Number(videoSpeak.picked?.durationMs || video?.durationMs || 0);
-	return ms > 0 ? ms / 1000 : 0;
-}
-
-function videoResolverUrl() {
-	return videoResolverQuery(state.doc?.settings?.videoResolverUrl || '');
-}
-
-function updateVideoPlayButton() {
-	const btn = document.getElementById('video-play-btn');
-	if (!btn) return;
-	const playing = videoSpeak.playing && videoSpeak.id === state.videoId;
-	btn.textContent = playing ? 'pause' : 'play';
-}
-
-function updateVideoChrome() {
-	updateVideoPlayButton();
-	getFloatingVideo().updateState({
-		playing: videoSpeak.playing,
-		pipActive: isVideoPipActive(),
-	});
-	const pipBtn = document.getElementById('video-pip-btn');
-	if (pipBtn) {
-		const active = isVideoPipActive();
-		pipBtn.textContent = active ? 'exit PiP' : 'PiP';
-		pipBtn.setAttribute('aria-pressed', active ? 'true' : 'false');
-		pipBtn.className = active ? 'primary' : 'ghost';
-	}
-	if (state.tab !== 'video') return;
-	const video = videosOf(state.doc).videos.find((item) => item.id === state.videoId);
-	if (!video) return;
-	const active = videoSpeak.id === video.id;
-	const saved = videoProgressFor(videosOf(state.doc).progress, video.id);
-	const durMs = active
-		? Math.round(videoDurationSec(video) * 1000)
-		: Math.max(0, Number(video.durationMs || saved?.durationMs || 0));
-	const posMs = active
-		? (videoSpeak.pendingSeekSec > 0 && videoCurrentTimeSec() < 0.5
-			? Math.round(videoSpeak.pendingSeekSec * 1000)
-			: Math.round(videoCurrentTimeSec() * 1000))
-		: Math.max(0, Number(saved?.positionMs || 0));
-	const timeEl = document.getElementById('video-time');
-	if (timeEl) timeEl.textContent = videoTimeLabel(posMs, durMs);
-	setScrub(durMs > 0 ? posMs / durMs : 0, document.getElementById('video-scrub-fill'), document.getElementById('video-scrub-knob'));
-	const chapters = active && Array.isArray(videoSpeak.picked?.chapters) ? videoSpeak.picked.chapters : [];
-	if (chapters.length) {
-		const idx = activeChapterIndex(chapters, posMs);
-		document.querySelectorAll('.video-chapter').forEach((node) => {
-			node.classList.toggle('active', Number(node.dataset.chapterIndex) === idx);
-		});
-	}
-}
-
-function checkpointVideo(force = false, ended = false) {
-	if (!videoSpeak.id || !state.doc) return;
-	const el = videoUsesMuxed() || videoUsesSplit() ? videoEl : videoAudio;
-	const posSec = videoCurrentTimeSec();
-	const posMs = Math.round(posSec * 1000);
-	const bag = videosOf(state.doc);
-	const prev = videoProgressFor(bag.progress, videoSpeak.id);
-	if (videoSpeak.pendingSeekSec > 0) {
-		if (Math.abs(posSec - videoSpeak.pendingSeekSec) < 1.5) videoSpeak.pendingSeekSec = 0;
-		else if (!ended) return;
-	}
-	if ((el?.readyState || 0) < 1 && posMs === 0 && (prev?.positionMs || 0) > 0 && !ended) return;
-	const now = Date.now();
-	if (
-		!shouldCheckpointVideo({
-			activeId: videoSpeak.id,
-			positionMs: posMs,
-			lastSavedAt: videoSpeak.lastSavedAt,
-			lastSavedPos: videoSpeak.lastSavedPos,
-			now,
-			force: force || ended,
-		})
-	) {
-		return;
-	}
-	const savedVideo = bag.videos.find((item) => item.id === videoSpeak.id);
-	const durMs = Math.round(videoDurationSec(savedVideo) * 1000) || prev?.durationMs || 0;
-	videoSpeak.lastSavedAt = now;
-	videoSpeak.lastSavedPos = posMs;
-	state.doc = {
-		...state.doc,
-		videos: {
-			...bag,
-			progress: upsertVideoProgress(bag.progress, {
-				videoId: videoSpeak.id,
-				positionMs: ended && durMs > 0 ? durMs : posMs,
-				durationMs: durMs,
-				lastPlayedAt: now,
-			}),
-		},
-	};
-	state.dirty = true;
-	saveSnapshot(state.doc);
-	maybeSyncSave();
-}
-
-function setVideoSpeed(rate) {
-	const next = VIDEO_SPEED_STEPS.includes(Number(rate)) ? Number(rate) : 1;
-	videoSpeak.speed = next;
-	videoEl.playbackRate = next;
-	videoAudio.playbackRate = next;
-	try {
-		localStorage.setItem(VIDEO_SPEED_KEY, String(next));
-	} catch {
-		/* private mode */
-	}
-	const select = document.getElementById('video-speed');
-	if (select && Number(select.value) !== next) select.value = String(next);
-}
-
-function seekSavedVideoMs(video, ms) {
-	if (!video) return;
-	const durMs = videoSpeak.id === video.id
-		? Math.round(videoDurationSec(video) * 1000)
-		: Math.max(0, Number(video.durationMs || 0));
-	const clampedMs = Math.max(0, durMs > 0 ? Math.min(durMs, Math.round(ms)) : Math.round(ms));
-	const sec = clampedMs / 1000;
-	if (videoSpeak.id === video.id) {
-		syncingVideo = true;
-		try {
-			videoSpeak.pendingSeekSec = 0;
-			if (videoUsesMuxed() || videoUsesSplit()) {
-				try { videoEl.currentTime = sec; } catch { /* ignore */ }
-			}
-			if (videoUsesSplit() || videoSpeak.audioOnly || !videoSpeak.picture) {
-				try { videoAudio.currentTime = sec; } catch { /* ignore */ }
-			}
-		} finally {
-			syncingVideo = false;
-		}
-		checkpointVideo(true);
-		updateVideoChrome();
-		return;
-	}
-	ensureDoc();
-	const bag = videosOf(state.doc);
-	const now = Date.now();
-	state.doc = {
-		...state.doc,
-		videos: {
-			...bag,
-			progress: upsertVideoProgress(bag.progress, {
-				videoId: video.id,
-				positionMs: clampedMs,
-				durationMs: durMs,
-				lastPlayedAt: now,
-			}),
-		},
-	};
-	state.dirty = true;
-	saveSnapshot(state.doc);
-	maybeSyncSave();
-	updateVideoChrome();
-}
-
-function skipSavedVideoMs(video, deltaMs) {
-	if (!video) return;
-	const active = videoSpeak.id === video.id;
-	const saved = videoProgressFor(videosOf(state.doc).progress, video.id);
-	const baseMs = active ? Math.round(videoCurrentTimeSec() * 1000) : Math.max(0, Number(saved?.positionMs || 0));
-	seekSavedVideoMs(video, baseMs + deltaMs);
-}
-
-async function toggleVideoPip() {
-	if (!canUseBrowserPip(document, videoEl)) return;
-	if (isVideoPipActive()) {
-		await document.exitPictureInPicture();
-	} else {
-		await videoEl.requestPictureInPicture();
-	}
-	updateVideoChrome();
-}
-
-function requestVideoFullscreen() {
-	if (typeof videoEl.requestFullscreen === 'function') {
-		videoEl.requestFullscreen().catch(() => {});
-	} else if (typeof videoEl.webkitEnterFullscreen === 'function') {
-		try { videoEl.webkitEnterFullscreen(); } catch { /* ignore */ }
-	}
-}
-
-function floatCurrentVideo() {
-	videoSpeak.floatingHidden = false;
-	const target = videoSpeak.returnTab && videoSpeak.returnTab !== 'video' ? videoSpeak.returnTab : 'videos';
-	go(target);
-}
-
-function notifyVideoState(playing) {
-	videoSpeak.playing = playing;
-	if (playbackOwner === 'video' && navigator.mediaSession) {
-		navigator.mediaSession.playbackState = playing ? 'playing' : 'paused';
-	}
-	if (state.tab === 'video') updateVideoPlayButton();
-	else {
-		getFloatingVideo().updateState({ playing, pipActive: isVideoPipActive() });
-		if (state.tab === 'home' || state.tab === 'pods') render();
-	}
-}
-
-function pauseSavedVideo() {
-	syncingVideo = true;
-	try {
-		videoEl.pause();
-		videoAudio.pause();
-	} finally {
-		syncingVideo = false;
-	}
-	checkpointVideo(true);
-	notifyVideoState(false);
-}
-
-function resumeSavedVideo() {
-	if (!videoSpeak.id) return Promise.resolve();
-	playbackOwner = 'video';
-	readStop(true);
-	audio.pause();
-	videoEl.playbackRate = videoSpeak.speed;
-	videoAudio.playbackRate = videoSpeak.speed;
-	if (videoUsesMuxed()) {
-		videoAudio.pause();
-		return videoEl.play();
-	}
-	if (videoUsesSplit()) {
-		videoEl.muted = true;
-		if (Math.abs(videoAudio.currentTime - videoEl.currentTime) > 0.3) {
-			try { videoAudio.currentTime = videoEl.currentTime; } catch { /* ignore */ }
-		}
-		return Promise.all([videoEl.play().catch(() => {}), videoAudio.play()]);
-	}
-	return videoAudio.play();
-}
-
-function seekVideoWhenReady(el, seconds) {
-	if (!(seconds > 0)) return;
-	const apply = () => {
-		try { el.currentTime = seconds; } catch { /* ignore */ }
-	};
-	if (el.readyState >= 1) apply();
-	else el.addEventListener('loadedmetadata', apply, { once: true });
-}
-
-videoEl.addEventListener('loadedmetadata', () => {
-	videoEl.playbackRate = videoSpeak.speed;
-	updateVideoChrome();
-});
-videoEl.addEventListener('timeupdate', () => {
-	if (videoUsesSplit() && !syncingVideo && !videoEl.paused && Math.abs(videoAudio.currentTime - videoEl.currentTime) > 0.6) {
-		try { videoAudio.currentTime = videoEl.currentTime; } catch { /* ignore */ }
-	}
-	if (videoUsesMuxed() || videoUsesSplit()) {
-		checkpointVideo(false);
-		updateVideoChrome();
-	}
-});
-videoEl.addEventListener('play', () => {
-	videoEl.playbackRate = videoSpeak.speed;
-	if (videoUsesSplit() && !syncingVideo) {
-		syncingVideo = true;
-		try {
-			videoAudio.playbackRate = videoSpeak.speed;
-			if (Math.abs(videoAudio.currentTime - videoEl.currentTime) > 0.3) {
-				try { videoAudio.currentTime = videoEl.currentTime; } catch { /* ignore */ }
-			}
-			if (videoAudio.paused) videoAudio.play().catch(() => {});
-		} finally {
-			syncingVideo = false;
-		}
-	}
-	if (videoUsesMuxed() || videoUsesSplit()) notifyVideoState(true);
-});
-videoEl.addEventListener('pause', () => {
-	if (videoUsesSplit() && !syncingVideo) {
-		syncingVideo = true;
-		try {
-			if (!videoAudio.paused) videoAudio.pause();
-		} finally {
-			syncingVideo = false;
-		}
-	}
-	if (videoUsesMuxed() || videoUsesSplit()) {
-		checkpointVideo(true);
-		notifyVideoState(false);
-	}
-});
-videoEl.addEventListener('seeking', () => {
-	if (videoUsesSplit() && !syncingVideo) {
-		try { videoAudio.currentTime = videoEl.currentTime; } catch { /* ignore */ }
-	}
-});
-videoEl.addEventListener('seeked', () => {
-	if (videoUsesSplit() && !syncingVideo) {
-		try { videoAudio.currentTime = videoEl.currentTime; } catch { /* ignore */ }
-	}
-	if (videoUsesMuxed() || videoUsesSplit()) {
-		checkpointVideo(true);
-		updateVideoChrome();
-	}
-});
-videoEl.addEventListener('ended', () => {
-	if (videoUsesSplit() && !syncingVideo && !videoAudio.paused) {
-		syncingVideo = true;
-		try { videoAudio.pause(); } finally { syncingVideo = false; }
-	}
-	if (videoUsesMuxed() || videoUsesSplit()) {
-		checkpointVideo(true, true);
-		notifyVideoState(false);
-		updateVideoChrome();
-	}
-});
-videoEl.addEventListener('waiting', () => {
-	if (videoUsesSplit() && !syncingVideo && !videoAudio.paused) {
-		syncingVideo = true;
-		try { videoAudio.pause(); } finally { syncingVideo = false; }
-	}
-});
-videoEl.addEventListener('playing', () => {
-	if (videoUsesSplit() && !syncingVideo) {
-		syncingVideo = true;
-		try {
-			videoAudio.playbackRate = videoSpeak.speed;
-			if (Math.abs(videoAudio.currentTime - videoEl.currentTime) > 0.3) {
-				try { videoAudio.currentTime = videoEl.currentTime; } catch { /* ignore */ }
-			}
-			if (videoAudio.paused && !videoEl.paused) videoAudio.play().catch(() => {});
-		} finally {
-			syncingVideo = false;
-		}
-	}
-});
-videoEl.addEventListener('ratechange', () => {
-	if (videoUsesSplit()) videoAudio.playbackRate = videoEl.playbackRate;
-});
-videoEl.addEventListener('enterpictureinpicture', () => {
-	if (videoUsesSplit() && !syncingVideo) {
-		syncingVideo = true;
-		try {
-			videoAudio.playbackRate = videoEl.playbackRate;
-			if (Math.abs(videoAudio.currentTime - videoEl.currentTime) > 0.3) {
-				try { videoAudio.currentTime = videoEl.currentTime; } catch { /* ignore */ }
-			}
-			if (!videoEl.paused && videoAudio.paused) videoAudio.play().catch(() => {});
-		} finally {
-			syncingVideo = false;
-		}
-	}
-	updateVideoChrome();
-});
-videoEl.addEventListener('leavepictureinpicture', () => {
-	updateVideoChrome();
-});
-
-videoAudio.addEventListener('loadedmetadata', () => {
-	videoAudio.playbackRate = videoSpeak.speed;
-	updateVideoChrome();
-});
-videoAudio.addEventListener('timeupdate', () => {
-	if (!videoUsesMuxed() && !videoUsesSplit()) {
-		checkpointVideo(false);
-		updateVideoChrome();
-	}
-});
-videoAudio.addEventListener('play', () => {
-	videoAudio.playbackRate = videoSpeak.speed;
-	if (videoUsesSplit() && !syncingVideo && videoEl.paused) {
-		syncingVideo = true;
-		try {
-			if (Math.abs(videoEl.currentTime - videoAudio.currentTime) > 0.3) {
-				try { videoEl.currentTime = videoAudio.currentTime; } catch { /* ignore */ }
-			}
-			videoEl.play().catch(() => {});
-		} finally {
-			syncingVideo = false;
-		}
-	}
-	if (!videoUsesMuxed()) notifyVideoState(true);
-});
-videoAudio.addEventListener('pause', () => {
-	if (videoUsesSplit() && !syncingVideo && !videoEl.paused) {
-		syncingVideo = true;
-		try { videoEl.pause(); } finally { syncingVideo = false; }
-	}
-	if (!videoUsesMuxed()) {
-		checkpointVideo(true);
-		notifyVideoState(false);
-	}
-});
-videoAudio.addEventListener('seeked', () => {
-	if (!videoUsesMuxed() && !videoUsesSplit()) {
-		checkpointVideo(true);
-		updateVideoChrome();
-	}
-});
-videoAudio.addEventListener('ended', () => {
-	if (!videoUsesMuxed() && !videoUsesSplit()) {
-		checkpointVideo(true, true);
-		notifyVideoState(false);
-		updateVideoChrome();
-	}
-});
-
-async function resolveVideo(raw) {
-	const res = await apiFetch(buildVideoResolveUrl(raw, videoResolverUrl()), {
-		token: state.account?.token || '',
-	});
-	const data = await res.json().catch(() => ({}));
-	if (!res.ok) throw new Error(data.error || 'Could not play that video.');
-	return data;
-}
-
-async function searchYouTubeVideos(query) {
-	const q = String(query || '').trim();
-	if (!q) return;
-	state.videoSearchQuery = q;
-	state.videoSearching = true;
-	state.videoSearchHits = [];
-	state.draft = '';
-	if (state.tab !== 'videos') go('videos');
-	setStatus(`Searching “${q}”…`);
-	try {
-		const res = await apiFetch(buildVideoSearchUrl(q, videoResolverUrl()), {
-			token: state.account?.token || '',
-		});
-		const data = await res.json().catch(() => ({}));
-		if (!res.ok) throw new Error(data.error || 'Could not search videos.');
-		state.videoSearchHits = Array.isArray(data.results) ? data.results : [];
-		state.status = state.videoSearchHits.length
-			? `Found ${state.videoSearchHits.length} videos.`
-			: 'No videos found.';
-	} catch (err) {
-		state.videoSearchHits = [];
-		state.status = err.message || 'Could not search videos.';
-	} finally {
-		state.videoSearching = false;
-		render();
-	}
-}
-
-async function submitVideo(text) {
-	const raw = String(text || '').trim();
-	if (!raw) return;
-	if (!isVideoUrlInput(raw)) {
-		await searchYouTubeVideos(raw);
-		return;
-	}
-	state.busy = true;
-	setStatus('Opening video…');
-	try {
-		const picked = await resolveVideo(raw);
-		const id = `v${picked.id}`;
-		const bag = videosOf(state.doc);
-		mutate({
-			videos: {
-				videos: addVideo(bag.videos, {
-					id,
-					url: `https://www.youtube.com/watch?v=${picked.id}`,
-					title: picked.title,
-					author: picked.author,
-					durationMs: picked.durationMs,
-				}),
-				progress: bag.progress,
-				deletedIds: deletedVideoIdsAfterAdd(bag.deletedIds, id),
-				deletedAt: deletedVideoAtAfterAdd(bag.deletedAt, id),
-			},
-		});
-		state.videoId = id;
-		state.draft = '';
-		videoSpeak.floatingHidden = false;
-		go('video');
-		await playSavedVideo(videosOf(state.doc).videos.find((item) => item.id === id), Boolean(videoSpeak.audioOnly), picked);
-	} catch (err) {
-		setStatus(err.message || 'Could not play that video.');
-	} finally {
-		state.busy = false;
-	}
-}
-
-async function playSavedVideo(video, audioOnly = false, resolved = null) {
-	if (!video) return;
-	playbackOwner = 'video';
-	readStop(true);
-	audio.pause();
-	const freshVideo = videoSpeak.id !== video.id;
-	let picked = resolved || (videoSpeak.id === video.id ? videoSpeak.picked : null);
-	if (!picked) {
-		try {
-			picked = await resolveVideo(video.url);
-		} catch (err) {
-			if (playbackOwner !== 'video') return;
-			throw err;
-		}
-	}
-	if (playbackOwner !== 'video') return;
-	const desiredQuality = freshVideo ? (audioOnly ? 'audio' : 'auto') : (audioOnly ? 'audio' : videoSpeak.quality);
-	const plan = selectVideoQualityPlan(picked, desiredQuality, audioOnly);
-	videoSpeak.id = video.id;
-	videoSpeak.title = video.title;
-	videoSpeak.audioOnly = Boolean(plan.audioOnly);
-	videoSpeak.quality = plan.quality;
-	videoSpeak.picture = plan.videoUrl;
-	videoSpeak.audioUrl = plan.audioUrl;
-	videoSpeak.muxed = Boolean(plan.muxed);
-	videoSpeak.picked = picked;
-	videoSpeak.floatingHidden = false;
-	const savedRow = videoProgressFor(videosOf(state.doc).progress, video.id);
-	const resumeSec = freshVideo ? videoResumeSeconds(savedRow, picked.durationMs || video.durationMs) : 0;
-	videoSpeak.pendingSeekSec = resumeSec > 0 ? resumeSec : 0;
-	if (plan.useVideo) {
-		videoEl.muted = plan.muteVideo;
-		videoEl.playbackRate = videoSpeak.speed;
-		if (!sameMediaSrc(videoEl, plan.videoUrl)) videoEl.src = plan.videoUrl;
-		if (resumeSec > 0) seekVideoWhenReady(videoEl, resumeSec);
-	} else {
-		videoEl.pause();
-	}
-	if (plan.useAudio) {
-		videoAudio.playbackRate = videoSpeak.speed;
-		if (!sameMediaSrc(videoAudio, plan.audioUrl)) videoAudio.src = plan.audioUrl;
-		if (resumeSec > 0) seekVideoWhenReady(videoAudio, resumeSec);
-	} else {
-		videoAudio.pause();
-	}
-	render();
-	if (plan.useVideo && !plan.useAudio) {
-		await videoEl.play();
-	} else if (plan.useVideo && plan.useAudio) {
-		await Promise.all([videoEl.play().catch(() => {}), videoAudio.play()]);
-	} else if (plan.useAudio) {
-		await videoAudio.play();
-	}
-	if (playbackOwner !== 'video') {
-		pauseSavedVideo();
-		return;
-	}
-	publishVideoSession(video);
-	updateVideoChrome();
-}
-
-async function selectVideoQuality(video, qualityId) {
-	if (!video) return;
-	const wantAudio = qualityId === 'audio';
-	const active = videoSpeak.id === video.id && videoSpeak.picked;
-	if (!active) {
-		videoSpeak.audioOnly = wantAudio;
-		videoSpeak.quality = qualityId || 'auto';
-		render();
-		return;
-	}
-	const pos = videoCurrentTimeSec();
-	const wasPlaying = videoSpeak.playing;
-	pauseSavedVideo();
-	const plan = selectVideoQualityPlan(videoSpeak.picked, qualityId, wantAudio);
-	videoSpeak.audioOnly = Boolean(plan.audioOnly);
-	videoSpeak.quality = plan.quality;
-	videoSpeak.picture = plan.videoUrl;
-	videoSpeak.audioUrl = plan.audioUrl;
-	videoSpeak.muxed = Boolean(plan.muxed);
-	videoSpeak.pendingSeekSec = pos > 0 ? pos : 0;
-	if (plan.useVideo) {
-		videoEl.muted = plan.muteVideo;
-		videoEl.playbackRate = videoSpeak.speed;
-		if (!sameMediaSrc(videoEl, plan.videoUrl)) videoEl.src = plan.videoUrl;
-		seekVideoWhenReady(videoEl, pos);
-	} else {
-		videoEl.pause();
-	}
-	if (plan.useAudio) {
-		videoAudio.playbackRate = videoSpeak.speed;
-		if (!sameMediaSrc(videoAudio, plan.audioUrl)) videoAudio.src = plan.audioUrl;
-		seekVideoWhenReady(videoAudio, pos);
-	} else {
-		videoAudio.pause();
-	}
-	render();
-	if (wasPlaying) {
-		await resumeSavedVideo().catch((err) => setStatus(err.message || 'Could not play that video.'));
-	}
-	updateVideoChrome();
-}
-
-async function toggleVideoAudioOnly(video) {
-	const nextQuality = videoSpeak.audioOnly ? 'auto' : 'audio';
-	await selectVideoQuality(video, nextQuality);
-}
-
-function removeVideo(id) {
-	if (videoSpeak.id === id) {
-		pauseSavedVideo();
-		videoSpeak.id = null;
-		videoSpeak.title = '';
-		videoSpeak.picture = '';
-		videoSpeak.audioUrl = '';
-		videoSpeak.muxed = false;
-		videoSpeak.picked = null;
-		videoSpeak.quality = 'auto';
-		videoSpeak.floatingHidden = false;
-		videoSpeak.pendingSeekSec = 0;
-		videoSpeak.lastSavedAt = 0;
-		videoSpeak.lastSavedPos = -1;
-		syncFloatingVideo();
-	}
-	if (state.videoId === id) state.videoId = null;
-	const current = videosOf(state.doc);
-	mutate({ videos: deleteVideo(current, id, Date.now()) });
-	if (state.tab === 'video') go('videos');
 }
 
 const readSpeak = {
@@ -7447,202 +4753,46 @@ function paintArticleDownload(articleId) {
 	document.querySelectorAll(`[data-download-for="${CSS.escape(articleId)}"]`).forEach((el) => fillArticleDownload(el, article));
 }
 
-function videosScreen() {
-	const bag = videosOf(state.doc);
-	return buildVideosScreen({
-		videos: bag.videos,
-		progress: bag.progress,
-		searchQuery: state.videoSearchQuery,
-		searchHits: state.videoSearchHits,
-		searching: state.videoSearching,
-		onClearSearch: () => {
-			state.videoSearchQuery = '';
-			state.videoSearchHits = [];
-			state.videoSearching = false;
-			render();
-		},
-		onPickSearchHit: (hit) => {
-			if (hit?.url) submitVideo(hit.url);
-		},
-		onOpenVideo: (video) => {
-			state.videoId = video.id;
-			go('video');
-		},
-		onRemoveVideo: (id) => removeVideo(id),
-		empty,
-		button,
-	});
-}
-
-function videoScreen() {
-	const bag = videosOf(state.doc);
-	const video = bag.videos.find((item) => item.id === state.videoId);
-	const active = Boolean(video && videoSpeak.id === video.id);
-	const saved = video ? videoProgressFor(bag.progress, video.id) : null;
-	const posMs = active
-		? (videoSpeak.pendingSeekSec > 0 && videoCurrentTimeSec() < 0.5
-			? Math.round(videoSpeak.pendingSeekSec * 1000)
-			: Math.round(videoCurrentTimeSec() * 1000))
-		: Math.max(0, Number(saved?.positionMs || 0));
-	const durMs = active
-		? Math.round(videoDurationSec(video) * 1000)
-		: Math.max(0, Number(video?.durationMs || saved?.durationMs || 0));
-	return buildVideoScreen({
-		video,
-		videoEl,
-		videoSpeak,
-		positionMs: posMs,
-		durationMs: durMs,
-		speed: videoSpeak.speed,
-		pipSupported: typeof document !== 'undefined' && canUseBrowserPip(document, videoEl),
-		pipActive: isVideoPipActive(),
-		onTogglePlay: () => {
-			if (!video) return;
-			if (videoSpeak.playing && videoSpeak.id === video.id) pauseSavedVideo();
-			else playSavedVideo(video, Boolean(videoSpeak.audioOnly)).catch((err) => setStatus(err.message || 'Could not play that video.'));
-		},
-		onSkipMs: (deltaMs) => skipSavedVideoMs(video, deltaMs),
-		onSeekMs: (ms) => seekSavedVideoMs(video, ms),
-		onSelectSpeed: (rate) => setVideoSpeed(rate),
-		onSelectQuality: (qualityId) => {
-			selectVideoQuality(video, qualityId).catch((err) => setStatus(err.message || 'Could not switch quality.'));
-		},
-		onToggleAudioOnly: () => {
-			toggleVideoAudioOnly(video).catch((err) => setStatus(err.message || 'Could not play that video.'));
-		},
-		onFloat: () => floatCurrentVideo(),
-		onTogglePip: () => {
-			toggleVideoPip().catch((err) => setStatus(err.message || 'Could not toggle Picture-in-Picture.'));
-		},
-		onFullscreen: () => requestVideoFullscreen(),
-		onRemove: (id) => removeVideo(id),
-		bindScrub,
-		setScrub,
-		sameMediaSrc,
-		title,
-		empty,
-		button,
-	});
-}
-
 function readScreen() {
-	const wrap = document.createElement('div');
-	const bag = readsOf(state.doc);
-	if (state.busy) wrap.append(empty('Reading…'));
-	if (!bag.articles.length && !state.busy) wrap.append(empty('Paste a URL.'));
-	bag.articles.forEach((article, index) => {
-		const row = document.createElement('div');
-		row.className = 'row';
-		const mark = document.createElement('span');
-		mark.className = 'read-index';
-		mark.textContent = String(index + 1);
-		const copy = document.createElement('div');
-		copy.className = 'copy';
-		const openBtn = document.createElement('button');
-		openBtn.type = 'button';
-		openBtn.className = 'row-open copy';
-		const title = document.createElement('span');
-		title.className = 'body';
-		title.textContent = article.title;
-		const sub = document.createElement('span');
-		sub.className = 'sub';
-		sub.textContent = article.publication || '';
-		openBtn.append(title, sub);
-		openBtn.addEventListener('click', () => openArticle(article.id));
-		copy.append(openBtn, audioState(article));
-		const meta = document.createElement('span');
-		meta.className = 'meta';
-		const saved = progressFor(bag.progress, article.id)?.positionMs || 0;
-		meta.textContent = positionLabel(saved, readDurationMs(article.text));
-		const side = document.createElement('span');
-		side.className = 'article-side';
-		side.append(meta, articleDownloadControl(article));
-		row.append(mark, copy, side);
-		wrap.append(row);
-		probeAudio(article);
+	return buildReadScreen({
+		doc: state.doc,
+		busy: state.busy,
+		onOpenArticle: openArticle,
+		renderAudioState: audioState,
+		renderDownloadControl: articleDownloadControl,
+		onProbeAudio: probeAudio,
 	});
-	return wrap;
 }
 
 function articleScreen() {
-	const wrap = document.createElement('div');
-	wrap.className = 'player';
-	const bag = readsOf(state.doc);
-	const article = bag.articles.find((item) => item.id === state.articleId);
-	if (!article) {
-		wrap.append(empty('Article gone.'));
-		return wrap;
-	}
-	const pub = document.createElement('p');
-	pub.className = 'hint';
-	pub.textContent = article.publication || '';
-	const h = document.createElement('h2');
-	h.className = 'read-title';
-	h.textContent = article.title;
-	const downloadRow = document.createElement('div');
-	downloadRow.className = 'article-download-row';
-	downloadRow.append(articleDownloadControl(article));
-	wrap.append(downloadRow, pub, h, audioState(article));
-	const dur = readDurationMs(article.text);
-	const live = readSpeak.id === article.id;
-	const pos = live ? readSpeak.positionMs : (progressFor(bag.progress, article.id)?.positionMs || 0);
-	const posRow = document.createElement('div');
-	posRow.className = 'player-meta';
-	const posEl = document.createElement('p');
-	posEl.className = 'hint';
-	posEl.id = 'play-pos';
-	posEl.textContent = positionLabel(pos, dur);
-	const voiceWrap = document.createElement('div');
-	voiceWrap.className = 'speed-wrap';
-	const currentVoice = XAI_VOICES.find((row) => row.id === voiceId(state.voice)) || XAI_VOICES[0];
-	const voiceTrigger = button(currentVoice.label, () => {
-		state.voiceMenu = !state.voiceMenu;
-		state.speedMenu = false;
-		render();
-	}, 'ghost speed-trigger voice-trigger');
-	voiceTrigger.setAttribute('aria-label', `voice ${currentVoice.label}`);
-	voiceTrigger.setAttribute('aria-haspopup', 'listbox');
-	voiceTrigger.setAttribute('aria-expanded', state.voiceMenu ? 'true' : 'false');
-	voiceWrap.append(voiceTrigger);
-	const speedWrap = document.createElement('div');
-	speedWrap.className = 'speed-wrap';
-	const speedTrigger = button(formatSpeed(state.speed), () => {
-		state.speedMenu = !state.speedMenu;
-		state.voiceMenu = false;
-		render();
-	}, 'ghost speed-trigger');
-	speedTrigger.setAttribute('aria-label', `playback speed ${formatSpeed(state.speed)}`);
-	speedTrigger.setAttribute('aria-haspopup', 'listbox');
-	speedTrigger.setAttribute('aria-expanded', state.speedMenu ? 'true' : 'false');
-	speedWrap.append(speedTrigger);
-	const tools = document.createElement('div');
-	tools.className = 'player-tools';
-	tools.append(voiceWrap, speedWrap);
-	posRow.append(posEl, tools);
-	const scrub = document.createElement('div');
-	scrub.className = 'scrub';
-	scrub.id = 'play-scrub';
-	const fill = document.createElement('div');
-	fill.className = 'scrub-fill';
-	fill.id = 'play-scrub-fill';
-	const knob = document.createElement('div');
-	knob.className = 'scrub-knob';
-	knob.id = 'play-scrub-knob';
-	scrub.append(fill, knob);
-	bindScrub(scrub, (t) => readSeek(article, Math.floor(t * dur)));
-	setScrub(dur ? pos / dur : 0, fill, knob);
-	const controls = document.createElement('div');
-	controls.className = 'player-controls';
-	controls.append(
-		button('−15', () => readSeek(article, Math.max(0, articlePlayMs(article) - 15_000)), 'ghost'),
-		playPauseButton(!(live && readSpeak.playing), () => readToggle(article)),
-		button('+15', () => readSeek(article, Math.min(dur, articlePlayMs(article) + 15_000)), 'ghost'),
-	);
-	const actions = document.createElement('div');
-	actions.className = 'actions';
-	actions.append(
-		button('open in browser', () => window.open(article.url, '_blank', 'noopener'), 'ghost'),
-		button('remove', () => {
+	return buildArticleScreen({
+		doc: state.doc,
+		articleId: state.articleId,
+		readSpeak,
+		voice: state.voice,
+		speed: state.speed,
+		voiceMenu: state.voiceMenu,
+		speedMenu: state.speedMenu,
+		renderAudioState: audioState,
+		renderDownloadControl: articleDownloadControl,
+		onToggleVoiceMenu: () => {
+			state.voiceMenu = !state.voiceMenu;
+			state.speedMenu = false;
+			render();
+		},
+		onToggleSpeedMenu: () => {
+			state.speedMenu = !state.speedMenu;
+			state.voiceMenu = false;
+			render();
+		},
+		onSeek: (article, ms) => readSeek(article, ms),
+		onSkip: (article, deltaMs, dur) => {
+			const target = Math.max(0, Math.min(dur, articlePlayMs(article) + deltaMs));
+			readSeek(article, target);
+		},
+		onTogglePlay: (article) => readToggle(article),
+		onOpenInBrowser: (article) => window.open(article.url, '_blank', 'noopener'),
+		onRemove: (article) => {
 			readStop(false);
 			const current = readsOf(state.doc);
 			const now = Date.now();
@@ -7656,23 +4806,7 @@ function articleScreen() {
 				},
 			});
 			go('read');
-		}, 'ghost'),
-	);
-	const text = document.createElement('div');
-	text.className = 'read-text';
-	const rows = readChunks(article.text);
-	if (!rows.length) text.textContent = article.text;
-	rows.forEach((row, index) => {
-		if (index) text.append(document.createTextNode(' '));
-		const span = document.createElement('span');
-		span.className = 'read-sentence';
-		span.dataset.i = String(index);
-		span.dataset.start = String(row.start);
-		if (live && readSpeak.playing && index === readSpeak.index) span.classList.add('read-current');
-		span.textContent = article.text.slice(row.start, row.end);
-		text.append(span);
+		},
 	});
-	wrap.append(posRow, scrub, controls, actions, text);
-	return wrap;
 }
 

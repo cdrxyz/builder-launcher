@@ -118,6 +118,7 @@ test('habit reminders arm on boot/pull, avoid mobile Notification crash and Audi
 	assert.match(body('showHabitNotification'), /try \{[\s\S]*new Notification/);
 	assert.match(body('previewHabitSound'), /habitAudioContext\(\)/);
 	assert.doesNotMatch(body('previewHabitSound'), /new AudioContext\(\)/);
-	assert.match(body('habitsScreen'), /bar\.title =/);
-	assert.match(body('habitsScreen'), /habit-chart-axis/);
+	const tasksUi = fs.readFileSync(new URL('../public/web/tasks-ui.js', import.meta.url), 'utf8');
+	assert.match(tasksUi, /bar\.title =/);
+	assert.match(tasksUi, /habit-chart-axis/);
 });

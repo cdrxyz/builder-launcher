@@ -373,9 +373,10 @@ test('podcast home rows match phone sections', () => {
 
 test('all recent episode rows offer a download', async () => {
 	const js = await readFile(new URL('../public/web/app.js', import.meta.url), 'utf8');
-	const start = js.indexOf('function podcastCatalogScreen');
-	const end = js.indexOf('function saveEpisodeToRecent');
-	const body = js.slice(start, end);
+	const podsUi = await readFile(new URL('../public/web/podcasts-ui.js', import.meta.url), 'utf8');
+	const start = podsUi.indexOf('export function buildPodcastCatalogScreen');
+	const end = podsUi.indexOf('export function buildShowScreen');
+	const body = podsUi.slice(start, end);
 	assert.match(body, /download: kind === 'recent'/);
 	assert.match(body, /dismiss: true/);
 	assert.match(js, /function dismissEpisode/);
@@ -384,12 +385,14 @@ test('all recent episode rows offer a download', async () => {
 
 test('article rows do not offer a download that replaces the page', async () => {
 	const js = await readFile(new URL('../public/web/app.js', import.meta.url), 'utf8');
+	const readsUi = await readFile(new URL('../public/web/reads-ui.js', import.meta.url), 'utf8');
 	const list = js.slice(js.indexOf('function readScreen'), js.indexOf('function articleScreen'));
 	const playerStart = js.indexOf('function articleScreen');
-	const player = js.slice(playerStart, js.indexOf('\nfunction ', playerStart + 10));
-	assert.match(list, /articleDownloadControl\(article\)/);
-	assert.match(player, /articleDownloadControl\(article\)/);
-	assert.doesNotMatch(js, /iconButton\('download', DOWNLOAD_ICON/);
+	const player = js.slice(playerStart);
+	assert.match(list, /renderDownloadControl: articleDownloadControl/);
+	assert.match(player, /renderDownloadControl: articleDownloadControl/);
+	assert.match(readsUi, /renderDownloadControl\(article\)/);
+	assert.doesNotMatch(js + readsUi, /iconButton\('download', DOWNLOAD_ICON/);
 	assert.match(js, /playbackKind/);
 	assert.doesNotMatch(js, /liveAudioPath/);
 	assert.doesNotMatch(js, /isTypeSupported\('audio\/mpeg'\)/);
@@ -844,19 +847,21 @@ test('a saved catalog opens podcast screens without waiting on RSS', async () =>
 	assert.equal(ordered[0].feedUrl, 'https://feeds.example/open');
 	assert.equal(FEED_CACHE_CONTROL, 'public, max-age=900');
 	const js = await readFile(new URL('../public/web/app.js', import.meta.url), 'utf8');
+	const podsUi = await readFile(new URL('../public/web/podcasts-ui.js', import.meta.url), 'utf8');
 	assert.match(js, /restoreCatalog\(state\.doc, await loadCatalog\(\)\)/);
 	assert.match(js, /function readCheckpoint\(force\)/);
 	assert.match(js, /function paintReadPos\(\)/);
 	assert.match(js, /fetchOneShow\(open\)/);
-	assert.match(js, /appendWindow\(wrap, list/);
+	assert.match(podsUi, /appendWindow\(wrap, list/);
 });
 
 test('opening a show refreshes through go and paints the show screen', async () => {
 	const js = await readFile(new URL('../public/web/app.js', import.meta.url), 'utf8');
-	assert.match(js, /state\.showId = show\.feedUrl;\s*go\('show'\)/);
+	const podsUi = await readFile(new URL('../public/web/podcasts-ui.js', import.meta.url), 'utf8');
+	assert.match(js, /state\.showId = feedUrl;\s*go\('show'\)/);
 	assert.match(js, /state\.tab === 'pods' \|\| state\.tab === 'show'/);
-	assert.match(js, /Could not refresh this feed/);
-	assert.doesNotMatch(js, /Pull to refresh the feeds/);
+	assert.match(podsUi, /Could not refresh this feed/);
+	assert.doesNotMatch(js + podsUi, /Pull to refresh the feeds/);
 });
 
 test('mergeDocs keeps local show notes when the cloud copy omitted them', async () => {
@@ -958,14 +963,17 @@ test('weather parse and home temperature match the phone', () => {
 });
 
 test('weather screen layout matches the phone', async () => {
-	const js = await readFile(new URL('../public/web/app.js', import.meta.url), 'utf8');
+	const js = [
+		await readFile(new URL('../public/web/app.js', import.meta.url), 'utf8'),
+		await readFile(new URL('../public/web/stocks-weather-ui.js', import.meta.url), 'utf8'),
+	].join('\n');
 	const css = await readFile(new URL('../public/web/app.css', import.meta.url), 'utf8');
 	const worker = await readFile(new URL('../../cloudflare/src/index.ts', import.meta.url), 'utf8');
 	assert.match(js, /weather-hero/);
 	assert.match(js, /H \$\{temp\(today\.highC, units\)\}  L \$\{temp\(today\.lowC, units\)\}/);
-	assert.match(js, /weatherStat\('Feels'/);
-	assert.match(js, /weatherStat\('Precip'/);
-	assert.match(js, /weatherStat\('Wind'/);
+	assert.match(js, /buildWeatherStat\('Feels'/);
+	assert.match(js, /buildWeatherStat\('Precip'/);
+	assert.match(js, /buildWeatherStat\('Wind'/);
 	assert.match(js, /weather-hours/);
 	assert.match(js, /\['Humidity'/);
 	assert.match(js, /\['Dew point'/);
@@ -1001,18 +1009,18 @@ test('home podcast mark matches the phone', () => {
 });
 
 test('command bar enter key is go so iOS Return submits a todo', async () => {
-	const text = await readFile(new URL('../public/web/app.js', import.meta.url), 'utf8');
+	const text = await readFile(new URL('../public/web/home-ui.js', import.meta.url), 'utf8');
 	assert.match(text, /input\.enterKeyHint = promptEnterHint\(\)/);
 	assert.match(text, /function promptEnterHint\(\) \{\s*return 'go';\s*\}/);
 	assert.doesNotMatch(text, /return 'done'/);
 });
 
 test('command bar shows a tappable check or send on the right', async () => {
-	const js = await readFile(new URL('../public/web/app.js', import.meta.url), 'utf8');
+	const js = await readFile(new URL('../public/web/home-ui.js', import.meta.url), 'utf8');
 	const css = await readFile(new URL('../public/web/app.css', import.meta.url), 'utf8');
 	assert.match(js, /function commandSubmitKind\(prompt\) \{\s*return prompt === '-' \? 'check' : 'send';\s*\}/);
 	assert.match(js, /submit\.className = 'command-submit'/);
-	assert.match(js, /commandSubmitIcon\(commandSubmitKind\(state\.prompt\)\)/);
+	assert.match(js, /commandSubmitIcon\(commandSubmitKind\(prompt\)\)/);
 	assert.match(js, /save task/);
 	assert.match(js, /'✓'/);
 	assert.match(css, /\.command-submit \{[^}]*min-width:\s*2\.6rem/s);
@@ -1031,7 +1039,7 @@ test('command dock keeps extra bottom space on iPhone standalone PWA', async () 
 		css,
 		/@media \(display-mode: standalone\) \{\s*\.command-dock \{\s*padding-bottom:\s*max\(3\.5rem, calc\(2\.25rem \+ env\(safe-area-inset-bottom, 0px\)\)\)/s,
 	);
-	assert.match(sw, /builder-launcher-web-v72/);
+	assert.match(sw, /builder-launcher-web-v73/);
 	assert.doesNotMatch(sw, /\/api\/articles\/live/);
 	assert.doesNotMatch(sw, /liveStreams/);
 });
@@ -1046,12 +1054,13 @@ test('the web app fetches an article from /api/articles', async () => {
 });
 
 test('list rows stack title over subtitle so long show names cannot crush the title', async () => {
-	const js = await readFile(new URL('../public/web/app.js', import.meta.url), 'utf8');
+	const domUi = await readFile(new URL('../public/web/dom-ui.js', import.meta.url), 'utf8');
+	const podsUi = await readFile(new URL('../public/web/podcasts-ui.js', import.meta.url), 'utf8');
 	const css = await readFile(new URL('../public/web/app.css', import.meta.url), 'utf8');
-	assert.match(js, /function listRow\(/);
-	assert.match(js, /copy\.className = 'copy'/);
-	assert.match(js, /subtitle: show\?\.title \|\| ''/);
-	assert.doesNotMatch(js, /join\(' · '\)/);
+	assert.match(domUi, /export function listRow\(/);
+	assert.match(domUi, /copy\.className = 'copy'/);
+	assert.match(podsUi, /subtitle: show\?\.title \|\| ''/);
+	assert.doesNotMatch(domUi, /join\(' · '\)/);
 	assert.match(css, /\.row \.copy \{[^}]*min-width:\s*0/s);
 	assert.match(css, /\.row \.copy \.body \{[^}]*-webkit-line-clamp:\s*3/s);
 	assert.match(css, /\.row \.body \{[^}]*word-break:\s*normal/s);
@@ -1059,9 +1068,16 @@ test('list rows stack title over subtitle so long show names cannot crush the ti
 });
 
 test('PWA chrome uses a gear, auto-sync, now playing, and Android-style tasks', async () => {
-	const js = await readFile(new URL('../public/web/app.js', import.meta.url), 'utf8');
+	const js = (await Promise.all([
+		'app.js',
+		'dom-ui.js',
+		'home-ui.js',
+		'tasks-ui.js',
+		'settings-ui.js',
+		'video-controller.js',
+	].map((f) => readFile(new URL(`../public/web/${f}`, import.meta.url), 'utf8')))).join('\n');
 	const css = await readFile(new URL('../public/web/app.css', import.meta.url), 'utf8');
-	assert.match(js, /function gearButton\(/);
+	assert.match(js, /function buildGearButton\(/);
 	assert.match(js, /aria-label', 'settings'/);
 	assert.doesNotMatch(js, /push\*' : 'push'/);
 	assert.match(js, /function autoSyncCard\(/);
@@ -1075,7 +1091,7 @@ test('PWA chrome uses a gear, auto-sync, now playing, and Android-style tasks', 
 	assert.match(js, /podcastIndexShowsArticle\(readSpeak\.playing/);
 	assert.match(js, /sessionPlayStartsArticle\(\{ owner: playbackOwner, pageVisible: document\.visibilityState === 'visible' \}\)/);
 	assert.match(js, /playbackOwner = 'podcast'/);
-	assert.match(js, /playbackOwner = 'video'/);
+	assert.match(js, /setPlaybackOwner\('video'\)/);
 	assert.match(js, /'Saved Articles'/);
 	assert.match(js, /label\.textContent = 'now playing'/);
 	assert.match(js, /className = 'body todo-text'/);
@@ -1094,8 +1110,8 @@ test('PWA chrome uses a gear, auto-sync, now playing, and Android-style tasks', 
 	assert.doesNotMatch(js, /M9 1\.5v2\.1/);
 	assert.match(js, /if \(state\.tab === 'home'\) app\.append\(main\(\), commandDock\(\)\)/);
 	assert.doesNotMatch(js, /el\.append\(title\(''\)\);/);
-	assert.match(js, /cluster\.append\(analogClock\(\), statusLine\('clock-status'\)\)/);
-	assert.match(js, /right\.append\(gearButton\(\)\)/);
+	assert.match(js, /cluster\.append\(buildAnalogClock\(/);
+	assert.match(js, /right\.append\(buildGearButton\(/);
 	assert.match(css, /\.clock-status \{/);
 	assert.match(css, /\.podcast-mark svg[\s\S]{0,80}width:\s*var\(--chrome-icon\)/);
 	assert.match(css, /--chrome-icon:\s*1\.5rem/);
@@ -1130,7 +1146,11 @@ test('mobile shell pins home to the top and follows the visual viewport', async 
 });
 
 test('checking a task keeps list scroll instead of jumping to the top', async () => {
-	const js = await readFile(new URL('../public/web/app.js', import.meta.url), 'utf8');
+	const js = [
+		await readFile(new URL('../public/web/app.js', import.meta.url), 'utf8'),
+		await readFile(new URL('../public/web/dom-ui.js', import.meta.url), 'utf8'),
+		await readFile(new URL('../public/web/tasks-ui.js', import.meta.url), 'utf8'),
+	].join('\n');
 	assert.match(js, /listTab === state\.tab \? list\.scrollTop : 0/);
 	assert.match(js, /next\.scrollTop = restore/);
 	assert.match(js, /function noFocusScroll\(el\) \{/);
@@ -1164,8 +1184,11 @@ test('completing a task holds strikethrough then fades into done', async () => {
 });
 
 test('settings and help do not open the slash list by themselves', async () => {
-	const js = await readFile(new URL('../public/web/app.js', import.meta.url), 'utf8');
-	assert.match(js, /else if \(state\.menu === 'slash'\) dock\.append\(slashMenu\(\)\)/);
+	const js = [
+		await readFile(new URL('../public/web/app.js', import.meta.url), 'utf8'),
+		await readFile(new URL('../public/web/home-ui.js', import.meta.url), 'utf8'),
+	].join('\n');
+	assert.match(js, /else if \(menu === 'slash'\) dock\.append\(buildSlashMenu\(/);
 	assert.doesNotMatch(js, /state\.prompt === '\/' \|\| state\.menu === 'slash'/);
 	assert.match(js, /state\.prompt = DEFAULT_PROMPT/);
 	assert.doesNotMatch(js, /state\.tab = 'settings';\s*state\.prompt = '\/'/s);
@@ -1216,14 +1239,14 @@ test('a dead session reads as expired and the page drops it once', async () => {
 });
 
 test('the account sign-in form stays reachable while a session looks live', async () => {
-	const js = await readFile(new URL('../public/web/app.js', import.meta.url), 'utf8');
-	const form = js.slice(
-		js.indexOf("form.id = 'builder-account-form'"),
-		js.indexOf('function promptAccountPassword'),
+	const settingsUi = await readFile(new URL('../public/web/settings-ui.js', import.meta.url), 'utf8');
+	const form = settingsUi.slice(
+		settingsUi.indexOf("form.id = 'builder-account-form'"),
+		settingsUi.indexOf('export function buildAutoSyncCard'),
 	);
-	assert.doesNotMatch(form, /if \(!signedIn\(\)\)/);
+	assert.doesNotMatch(form, /if \(!signedIn\)/);
 	assert.match(form, /field\('Password', 'password'/);
-	assert.match(form, /button\('sync now', \(\) => pull\(\), 'primary'\)/);
+	assert.match(form, /button\('sync now', \(\) => onPull\?\.\(\), 'primary'\)/);
 	assert.match(form, /textContent = 'sign in';/);
 });
 
@@ -1345,13 +1368,17 @@ test('reopening a task stamps updatedAt so sync keeps it open', async () => {
 });
 
 test('episode player uses a scrollable speed list and Android play/pause marks', async () => {
-	const js = await readFile(new URL('../public/web/app.js', import.meta.url), 'utf8');
+	const js = [
+		await readFile(new URL('../public/web/app.js', import.meta.url), 'utf8'),
+		await readFile(new URL('../public/web/podcasts-ui.js', import.meta.url), 'utf8'),
+		await readFile(new URL('../public/web/dom-ui.js', import.meta.url), 'utf8'),
+	].join('\n');
 	const weather = await readFile(new URL('../public/web/weather.js', import.meta.url), 'utf8');
 	assert.match(js, /function mountSpeedMenu\(/);
 	assert.match(js, /function placeSpeedMenu\(/);
 	assert.match(js, /role', 'listbox'/);
 	assert.match(js, /aria-label', `playback speed/);
-	assert.match(js, /playPauseButton\(audio\.paused/);
+	assert.match(js, /playPauseButton\(audio \? audio\.paused : true/);
 	assert.doesNotMatch(js, /button\(audio\.paused \? 'play' : 'pause'/);
 	assert.match(weather, /export function playPauseSvg\(/);
 	assert.match(weather, /M4\.32 4\.32L19\.68 12 4\.32 19\.68Z/);
@@ -1560,7 +1587,10 @@ test('podcast parseDuration, skip clamp, case-insensitive feeds, entity decode, 
 	assert.equal(compact.description, 'Hi — ’');
 
 	// app.js Safari/iOS resume, playbackRate, savedAt preservation, and show-notes decode
-	const js = await readFile(new URL('../public/web/app.js', import.meta.url), 'utf8');
+	const js = [
+		await readFile(new URL('../public/web/app.js', import.meta.url), 'utf8'),
+		await readFile(new URL('../public/web/podcasts-ui.js', import.meta.url), 'utf8'),
+	].join('\n');
 	assert.match(js, /sameMediaSrc\(audio, episode\.enclosureUrl\)/);
 	assert.match(js, /if \(el\.readyState >= 1\)/);
 	assert.match(js, /addEventListener\('loadedmetadata', apply, \{ once: true/);
@@ -1650,13 +1680,18 @@ test('AI settings support provider/model/base URL, /ai command, chat provider na
 	assert.equal(plan.base, 'https://api.example.com');
 
 	const js = await readFile(new URL('../public/web/app.js', import.meta.url), 'utf8');
-	assert.match(js, /const provider = button\(providerLabel\(effectiveProvider\(view\)\), \(\) => go\('settings'\), 'ghost'\)/);
-	assert.match(js, /button\('new', \(\) => startNewChat\(\), 'ghost'\)/);
+	const homeUi = await readFile(new URL('../public/web/home-ui.js', import.meta.url), 'utf8');
+	const settingsUi = await readFile(new URL('../public/web/settings-ui.js', import.meta.url), 'utf8');
+	assert.match(homeUi, /const provider = button\(providerLabel\(effectiveProvider\(aiSettings\)\), \(\) => onGo\?\.\('settings'\), 'ghost'\)/);
+	assert.match(homeUi, /button\('new', \(\) => onStartNewChat\?\.\(\), 'ghost'\)/);
 	assert.match(js, /if \(key === 'ai'\) \{\s*go\('chat', '\?'\);/);
-	const aiCard = js.slice(js.indexOf('function aiAccessCard('), js.indexOf('function startNewChat('));
+	const aiCard = settingsUi.slice(settingsUi.indexOf('export function buildAiAccessCard('), settingsUi.indexOf('export function buildWeatherCard('));
 	assert.match(aiCard, /for \(const id of WEB_PROVIDERS\)/);
 	assert.match(aiCard, /field\('Model', 'model'/);
-	assert.match(aiCard, /field\('Base URL/);
+	assert.match(aiCard, /field\(\s*'Base URL/);
+	assert.match(aiCard, /field\(\s*'Hermes Web UI URL',\s*'hermesWebUrl'/);
+	assert.match(aiCard, /field\(\s*'Hermes API Base URL',\s*'hermesBaseUrl'/);
+	assert.match(aiCard, /Test Hermes access/);
 	assert.match(aiCard, /hermesWebUrl/);
 	assert.match(aiCard, /hermesBaseUrl/);
 });
@@ -1680,7 +1715,10 @@ test('theme, light tone, accent hex, clock face, and homeTodoCount settings work
 	assert.equal(clampHomeTodoCount(-3), 0);
 
 	const css = await readFile(new URL('../public/web/app.css', import.meta.url), 'utf8');
-	const js = await readFile(new URL('../public/web/app.js', import.meta.url), 'utf8');
+	const js = [
+		await readFile(new URL('../public/web/app.js', import.meta.url), 'utf8'),
+		await readFile(new URL('../public/web/home-ui.js', import.meta.url), 'utf8'),
+	].join('\n');
 	assert.match(css, /:root\[data-tone='light'\]/);
 	assert.match(css, /color-scheme:\s*light/);
 	assert.match(js, /function applyTheme\(\)/);
@@ -1714,20 +1752,25 @@ test('notes, stocks, podcasts explicit delete/reorder, settings drawers, and JSO
 	assert.equal(watchlistToCsv(botList), 'AAPL, MSFT');
 	assert.deepEqual(parseWatchlistCsv('aapl, msft\nnvda; invalid symbol!').map((s) => s.symbol), ['AAPL', 'MSFT', 'NVDA']);
 
-	const js = await readFile(new URL('../public/web/app.js', import.meta.url), 'utf8');
+	const js = (await Promise.all([
+		'app.js',
+		'notes-ui.js',
+		'stocks-weather-ui.js',
+		'podcasts-ui.js',
+	].map((f) => readFile(new URL(`../public/web/${f}`, import.meta.url), 'utf8')))).join('\n');
 	// Notes explicit delete + reorder
 	assert.match(js, /function confirmDeleteNote\(/);
 	assert.match(js, /iconButton\('delete note'/);
 	assert.match(js, /function attachNoteDrag\(/);
-	assert.match(js, /noteMoveButtons\(/);
+	assert.match(js, /buildNoteMoveButtons\(/);
 	// Stocks explicit delete + settings drawer
 	assert.match(js, /iconButton\('remove ticker'/);
-	assert.match(js, /function stockSettingsDrawer\(/);
+	assert.match(js, /function buildStockSettingsDrawer\(/);
 	assert.match(js, /stockInsert:\s*opt/);
 	// Podcasts explicit unsubscribe + episodeOrder toggle
 	assert.match(js, /iconButton\('unsubscribe show'/);
 	assert.match(js, /function setShowEpisodeOrder\(/);
-	assert.match(js, /button\('unsubscribe', \(\) => unsubscribeShow\(show\)/);
+	assert.match(js, /button\('unsubscribe', \(\) => onUnsubscribe\?\.\(show\)/);
 	// JSON backup export
 	assert.match(js, /function exportBackupJson\(\)/);
 	assert.match(js, /builder-launcher-backup\.json/);
@@ -1740,15 +1783,16 @@ test('stock chart race guard, SVG scrub crosshair, pointercancel, and chunked qu
 	assert.deepEqual(chunks.map((c) => c.length), [40, 40, 20]);
 
 	const js = await readFile(new URL('../public/web/app.js', import.meta.url), 'utf8');
+	const swUi = await readFile(new URL('../public/web/stocks-weather-ui.js', import.meta.url), 'utf8');
 	assert.match(js, /if \(state\.stockSymbol !== symbol \|\| state\.stockRange !== range\.label\) return;/);
-	assert.match(js, /hairline\.id = 'stock-scrub-line'/);
-	assert.match(js, /dot\.id = 'stock-scrub-dot'/);
-	const paintBody = js.slice(js.indexOf('function paintStockScrub('), js.indexOf('function fileInput('));
+	assert.match(swUi, /hairline\.id = 'stock-scrub-line'/);
+	assert.match(swUi, /dot\.id = 'stock-scrub-dot'/);
+	const paintBody = swUi.slice(swUi.indexOf('export function paintStockScrub('), swUi.indexOf('export function buildStockChartEl('));
 	assert.match(paintBody, /stock-scrub-line/);
 	assert.match(paintBody, /stock-scrub-dot/);
 	assert.match(paintBody, /hairline\.setAttribute\('x1'/);
 	assert.match(paintBody, /dot\.setAttribute\('cx'/);
-	assert.match(js, /box\.addEventListener\('pointercancel', endScrub\)/);
+	assert.match(swUi, /box\.addEventListener\('pointercancel', endScrub\)/);
 	const refreshBody = js.slice(js.indexOf('async function refreshQuotes('), js.indexOf('async function searchOrSubscribe('));
 	assert.match(refreshBody, /chunkList\(list, 40\)/);
 	assert.doesNotMatch(refreshBody, /list\.slice\(0, 40\)/);
@@ -1756,6 +1800,10 @@ test('stock chart race guard, SVG scrub crosshair, pointercancel, and chunked qu
 
 test('render drafts/caret, edit UX, observer cleanup, drag capture, CSS.escape, weather debounce, history, shortcuts, accessibility (#277)', async () => {
 	const js = await readFile(new URL('../public/web/app.js', import.meta.url), 'utf8');
+	const homeUi = await readFile(new URL('../public/web/home-ui.js', import.meta.url), 'utf8');
+	const podsUi = await readFile(new URL('../public/web/podcasts-ui.js', import.meta.url), 'utf8');
+	const tasksUi = await readFile(new URL('../public/web/tasks-ui.js', import.meta.url), 'utf8');
+	const swUi = await readFile(new URL('../public/web/stocks-weather-ui.js', import.meta.url), 'utf8');
 	const css = await readFile(new URL('../public/web/app.css', import.meta.url), 'utf8');
 	const html = await readFile(new URL('../public/web/index.html', import.meta.url), 'utf8');
 	const manifest = JSON.parse(await readFile(new URL('../public/web/manifest.webmanifest', import.meta.url), 'utf8'));
@@ -1766,19 +1814,19 @@ test('render drafts/caret, edit UX, observer cleanup, drag capture, CSS.escape, 
 	assert.match(js, /input\.setSelectionRange\(Math\.min\(cmdCaret\.start, len\), Math\.min\(cmdCaret\.end, len\)\)/);
 
 	// Todo/Habit edit visual indicator, Escape cancel, clear on empty
-	assert.match(js, /className = 'edit-banner'/);
+	assert.match(homeUi, /className = 'edit-banner'/);
 	assert.match(js, /function cancelEdit\(\)/);
 	assert.match(js, /if \(!state\.draft\.trim\(\) && \(state\.editTodoId \|\| state\.editHabitId\)\)/);
 	assert.match(css, /\.row\.editing \{/);
 
 	// IntersectionObserver root: null + cleanup on render()
 	assert.match(js, /function disconnectObservers\(\)/);
-	const appendWinBody = js.slice(js.indexOf('function appendWindow('), js.indexOf('function dismissEpisode('));
+	const appendWinBody = podsUi.slice(podsUi.indexOf('export function appendWindow('), podsUi.indexOf('export function buildEpisodeActions('));
 	assert.match(appendWinBody, /root:\s*null/);
 	assert.match(appendWinBody, /activeObservers\.push\(io\)/);
 
 	// setPointerCapture wrapped in try/catch + cleanup
-	const dragBody = js.slice(js.indexOf('function attachTaskDrag('), js.indexOf('function taskCheckButton('));
+	const dragBody = tasksUi.slice(tasksUi.indexOf('export function attachTaskDrag('), tasksUi.indexOf('export function buildTodoRow('));
 	assert.match(dragBody, /try \{\s*row\.setPointerCapture\(pointerId\);\s*\} catch/);
 	assert.match(dragBody, /lostpointercapture/);
 
@@ -1797,20 +1845,20 @@ test('render drafts/caret, edit UX, observer cleanup, drag capture, CSS.escape, 
 	assert.match(js, /event\.key === 'ArrowLeft' \|\| event\.key === 'ArrowRight'/);
 
 	// Home swipe vertical scroll guard + desktop clickable toggle
-	assert.match(js, /Math\.abs\(dx\) <= Math\.abs\(dy\) \* 1\.2/);
-	assert.match(js, /className = 'home-pane-toggle'/);
+	assert.match(homeUi, /Math\.abs\(dx\) <= Math\.abs\(dy\) \* 1\.2/);
+	assert.match(homeUi, /className = 'home-pane-toggle'/);
 
 	// Viewport meta allows pinch-to-zoom
 	assert.doesNotMatch(html, /maximum-scale=1/);
 	assert.doesNotMatch(html, /user-scalable=no/);
 
 	// statRow uses DOM nodes instead of innerHTML
-	const statRowBody = js.slice(js.indexOf('function statRow('), js.indexOf('function stockChartCoords('));
+	const statRowBody = swUi.slice(swUi.indexOf('export function buildStatRow('), swUi.indexOf('export function stockChartCoords('));
 	assert.doesNotMatch(statRowBody, /innerHTML/);
 	assert.match(statRowBody, /textContent/);
 
 	// fileInput confirms overwrite and hydrates media
-	const fileInputBody = js.slice(js.indexOf('function fileInput('), js.indexOf('const videoAudio'));
+	const fileInputBody = js.slice(js.indexOf('function fileInput('), js.indexOf('const readSpeak ='));
 	assert.match(fileInputBody, /confirmOverwriteLocal\(\)/);
 	assert.match(fileInputBody, /hydrateMedia\(\)/);
 
@@ -1945,4 +1993,68 @@ test('hermes URL helpers map ports, build prompt URLs, and resolve webUrl/apiBas
 		{ webUrl: 'https://hermes.example.com', apiBase: 'https://hermes.example.com' },
 	);
 	assert.deepEqual(hermesResolvedUrls({}), { webUrl: '', apiBase: '' });
+});
+
+test('Hermes probe helper and chat handoff URL helper work cleanly', async () => {
+	const { probeHermesAccess } = await import('../public/web/settings-ui.js');
+	const { hermesHandoffHref, hermesPromptForChat } = await import('../public/web/ai-ui.js');
+
+	assert.equal(
+		hermesPromptForChat('? deploy check', [{ role: 'user', content: 'old' }]),
+		'deploy check',
+	);
+	assert.equal(
+		hermesPromptForChat('', [{ role: 'user', content: 'last question' }, { role: 'assistant', content: 'ok' }]),
+		'last question',
+	);
+	assert.equal(
+		hermesHandoffHref({ provider: 'HERMES', hermesWebUrl: 'https://hermes.example.com' }, 'ship it', []),
+		'https://hermes.example.com/?q=ship+it',
+	);
+	assert.equal(
+		hermesHandoffHref({ provider: 'XAI', hermesWebUrl: 'https://hermes.example.com' }, 'ship it', []),
+		'',
+	);
+
+	const emptyRes = await probeHermesAccess({ webUrl: '', apiBase: '' });
+	assert.equal(emptyRes.ok, false);
+
+	let seenAuth = '';
+	let seenBody = null;
+	const okRes = await probeHermesAccess({
+		webUrl: 'https://hermes.example.com',
+		apiBase: '',
+		apiKey: 'secret',
+		token: 'tok123',
+		fetchFn: async (url, init) => {
+			assert.equal(url, '/api/ai/hermes/probe');
+			seenAuth = init.headers.authorization;
+			seenBody = JSON.parse(init.body);
+			return {
+				ok: true,
+				status: 200,
+				json: async () => ({ ok: true, mode: 'webui', status: 200, message: 'Hermes Web UI reachable.' }),
+			};
+		},
+	});
+	assert.equal(seenAuth, 'Bearer tok123');
+	assert.deepEqual(seenBody, { webUrl: 'https://hermes.example.com', apiBase: '', apiKey: 'secret' });
+	assert.equal(okRes.ok, true);
+	assert.equal(okRes.message, 'Hermes Web UI reachable.');
+
+	const unauthed = await probeHermesAccess({
+		webUrl: 'https://hermes.example.com',
+		fetchFn: async () => ({ ok: false, status: 401, json: async () => ({ error: 'Not signed in' }) }),
+	});
+	assert.equal(unauthed.ok, false);
+	assert.equal(unauthed.status, 401);
+	assert.match(unauthed.message, /Sign in/i);
+
+	// Every extracted web ES module imports cleanly in Node
+	const webDir = new URL('../public/web/', import.meta.url);
+	const modules = (await readdir(webDir)).filter((name) => name.endsWith('.js') && name !== 'sw.js' && name !== 'app.js');
+	for (const name of modules) {
+		const mod = await import(new URL(name, webDir));
+		assert.ok(mod && typeof mod === 'object', `${name} must export a valid ES module`);
+	}
 });
