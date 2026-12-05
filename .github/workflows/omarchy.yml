@@ -1,0 +1,53 @@
+name: Omarchy
+
+on:
+  pull_request:
+    paths:
+      - "omarchy/**"
+      - "website/public/web/merge.js"
+      - "website/public/web/items.js"
+      - "website/public/web/habits.js"
+      - "website/public/web/reads.js"
+      - "website/public/web/videos.js"
+      - ".github/workflows/omarchy.yml"
+  push:
+    branches: [master]
+    paths:
+      - "omarchy/**"
+      - "website/public/web/merge.js"
+      - "website/public/web/items.js"
+      - "website/public/web/habits.js"
+      - "website/public/web/reads.js"
+      - "website/public/web/videos.js"
+      - ".github/workflows/omarchy.yml"
+  workflow_dispatch:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Install Qt6 build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            g++ \
+            make \
+            qmake6 \
+            qt6-base-dev \
+            qt6-declarative-dev \
+            qt6-multimedia-dev \
+            libgl-dev
+
+      - name: Run Omarchy merge fixtures and unit tests
+        working-directory: omarchy
+        run: ./bin/test
+
+      - name: Build Omarchy desktop binary
+        working-directory: omarchy
+        run: ./bin/build
