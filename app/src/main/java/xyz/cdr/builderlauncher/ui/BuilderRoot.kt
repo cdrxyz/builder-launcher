@@ -219,7 +219,10 @@ import xyz.cdr.builderlauncher.read.ReadArticle
 import xyz.cdr.builderlauncher.read.ReadSpeaker
 import xyz.cdr.builderlauncher.read.Reads
 import xyz.cdr.builderlauncher.read.ReadsRepository
+import xyz.cdr.builderlauncher.videos.SavedVideo
 import xyz.cdr.builderlauncher.videos.VideoMedia
+import xyz.cdr.builderlauncher.videos.VideoPlayback
+import xyz.cdr.builderlauncher.videos.VideoPlaybackService
 import xyz.cdr.builderlauncher.videos.Videos
 import xyz.cdr.builderlauncher.podcasts.PodcastEpisode
 import xyz.cdr.builderlauncher.podcasts.Podcasts
@@ -299,6 +302,10 @@ fun BuilderRoot(
     val grokOn = Reads.usesAccountSpeech(settings.accountToken)
     val readPlayback = if (grokOn && grokPlayback.articleId != null) grokPlayback else systemPlayback
     val playback by PodcastPlayer.state.collectAsState()
+    val emptyVideoPlayback = remember { MutableStateFlow(VideoPlayback()) }
+    val emptySavedVideos = remember { MutableStateFlow(emptyList<SavedVideo>()) }
+    val videoPlayback by (VideoMedia.player?.state ?: emptyVideoPlayback).collectAsState()
+    val savedVideos by (VideoMedia.videos?.videos ?: emptySavedVideos).collectAsState()
     val upcoming by calendar.current.collectAsState()
     val homePressCount by homePresses.collectAsState()
     val nowPlayingRequestCount by nowPlayingRequests.collectAsState()
@@ -309,6 +316,8 @@ fun BuilderRoot(
     var help by remember { mutableStateOf(false) }
     var chatId by remember { mutableStateOf<String?>(null) }
     var chatBusy by remember { mutableStateOf(false) }
+    var askJob by remember { mutableStateOf<Job?>(null) }
+    var askToken by remember { mutableIntStateOf(0) }
     var streamDraft by remember { mutableStateOf("") }
     var searchLines by remember { mutableStateOf<List<String>>(emptyList()) }
     var choices by remember { mutableStateOf<List<LaunchableApp>>(emptyList()) }
@@ -439,12 +448,16 @@ fun BuilderRoot(
     }
     LaunchedEffect(page, usagePeriod, appsEpoch) {
         if (page == Page.Usage) {
-            usageSnapshot = usageReader.load(usageStore, usagePeriod)
+            usageSnapshot = withContext(Dispatchers.IO) {
+                usageReader.load(usageStore, usagePeriod)
+            }
         }
     }
     LaunchedEffect(page, appsEpoch, settings.pinUsage) {
         if (page == Page.Home && settings.pinUsage) {
-            usageToday = usageReader.loadToday(usageStore)
+            usageToday = withContext(Dispatchers.IO) {
+                usageReader.loadToday(usageStore)
+            }
         }
     }
 
@@ -473,18 +486,41 @@ fun BuilderRoot(
                 appQuery = false
             }
             BackResult.OpenHome -> {
-                if (page == Page.Todos) {
-                    editingTodoId = null
-                    wipeBarOnHome = false
-                    prompt = PrefixCommands.DEFAULT_PROMPT
-                    input = ""
-                    page = HomeStrip.homeAfterOverlay()
-                } else {
-                    page = Page.Home
-                    if (wipeBarOnHome || prompt == SlashCommands.PROMPT) {
+                when (page) {
+                    Page.Todos -> {
+                        editingTodoId = null
                         wipeBarOnHome = false
                         prompt = PrefixCommands.DEFAULT_PROMPT
                         input = ""
+                        page = HomeStrip.homeAfterOverlay()
+                    }
+                    Page.NoteEditor -> {
+                        persistOpenNote()
+                        noteId = null
+                        noteDraft = ""
+                        noteStored = null
+                        page = HomeStrip.parentPage(page, noteFromList = noteFromList)
+                        noteFromList = false
+                    }
+                    else -> {
+                        val parent = HomeStrip.parentPage(
+                            page = page,
+                            hasPodcastShow = podcastShowUrl != null,
+                            noteFromList = noteFromList,
+                        )
+                        page = parent
+                        if (parent == Page.Videos) {
+                            prompt = PrefixCommands.DEFAULT_PROMPT
+                            input = ""
+                            choices = emptyList()
+                            people = emptyList()
+                            help = false
+                            appQuery = false
+                        } else if (parent == Page.Home && (wipeBarOnHome || prompt == SlashCommands.PROMPT)) {
+                            wipeBarOnHome = false
+                            prompt = PrefixCommands.DEFAULT_PROMPT
+                            input = ""
+                        }
                     }
                 }
             }
@@ -606,14 +642,20 @@ fun BuilderRoot(
         streamDraft = ""
         searchLines = emptyList()
         val snapshot = chats.get(thread.id) ?: thread
-        scope.launch {
+        val token = ++askToken
+        askJob?.cancel()
+        askJob = scope.launch {
             try {
                 val reply = llm.ask(
                     snapshot.messages,
-                    onDelta = { streamed -> streamDraft = streamed },
-                    onSearch = { lines -> searchLines = lines },
+                    onDelta = { streamed ->
+                        if (askToken == token) streamDraft = streamed
+                    },
+                    onSearch = { lines ->
+                        if (askToken == token) searchLines = lines
+                    },
                 )
-                if (chats.get(thread.id) != null) {
+                if (askToken == token && chats.get(thread.id) != null) {
                     reply.notice?.let { notice ->
                         chats.addMessage(thread.id, ChatMessage(role = "notice", content = notice))
                     }
@@ -625,21 +667,27 @@ fun BuilderRoot(
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Throwable) {
-                if (chats.get(thread.id) != null) {
+                if (askToken == token && chats.get(thread.id) != null) {
                     chats.addMessage(
                         thread.id,
                         ChatMessage(role = "assistant", content = "Could not reach the model."),
                     )
                 }
             } finally {
-                streamDraft = ""
-                searchLines = emptyList()
-                chatBusy = false
+                if (askToken == token) {
+                    streamDraft = ""
+                    searchLines = emptyList()
+                    chatBusy = false
+                    askJob = null
+                }
             }
         }
     }
 
     fun openAsk(question: String, id: String? = null) {
+        askToken += 1
+        askJob?.cancel()
+        askJob = null
         chatId = id
         chatBusy = false
         streamDraft = ""
@@ -1132,7 +1180,8 @@ fun BuilderRoot(
         }
         if (page == Page.Clock || page == Page.Weather || page == Page.Usage ||
             page == Page.Podcasts || page == Page.PodcastShow || page == Page.PodcastEpisode || page == Page.PodcastSettings ||
-                page == Page.PodcastRecent || page == Page.PodcastNext
+                page == Page.PodcastRecent || page == Page.PodcastNext ||
+                page == Page.Videos || page == Page.VideoPlayer
         ) {
             choices = emptyList()
             people = emptyList()
@@ -1270,7 +1319,7 @@ fun BuilderRoot(
     }
 
     fun runCommand(line: String = mode().line) {
-        if (page == Page.Habits) {
+        if (PromptRouting.screenOwns('-', prompt) && page == Page.Habits) {
             val trimmed = line.trim().removePrefix("-").trim()
             if (trimmed.isEmpty()) {
                 editingHabitId = null
@@ -1507,7 +1556,21 @@ fun BuilderRoot(
     }
     LaunchedEffect(nowPlayingRequestCount) {
         if (nowPlayingRequestCount > 0) {
-            playback.episodeId?.let { openPodcastEpisode(it) }
+            when (
+                val target = HomeStrip.nowPlayingTarget(
+                    episodeId = playback.episodeId,
+                    episodePlaying = playback.playing,
+                    articleId = readPlayback.articleId,
+                    articlePlaying = readPlayback.playing,
+                    videoId = videoPlayback.videoId,
+                    videoPlaying = videoPlayback.playing,
+                )
+            ) {
+                is NowPlayingTarget.Podcast -> openPodcastEpisode(target.episodeId)
+                is NowPlayingTarget.Article -> openReadArticle(target.articleId)
+                is NowPlayingTarget.Video -> openVideo(target.videoId)
+                null -> Unit
+            }
         }
     }
     LaunchedEffect(page) {
@@ -1661,10 +1724,11 @@ fun BuilderRoot(
                         Podcasts.playbackEnded(playback.playing, playback.positionMs, playback.durationMs)
                     )
                 val articleNow = readArticles.find { it.id == readPlayback.articleId }
+                val videoNow = savedVideos.find { it.id == videoPlayback.videoId }
                 PodcastIndexNowPlaying(
-                    video = VideoMedia.videos?.videos?.value?.find { it.id == VideoMedia.player?.state?.value?.videoId },
-                    videoPlaying = VideoMedia.player?.state?.value?.playing == true,
-                    showVideo = VideoMedia.player?.state?.value?.videoId != null && (VideoMedia.player?.state?.value?.playing == true || !playback.playing),
+                    video = videoNow,
+                    videoPlaying = videoPlayback.playing,
+                    showVideo = videoNow != null && (videoPlayback.playing || !playback.playing),
                     article = articleNow,
                     showArticle = articleNow != null && Reads.podcastIndexShowsArticle(readPlayback.playing, readPlayback.articleId != null, playback.playing),
                     articlePlaying = readPlayback.playing,
@@ -1672,12 +1736,20 @@ fun BuilderRoot(
                     episodeShow = nowEpisode?.let { podcasts.show(it.showId)?.title }.orEmpty(),
                     episodePlaying = playback.playing,
                     showEpisode = Podcasts.nowPlayingBarVisible(playback.episodeId, nowEnded) && nowEpisode != null,
-                    onOpenVideo = { VideoMedia.player?.state?.value?.videoId?.let { openVideo(it) } },
+                    onOpenVideo = { videoPlayback.videoId?.let { openVideo(it) } },
                     onToggleVideo = {
                         val player = VideoMedia.player ?: return@PodcastIndexNowPlaying
-                        val current = VideoMedia.videos?.videos?.value?.find { it.id == player.state.value.videoId } ?: return@PodcastIndexNowPlaying
-                        if (player.state.value.playing) player.pause()
-                        else scope.launch { playSaved(ctx, VideoMedia.videos!!, player, current, audioOnly = true) }
+                        val videosRepo = VideoMedia.videos ?: return@PodcastIndexNowPlaying
+                        val current = videoNow ?: return@PodcastIndexNowPlaying
+                        if (videoPlayback.playing) {
+                            player.pause()
+                        } else if (player.state.value.videoId == current.id && player.canResume()) {
+                            pauseOtherMedia(ctx)
+                            player.resume()
+                            VideoPlaybackService.start(ctx, current.title)
+                        } else {
+                            scope.launch { playSaved(ctx, videosRepo, player, current, audioOnly = true) }
+                        }
                     },
                     onOpenArticle = { articleNow?.let { openReadArticle(it.id) } },
                     onToggleArticle = { articleNow?.let { articleControls.toggle(it, readPlayback.positionMs, readSpeed) } },
@@ -1948,6 +2020,7 @@ fun BuilderRoot(
                                         applyMode(PrefixCommands.Mode(prompt = '-', input = item.text))
                                     },
                                     onDragStart = {
+                                        if (item.done || item.id in pendingComplete) return@detectTapOrLongDrag
                                         val i = ListReorder.liveIndex(liveOpen.value) { it.id == item.id }
                                         if (i < 0) return@detectTapOrLongDrag
                                         dragFrom = i
@@ -1955,19 +2028,31 @@ fun BuilderRoot(
                                         dragY = 0f
                                     },
                                     onDrag = { amount ->
+                                        if (dragFrom == null) return@detectTapOrLongDrag
                                         dragY += amount
-                                        val from = dragFrom ?: return@detectTapOrLongDrag
+                                        val from = ListReorder.liveIndex(liveOpen.value) { it.id == item.id }
+                                        if (from < 0) return@detectTapOrLongDrag
+                                        dragFrom = from
                                         val step = (rowHeight + gap).takeIf { it > 1f }
                                             ?: return@detectTapOrLongDrag
                                         dragTo = ListReorder.targetIndex(from, dragY, step, liveOpen.value.lastIndex)
                                     },
                                     onDragEnd = {
-                                        val from = dragFrom
-                                        val to = dragTo
+                                        val active = dragFrom != null
+                                        val from = ListReorder.liveIndex(liveOpen.value) { it.id == item.id }
+                                        val to = dragTo?.coerceIn(0, liveOpen.value.lastIndex.coerceAtLeast(0))
                                         dragFrom = null
                                         dragTo = null
                                         dragY = 0f
-                                        if (from != null && to != null && from != to) lists.moveOpen(from, to)
+                                        if (active && from >= 0 && to != null) {
+                                            val mapped = HomeTodos.mapDisplayMoveToOpen(
+                                                displayed = liveOpen.value,
+                                                from = from,
+                                                to = to,
+                                                pendingIds = pendingComplete.keys,
+                                            )
+                                            if (mapped != null) lists.moveOpen(mapped.first, mapped.second)
+                                        }
                                     },
                                     onDragCancel = {
                                         dragFrom = null
@@ -2159,7 +2244,7 @@ fun BuilderRoot(
                             Text("Ask a question.", color = Dim)
                         }
                     }
-                    items(messages, key = { "${it.role}-${it.createdAt}-${it.content.hashCode()}" }) { msg ->
+                    itemsIndexed(messages, key = { index, it -> "$index-${it.role}-${it.createdAt}" }) { _, msg ->
                         if (msg.fromUser) {
                             Text(
                                 msg.content,
@@ -2274,7 +2359,15 @@ fun BuilderRoot(
                                     .semantics { contentDescription = "delete conversation" }
                                     .clickable {
                                         chats.remove(item.id)
-                                        if (chatId == item.id) chatId = null
+                                        if (chatId == item.id) {
+                                            askToken += 1
+                                            askJob?.cancel()
+                                            askJob = null
+                                            chatId = null
+                                            chatBusy = false
+                                            streamDraft = ""
+                                            searchLines = emptyList()
+                                        }
                                     }
                                     .padding(start = 12.dp, top = 6.dp, bottom = 6.dp),
                             )
@@ -2453,7 +2546,13 @@ fun BuilderRoot(
                     },
                     onCycleApp = { pkg ->
                         usageStore.cycle(pkg)
-                        usageSnapshot = usageReader.load(usageStore, usagePeriod)
+                        val period = usagePeriod
+                        scope.launch {
+                            val loaded = withContext(Dispatchers.IO) {
+                                usageReader.load(usageStore, period)
+                            }
+                            if (usagePeriod == period) usageSnapshot = loaded
+                        }
                     },
                 )
                 Spacer(Modifier.height(8.dp))
@@ -3272,11 +3371,27 @@ fun BuilderRoot(
                     }
                 },
             )
-            Page.Videos, Page.VideoPlayer -> VideosHost(
-                openId = if (page == Page.VideoPlayer) videoId else null,
-                onOpen = { openVideo(it) },
-                onBack = { if (page == Page.VideoPlayer) openVideoList() else page = Page.Home },
-            )
+            Page.Videos, Page.VideoPlayer -> {
+                Column(modifier = Modifier.weight(1f).fillMaxWidth()) {
+                    VideosHost(
+                        openId = if (page == Page.VideoPlayer) videoId else null,
+                        onOpen = { openVideo(it) },
+                        onBack = { if (page == Page.VideoPlayer) openVideoList() else page = Page.Home },
+                    )
+                }
+                Spacer(Modifier.height(8.dp))
+                CommandBar(
+                    prompt = prompt,
+                    value = input,
+                    hardware = hardware,
+                    onValue = { applyMode(PrefixCommands.type(mode(), it)) },
+                    onPick = { applyMode(PrefixCommands.pick(mode(), it)) },
+                    onClearMode = { applyMode(PrefixCommands.clearMode(mode())) },
+                    onSubmit = { runCommand() },
+                    onSlash = { pickSlash(it) },
+                    onHub = { openHub() },
+                )
+            }
                 else -> Unit
             }
     }

@@ -310,7 +310,7 @@ class BackupService(
         stocks.refreshQuotes()
     }
 
-    fun shareUnencrypted() {
+    fun buildUnencryptedShareIntent(): Intent {
         val text = encode(document())
         val dir = File(context.cacheDir, "backups").apply { mkdirs() }
         val file = File(dir, "builder-launcher.json")
@@ -321,10 +321,12 @@ class BackupService(
             .putExtra(Intent.EXTRA_STREAM, uri)
             .putExtra(Intent.EXTRA_SUBJECT, "Builder Launcher backup")
             .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-        context.startActivity(
-            Intent.createChooser(send, "Share backup")
-                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
-        )
+        return Intent.createChooser(send, "Share backup")
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+    }
+
+    fun shareUnencrypted() {
+        context.startActivity(buildUnencryptedShareIntent())
     }
 
     private fun pullIfNewer(nowMs: Long): Boolean {

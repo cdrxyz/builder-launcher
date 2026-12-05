@@ -114,13 +114,20 @@ class SettingsRepository(context: Context) {
     }
 
     fun saveOAuth(tokens: OAuthTokens) {
-        update { s ->
-            s.copy(
-                oauthAccess = tokens.accessToken,
-                oauthRefresh = tokens.refreshToken.ifBlank { s.oauthRefresh },
-                oauthExpiresAtEpochMs = tokens.expiresAtEpochMs,
-                oauthAccount = tokens.account.ifBlank { s.oauthAccount },
-            )
+        saveOAuth(_settings.value.provider, tokens)
+    }
+
+    fun saveOAuth(provider: LlmProvider, tokens: OAuthTokens) {
+        val current = _settings.value
+        val (nextAccounts, nextSettings) = ProviderAccounts.saveOAuth(accounts, current, provider, tokens)
+        accounts = nextAccounts
+        if (current.provider == provider) {
+            write(nextSettings)
+            _settings.value = nextSettings
+        } else {
+            prefs.edit()
+                .putString(KEY_ACCOUNTS, json.encodeToString(accounts))
+                .apply()
         }
     }
 

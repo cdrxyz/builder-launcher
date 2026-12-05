@@ -2,6 +2,7 @@ package xyz.cdr.builderlauncher.data
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -254,5 +255,24 @@ class HomeTodosTest {
             todo("after", completedAt = afterFall),
         )
         assertEquals(1, HomeTodos.completedToday(fallItems, now = fallStart + 12 * 3_600_000L, zone = zone))
+    }
+
+    @Test
+    fun mapDisplayMoveToOpenExcludesPendingCompleteRows() {
+        val pendingA = todo("a", completedAt = 10L)
+        val openB = todo("b")
+        val openC = todo("c")
+        val openD = todo("d")
+        val displayed = listOf(pendingA, openB, openC, openD)
+        val pendingIds = setOf("a")
+
+        assertNull(HomeTodos.mapDisplayMoveToOpen(displayed, from = 0, to = 2, pendingIds = pendingIds))
+        assertNull(HomeTodos.mapDisplayMoveToOpen(displayed, from = 1, to = 0, pendingIds = pendingIds))
+        assertEquals(2 to 0, HomeTodos.mapDisplayMoveToOpen(displayed, from = 3, to = 1, pendingIds = pendingIds))
+        assertEquals(2 to 0, HomeTodos.mapDisplayMoveToOpen(displayed, from = 3, to = 0, pendingIds = pendingIds))
+        assertEquals(0 to 1, HomeTodos.mapDisplayMoveToOpen(displayed, from = 1, to = 2, pendingIds = pendingIds))
+
+        val moved = HomeTodos.moveOpen(displayed, from = 2, to = 0)
+        assertEquals(listOf("d", "b", "c"), HomeTodos.open(HomeTodos.of(moved)).map { it.text })
     }
 }

@@ -110,15 +110,13 @@ class LlmClient(
         if (!CredentialResolver.readyForAsk(snapshot)) {
             return LlmAnswer(missingCreds(snapshot.provider))
         }
-        val bearer = if (snapshot.provider == settings.settings.value.provider) {
-            runCatching { oauth.bearer() }.getOrNull()
-        } else {
-            CredentialResolver.bearer(snapshot)
-        }
+        val bearer = runCatching { oauth.bearer(snapshot.provider) }.getOrNull()
+            ?: CredentialResolver.bearer(snapshot)
         if (!platform.keyOptional && bearer.isNullOrBlank()) {
             return LlmAnswer(missingCreds(snapshot.provider))
         }
-        val oauthLive = CredentialResolver.tokens(snapshot)
+        val latest = settings.viewAs(snapshot.provider)
+        val oauthLive = CredentialResolver.tokens(latest)
             ?.valid(System.currentTimeMillis()) == true
         val text = try {
             when (platform.chatKind) {
@@ -239,17 +237,23 @@ class LlmClient(
             when (val step = AiTools.toolStep(turn.calls, round, tools)) {
                 "answer" -> return AiTools.chatDisplay(turn.text.ifBlank { EMPTY_REPLY })
                 else -> {
+                    val trimmedTurn = AiTools.trimToolCalls(turn)
+                    val calls = trimmedTurn.calls
                     val sites = mutableListOf<String>()
                     var searchFailed = false
-                    emitSearch(AiTools.activity(turn.calls), onSearch)
-                    val results = turn.calls.take(4).map { call ->
+                    emitSearch(AiTools.activity(calls), onSearch)
+                    val results = calls.map { call ->
                         val outcome = AiTools.perform(call.name, call.arguments) { toolGet(it) }
                         sites += outcome.sites
                         if (outcome.failed && (call.name == "web_search" || call.name == "web_fetch")) searchFailed = true
-                        emitSearch(AiTools.activity(turn.calls, sites.distinct(), searchFailed), onSearch)
+                        emitSearch(AiTools.activity(calls, sites.distinct(), searchFailed), onSearch)
                         call.id to outcome.text
                     }
-                    wire = if (anthropic) AiTools.appendAnthropicTools(wire, turn, results) else AiTools.appendOpenAiTools(wire, turn, results)
+                    wire = if (anthropic) {
+                        AiTools.appendAnthropicTools(wire, trimmedTurn, results)
+                    } else {
+                        AiTools.appendOpenAiTools(wire, trimmedTurn, results)
+                    }
                     if (step == "finish") tools = false else round += 1
                 }
             }
@@ -325,7 +329,8 @@ class LlmClient(
             if (!ChatStream.looksLikeSse(start)) {
                 val rest = source.readUtf8()
                 val raw = if (rest.isEmpty()) start else start + "\n" + rest
-                val turn = AiTools.parseBody(raw, openai = !anthropic) ?: AiTools.Turn(raw.take(400), emptyList())
+                val turn = AiTools.parseBody(raw, openai = !anthropic)
+                    ?: AiTools.Turn(AiTools.rawBodyFallback(raw), emptyList())
                 if (turn.calls.isEmpty()) emit(AiTools.chatDisplay(turn.text), onDelta)
                 return@use ChatRound.Ok(turn)
             }

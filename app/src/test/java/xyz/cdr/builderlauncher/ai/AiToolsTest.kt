@@ -207,4 +207,83 @@ class AiToolsTest {
         assertEquals(listOf("example.com"), hit.sites)
         assertTrue(hit.text.contains("example.com/post"))
     }
+
+    @Test
+    fun webFetchReadsNormalHtmlPagesOverEightKilobytes() {
+        val body = "<!DOCTYPE html><html><body><article>" +
+            "Builder launcher release notes. ".repeat(400) +
+            "</article></body></html>"
+        assertTrue(body.length > 8_000)
+        val result = AiTools.perform("web_fetch", """{"url":"https://example.com/notes"}""") { body }
+        assertFalse(result.failed)
+        assertEquals(listOf("example.com"), result.sites)
+        assertTrue(result.text.contains("Builder launcher release notes."))
+    }
+
+    @Test
+    fun webFetchRejectsBlockPagesButKeepsArticlesMentioningCaptcha() {
+        val cloudflare = "<!DOCTYPE html><html><head><title>Just a moment...</title></head>" +
+            "<body>Checking your browser before accessing example.com</body></html>"
+        val cf = AiTools.perform("web_fetch", """{"url":"https://example.com/cf"}""") { cloudflare }
+        assertTrue(cf.failed)
+        assertEquals("Page could not be read.", cf.text)
+
+        val denied = "<html><body><h1>Access Denied</h1><p>You do not have permission.</p></body></html>"
+        val ad = AiTools.perform("web_fetch", """{"url":"https://example.com/denied"}""") { denied }
+        assertTrue(ad.failed)
+        assertEquals("Page could not be read.", ad.text)
+
+        val article = "<!DOCTYPE html><html><body><p>How CAPTCHA works on modern websites. " +
+            "Detailed explanation of visual challenges. ".repeat(100) +
+            "</p></body></html>"
+        val ok = AiTools.perform("web_fetch", """{"url":"https://example.com/captcha-guide"}""") { article }
+        assertFalse(ok.failed)
+        assertTrue(ok.text.contains("How CAPTCHA works"))
+    }
+
+    @Test
+    fun chatDisplayPreservesHtmlJsonAndTruncatesLongReplies() {
+        val htmlReply = "Here is a page:\n```html\n<!DOCTYPE html><html><body>Hi</body></html>\n```"
+        assertEquals(htmlReply, AiTools.chatDisplay(htmlReply))
+
+        val jsonReply = """{"config":"${"a".repeat(500)}"}"""
+        assertEquals(jsonReply, AiTools.chatDisplay(jsonReply))
+
+        val longReply = "x".repeat(13_500)
+        val shown = AiTools.chatDisplay(longReply)
+        assertEquals(12_001, shown.length)
+        assertTrue(shown.endsWith("…"))
+
+        assertEquals(
+            "Could not reach the model.",
+            AiTools.rawBodyFallback("<!DOCTYPE html><html><body>502 Bad Gateway</body></html>"),
+        )
+        assertEquals(
+            "Could not reach the model.",
+            AiTools.rawBodyFallback("{" + "\"a\":1,".repeat(100) + "\"b\":2}"),
+        )
+        assertEquals("plain fallback", AiTools.rawBodyFallback("plain fallback"))
+    }
+
+    @Test
+    fun trimToolCallsKeepsToolRequestsAndResultsAligned() {
+        val calls = (1..6).map { i ->
+            AiTools.Call("call_$i", "calculate", """{"expression":"$i+1"}""")
+        }
+        val turn = AiTools.Turn(text = "", calls = calls)
+        val trimmed = AiTools.trimToolCalls(turn)
+        assertEquals(4, trimmed.calls.size)
+        val results = trimmed.calls.map { it.id to "2" }
+
+        val openai = AiTools.appendOpenAiTools(emptyList(), trimmed, results)
+        val openaiToolCalls = openai.first()["tool_calls"]!!.jsonArray
+        assertEquals(4, openaiToolCalls.size)
+        assertEquals(5, openai.size)
+
+        val anthropic = AiTools.appendAnthropicTools(emptyList(), trimmed, results)
+        val toolUses = anthropic[0]["content"]!!.jsonArray
+        val toolResults = anthropic[1]["content"]!!.jsonArray
+        assertEquals(4, toolUses.size)
+        assertEquals(4, toolResults.size)
+    }
 }

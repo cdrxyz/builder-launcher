@@ -32,7 +32,7 @@ class SmsSender(private val context: Context) {
     }
 
     fun composeFallback(contact: PhoneContact, body: String) {
-        val intent = Intent(Intent.ACTION_SENDTO, Uri.parse("smsto:${contact.number}"))
+        val intent = Intent(Intent.ACTION_SENDTO, Uri.parse("smsto:${Uri.encode(contact.number)}"))
             .putExtra("sms_body", body)
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         context.startActivity(intent)
