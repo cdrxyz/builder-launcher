@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { articleAudioSeekSec, articleDownloadLabel, articleDownloadVisible, articleFileName, articleGenerationLabel, articleResumeMs, attachTruncatedSpeech, audioByteRange, audioContentRange, audioIsFullRead, audioMsFromWord, audioProgressLabel, expectedSpeechBytes, liveAudioPath, mediaErrorStopsPlayback, nextSpeechIndex, playbackKind, playedWordMs, shouldCheckpointArticle, showArticleDownload, speechBearer, speechHash, speechObjectKey, speechStartReady, speechUsesMediaSource, staleMediaError, storedPieces, stripSpeechNoise, acceptSpeechScript } from '../public/web/article-audio.js';
+import { articleAudioJobFromResponse, articleAudioSeekSec, articleDownloadLabel, articleDownloadVisible, articleFileName, articleGenerationLabel, articleResumeMs, attachTruncatedSpeech, audioByteRange, audioContentRange, audioIsFullRead, audioMsFromWord, audioProgressLabel, expectedSpeechBytes, liveAudioPath, mediaErrorStopsPlayback, nextSpeechIndex, playbackKind, playedWordMs, shouldCheckpointArticle, showArticleDownload, speechBearer, speechHash, speechObjectKey, speechStartReady, speechUsesMediaSource, staleMediaError, storedPieces, stripSpeechNoise, acceptSpeechScript } from '../public/web/article-audio.js';
 
 test('saved article audio is keyed per account, article, and voice', () => {
 	const text = 'Paced bottle feeding lets the baby set the pace. '.repeat(40);
@@ -140,4 +140,71 @@ test('the page seeks stored article audio instead of restarting at the chunk sta
 	assert.doesNotMatch(app, /readSpeak\.positionMs = rows\[readSpeak\.index\]\?\.startMs/);
 	assert.match(body('publishArticleSession'), /seekbackward/);
 	assert.match(body('publishArticleSession'), /seekto/);
+});
+
+test('article generation label only shows generating when actively preparing, and multi-piece responses honor res.ready', () => {
+	assert.equal(articleGenerationLabel('', 0, 8000), '');
+	assert.equal(articleGenerationLabel(null, 0, 8000), '');
+	assert.equal(articleGenerationLabel('partial', 1000, 8000), '');
+	assert.equal(articleGenerationLabel('preparing', 0, 8000), 'generating…');
+	assert.deepEqual(
+		articleAudioJobFromResponse('r1', { ready: true, total: 1, index: 0 }, 1, 0),
+		{ status: 'ready', done: 1, total: 1, articleId: 'r1' },
+	);
+	assert.deepEqual(
+		articleAudioJobFromResponse('r1', { ready: false, total: 4, index: 0 }, 4, 0),
+		{ status: 'partial', done: 1, total: 4, articleId: 'r1' },
+	);
+	assert.deepEqual(
+		articleAudioJobFromResponse('r1', { ready: 2, total: 5 }, 5, 0),
+		{ status: 'partial', done: 2, total: 5, articleId: 'r1' },
+	);
+	assert.deepEqual(
+		articleAudioJobFromResponse('r1', { ready: 5, total: 5 }, 5, 2),
+		{ status: 'ready', done: 5, total: 5, articleId: 'r1' },
+	);
+	assert.deepEqual(
+		articleAudioJobFromResponse('r1', { ready: [0, 1, 2], total: 5 }, 5, 0),
+		{ status: 'partial', done: 3, total: 5, articleId: 'r1' },
+	);
+	assert.deepEqual(
+		articleAudioJobFromResponse('r1', { ready: 0, total: 3 }, 3, 0),
+		{ status: 'preparing', done: 0, total: 3, articleId: 'r1' },
+	);
+});
+
+test('browser speechSynthesis is pausable, article speed updates live, TTS requests deduplicate, dead code is removed, and voiceMenu closes cleanly', async () => {
+	const fs = await import('node:fs');
+	const app = fs.readFileSync(new URL('../public/web/app.js', import.meta.url), 'utf8');
+	const sw = fs.readFileSync(new URL('../public/web/sw.js', import.meta.url), 'utf8');
+	const body = (name) => {
+		const start = app.indexOf(`function ${name}(`);
+		const next = app.indexOf('\nfunction ', start + 1);
+		return app.slice(start, next);
+	};
+	assert.match(body('isReadPlaying'), /audibleClip\(\)/);
+	assert.match(body('isReadPlaying'), /readSpeak\.engine === 'browser'/);
+	assert.match(body('isReadPlaying'), /speechSynthesis/);
+	assert.match(body('readToggle'), /isReadPlaying\(article\.id\)/);
+	assert.match(body('readSeek'), /isReadPlaying\(article\.id\)/);
+	assert.match(body('setSpeed'), /readSpeak\.audio\.playbackRate = state\.speed/);
+	assert.match(body('playAccountUrl'), /clip\.playbackRate = state\.speed/);
+	assert.match(body('playAccountUrl'), /clip\.onloadedmetadata = applyRate/);
+	assert.match(body('playAccountUrl'), /clip\.onplay = applyRate/);
+	assert.match(body('speakBrowserChunk'), /utter\.rate = state\.speed \|\| 1/);
+	assert.match(body('requestBackendSpeech'), /speechInFlight\.get\(key\)/);
+	assert.match(body('requestBackendSpeech'), /speechInFlight\.set\(key, promise\)/);
+	assert.match(body('prepareArticleAudio'), /articleAudioJobFromResponse\(/);
+	assert.match(body('readPlay'), /articleAudioJobFromResponse\(/);
+	for (const dead of ['ensureSpeech', 'bearerForSpeech', 'fetchSpeech', 'pushLiveChunk', 'storeArticleAudio', 'speakRemoteChunk', 'noteGeneration', 'downloadArticle', 'saveArticleFile']) {
+		assert.doesNotMatch(app, new RegExp(`function ${dead}\\b`), `dead helper ${dead} should be removed`);
+	}
+	assert.doesNotMatch(sw, /\/api\/articles\/live/);
+	assert.doesNotMatch(sw, /liveStreams/);
+	assert.match(sw, /builder-launcher-web-v68/);
+	assert.match(body('onSpeedMenuKey'), /state\.voiceMenu/);
+	assert.match(body('onSpeedMenuPointer'), /state\.voiceMenu/);
+	assert.match(body('onSpeedMenuPointer'), /\.voice-trigger/);
+	assert.match(body('go'), /state\.voiceMenu = false/);
+	assert.match(app, /addEventListener\('resize',[\s\S]*?state\.voiceMenu = false/);
 });

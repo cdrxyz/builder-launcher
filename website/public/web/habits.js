@@ -53,12 +53,12 @@ export function parseHabit(raw) {
 export function phrase(draft) {
 	if (!draft) return '';
 	if (draft.kind === 'daily') {
-		const minute = (draft.times && draft.times[0]) || DEFAULT_MINUTE;
+		const minute = draft.times?.[0] ?? DEFAULT_MINUTE;
 		return minute === DEFAULT_MINUTE ? `${draft.name} daily` : `${draft.name} daily at ${formatMinute(minute)}`;
 	}
 	if (draft.kind === 'interval') {
 		const every = draft.everyMinutes % 60 === 0 ? `every ${draft.everyMinutes / 60} hours` : `every ${draft.everyMinutes} minutes`;
-		const start = (draft.times && draft.times[0]) || DEFAULT_MINUTE;
+		const start = draft.times?.[0] ?? DEFAULT_MINUTE;
 		return start === DEFAULT_MINUTE ? `${draft.name} ${every}` : `${draft.name} ${every} starting at ${formatMinute(start)}`;
 	}
 	return `${draft.name} ${(draft.times || []).map(formatMinute).join(' and ')}`;
@@ -81,13 +81,13 @@ export function zoneOf(zone) {
 
 export function dayStart(epoch, zone) {
 	const parts = partsOf(epoch, zone);
-	return Date.UTC(parts.year, parts.month - 1, parts.day) - offsetMs(parts.year, parts.month, parts.day, zone);
+	return zonedEpoch(parts.year, parts.month, parts.day, 0, zone);
 }
 
 export function plusDays(start, days, zone) {
 	const parts = partsOf(start + 12 * 3600_000, zone);
 	const next = new Date(Date.UTC(parts.year, parts.month - 1, parts.day + days));
-	return Date.UTC(next.getUTCFullYear(), next.getUTCMonth(), next.getUTCDate()) - offsetMs(next.getUTCFullYear(), next.getUTCMonth() + 1, next.getUTCDate(), zone);
+	return zonedEpoch(next.getUTCFullYear(), next.getUTCMonth() + 1, next.getUTCDate(), 0, zone);
 }
 
 export function slotsOnDay(habit, start, zone) {
@@ -96,7 +96,10 @@ export function slotsOnDay(habit, start, zone) {
 	if ((habit.createdAt || 0) >= end) return [];
 	if (habit.kind === 'daily') return [start];
 	const minutes = habit.kind === 'interval' ? intervalMinutes(habit) : habit.times || [];
-	return minutes.map((minute) => start + minute * 60_000).filter((slot) => slot >= (habit.createdAt || 0) && slot < end);
+	const parts = partsOf(start + 12 * 3600_000, zone);
+	return minutes
+		.map((minute) => zonedEpoch(parts.year, parts.month, parts.day, minute, zone))
+		.filter((slot) => slot >= (habit.createdAt || 0) && slot < end);
 }
 
 export function openSlot(habit, now, zone) {
@@ -154,7 +157,10 @@ export function pageAfterSwipe(page, dx, threshold) {
 }
 
 export function reminderAt(habit, slotAt, zone) {
-	if (habit.kind === 'daily') return dayStart(slotAt, zone) + ((habit.times && habit.times[0]) || DEFAULT_MINUTE) * 60_000;
+	if (habit.kind === 'daily') {
+		const parts = partsOf(slotAt, zone);
+		return zonedEpoch(parts.year, parts.month, parts.day, habit.times?.[0] ?? DEFAULT_MINUTE, zone);
+	}
 	return slotAt;
 }
 
@@ -193,7 +199,7 @@ export function nextReminderAt(habits, marks, now, zone) {
 
 export function scheduleLabel(habit) {
 	if (habit.kind === 'daily') {
-		const minute = (habit.times && habit.times[0]) || DEFAULT_MINUTE;
+		const minute = habit.times?.[0] ?? DEFAULT_MINUTE;
 		return minute === DEFAULT_MINUTE ? 'daily' : `daily at ${formatMinute(minute)}`;
 	}
 	if (habit.kind === 'interval') {
@@ -240,7 +246,7 @@ export function mergeMarks(a, b) {
 function intervalMinutes(habit) {
 	const step = habit.everyMinutes || 0;
 	if (step <= 0) return [];
-	const phase = ((habit.times && habit.times[0]) || DEFAULT_MINUTE) % step;
+	const phase = (habit.times?.[0] ?? DEFAULT_MINUTE) % step;
 	const minutes = [];
 	for (let minute = phase; minute < DAY_MINUTES; minute += step) minutes.push(minute);
 	return minutes;
@@ -310,8 +316,7 @@ function partsOf(epoch, zone) {
 	return { year: Number(bag.year), month: Number(bag.month), day: Number(bag.day) };
 }
 
-function offsetMs(year, month, day, zone) {
-	const utc = Date.UTC(year, month - 1, day);
+function offsetAt(epoch, zone) {
 	const fmt = new Intl.DateTimeFormat('en-US', {
 		timeZone: zoneOf(zone),
 		year: 'numeric',
@@ -322,7 +327,21 @@ function offsetMs(year, month, day, zone) {
 		second: '2-digit',
 		hourCycle: 'h23',
 	});
-	const bag = Object.fromEntries(fmt.formatToParts(new Date(utc)).map((part) => [part.type, part.value]));
+	const bag = Object.fromEntries(fmt.formatToParts(new Date(epoch)).map((part) => [part.type, part.value]));
 	const asUtc = Date.UTC(Number(bag.year), Number(bag.month) - 1, Number(bag.day), Number(bag.hour), Number(bag.minute), Number(bag.second));
-	return asUtc - utc;
+	return asUtc - epoch;
+}
+
+function offsetMs(year, month, day, zone, minute = 0) {
+	const guess = Date.UTC(year, month - 1, day, 0, minute);
+	const off1 = offsetAt(guess, zone);
+	const t1 = guess - off1;
+	const off2 = offsetAt(t1, zone);
+	if (off2 === off1) return off2;
+	const t2 = guess - off2;
+	return offsetAt(t2, zone) === off2 ? off2 : off1;
+}
+
+function zonedEpoch(year, month, day, minute, zone) {
+	return Date.UTC(year, month - 1, day, 0, minute) - offsetMs(year, month, day, zone, minute);
 }

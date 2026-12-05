@@ -31,7 +31,7 @@ import {
 	moveOpenItems,
 } from './items.js';
 import { renderMarkdown } from './markdown.js';
-import { articleAudioSeekSec, articleDownloadLabel, articleDownloadVisible, articleFileName, articleGenerationLabel, articleResumeMs, attachTruncatedSpeech, audioProgressLabel, expectedSpeechBytes, liveAudioPath, mediaErrorStopsPlayback, nextSpeechIndex, playbackKind, playedWordMs, shouldCheckpointArticle, speechHash, staleMediaError, storedPieces, storedRows } from './article-audio.js';
+import { articleAudioJobFromResponse, articleAudioSeekSec, articleDownloadLabel, articleDownloadVisible, articleGenerationLabel, articleResumeMs, audioProgressLabel, expectedSpeechBytes, mediaErrorStopsPlayback, nextSpeechIndex, playbackKind, playedWordMs, shouldCheckpointArticle, speechHash, staleMediaError, storedPieces, storedRows } from './article-audio.js';
 import {
 	AI_TIMEOUT_MS,
 	accessLabel,
@@ -45,10 +45,7 @@ import {
 	providerLabel,
 	questionFromInput,
 	refreshPlan,
-	speechPlan,
-	ttsSpeed,
 	voiceId,
-	xaiSpeechPayload,
 	SPEECH_WAIT_MS,
 	XAI_VOICES,
 	DEFAULT_VOICE,
@@ -286,23 +283,8 @@ const state = {
 
 const app = document.getElementById('app');
 
-const liveAudio = { id: null, token: 0, open: false, pending: [], finished: false };
-
 if ('serviceWorker' in navigator) {
 	navigator.serviceWorker.register('./sw.js').catch(() => {});
-	navigator.serviceWorker.addEventListener('message', (event) => {
-		const data = event.data || {};
-		if (data.type !== 'live-open') return;
-		if (data.id !== liveAudio.id || String(data.token) !== String(liveAudio.token)) return;
-		liveAudio.open = true;
-		const sw = navigator.serviceWorker.controller;
-		if (!sw) return;
-		for (const chunk of liveAudio.pending) {
-			sw.postMessage({ type: 'live-audio', id: data.id, token: liveAudio.token, chunk }, [chunk.buffer]);
-		}
-		liveAudio.pending = [];
-		if (liveAudio.finished) sw.postMessage({ type: 'live-audio', id: data.id, token: liveAudio.token, done: true });
-	});
 }
 
 audio.playbackRate = loadSpeed();
@@ -333,10 +315,10 @@ audio.addEventListener('ended', () => {
 
 document.addEventListener('visibilitychange', () => {
 	if (document.visibilityState === 'hidden') {
-		articleAudibleWhenHidden = playbackOwner === 'article' && audibleClip();
+		articleAudibleWhenHidden = playbackOwner === 'article' && isReadPlaying();
 		return;
 	}
-	if (!articleAudibleWhenHidden && playbackOwner === 'article' && audibleClip()) readStop(true);
+	if (!articleAudibleWhenHidden && playbackOwner === 'article' && isReadPlaying()) readStop(true);
 });
 
 setAccountRefresher(refreshAccount);
@@ -372,6 +354,7 @@ async function boot() {
 		if (state.tab === 'home' && !document.activeElement?.classList?.contains('command-input')) render();
 	}, 5000);
 	armAutoSync();
+	armHabitReminders();
 	document.addEventListener('visibilitychange', () => {
 		if (document.visibilityState === 'hidden') saveReadingPlace(true);
 	});
@@ -402,6 +385,12 @@ function pinVisualViewport() {
 	apply();
 	window.visualViewport?.addEventListener('resize', apply);
 	window.visualViewport?.addEventListener('scroll', apply);
+	window.addEventListener('resize', () => {
+		if (state.voiceMenu) {
+			state.voiceMenu = false;
+			render();
+		}
+	});
 	window.addEventListener('focusin', (event) => {
 		apply();
 		const tag = event.target?.tagName;
@@ -807,6 +796,7 @@ async function pull(opts = {}) {
 		state.dirty = false;
 		state.hits = [];
 		const saved = saveSnapshot(state.doc);
+		armHabitReminders();
 		state.status = saved === false ? statusFromError({ name: 'QuotaExceededError' }) : pulledLabel(state.doc);
 		if (!opts.skipHydrate) hydrateMedia().catch(() => {});
 	} catch (err) {
@@ -831,6 +821,7 @@ async function pullAccount(opts = {}) {
 		state.doc = keepFreshArticles(joinDocs(state.doc, remote.document), state.doc, startedAt);
 		state.doc = restoreCatalog(state.doc, await loadCatalog());
 		const saved = saveSnapshot(state.doc);
+		armHabitReminders();
 		const gen = editGen;
 		const needsPush = state.dirty || !remote.document;
 		if (needsPush) {
@@ -1114,6 +1105,7 @@ function go(tab, prompt) {
 		state.stockScrub = null;
 	}
 	if (changingPage) state.speedMenu = false;
+	state.voiceMenu = false;
 	if (tab !== 'article') state.articleId = tab === 'read' ? state.articleId : null;
 	if (tab !== 'video') state.videoId = tab === 'videos' ? state.videoId : null;
 	if (changingPage && (tab === 'pods' || tab === 'show')) {
@@ -1574,12 +1566,29 @@ function habitsScreen() {
 	chart.className = 'habit-chart';
 	chart.setAttribute('aria-label', today ? `habits chart ${dayLabel(today)}` : 'habits chart');
 	const max = Math.max(1, ...stats.map((stat) => stat.completed));
+	const dayFmt = new Intl.DateTimeFormat('en-US', { timeZone: zone, month: 'short', day: 'numeric' });
 	for (const stat of stats) {
 		const bar = document.createElement('span');
 		bar.style.height = `${(stat.completed / max) * 100}%`;
+		const dateText = dayFmt.format(new Date(stat.startMs + 12 * 3600_000));
+		const tip = `${dateText} · ${dayLabel(stat)}`;
+		bar.title = tip;
+		bar.setAttribute('aria-label', tip);
 		chart.append(bar);
 	}
 	wrap.append(chart);
+	if (stats.length) {
+		const axis = document.createElement('div');
+		axis.className = 'habit-chart-axis';
+		const first = document.createElement('span');
+		first.textContent = dayFmt.format(new Date(stats[0].startMs + 12 * 3600_000));
+		const mid = document.createElement('span');
+		mid.textContent = dayFmt.format(new Date(stats[Math.floor(stats.length / 2)].startMs + 12 * 3600_000));
+		const last = document.createElement('span');
+		last.textContent = dayFmt.format(new Date(stats[stats.length - 1].startMs + 12 * 3600_000));
+		axis.append(first, mid, last);
+		wrap.append(axis);
+	}
 	if (today) wrap.append(section(dayLabel(today)));
 	wrap.append(habitReminderControls());
 	if (!habits.length) {
@@ -1653,19 +1662,55 @@ function setHabitSettings(next) {
 	mutate({ settings: { ...(state.doc.settings || {}), ...next } });
 }
 
+let habitAudioCtx = null;
+
+function habitAudioContext() {
+	const Ctor = typeof AudioContext !== 'undefined' ? AudioContext : typeof webkitAudioContext !== 'undefined' ? webkitAudioContext : null;
+	if (!Ctor) return null;
+	if (!habitAudioCtx || habitAudioCtx.state === 'closed') habitAudioCtx = new Ctor();
+	return habitAudioCtx;
+}
+
 function previewHabitSound(name) {
 	const freq = { PULSE: 440, CHIME: 880, BELL: 660, ORTHODOX: 330, HUM: 220 }[name];
-	if (!freq || typeof AudioContext === 'undefined') return;
-	const audio = new AudioContext();
-	const osc = audio.createOscillator();
-	const gain = audio.createGain();
-	osc.frequency.value = freq;
-	osc.type = name === 'HUM' ? 'sine' : name === 'BELL' ? 'triangle' : 'square';
-	gain.gain.setValueAtTime(0.04, audio.currentTime);
-	osc.connect(gain).connect(audio.destination);
-	osc.start();
-	osc.stop(audio.currentTime + 0.22);
-	osc.onended = () => audio.close();
+	if (!freq) return;
+	try {
+		const ctx = habitAudioContext();
+		if (!ctx) return;
+		const play = () => {
+			try {
+				const osc = ctx.createOscillator();
+				const gain = ctx.createGain();
+				osc.frequency.value = freq;
+				osc.type = name === 'HUM' ? 'sine' : name === 'BELL' ? 'triangle' : 'square';
+				gain.gain.setValueAtTime(0.04, ctx.currentTime);
+				osc.connect(gain).connect(ctx.destination);
+				osc.start();
+				osc.stop(ctx.currentTime + 0.22);
+				osc.onended = () => {
+					try {
+						osc.disconnect();
+						gain.disconnect();
+					} catch {
+						/* ignore */
+					}
+				};
+			} catch {
+				/* audio blocked */
+			}
+		};
+		if (ctx.state === 'suspended') {
+			ctx.resume()
+				.then(() => {
+					if (ctx.state === 'running') play();
+				})
+				.catch(() => {});
+		} else if (ctx.state === 'running') {
+			play();
+		}
+	} catch {
+		/* audio unavailable */
+	}
 }
 
 function beginHabitEdit(habit) {
@@ -1706,6 +1751,31 @@ function removeHabit(id) {
 	});
 }
 
+function showHabitNotification(title, body) {
+	const options = { body };
+	try {
+		if (typeof navigator !== 'undefined' && navigator.serviceWorker?.controller && navigator.serviceWorker.ready) {
+			navigator.serviceWorker.ready
+				.then((reg) => reg.showNotification(title, options))
+				.catch(() => {
+					try {
+						new Notification(title, options);
+					} catch {
+						/* notification unavailable */
+					}
+				});
+			return;
+		}
+		new Notification(title, options);
+	} catch {
+		try {
+			navigator.serviceWorker?.ready?.then((reg) => reg.showNotification(title, options)).catch(() => {});
+		} catch {
+			/* notification unavailable */
+		}
+	}
+}
+
 const remindedHabits = new Set();
 let habitTimer = 0;
 function armHabitReminders() {
@@ -1717,7 +1787,7 @@ function armHabitReminders() {
 	if (due && typeof Notification !== 'undefined' && Notification.permission === 'granted') {
 		remindedHabits.add(`${due.habitId}:${due.slotAt}`);
 		const habit = (state.doc.habits || []).find((item) => item.id === due.habitId);
-		new Notification(due.name, { body: habit ? scheduleLabel(habit) : 'due' });
+		showHabitNotification(due.name, habit ? scheduleLabel(habit) : 'due');
 		previewHabitSound(habitSoundName(state.doc.settings));
 	}
 	const next = nextReminderAt(state.doc.habits, state.doc.habitMarks, now, zone);
@@ -3842,14 +3912,16 @@ function placeSpeedMenu(menu, anchor, opts = {}) {
 }
 
 function onSpeedMenuKey(event) {
-	if (!state.speedMenu) return;
+	if (!state.speedMenu && !state.voiceMenu) return;
 	const menu = document.querySelector('.speed-menu');
 	if (!menu) return;
 	if (event.key === 'Escape') {
 		event.preventDefault();
+		const wasVoice = state.voiceMenu;
 		state.speedMenu = false;
+		state.voiceMenu = false;
 		render();
-		document.querySelector('.speed-trigger')?.focus({ preventScroll: true });
+		document.querySelector(wasVoice ? '.voice-trigger' : '.speed-trigger')?.focus({ preventScroll: true });
 		return;
 	}
 	if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp' && event.key !== 'Home' && event.key !== 'End') return;
@@ -3867,10 +3939,11 @@ function onSpeedMenuKey(event) {
 }
 
 function onSpeedMenuPointer(event) {
-	if (!state.speedMenu) return;
+	if (!state.speedMenu && !state.voiceMenu) return;
 	const target = event.target;
-	if (target?.closest?.('.speed-menu') || target?.closest?.('.speed-trigger')) return;
+	if (target?.closest?.('.speed-menu') || target?.closest?.('.speed-trigger') || target?.closest?.('.voice-trigger')) return;
 	state.speedMenu = false;
+	state.voiceMenu = false;
 	render();
 }
 
@@ -3881,6 +3954,8 @@ function setSpeed(speed) {
 	state.speed = snapOr(speed);
 	state.speedMenu = false;
 	audio.playbackRate = state.speed;
+	if (readSpeak.audio) readSpeak.audio.playbackRate = state.speed;
+	publishArticlePosition();
 	try {
 		localStorage.setItem('builder-launcher-web-speed', String(state.speed));
 	} catch {
@@ -4658,52 +4733,6 @@ function bindReadingPlace() {
 	}, { passive: true });
 }
 
-async function ensureSpeech() {
-	let settings = aiView();
-	if (needsRefresh(settings)) {
-		const plan = refreshPlan(settings);
-		if (plan) {
-			try {
-				const tokens = await apiJson('/api/ai/refresh', { method: 'POST', body: plan, timeout: 20_000 });
-				settings = applyRefresh(settings, tokens);
-				writeAiSettings(settings);
-			} catch (err) {
-				if (!String(settings.apiKey || '').trim()) throw err;
-			}
-		}
-	}
-	const plan = speechPlan(settings);
-	if (plan.error) throw new Error(plan.error);
-	if (plan.engine === 'browser') return plan;
-	const bearer = bearerForSpeech(settings, plan);
-	if (!bearer) throw new Error(plan.error || 'Sign in to xAI in settings, then sync.');
-	return { ...plan, bearer };
-}
-
-function bearerForSpeech(settings, plan) {
-	if (plan.engine === 'groq') return String(settings.apiKey || '').trim();
-	if (String(settings?.provider || '').toUpperCase() === 'XAI') return String(settings.oauthAccess || settings.apiKey || '').trim();
-	return String(settings.oauthAccess || '').trim();
-}
-
-async function fetchSpeech(plan, text) {
-	const headers = { accept: 'audio/mpeg, audio/wav, application/json', 'content-type': 'application/json' };
-	if (state.account?.token) headers.authorization = `Bearer ${state.account.token}`;
-	const res = await fetch('/api/ai/speech', {
-		method: 'POST',
-		headers,
-		body: JSON.stringify({ provider: plan.provider, bearer: plan.bearer, text, speed: state.speed || 1, voice: voiceId(state.voice) }),
-		credentials: 'include',
-		cache: 'no-store',
-		signal: AbortSignal.timeout(AI_TIMEOUT_MS),
-	});
-	if (!res.ok) {
-		const body = await res.json().catch(() => ({}));
-		throw new Error(body.error || 'Could not speak that paragraph.');
-	}
-	return URL.createObjectURL(await res.blob());
-}
-
 const clipUrls = new Map();
 const audioJobs = new Map();
 const audioProbes = new Set();
@@ -4866,62 +4895,22 @@ async function storedClip(article, index, plan) {
 	return requestClip(article, index, plan);
 }
 
-function canLiveStream() {
-	return Boolean(navigator.serviceWorker && navigator.serviceWorker.controller);
-}
-
-function armLive(article, token) {
-	liveAudio.id = article.id;
-	liveAudio.token = token;
-	liveAudio.open = false;
-	liveAudio.pending = [];
-	liveAudio.finished = false;
-}
-
-function pushLiveChunk(id, token, bytes, done) {
-	if (liveAudio.id !== id || String(liveAudio.token) !== String(token)) return;
-	const sw = navigator.serviceWorker && navigator.serviceWorker.controller;
-	if (!sw) return;
-	if (done) {
-		liveAudio.finished = true;
-		if (liveAudio.open) sw.postMessage({ type: 'live-audio', id, token, done: true });
-		return;
-	}
-	if (!bytes || attachTruncatedSpeech()) return;
-	const chunk = bytes instanceof Uint8Array ? bytes.slice() : new Uint8Array(bytes);
-	if (!liveAudio.open) {
-		liveAudio.pending.push(chunk);
-		return;
-	}
-	sw.postMessage({ type: 'live-audio', id, token, chunk }, [chunk.buffer]);
-}
-
 function storedReady(article, index) {
 	const job = audioJob(article);
 	if (!job || job.status === 'failed') return false;
 	return job.status === 'ready' || Number(job.done) > index;
 }
 
-async function storeArticleAudio(article, voice, hash, index, blob) {
-	const query = new URLSearchParams({ id: article.id, voice, hash, index: String(index) });
-	const res = await apiFetch(`/api/articles/audio?${query}`, {
-		method: 'POST',
-		headers: { accept: 'application/json', 'content-type': 'audio/mpeg' },
-		body: blob,
-		token: state.account?.token || '',
-		timeout: 60_000,
-	});
-	if (!res.ok) {
-		const body = await res.json().catch(() => ({}));
-		throw new Error(body.error || 'Could not save audio.');
-	}
-}
+const speechInFlight = new Map();
 
 async function loadStoredClip(article, index, plan, voice, hash) {
 	const query = new URLSearchParams({ id: article.id, voice, hash, index: String(index) });
 	let res = await apiFetch(`/api/articles/audio?${query}`, { token: state.account?.token || '' });
 	if (res.status === 404) {
-		await requestBackendSpeech(article);
+		const body = await requestBackendSpeech(article, index);
+		const pieces = storedRows(article.text);
+		const prevDone = Math.max(audioJobs.get(audioJobKey(article))?.done || 0, cachedIndexes(article, pieces.length).length);
+		setAudioJob(audioJobKey(article), articleAudioJobFromResponse(article.id, body, pieces.length, prevDone));
 		const url = storedFileUrl(article, index);
 		clipUrls.set(`${article.id}:${voice}:${hash}:${index}`, url);
 		return url;
@@ -4933,34 +4922,50 @@ async function loadStoredClip(article, index, plan, voice, hash) {
 	return url;
 }
 
-function requestBackendSpeech(article) {
-	return apiFetch('/api/articles/audio', {
+function requestBackendSpeech(article, index) {
+	const voice = voiceId(state.voice);
+	const hash = speechHash(article.text);
+	const key = Number.isInteger(index) && index > 0
+		? `${article.id}:${voice}:${hash}:${index}`
+		: `${article.id}:${voice}:${hash}`;
+	const existing = speechInFlight.get(key);
+	if (existing) return existing;
+	const payload = { id: article.id, text: article.text, voice };
+	if (Number.isInteger(index) && index >= 0) payload.index = index;
+	const promise = apiFetch('/api/articles/audio', {
 		method: 'POST',
 		headers: { accept: 'application/json', 'content-type': 'application/json' },
-		body: JSON.stringify({ id: article.id, text: article.text, voice: voiceId(state.voice) }),
+		body: JSON.stringify(payload),
 		token: state.account?.token || '',
 		timeout: SPEECH_WAIT_MS,
-	}).then(async (res) => {
-		const body = await res.json().catch(() => ({}));
-		if (!res.ok) throw new Error(body.error || 'Could not prepare audio.');
-		return body;
-	});
+	})
+		.then(async (res) => {
+			const body = await res.json().catch(() => ({}));
+			if (!res.ok) throw new Error(body.error || 'Could not prepare audio.');
+			return body;
+		})
+		.finally(() => {
+			if (speechInFlight.get(key) === promise) speechInFlight.delete(key);
+		});
+	speechInFlight.set(key, promise);
+	return promise;
 }
 
 function prepareArticleAudio(article) {
 	if (!signedIn() || !article?.text) return;
 	const key = audioJobKey(article);
-	if (audioJobs.get(key)?.status === 'ready' || speechRuns.get(key)?.pumping) return;
+	if (audioJobs.get(key)?.status === 'ready' || speechRuns.get(key)?.pumping || speechInFlight.has(key)) return;
 	const pieces = storedRows(article.text);
+	const prevDone = Math.max(audioJobs.get(key)?.done || 0, cachedIndexes(article, pieces.length).length);
 	setAudioJob(key, {
 		status: 'preparing',
-		done: cachedIndexes(article, pieces.length).length,
+		done: prevDone,
 		total: pieces.length,
 		articleId: article.id,
 	});
 	requestBackendSpeech(article)
-		.then(() => {
-			setAudioJob(key, { status: 'ready', done: pieces.length, total: pieces.length, articleId: article.id });
+		.then((res) => {
+			setAudioJob(key, articleAudioJobFromResponse(article.id, res, pieces.length, prevDone));
 		})
 		.catch((err) => {
 			const message = err.message || 'Could not prepare audio.';
@@ -4988,8 +4993,7 @@ function speakReadChunk() {
 		return;
 	}
 	if (readSpeak.stored) speakStoredChunk(row);
-	else if (readSpeak.engine === 'browser') speakBrowserChunk(row);
-	else speakRemoteChunk(row);
+	else speakBrowserChunk(row);
 }
 
 function speakBrowserChunk(row) {
@@ -4998,20 +5002,24 @@ function speakBrowserChunk(row) {
 		readSpeak.playing = false;
 		return;
 	}
+	const token = readSpeak.token;
 	const utter = new SpeechSynthesisUtterance(readSpeak.text.slice(row.start, row.end));
 	utter.rate = state.speed || 1;
 	utter.onstart = () => {
+		if (readSpeak.token !== token) return;
 		readSpeak.positionMs = row.startMs;
 		readCheckpoint(false);
 		paintReadPos();
 	};
 	utter.onend = () => {
-		if (!readSpeak.playing) return;
+		if (!readSpeak.playing || readSpeak.token !== token) return;
 		advanceRead(row);
 	};
 	utter.onerror = () => {
+		if (readSpeak.token !== token) return;
 		readSpeak.playing = false;
 		readCheckpoint(true);
+		paintReadPos();
 	};
 	speechSynthesis.speak(utter);
 }
@@ -5021,19 +5029,14 @@ function speakStoredChunk(row) {
 	const article = readSpeak.article;
 	paintReadPos();
 	const ready = storedReady(article, row.index);
-	const kind = playbackKind({ ready, canLive: canLiveStream() });
+	const kind = playbackKind({ ready, canLive: false });
 	if (kind === 'stored') {
 		playAccountUrl(storedFileUrl(article, row.index), row, token);
 		return;
 	}
-	if (kind === 'live') {
-		if (liveAudio.id !== article.id || String(liveAudio.token) !== String(token)) armLive(article, token);
-		playAccountUrl(liveAudioPath(article.id, token), row, token);
-	}
 	storedClip(article, row.index, readSpeak.plan)
 		.then((url) => {
 			if (!readSpeak.playing || readSpeak.token !== token) return;
-			if (kind === 'live' && (liveAudio.finished || liveAudio.pending.length)) return;
 			playAccountUrl(url, row, token);
 		})
 		.catch((err) => {
@@ -5066,6 +5069,17 @@ function audibleClip() {
 	return Boolean(clip && !clip.paused && clip.volume > 0 && clip.src && !sameMediaSrc(clip, CLIP_HOLD));
 }
 
+function isReadPlaying(articleId) {
+	if (!readSpeak.playing) return false;
+	if (articleId != null && readSpeak.id !== articleId) return false;
+	if (audibleClip()) return true;
+	if (readSpeak.engine === 'browser') {
+		if (typeof speechSynthesis === 'undefined') return true;
+		return Boolean(speechSynthesis.speaking || speechSynthesis.pending || !speechSynthesis.paused);
+	}
+	return false;
+}
+
 function failStoredPlay(article, message) {
 	const key = audioJobKey(article);
 	const current = audioJobs.get(key) || {};
@@ -5087,7 +5101,13 @@ function playAccountUrl(url, row, token) {
 	readSpeak.partial = false;
 	clip.loop = false;
 	clip.volume = 1;
-	clip.playbackRate = ttsSpeed(state.speed);
+	clip.playbackRate = state.speed;
+	const applyRate = () => {
+		if (readSpeak.token !== token || staleMediaError(playGen, gen)) return;
+		clip.playbackRate = state.speed;
+	};
+	clip.onloadedmetadata = applyRate;
+	clip.onplay = applyRate;
 	clip.ontimeupdate = () => {
 		if (readSpeak.token !== token || staleMediaError(playGen, gen)) return;
 		const clipMs = Math.max(0, (row.endMs || 0) - (row.startMs || 0));
@@ -5106,7 +5126,6 @@ function playAccountUrl(url, row, token) {
 	clip.onerror = () => {
 		if (!readSpeak.playing || readSpeak.token !== token || staleMediaError(playGen, gen)) return;
 		if (!mediaErrorStopsPlayback(clip.error && clip.error.code, false)) return;
-		if (String(url).includes('/api/articles/live')) return;
 		readSpeak.playing = false;
 		const message = 'Could not play saved audio.';
 		failStoredPlay(readSpeak.article, message);
@@ -5157,45 +5176,6 @@ function holdPlayback() {
 	return clip;
 }
 
-function speakRemoteChunk(row) {
-	const token = readSpeak.token;
-	const text = readSpeak.text.slice(row.start, row.end);
-	readSpeak.positionMs = row.startMs;
-	paintReadPos();
-	fetchSpeech(readSpeak.plan, text)
-		.then((url) => {
-			if (!readSpeak.playing || readSpeak.token !== token) {
-				URL.revokeObjectURL(url);
-				return;
-			}
-			const clip = new Audio(url);
-			readSpeak.audio = clip;
-			clip.onended = () => {
-				URL.revokeObjectURL(url);
-				if (!readSpeak.playing || readSpeak.token !== token) return;
-				advanceRead(row);
-			};
-			clip.onerror = () => {
-				URL.revokeObjectURL(url);
-				readSpeak.playing = false;
-				setStatus('Could not play that paragraph.');
-				readCheckpoint(true);
-			};
-			clip.play().catch(() => {
-				readSpeak.playing = false;
-				setStatus('Could not play that paragraph.');
-			});
-			readCheckpoint(false);
-		})
-		.catch((err) => {
-			if (readSpeak.token !== token) return;
-			readSpeak.playing = false;
-			setStatus(err.message || 'Could not speak that paragraph.');
-			readCheckpoint(true);
-			paintReadPos();
-		});
-}
-
 function advanceRead(row) {
 	readSpeak.index += 1;
 	const next = readSpeak.chunks[readSpeak.index];
@@ -5218,37 +5198,40 @@ async function readPlay(article, startMs) {
 	readSpeak.id = article.id;
 	readSpeak.pendingWordMs = Math.max(0, startMs || 0);
 	readSpeak.positionMs = readSpeak.pendingWordMs;
-	const opened = readSpeak.audio || new Audio();
-	readSpeak.audio = opened;
-	if (signedIn() && article?.text) {
+	const stored = signedIn() && Boolean(article?.text);
+	if (stored) {
+		const opened = readSpeak.audio || new Audio();
+		readSpeak.audio = opened;
 		const preview = storedRows(article.text);
 		const index = chunkIndexAt(preview, startMs || 0);
 		if (storedReady(article, index)) {
+			opened.playbackRate = state.speed;
 			opened.src = storedFileUrl(article, index);
 			opened.play().catch(() => {});
 		}
 	}
 	let plan = { engine: 'browser' };
-	const stored = signedIn() && Boolean(article?.text);
 	if (stored) {
 		try {
-			if (!storedReady(article, chunkIndexAt(storedRows(article.text), startMs || 0))) {
-				await requestBackendSpeech(article);
-				const pieces = storedRows(article.text);
-				setAudioJob(audioJobKey(article), { status: 'ready', done: pieces.length, total: pieces.length, articleId: article.id });
+			const pieces = storedRows(article.text);
+			const startIndex = chunkIndexAt(pieces, startMs || 0);
+			if (!storedReady(article, startIndex)) {
+				const res = await requestBackendSpeech(article, startIndex);
+				const prevDone = Math.max(audioJobs.get(audioJobKey(article))?.done || 0, cachedIndexes(article, pieces.length).length);
+				setAudioJob(audioJobKey(article), articleAudioJobFromResponse(article.id, res, pieces.length, prevDone));
 			}
 			plan = { engine: 'backend' };
 		} catch (err) {
 			if (readSpeak.token !== token || playbackOwner !== 'article') return;
 			readSpeak.playing = false;
-			if (held) held.pause();
+			if (readSpeak.audio) readSpeak.audio.pause();
 			setStatus(err.message || 'Could not speak that article.');
 			return;
 		}
 	}
 	if (readSpeak.token !== token || playbackOwner !== 'article') return;
-	if (!stored && held) {
-		held.pause();
+	if (!stored && readSpeak.audio) {
+		readSpeak.audio.pause();
 		readSpeak.audio = null;
 	}
 	const rows = stored ? storedRows(article.text) : readChunks(article.text);
@@ -5291,7 +5274,7 @@ function publishArticlePosition() {
 	try {
 		session.setPositionState({
 			duration: dur / 1000,
-			playbackRate: ttsSpeed(state.speed) || 1,
+			playbackRate: state.speed || 1,
 			position: pos / 1000,
 		});
 	} catch {
@@ -5386,14 +5369,14 @@ function publishVideoSession(video) {
 }
 
 function readToggle(article) {
-	if (readSpeak.playing && readSpeak.id === article.id && audibleClip()) {
+	if (isReadPlaying(article.id)) {
 		readStop(true);
 		render();
 		return;
 	}
 	const saved = progressFor(readsOf(state.doc).progress, article.id)?.positionMs || 0;
 	const start = readSpeak.id === article.id ? readSpeak.positionMs : saved;
-	holdPlayback();
+	if (signedIn() && article?.text) holdPlayback();
 	readPlay(article, start);
 }
 
@@ -5423,7 +5406,7 @@ function readSeek(article, ms) {
 	readSpeak.article = article;
 	readSpeak.positionMs = word;
 	if (dur) readSpeak.durationMs = dur;
-	const playing = readSpeak.playing && audibleClip();
+	const playing = isReadPlaying(article.id);
 	if (playing && seekLoadedClip(article, word)) {
 		readCheckpoint(true);
 		paintReadPos();
@@ -5432,7 +5415,7 @@ function readSeek(article, ms) {
 	readSpeak.pendingWordMs = word > 0 ? word : 0;
 	readCheckpoint(true);
 	if (playing) {
-		holdPlayback();
+		if (signedIn() && article?.text) holdPlayback();
 		readPlay(article, word);
 		return;
 	}
@@ -5503,12 +5486,6 @@ function openArticle(id) {
 
 const articleTransfers = new Map();
 const articleGeneration = new Map();
-const DOWNLOAD_ICON = 'M9 3v7M6.2 7.2 9 10l2.8-2.8M4 12.2V15h10v-2.8';
-
-function noteGeneration(article, received) {
-	articleGeneration.set(article.id, { received, expected: expectedSpeechBytes(readDurationMs(article.text)) });
-	paintArticleDownload(article.id);
-}
 
 function fillArticleDownload(trail, article) {
 	const status = audioJob(article)?.status || '';
@@ -5538,56 +5515,6 @@ function paintArticleDownload(articleId) {
 	const article = readsOf(state.doc).articles.find((item) => item.id === articleId);
 	if (!article) return;
 	document.querySelectorAll(`[data-download-for="${CSS.escape(articleId)}"]`).forEach((el) => fillArticleDownload(el, article));
-}
-
-async function downloadArticle(article) {
-	const job = audioJob(article);
-	if (!job || job.status !== 'ready') {
-		if (job?.status !== 'failed') prepareArticleAudio(article);
-		paintArticleDownload(article.id);
-		return;
-	}
-	if (articleTransfers.has(article.id)) return;
-	articleTransfers.set(article.id, { received: 0, total: 0 });
-	paintArticleDownload(article.id);
-	try {
-		const res = await apiFetch(storedFileUrl(article, 0), { token: state.account?.token || '' });
-		if (!res.ok) throw new Error('Could not download audio.');
-		const total = Number(res.headers.get('content-length')) || 0;
-		const reader = res.body?.getReader();
-		const chunks = [];
-		let received = 0;
-		if (!reader) {
-			const blob = await res.blob();
-			saveArticleFile(article, blob);
-			return;
-		}
-		while (true) {
-			const step = await reader.read();
-			if (step.done) break;
-			chunks.push(step.value);
-			received += step.value.byteLength;
-			articleTransfers.set(article.id, { received, total });
-			paintArticleDownload(article.id);
-		}
-		saveArticleFile(article, new Blob(chunks, { type: 'audio/mpeg' }));
-	} catch (err) {
-		setStatus(err.message || 'Could not download audio.');
-	} finally {
-		articleTransfers.delete(article.id);
-		paintArticleDownload(article.id);
-	}
-}
-
-function saveArticleFile(article, blob) {
-	const objectUrl = URL.createObjectURL(blob);
-	const link = document.createElement('a');
-	link.href = objectUrl;
-	link.download = articleFileName(article.title);
-	document.body.append(link);
-	link.click();
-	link.remove();
-	setTimeout(() => URL.revokeObjectURL(objectUrl), 1500);
 }
 
 function videosScreen() {

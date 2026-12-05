@@ -86,12 +86,33 @@ export function expectedSpeechBytes(durationMs) {
 }
 
 export function articleGenerationLabel(status, received, expected) {
-	if (status === 'ready' || status === 'failed') return '';
+	if (status !== 'preparing') return '';
 	const got = Number(received) || 0;
 	const total = Number(expected) || 0;
 	if (total <= 0 || got <= 0) return 'generating…';
 	const pct = Math.min(99, Math.floor((got * 100) / total));
 	return pct > 0 ? `generating… ${pct}%` : 'generating…';
+}
+
+export function articleAudioJobFromResponse(articleId, res, fallbackTotal, prevDone = 0) {
+	const total = Math.max(0, Number(res?.total) || Number(fallbackTotal) || 0);
+	const ready = res?.ready;
+	let done = Math.max(0, Number(prevDone) || 0);
+	if (ready === true) {
+		done = total;
+	} else if (typeof ready === 'number' && Number.isFinite(ready)) {
+		done = Math.max(0, Math.floor(ready));
+	} else if (Array.isArray(ready)) {
+		done = ready.length;
+	} else if (ready === false) {
+		const idx = Number(res?.index);
+		const floor = Number.isInteger(idx) && idx >= 0 ? idx + 1 : 1;
+		done = Math.max(done, floor);
+		if (total > 1 && done >= total) done = total - 1;
+	}
+	if (total > 0) done = Math.min(done, total);
+	const status = total > 0 && done >= total ? 'ready' : done > 0 ? 'partial' : 'preparing';
+	return { status, done, total, articleId };
 }
 
 export function articleFileName(title) {

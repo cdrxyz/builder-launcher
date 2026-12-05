@@ -177,6 +177,70 @@ test('markdown escapes html', () => {
 	assert.doesNotMatch(html, /<script>/);
 });
 
+test('markdown renders fenced code, tables, ordered lists, blockquotes, hr, h1-h6, safe links, and protects inline code', async () => {
+	// Fenced code blocks with strict HTML escaping and no bold/italic mangling
+	const code = renderMarkdown('```js\nconst a = "**bold** <script>alert(1)</script>";\n```');
+	assert.equal(code, '<pre><code>const a = "**bold** &lt;script&gt;alert(1)&lt;/script&gt;";</code></pre>');
+
+	// GFM pipe tables
+	const table = renderMarkdown('| a | b |\n|---|---:|\n| 1 | **2** |\n| <img src=x> | `x*y` |');
+	assert.match(table, /<table><thead><tr><th>a<\/th><th style="text-align:right">b<\/th><\/tr><\/thead><tbody>/);
+	assert.match(table, /<tr><td>1<\/td><td style="text-align:right"><strong>2<\/strong><\/td><\/tr>/);
+	assert.match(table, /<tr><td>&lt;img src=x&gt;<\/td><td style="text-align:right"><code>x\*y<\/code><\/td><\/tr><\/tbody><\/table>/);
+
+	// Ordered and unordered lists
+	const lists = renderMarkdown('1. first\n2. second\n- bullet\n* star');
+	assert.match(lists, /<ol><li>first<\/li><li>second<\/li><\/ol>/);
+	assert.match(lists, /<ul><li>bullet<\/li><li>star<\/li><\/ul>/);
+
+	// Blockquotes
+	const quote = renderMarkdown('> hello **world**\n> second line');
+	assert.match(quote, /<blockquote><p>hello <strong>world<\/strong><\/p>\n<p>second line<\/p><\/blockquote>/);
+
+	// Horizontal rules
+	assert.equal(renderMarkdown('---'), '<hr>');
+	assert.equal(renderMarkdown('***'), '<hr>');
+	assert.equal(renderMarkdown('___'), '<hr>');
+
+	// Headings H1-H6
+	const headings = renderMarkdown('# H1\n## H2\n### H3\n#### H4\n##### H5\n###### H6');
+	for (let n = 1; n <= 6; n += 1) {
+		assert.match(headings, new RegExp(`<h${n}>H${n}</h${n}>`));
+	}
+
+	// Safe links (http and https) preserve asterisks and escape query ampersands & labels
+	const safe = renderMarkdown('[Docs](https://example.com/a*b*c?x=1&y=2) and [Plain](http://example.org) and [<img src=x>](https://example.com)');
+	assert.match(safe, /<a href="https:\/\/example\.com\/a\*b\*c\?x=1&amp;y=2" target="_blank" rel="noopener noreferrer">Docs<\/a>/);
+	assert.match(safe, /<a href="http:\/\/example\.org" target="_blank" rel="noopener noreferrer">Plain<\/a>/);
+	assert.match(safe, /<a href="https:\/\/example\.com" target="_blank" rel="noopener noreferrer">&lt;img src=x&gt;<\/a>/);
+
+	// Unsafe link schemes must NOT render <a> tags
+	for (const bad of [
+		'[x](javascript:alert(1))',
+		'[x](JaVaScRiPt:void0)',
+		'[x](data:text/html,<script>alert(1)</script>)',
+		'[x](vbscript:msgbox(1))',
+		'[x](https://evil.com" onclick="alert(1))',
+	]) {
+		const rendered = renderMarkdown(bad);
+		assert.doesNotMatch(rendered, /<a\b/i, `unsafe link must not produce <a>: ${bad}`);
+		assert.doesNotMatch(rendered, /<script>/i, `unsafe link must escape script tags: ${bad}`);
+	}
+
+	// Inline code spans protected before bold/italic/link replacements
+	const inlineCode = renderMarkdown('Use `**not bold** and *not italic* and [not](https://x.com)` plus **`code*inside*bold`**');
+	assert.match(inlineCode, /<code>\*\*not bold\*\* and \*not italic\* and \[not\]\(https:\/\/x\.com\)<\/code>/);
+	assert.match(inlineCode, /<strong><code>code\*inside\*bold<\/code><\/strong>/);
+
+	// Styling exists in app.css
+	const css = await readFile(new URL('../public/web/app.css', import.meta.url), 'utf8');
+	assert.match(css, /\.note-preview pre[\s\S]*\.chat-assistant pre/);
+	assert.match(css, /\.note-preview table[\s\S]*\.chat-assistant table/);
+	assert.match(css, /\.note-preview blockquote[\s\S]*\.chat-assistant blockquote/);
+	assert.match(css, /\.note-preview hr[\s\S]*\.chat-assistant hr/);
+	assert.match(css, /\.note-preview a[\s\S]*\.chat-assistant a/);
+});
+
 test('web shell files exist', async () => {
 	for (const name of ['index.html', 'app.js', 'sw.js', 'manifest.webmanifest', 'app.css', 'media.js', 'commands.js']) {
 		const text = await readFile(new URL(`../public/web/${name}`, import.meta.url), 'utf8');
@@ -327,7 +391,7 @@ test('article rows do not offer a download that replaces the page', async () => 
 	assert.match(player, /articleDownloadControl\(article\)/);
 	assert.doesNotMatch(js, /iconButton\('download', DOWNLOAD_ICON/);
 	assert.match(js, /playbackKind/);
-	assert.match(js, /liveAudioPath/);
+	assert.doesNotMatch(js, /liveAudioPath/);
 	assert.doesNotMatch(js, /isTypeSupported\('audio\/mpeg'\)/);
 });
 
@@ -963,17 +1027,18 @@ test('command dock keeps extra bottom space on iPhone standalone PWA', async () 
 		css,
 		/@media \(display-mode: standalone\) \{\s*\.command-dock \{\s*padding-bottom:\s*max\(3\.5rem, calc\(2\.25rem \+ env\(safe-area-inset-bottom, 0px\)\)\)/s,
 	);
-	assert.match(sw, /builder-launcher-web-v67/);
-	assert.match(sw, /\/api\/articles\/live/);
-	assert.match(sw, /content-type': 'audio\/mpeg'/);
+	assert.match(sw, /builder-launcher-web-v68/);
+	assert.doesNotMatch(sw, /\/api\/articles\/live/);
+	assert.doesNotMatch(sw, /liveStreams/);
 });
 
 test('the web app fetches an article from /api/articles', async () => {
 	const js = await readFile(new URL('../public/web/app.js', import.meta.url), 'utf8');
 	assert.match(js, /fetch\(`\/api\/articles\?url=/);
 	assert.doesNotMatch(js, /\/api\/read/);
-	assert.match(js, /\/api\/ai\/speech/);
-	assert.match(js, /speechPlan/);
+	assert.match(js, /\/api\/articles\/audio/);
+	assert.doesNotMatch(js, /function ensureSpeech/);
+	assert.doesNotMatch(js, /function fetchSpeech/);
 });
 
 test('list rows stack title over subtitle so long show names cannot crush the title', async () => {

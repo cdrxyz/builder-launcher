@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { dayLabel, dayStart, graph, openSlot, pageAfterSwipe, parseHabit, phrase, applyEdit, slotsOnDay, toggleMark, dueReminder, habitRemindersOn, habitSoundName } from '../public/web/habits.js';
+import { dayLabel, dayStart, graph, openSlot, pageAfterSwipe, parseHabit, phrase, applyEdit, plusDays, reminderAt, scheduleLabel, slotsOnDay, toggleMark, dueReminder, habitRemindersOn, habitSoundName } from '../public/web/habits.js';
 
 const zone = 'America/Toronto';
 const morning = Date.parse('2026-11-15T06:00:00-05:00');
@@ -59,4 +59,65 @@ test('reminders default on and the tone matches the clock list', () => {
 	assert.equal(habitSoundName({}), 'PULSE');
 	assert.equal(habitSoundName({ habitSound: 'bell' }), 'BELL');
 	assert.equal(habitSoundName({ habitSound: 'nope' }), 'PULSE');
+});
+
+test('midnight 00:00 habits do not fall back to 8am default', () => {
+	const dailyMidnight = parseHabit('stretch daily at midnight');
+	assert.equal(dailyMidnight.times[0], 0);
+	assert.equal(phrase(dailyMidnight), 'stretch daily at 12am');
+	assert.equal(scheduleLabel(dailyMidnight), 'daily at 12am');
+	const day = dayStart(morning, zone);
+	assert.equal(reminderAt(dailyMidnight, day, zone), day);
+
+	const intervalMidnight = parseHabit('water every 6 hours starting at midnight');
+	assert.equal(intervalMidnight.times[0], 0);
+	assert.equal(phrase(intervalMidnight), 'water every 6 hours starting at 12am');
+	const slots = slotsOnDay({ id: 'w', ...intervalMidnight, createdAt: day - 86_400_000, enabled: true }, day, zone);
+	assert.equal(slots.length, 4);
+	assert.equal(slots[0], day);
+});
+
+test('DST transitions keep day boundaries and reminder times on exact local clock', () => {
+	// Spring forward in America/Toronto: 2026-03-08 02:00 EST -> 03:00 EDT (23-hour day)
+	const springDay = dayStart(Date.parse('2026-03-08T10:00:00-04:00'), zone);
+	assert.equal(springDay, Date.parse('2026-03-08T00:00:00-05:00'));
+	assert.equal(plusDays(springDay, 1, zone), Date.parse('2026-03-09T00:00:00-04:00'));
+	const daily8am = { id: 's', name: 'stretch', kind: 'daily', times: [8 * 60], createdAt: springDay - 86_400_000, enabled: true };
+	assert.equal(reminderAt(daily8am, springDay, zone), Date.parse('2026-03-08T08:00:00-04:00'));
+	const meds = { id: 'm', name: 'meds', kind: 'times', times: [7 * 60, 19 * 60], createdAt: springDay - 86_400_000, enabled: true };
+	assert.deepEqual(slotsOnDay(meds, springDay, zone), [
+		Date.parse('2026-03-08T07:00:00-04:00'),
+		Date.parse('2026-03-08T19:00:00-04:00'),
+	]);
+
+	// Fall back in America/Toronto: 2026-11-01 02:00 EDT -> 01:00 EST (25-hour day)
+	const fallDay = dayStart(Date.parse('2026-11-01T10:00:00-05:00'), zone);
+	assert.equal(fallDay, Date.parse('2026-11-01T00:00:00-04:00'));
+	assert.equal(plusDays(fallDay, 1, zone), Date.parse('2026-11-02T00:00:00-05:00'));
+	assert.equal(reminderAt(daily8am, fallDay, zone), Date.parse('2026-11-01T08:00:00-05:00'));
+
+	// Southern hemisphere fall back where 00:00 UTC is already after transition: Australia/Sydney 2026-04-05
+	const sydneyDay = dayStart(Date.parse('2026-04-05T00:30:00+11:00'), 'Australia/Sydney');
+	assert.equal(sydneyDay, Date.parse('2026-04-05T00:00:00+11:00'));
+});
+
+test('habit reminders arm on boot/pull, avoid mobile Notification crash and AudioContext leak, and chart has tooltips/axis', async () => {
+	const fs = await import('node:fs');
+	const app = fs.readFileSync(new URL('../public/web/app.js', import.meta.url), 'utf8');
+	const body = (name) => {
+		const start = app.indexOf(`function ${name}(`);
+		const next = app.indexOf('\nfunction ', start + 1);
+		return app.slice(start, next);
+	};
+	assert.match(body('boot'), /armHabitReminders\(\)/);
+	assert.match(body('pull'), /armHabitReminders\(\)/);
+	assert.match(body('pullAccount'), /armHabitReminders\(\)/);
+	assert.match(body('armHabitReminders'), /showHabitNotification\(/);
+	assert.doesNotMatch(body('armHabitReminders'), /new Notification\(/);
+	assert.match(body('showHabitNotification'), /serviceWorker[\s\S]*showNotification/);
+	assert.match(body('showHabitNotification'), /try \{[\s\S]*new Notification/);
+	assert.match(body('previewHabitSound'), /habitAudioContext\(\)/);
+	assert.doesNotMatch(body('previewHabitSound'), /new AudioContext\(\)/);
+	assert.match(body('habitsScreen'), /bar\.title =/);
+	assert.match(body('habitsScreen'), /habit-chart-axis/);
 });
