@@ -67,9 +67,12 @@ object Chats {
 
 class ChatStore(context: Context) {
     private val file = File(context.filesDir, "chats.json")
+    private val deletedFile = File(context.filesDir, "chats-deleted.json")
     private val json = Json { ignoreUnknownKeys = true; prettyPrint = true }
     private val _threads = MutableStateFlow(load())
     val threads: StateFlow<List<ChatThread>> = _threads.asStateFlow()
+    private val _deletedIds = MutableStateFlow(loadDeleted())
+    val deletedIds: StateFlow<List<String>> = _deletedIds.asStateFlow()
 
     fun get(id: String): ChatThread? = _threads.value.find { it.id == id }
 
@@ -99,11 +102,25 @@ class ChatStore(context: Context) {
     }
 
     fun remove(id: String) {
+        persistDeleted((_deletedIds.value + id).distinct())
         persist(_threads.value.filterNot { it.id == id })
     }
 
-    fun replaceAll(next: List<ChatThread>) {
+    fun replaceAll(next: List<ChatThread>, deleted: List<String> = _deletedIds.value) {
+        persistDeleted(deleted.distinct())
         persist(next)
+    }
+
+    private fun persistDeleted(next: List<String>) {
+        _deletedIds.value = next
+        deletedFile.writeText(json.encodeToString(next))
+    }
+
+    private fun loadDeleted(): List<String> {
+        if (!deletedFile.exists()) return emptyList()
+        return runCatching {
+            json.decodeFromString<List<String>>(deletedFile.readText())
+        }.getOrDefault(emptyList())
     }
 
     private fun persist(next: List<ChatThread>) {

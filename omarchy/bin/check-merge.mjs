@@ -142,6 +142,71 @@ const cases = [
 		},
 		b: emptyDoc(1),
 	},
+	{
+		name: 'deleted stock stays deleted until re-added later',
+		a: { exportedAt: 200, watchlist: [], deletedWatchAt: { AAPL: 200 } },
+		b: { exportedAt: 150, watchlist: [{ symbol: 'AAPL', name: 'Apple', addedAt: 100 }, { symbol: 'MSFT', name: 'Microsoft', addedAt: 100 }] },
+	},
+	{
+		name: 're-added stock beats older delete tombstone',
+		a: { exportedAt: 300, watchlist: [{ symbol: 'AAPL', name: 'Apple', addedAt: 300 }], deletedWatchAt: {} },
+		b: { exportedAt: 200, watchlist: [], deletedWatchAt: { AAPL: 200 } },
+	},
+	{
+		name: 'unsubscribed podcast stays removed until re-subscribed later',
+		a: { exportedAt: 200, podcasts: { shows: [], episodes: [], progress: [], deletedShowAt: { 'https://ex.ample/feed': 200 } } },
+		b: {
+			exportedAt: 150,
+			podcasts: {
+				shows: [{ feedUrl: 'https://EX.ample/feed', title: 'Show', subscribedAt: 100 }],
+				episodes: [{ id: 'ep1', showId: 'https://EX.ample/feed', title: 'Ep' }],
+				progress: [],
+			},
+		},
+	},
+	{
+		name: 'deleted chat and world clock stay deleted',
+		a: { exportedAt: 200, chats: [], deletedChatIds: ['c1'], zones: [], deletedZoneIds: ['z1'] },
+		b: {
+			exportedAt: 150,
+			chats: [{ id: 'c1', updatedAt: 100 }, { id: 'c2', updatedAt: 100 }],
+			zones: [{ id: 'z1', label: 'NYC', zoneId: 'America/New_York' }, { id: 'z2', label: 'UTC', zoneId: 'UTC' }],
+		},
+	},
+	{
+		name: 'deleted article and video stay deleted even when other device has newer exportedAt',
+		a: {
+			exportedAt: 100,
+			reads: { articles: [], progress: [], deletedIds: ['r1'], deletedAt: { r1: 100 } },
+			videos: { videos: [], deletedIds: ['v1'], deletedAt: { v1: 100 } },
+		},
+		b: {
+			exportedAt: 500,
+			reads: { articles: [{ id: 'r1', title: 'Old', addedAt: 50, text: 'hello' }], progress: [], deletedIds: [] },
+			videos: { videos: [{ id: 'v1', title: 'Old', addedAt: 50 }], deletedIds: [] },
+		},
+	},
+	{
+		name: 'alarm snooze clears when updatedAt passes snoozeUntil without lastFiredAt',
+		a: { exportedAt: 200, alarms: [{ id: 'a1', hour: 7, minute: 0, enabled: true, snoozeUntil: 50, updatedAt: 100 }] },
+		b: { exportedAt: 100, alarms: [{ id: 'a1', hour: 7, minute: 0, enabled: true, snoozeUntil: 50, updatedAt: 40 }] },
+	},
+	{
+		name: 'zero oauth expiry does not wipe an existing expiry',
+		a: { exportedAt: 200, settings: { oauthAccess: '', oauthExpiresAtEpochMs: 0 } },
+		b: { exportedAt: 100, settings: { oauthAccess: 'tok', oauthExpiresAtEpochMs: 999999 } },
+	},
+	{
+		name: 'slim rounds fractional stamps including tombstone maps',
+		a: {
+			exportedAt: 100.6,
+			deletedWatchAt: { AAPL: 200.4 },
+			podcasts: { shows: [], episodes: [], progress: [], deletedShowAt: { 'https://ex.ample/feed': 300.7 } },
+			reads: { articles: [], progress: [], deletedIds: ['r1'], deletedAt: { r1: 400.5 } },
+			videos: { videos: [], deletedIds: ['v1'], deletedAt: { v1: 500.2 } },
+		},
+		b: emptyDoc(1),
+	},
 ];
 
 function pack(entry) {

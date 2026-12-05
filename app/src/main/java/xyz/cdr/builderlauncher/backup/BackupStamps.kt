@@ -35,6 +35,7 @@ object BackupStamps {
             for ((key, value) in element) {
                 val next = when {
                     value is JsonPrimitive && !value.isString && isStampKey(key) -> rounded(value)
+                    value is JsonObject && isStampKey(key) -> roundStampMap(value)
                     else -> roundStamps(value)
                 }
                 if (next != value) changed = true
@@ -53,6 +54,17 @@ object BackupStamps {
             if (changed) JsonArray(out) else element
         }
         else -> element
+    }
+
+    private fun roundStampMap(map: JsonObject): JsonObject {
+        var changed = false
+        val out = LinkedHashMap<String, JsonElement>(map.size)
+        for ((k, v) in map) {
+            val next = if (v is JsonPrimitive && !v.isString) rounded(v) else v
+            if (next != v) changed = true
+            out[k] = next
+        }
+        return if (changed) JsonObject(out) else map
     }
 
     private fun isStampKey(key: String): Boolean =

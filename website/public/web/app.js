@@ -142,6 +142,7 @@ import {
 import {
 	addArticle,
 	articleId,
+	deletedAtAfterAdd,
 	deletedIdsAfterAdd,
 	chunks as readChunks,
 	chunkIndexAt,
@@ -158,7 +159,7 @@ import {
 	shouldSaveReading,
 	upsertReadProgress,
 } from './reads.js';
-import { addVideo, deletedIdsAfterAdd as deletedVideoIdsAfterAdd, videosOf } from './videos.js';
+import { addVideo, deletedAtAfterAdd as deletedVideoAtAfterAdd, deletedIdsAfterAdd as deletedVideoIdsAfterAdd, videosOf } from './videos.js';
 import {
 	GEOCODE,
 	airUrl,
@@ -1845,7 +1846,11 @@ function stocksScreen() {
 					pct == null ? 'meta' : pct >= 0 ? 'meta up' : 'meta down',
 				),
 				onClick: () => openStock(item.symbol),
-				onContextMenu: () => mutate({ watchlist: removeTicker(watchlist(state.doc), item.symbol) }),
+				onContextMenu: () => {
+					const sym = String(item.symbol || '').toUpperCase();
+					const deletedWatchAt = { ...(state.doc?.deletedWatchAt || {}), [sym]: Date.now() };
+					mutate({ watchlist: removeTicker(watchlist(state.doc), item.symbol), deletedWatchAt });
+				},
 			}),
 		);
 	}
@@ -2390,7 +2395,8 @@ function chatHistoryScreen() {
 		const del = button('×', () => {
 			ensureDoc();
 			if (state.chatId === row.id) state.chatId = null;
-			mutate({ chats: dropThread(state.doc.chats, row.id) });
+			const deletedChatIds = [...new Set([...(state.doc.deletedChatIds || []), row.id])];
+			mutate({ chats: dropThread(state.doc.chats, row.id), deletedChatIds });
 		}, 'ghost danger');
 		del.setAttribute('aria-label', 'delete chat');
 		line.append(body, del);
@@ -2918,7 +2924,9 @@ function showRow(show) {
 		onContextMenu: () => {
 			if (show.feedUrl === 'saved-articles' || show.feedUrl === 'saved-videos') return;
 			const bag = podcastsOf(state.doc);
-			mutate({ podcasts: { ...bag, ...unsubscribe(bag.shows, bag.episodes, bag.progress, show.feedUrl) } });
+			const key = String(show.feedUrl || '').toLowerCase();
+			const deletedShowAt = { ...(bag.deletedShowAt || {}), [key]: Date.now() };
+			mutate({ podcasts: { ...bag, ...unsubscribe(bag.shows, bag.episodes, bag.progress, show.feedUrl), deletedShowAt } });
 		},
 	});
 }
@@ -3220,6 +3228,9 @@ function removeItem(id) {
 }
 
 function addStock(hit) {
+	const sym = String(hit.symbol || '').toUpperCase();
+	const deletedWatchAt = { ...(state.doc?.deletedWatchAt || {}) };
+	delete deletedWatchAt[sym];
 	mutate({
 		watchlist: addTicker(watchlist(state.doc), {
 			symbol: hit.symbol,
@@ -3227,6 +3238,7 @@ function addStock(hit) {
 			exchange: hit.exchange || '',
 			currency: 'USD',
 		}),
+		deletedWatchAt,
 	});
 	state.hits = [];
 	refreshQuotes();
@@ -3468,7 +3480,9 @@ async function subscribeHit(hit, rerender = true) {
 		};
 	}
 	const merged = mergeFeed(bag.shows, bag.episodes, feed);
-	mutate({ podcasts: { ...bag, shows: merged.shows, episodes: merged.episodes } });
+	const deletedShowAt = { ...(bag.deletedShowAt || {}) };
+	delete deletedShowAt[String(hit.feedUrl || '').toLowerCase()];
+	mutate({ podcasts: { ...bag, shows: merged.shows, episodes: merged.episodes, deletedShowAt } });
 	state.hits = [];
 	state.tab = 'show';
 	state.showId = hit.feedUrl;
@@ -4076,6 +4090,7 @@ async function submitVideo(text) {
 					durationMs: picked.durationMs,
 				}),
 				deletedIds: deletedVideoIdsAfterAdd(bag.deletedIds, id),
+				deletedAt: deletedVideoAtAfterAdd(bag.deletedAt, id),
 			},
 		});
 		state.videoId = id;
@@ -5049,20 +5064,23 @@ async function submitRead(text) {
 		const id = articleId(body.url || url);
 		if (!id || !body.text) throw new Error('Could not read that page.');
 		const bag = readsOf(state.doc);
+		const now = Date.now();
 		const added = addArticle(bag.articles, {
 			id,
 			url: body.url || url,
 			title: body.title || url,
 			publication: body.publication || '',
 			text: body.text,
-		}, Date.now());
+		}, now);
 		const deletedIds = deletedIdsAfterAdd(bag.deletedIds, id, added.droppedIds);
+		const deletedAt = deletedAtAfterAdd(bag.deletedAt, id, added.droppedIds, now);
 		mutate({
-			exportedAt: Date.now(),
+			exportedAt: now,
 			reads: {
 				...bag,
 				articles: added.articles,
 				deletedIds,
+				deletedAt,
 				progress: (bag.progress || []).filter((row) => !added.droppedIds.includes(row.articleId)),
 			},
 		});
@@ -5338,12 +5356,14 @@ function articleScreen() {
 		button('remove', () => {
 			readStop(false);
 			const current = readsOf(state.doc);
+			const now = Date.now();
 			mutate({
 				reads: {
 					...current,
 					articles: current.articles.filter((item) => item.id !== article.id),
 					progress: current.progress.filter((row) => row.articleId !== article.id),
 					deletedIds: [...new Set([...(current.deletedIds || []), article.id])],
+					deletedAt: { ...(current.deletedAt || {}), [article.id]: now },
 				},
 			});
 			go('read');

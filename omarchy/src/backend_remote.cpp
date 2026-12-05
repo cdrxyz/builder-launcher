@@ -170,7 +170,10 @@ bool Backend::addWatched(const QString &symbol, const QString &name, const QStri
     for (const auto &value : list)
         nextList.append(value);
     auto next = m_doc;
+    auto deletedWatchAt = next.value(QStringLiteral("deletedWatchAt")).toObject();
+    deletedWatchAt.remove(found.toUpper());
     next.insert(QStringLiteral("watchlist"), nextList);
+    next.insert(QStringLiteral("deletedWatchAt"), deletedWatchAt);
     m_selected = 0;
     clearDraft();
     setStatus({});
@@ -194,9 +197,13 @@ void Backend::removeWatched(const QString &symbol) {
     }
     if (!removed)
         return;
+    const qint64 now = QDateTime::currentMSecsSinceEpoch();
     auto next = m_doc;
+    auto deletedWatchAt = next.value(QStringLiteral("deletedWatchAt")).toObject();
+    deletedWatchAt.insert(id.toUpper(), double(now));
     next.insert(QStringLiteral("watchlist"), kept);
-    mutate(touchExported(next, QDateTime::currentMSecsSinceEpoch()));
+    next.insert(QStringLiteral("deletedWatchAt"), deletedWatchAt);
+    mutate(touchExported(next, now));
 }
 
 void Backend::searchStock(const QString &query) {
@@ -305,8 +312,11 @@ void Backend::saveArticle(const QString &url) {
             for (const auto &value : reads.value(QStringLiteral("deletedIds")).toArray())
                 if (value.toString() != id)
                     deleted.append(value);
+            auto deletedAt = reads.value(QStringLiteral("deletedAt")).toObject();
+            deletedAt.remove(id);
             reads.insert(QStringLiteral("articles"), kept);
             reads.insert(QStringLiteral("deletedIds"), deleted);
+            reads.insert(QStringLiteral("deletedAt"), deletedAt);
             auto next = m_doc;
             next.insert(QStringLiteral("reads"), reads);
             mutate(touchExported(next, QDateTime::currentMSecsSinceEpoch()));
@@ -340,8 +350,11 @@ void Backend::saveVideo(const QString &url) {
     for (const auto &value : videos.value(QStringLiteral("deletedIds")).toArray())
         if (value.toString() != id)
             deleted.append(value);
+    auto deletedAt = videos.value(QStringLiteral("deletedAt")).toObject();
+    deletedAt.remove(id);
     videos.insert(QStringLiteral("videos"), kept);
     videos.insert(QStringLiteral("deletedIds"), deleted);
+    videos.insert(QStringLiteral("deletedAt"), deletedAt);
     auto next = m_doc;
     next.insert(QStringLiteral("videos"), videos);
     mutate(touchExported(next, QDateTime::currentMSecsSinceEpoch()));
@@ -522,8 +535,11 @@ void Backend::subscribeShow(const QString &feedUrl, const QString &title, const 
                        }
                        for (const auto &value : parseFeedEpisodes(body, feedUrl))
                            episodes.append(value);
+                       auto deletedShowAt = pods.value(QStringLiteral("deletedShowAt")).toObject();
+                       deletedShowAt.remove(feedUrl.toLower());
                        pods.insert(QStringLiteral("shows"), kept);
                        pods.insert(QStringLiteral("episodes"), episodes);
+                       pods.insert(QStringLiteral("deletedShowAt"), deletedShowAt);
                        auto next = m_doc;
                        next.insert(QStringLiteral("podcasts"), pods);
                        mutate(touchExported(next, QDateTime::currentMSecsSinceEpoch()));

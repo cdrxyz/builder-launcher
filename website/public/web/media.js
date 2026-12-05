@@ -440,6 +440,7 @@ export function podcastsOf(doc) {
 		episodes: Array.isArray(bag.episodes) ? bag.episodes : [],
 		progress: Array.isArray(bag.progress) ? bag.progress : [],
 		cacheBytes: bag.cacheBytes || 0,
+		deletedShowAt: bag.deletedShowAt && typeof bag.deletedShowAt === 'object' ? bag.deletedShowAt : {},
 	};
 }
 

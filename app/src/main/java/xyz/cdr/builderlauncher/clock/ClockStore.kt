@@ -115,7 +115,13 @@ class ClockStore internal constructor(private val file: File) {
     }
 
     fun removeZone(id: String) {
-        persist(_state.value.copy(zones = _state.value.zones.filterNot { it.id == id }))
+        val current = _state.value
+        persist(
+            current.copy(
+                zones = current.zones.filterNot { it.id == id },
+                deletedZoneIds = (current.deletedZoneIds + id).distinct(),
+            ),
+        )
     }
 
     fun moveZone(from: Int, to: Int) {

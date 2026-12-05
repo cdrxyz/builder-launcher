@@ -697,9 +697,12 @@ void Backend::commitRemoval(const QString &id) {
     for (const auto &value : pods.value(QStringLiteral("progress")).toArray())
         if (!dropped.contains(value.toObject().value(QStringLiteral("episodeId")).toString()))
             progress.append(value);
+    auto deletedShowAt = pods.value(QStringLiteral("deletedShowAt")).toObject();
+    deletedShowAt.insert(id.toLower(), double(now));
     pods.insert(QStringLiteral("shows"), shows);
     pods.insert(QStringLiteral("episodes"), episodes);
     pods.insert(QStringLiteral("progress"), progress);
+    pods.insert(QStringLiteral("deletedShowAt"), deletedShowAt);
     auto next = m_doc;
     next.insert(QStringLiteral("podcasts"), pods);
     mutate(touchExported(next, now));
@@ -774,9 +777,12 @@ void Backend::deleteSelection() {
                 progress.append(value);
         QJsonArray deleted = bag.value(QStringLiteral("deletedIds")).toArray();
         deleted.append(id);
+        auto deletedAt = bag.value(QStringLiteral("deletedAt")).toObject();
+        deletedAt.insert(id, double(now));
         bag.insert(listName, kept);
         bag.insert(QStringLiteral("progress"), progress);
         bag.insert(QStringLiteral("deletedIds"), deleted);
+        bag.insert(QStringLiteral("deletedAt"), deletedAt);
         auto next = m_doc;
         next.insert(bagName, bag);
         mutate(touchExported(next, now));

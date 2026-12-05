@@ -11,6 +11,28 @@ function restoredArticleIds(doc) {
 		.filter((id) => id && !deleted.has(id));
 }
 
+function restoredVideoIds(doc) {
+	const bag = doc?.videos || {};
+	const deleted = new Set((bag.deletedIds || []).map(String));
+	return (bag.videos || [])
+		.map((item) => String(item?.id || ''))
+		.filter((id) => id && !deleted.has(id));
+}
+
+function mergeStampMap(a, b, normalizeKey = (k) => k) {
+	const out = {};
+	for (const src of [a, b]) {
+		if (!src || typeof src !== 'object' || Array.isArray(src)) continue;
+		for (const [rawKey, rawVal] of Object.entries(src)) {
+			const key = normalizeKey(String(rawKey || ''));
+			const val = Number(rawVal || 0);
+			if (!key || !Number.isFinite(val) || val <= 0) continue;
+			out[key] = Math.max(out[key] || 0, val);
+		}
+	}
+	return out;
+}
+
 export function keepFreshArticles(merged, local, since) {
 	const bag = local?.reads || {};
 	const deleted = new Set((bag.deletedIds || []).map(String));
@@ -124,21 +146,41 @@ function mergeById(a, b) {
 	return out;
 }
 
-function mergeWatch(a, b, preferA) {
-	const seen = new Set();
-	const out = [];
+function mergeWatch(a, b, preferA, aDeletedAt, bDeletedAt) {
+	const deletedWatchAt = mergeStampMap(aDeletedAt, bDeletedAt, (k) => k.toUpperCase());
+	const order = [];
+	const bySymbol = new Map();
 	const first = preferA ? a || [] : b || [];
 	const second = preferA ? b || [] : a || [];
 	for (const item of [...first, ...second]) {
 		const symbol = String(item?.symbol || '').toUpperCase();
-		if (!symbol || seen.has(symbol)) continue;
-		seen.add(symbol);
-		out.push(item);
+		if (!symbol) continue;
+		const prev = bySymbol.get(symbol);
+		if (!prev) {
+			order.push(symbol);
+			bySymbol.set(symbol, item);
+		} else if ((item.addedAt || 0) > (prev.addedAt || 0)) {
+			bySymbol.set(symbol, item);
+		}
 	}
-	return out;
+	const watchlist = [];
+	for (const symbol of order) {
+		const item = bySymbol.get(symbol);
+		const delAt = deletedWatchAt[symbol] || 0;
+		if (delAt > 0) {
+			if ((item.addedAt || 0) > delAt) {
+				delete deletedWatchAt[symbol];
+				watchlist.push(item);
+			}
+			continue;
+		}
+		watchlist.push(item);
+	}
+	return { watchlist, deletedWatchAt };
 }
 
-function mergeShows(a, b) {
+function mergeShows(a, b, aDeletedAt, bDeletedAt) {
+	const deletedShowAt = mergeStampMap(aDeletedAt, bDeletedAt, (k) => k.toLowerCase());
 	const map = new Map();
 	for (const show of [...(a || []), ...(b || [])]) {
 		const key = String(show?.feedUrl || '').toLowerCase();
@@ -146,7 +188,23 @@ function mergeShows(a, b) {
 		const prev = map.get(key);
 		if (!prev || (show.subscribedAt || 0) >= (prev.subscribedAt || 0)) map.set(key, show);
 	}
-	return [...map.values()];
+	const shows = [];
+	const droppedShows = new Set();
+	for (const [key, show] of map) {
+		const delAt = deletedShowAt[key] || 0;
+		if (delAt > 0) {
+			if ((show.subscribedAt || 0) > delAt) {
+				delete deletedShowAt[key];
+				shows.push(show);
+			} else {
+				droppedShows.add(key);
+			}
+			continue;
+		}
+		shows.push(show);
+	}
+	for (const key of Object.keys(deletedShowAt)) droppedShows.add(key);
+	return { shows, deletedShowAt, droppedShows };
 }
 
 function mergeProgress(a, b) {
@@ -196,15 +254,28 @@ function mergeEpisodes(a, b) {
 	return out;
 }
 
-function mergePods(a, b) {
+function mergePods(a, b, preferA = true) {
 	const left = a || {};
 	const right = b || {};
-	return {
-		shows: mergeShows(left.shows, right.shows),
-		episodes: mergeEpisodes(left.episodes, right.episodes),
+	const newer = preferA ? left : right;
+	const older = preferA ? right : left;
+	const showMerge = mergeShows(left.shows, right.shows, left.deletedShowAt, right.deletedShowAt);
+	const episodes = mergeEpisodes(left.episodes, right.episodes).filter((ep) => {
+		const key = String(ep?.showId || ep?.feedUrl || '').toLowerCase();
+		return !key || !showMerge.droppedShows.has(key);
+	});
+	const out = {
+		shows: showMerge.shows,
+		episodes,
 		progress: mergeProgress(left.progress, right.progress),
 		cacheBytes: Math.max(left.cacheBytes || 0, right.cacheBytes || 0),
+		deletedShowAt: showMerge.deletedShowAt,
 	};
+	const playbackSpeed = newer.playbackSpeed ?? older.playbackSpeed;
+	const skipSilence = newer.skipSilence ?? older.skipSilence;
+	if (playbackSpeed != null) out.playbackSpeed = playbackSpeed;
+	if (skipSilence != null) out.skipSilence = skipSilence;
+	return out;
 }
 
 function slimWatch(list) {
@@ -224,6 +295,18 @@ function slimWatch(list) {
  * Values are left untouched otherwise, so integral stamps and legit
  * fractional fields (prices, coordinates, speed) keep their exact bytes.
  */
+function roundStampMap(map) {
+	let changed = false;
+	const out = {};
+	for (const key of Object.keys(map)) {
+		const val = map[key];
+		const next = isFractional(val) ? Math.round(val) : val;
+		if (next !== val) changed = true;
+		out[key] = next;
+	}
+	return changed ? out : map;
+}
+
 export function roundStamps(value) {
 	if (!value || typeof value !== 'object') return value;
 	if (Array.isArray(value)) {
@@ -242,6 +325,8 @@ export function roundStamps(value) {
 		let next = val;
 		if (isStampKey(key) && isFractional(val)) {
 			next = Math.round(val);
+		} else if (isStampKey(key) && val && typeof val === 'object' && !Array.isArray(val)) {
+			next = roundStampMap(val);
 		} else if (val && typeof val === 'object') {
 			next = roundStamps(val);
 		}
@@ -263,20 +348,34 @@ export function slimDoc(doc) {
 	if (!doc || typeof doc !== 'object') return doc;
 	const pods = doc.podcasts || {};
 	const reads = doc.reads || {};
+	const videos = doc.videos || {};
 	return roundStamps({
 		...doc,
 		watchlist: slimWatch(doc.watchlist),
+		deletedWatchAt: doc.deletedWatchAt && typeof doc.deletedWatchAt === 'object' ? doc.deletedWatchAt : {},
+		deletedChatIds: Array.isArray(doc.deletedChatIds) ? doc.deletedChatIds : [],
+		deletedZoneIds: Array.isArray(doc.deletedZoneIds) ? doc.deletedZoneIds : [],
 		podcasts: {
 			shows: pods.shows || [],
 			episodes: [],
 			progress: (pods.progress || []).filter((row) => (row?.lastPlayedAt || 0) > 0 || (row?.savedAt || 0) > 0 || row?.skipped === true),
+			deletedShowAt: pods.deletedShowAt && typeof pods.deletedShowAt === 'object' ? pods.deletedShowAt : {},
+			...(pods.playbackSpeed != null ? { playbackSpeed: pods.playbackSpeed } : {}),
+			...(pods.skipSilence != null ? { skipSilence: pods.skipSilence } : {}),
 		},
 		reads: {
 			articles: reads.articles || [],
 			progress: reads.progress || [],
 			deletedIds: reads.deletedIds || [],
+			deletedAt: reads.deletedAt && typeof reads.deletedAt === 'object' ? reads.deletedAt : {},
+			...(reads.speed != null ? { speed: reads.speed } : {}),
+			...(reads.voice != null ? { voice: reads.voice } : {}),
 		},
-		videos: doc.videos || { videos: [], deletedIds: [] },
+		videos: {
+			videos: videos.videos || [],
+			deletedIds: videos.deletedIds || [],
+			deletedAt: videos.deletedAt && typeof videos.deletedAt === 'object' ? videos.deletedAt : {},
+		},
 	});
 }
 
@@ -363,7 +462,8 @@ function mergeSettings(older, newer) {
 	const incoming = newer || {};
 	const merged = { ...previous, ...incoming };
 	for (const key of ['apiKey', 'oauthAccess', 'oauthRefresh', 'oauthAccount', 'oauthExpiresAtEpochMs']) {
-		if (incoming[key] == null || incoming[key] === '') merged[key] = previous[key] ?? incoming[key];
+		const empty = incoming[key] == null || incoming[key] === '' || (key === 'oauthExpiresAtEpochMs' && incoming[key] === 0);
+		if (empty) merged[key] = previous[key] ?? incoming[key];
 	}
 	return merged;
 }
@@ -382,7 +482,12 @@ export function mergeDocs(a, b) {
 	const dropAlarms = new Set(deletedAlarmIds.map(String));
 	const deletedHabitIds = unique([...(a.deletedHabitIds || []), ...(b.deletedHabitIds || [])]);
 	const dropHabits = new Set(deletedHabitIds.map(String));
+	const deletedChatIds = unique([...(a.deletedChatIds || []), ...(b.deletedChatIds || [])]);
+	const dropChats = new Set(deletedChatIds.map(String));
+	const deletedZoneIds = unique([...(a.deletedZoneIds || []), ...(b.deletedZoneIds || [])]);
+	const dropZones = new Set(deletedZoneIds.map(String));
 	const pinMerge = mergePins(a.pins, b.pins, a.pinChanges, b.pinChanges);
+	const watchMerge = mergeWatch(a.watchlist, b.watchlist, preferA, a.deletedWatchAt, b.deletedWatchAt);
 	return {
 		...older,
 		...newer,
@@ -390,15 +495,18 @@ export function mergeDocs(a, b) {
 		exportedAt: Math.max(a.exportedAt || 0, b.exportedAt || 0),
 		items,
 		deletedIds,
-		chats: mergeById(a.chats, b.chats),
+		chats: mergeById(a.chats, b.chats).filter((chat) => !dropChats.has(String(chat.id))),
+		deletedChatIds,
 		pins: pinMerge.pins,
 		pinChanges: pinMerge.pinChanges,
-		watchlist: mergeWatch(a.watchlist, b.watchlist, preferA),
-		podcasts: mergePods(a.podcasts, b.podcasts),
-		reads: mergeReads(a.reads, b.reads, { restoredIds: restoredArticleIds(newer) }),
-		videos: mergeVideos(a.videos, b.videos, (newer.videos?.videos || []).map((item) => item.id)),
+		watchlist: watchMerge.watchlist,
+		deletedWatchAt: watchMerge.deletedWatchAt,
+		podcasts: mergePods(a.podcasts, b.podcasts, preferA),
+		reads: mergeReads(a.reads, b.reads, { restoredIds: restoredArticleIds(newer), preferA }),
+		videos: mergeVideos(a.videos, b.videos, restoredVideoIds(newer)),
 		alarms: mergeAlarms(a.alarms, b.alarms).filter((alarm) => !dropAlarms.has(String(alarm.id))),
-		zones: mergeById(a.zones, b.zones),
+		zones: mergeById(a.zones, b.zones).filter((zone) => !dropZones.has(String(zone.id))),
+		deletedZoneIds,
 		habits: mergeHabits(a.habits, b.habits).filter((habit) => !dropHabits.has(String(habit.id))),
 		habitMarks: mergeMarks(a.habitMarks, b.habitMarks).filter((mark) => !dropHabits.has(String(mark.habitId))),
 		deletedHabitIds,
@@ -413,10 +521,13 @@ export function emptyDoc(now = Date.now()) {
 		exportedAt: now,
 		items: [],
 		deletedIds: [],
+		deletedChatIds: [],
+		deletedWatchAt: {},
+		deletedZoneIds: [],
 		watchlist: [],
-		podcasts: { shows: [], episodes: [], progress: [] },
-		reads: { articles: [], progress: [], deletedIds: [] },
-		videos: { videos: [], deletedIds: [] },
+		podcasts: { shows: [], episodes: [], progress: [], deletedShowAt: {} },
+		reads: { articles: [], progress: [], deletedIds: [], deletedAt: {} },
+		videos: { videos: [], deletedIds: [], deletedAt: {} },
 		habits: [],
 		habitMarks: [],
 		deletedHabitIds: [],
