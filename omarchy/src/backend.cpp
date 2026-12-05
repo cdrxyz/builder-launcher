@@ -9,6 +9,7 @@
 #include <QDateTime>
 #include <QDir>
 #include <QFile>
+#include <QFileInfo>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QLocalSocket>
@@ -153,7 +154,8 @@ Backend::Backend(QObject *parent)
         scheduleBar();
         emit playbackChanged();
     });
-    connect(&m_player, &QMediaPlayer::positionChanged, this, [this] {
+    connect(&m_player, &QMediaPlayer::positionChanged, this, [this](qint64 pos) {
+        onVideoPositionTick(pos);
         checkpointPlayback(false, false);
         scheduleBar();
         emit playbackChanged();
@@ -214,6 +216,12 @@ Backend::~Backend() {
         m_ytDlpSearchProc->kill();
         m_ytDlpSearchProc->waitForFinished(500);
         m_ytDlpSearchProc = nullptr;
+    }
+    if (m_ytDlpDownloadProc) {
+        m_ytDlpDownloadProc->disconnect(this);
+        m_ytDlpDownloadProc->kill();
+        m_ytDlpDownloadProc->waitForFinished(500);
+        m_ytDlpDownloadProc = nullptr;
     }
     flushNoteSave();
     m_videoPlayer.stop();
@@ -1222,6 +1230,11 @@ void Backend::go(const QString &page) {
         refreshWeather();
     if (page == QLatin1String("stocks"))
         refreshQuotes();
+    if (page == QLatin1String("videos") && m_token != QLatin1String("demo") &&
+        !m_doc.value(QStringLiteral("videos")).toObject().value(QStringLiteral("channels")).toArray().isEmpty() &&
+        m_channelFeedVideos.isEmpty()) {
+        refreshChannelFeed();
+    }
 }
 
 void Backend::setPrompt(const QString &glyph) {
@@ -1582,10 +1595,32 @@ void Backend::rebuild() {
     } else if (m_page == QLatin1String("videos") && m_showVideoHits) {
         m_rows = m_videoHits;
     } else if (m_page == QLatin1String("videos")) {
-        for (const auto &value : m_doc.value(QStringLiteral("videos")).toObject().value(QStringLiteral("videos")).toArray()) {
+        const auto videosBag = m_doc.value(QStringLiteral("videos")).toObject();
+        for (const auto &value : videosBag.value(QStringLiteral("videos")).toArray()) {
             const auto video = value.toObject();
-            add(row(video.value(QStringLiteral("id")).toString(), video.value(QStringLiteral("title")).toString(),
-                    video.value(QStringLiteral("author")).toString(), videoPlace(video), QStringLiteral("video")));
+            const QString vid = video.value(QStringLiteral("id")).toString();
+            QString trailing = videoPlace(video);
+            const QString offlinePath = localVideoPath(vid);
+            if (!offlinePath.isEmpty() && QFileInfo(offlinePath).exists() && QFileInfo(offlinePath).size() > 0)
+                trailing = trailing.isEmpty() ? tr("Offline") : trailing + QStringLiteral(" · ") + tr("Offline");
+            add(row(vid, video.value(QStringLiteral("title")).toString(),
+                    video.value(QStringLiteral("author")).toString(), trailing, QStringLiteral("video")));
+        }
+        const auto channels = videosBag.value(QStringLiteral("channels")).toArray();
+        if (!channels.isEmpty()) {
+            add(row(QStringLiteral("channels-hdr"), tr("Channels"), tr("%n channels", "", channels.size()), {},
+                    QStringLiteral("label")));
+            for (const auto &value : channels) {
+                const auto ch = value.toObject();
+                const QString cid = ch.value(QStringLiteral("channelId")).toString();
+                add(row(cid, ch.value(QStringLiteral("title")).toString(cid), tr("Subscribed channel"), {},
+                        QStringLiteral("channel")));
+            }
+        }
+        if (!m_channelFeedVideos.isEmpty()) {
+            add(row(QStringLiteral("channel-feed-hdr"), tr("Channel feed"), {}, {}, QStringLiteral("label")));
+            for (const auto &entry : m_channelFeedVideos)
+                add(entry.toMap());
         }
     } else if (m_page == QLatin1String("chat")) {
         const auto chats = m_doc.value(QStringLiteral("chats")).toArray();

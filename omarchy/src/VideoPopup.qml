@@ -118,6 +118,29 @@ Window {
             }
         }
 
+        // Crisp subtitle overlay at the bottom of the pop-out window.
+        Rectangle {
+            visible: backend.captionsEnabled && backend.activeCaptionText.length > 0
+            anchors.horizontalCenter: parent.horizontalCenter
+            anchors.bottom: parent.bottom
+            anchors.bottomMargin: (rootHover.hovered || !backend.playing) ? 44 : 12
+            width: Math.min(parent.width - 24, popupCaptionText.implicitWidth + 18)
+            height: popupCaptionText.implicitHeight + 10
+            radius: 5
+            color: "#d9000000"
+            Text {
+                id: popupCaptionText
+                anchors.centerIn: parent
+                width: Math.min(root.width - 42, implicitWidth)
+                text: backend.activeCaptionText
+                color: "#ffffff"
+                font.pixelSize: 13
+                font.weight: Font.Medium
+                horizontalAlignment: Text.AlignHCenter
+                wrapMode: Text.WordWrap
+            }
+        }
+
         Rectangle {
             visible: rootHover.hovered || !backend.playing
             anchors.left: parent.left
@@ -193,6 +216,30 @@ Window {
                 }
 
                 Item { Layout.fillWidth: true }
+
+                AbstractButton {
+                    id: ccBtn
+                    hoverEnabled: true
+                    onClicked: backend.toggleCaptions()
+                    Layout.preferredWidth: 30
+                    Layout.preferredHeight: 26
+                    Accessible.name: qsTr("Closed captions")
+                    contentItem: Text {
+                        text: "CC"
+                        color: backend.captionsEnabled ? theme.accent : "#d7d7de"
+                        font.pixelSize: 11
+                        font.bold: backend.captionsEnabled
+                        horizontalAlignment: Text.AlignHCenter
+                        verticalAlignment: Text.AlignVCenter
+                    }
+                    background: Rectangle {
+                        color: ccBtn.down ? "#33333c" : (ccBtn.hovered ? "#26262e" : "transparent")
+                        radius: 4
+                    }
+                    ToolTip.visible: ccBtn.hovered
+                    ToolTip.text: qsTr("Toggle closed captions")
+                    ToolTip.delay: 400
+                }
 
                 Label {
                     text: backend.positionLabel

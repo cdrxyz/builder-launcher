@@ -2,12 +2,14 @@
 
 #include "library.h"
 
+#include <QDateTime>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QMap>
 #include <QRegularExpression>
 #include <QSet>
 #include <QStandardPaths>
+#include <QUrlQuery>
 #include <algorithm>
 #include <cmath>
 
@@ -159,6 +161,122 @@ QString publicReason(const QString &raw) {
     if (text.isEmpty() || botRe.match(text).hasMatch())
         return QStringLiteral("Could not play that video.");
     return text;
+}
+
+QString decodeXmlEntities(const QString &text) {
+    static const QRegularExpression entityRe(
+        QStringLiteral("&(#x[0-9a-fA-F]+|#\\d+|amp|lt|gt|quot|apos);"));
+    QString out;
+    out.reserve(text.size());
+    int last = 0;
+    auto it = entityRe.globalMatch(text);
+    while (it.hasNext()) {
+        const auto m = it.next();
+        out += text.mid(last, m.capturedStart() - last);
+        const QString ent = m.captured(1);
+        if (ent == QLatin1String("amp"))
+            out += QLatin1Char('&');
+        else if (ent == QLatin1String("lt"))
+            out += QLatin1Char('<');
+        else if (ent == QLatin1String("gt"))
+            out += QLatin1Char('>');
+        else if (ent == QLatin1String("quot"))
+            out += QLatin1Char('"');
+        else if (ent == QLatin1String("apos"))
+            out += QLatin1Char('\'');
+        else if (ent.startsWith(QLatin1String("#x"), Qt::CaseInsensitive)) {
+            bool ok = false;
+            const uint cp = ent.mid(2).toUInt(&ok, 16);
+            if (ok && cp > 0 && cp <= 0x10ffff)
+                out += QString::fromUcs4(reinterpret_cast<const char32_t *>(&cp), 1);
+            else
+                out += m.captured(0);
+        } else if (ent.startsWith(QLatin1Char('#'))) {
+            bool ok = false;
+            const uint cp = ent.mid(1).toUInt(&ok, 10);
+            if (ok && cp > 0 && cp <= 0x10ffff)
+                out += QString::fromUcs4(reinterpret_cast<const char32_t *>(&cp), 1);
+            else
+                out += m.captured(0);
+        } else {
+            out += m.captured(0);
+        }
+        last = m.capturedEnd();
+    }
+    out += text.mid(last);
+    return out;
+}
+
+QString xmlTagText(const QString &xml, const QString &tag) {
+    const QRegularExpression re(
+        QStringLiteral("<%1\\b[^>]*>([\\s\\S]*?)</%1>").arg(QRegularExpression::escape(tag)),
+        QRegularExpression::CaseInsensitiveOption);
+    const auto m = re.match(xml);
+    if (!m.hasMatch())
+        return {};
+    static const QRegularExpression stripTag(QStringLiteral("<[^>]+>"));
+    QString inner = m.captured(1);
+    inner.remove(stripTag);
+    return decodeXmlEntities(inner).trimmed();
+}
+
+int captionExtRank(const QString &ext) {
+    const QString e = ext.trimmed().toLower();
+    if (e == QLatin1String("vtt"))
+        return 4;
+    if (e == QLatin1String("srv3"))
+        return 3;
+    if (e == QLatin1String("srv1"))
+        return 2;
+    if (e == QLatin1String("ttml"))
+        return 1;
+    return 0;
+}
+
+void collectYtDlpCaptions(const QJsonObject &map, bool isAuto, QVector<VideoCaptionTrack> &out, QSet<QString> &seen) {
+    QStringList keys = map.keys();
+    std::sort(keys.begin(), keys.end());
+    const bool largeAuto = isAuto && keys.size() > 24;
+    for (const QString &lang : keys) {
+        const QString code = lang.trimmed();
+        if (code.isEmpty())
+            continue;
+        const auto formats = map.value(lang).toArray();
+        QString bestUrl;
+        QString bestName;
+        int bestRank = -1;
+        for (const auto &v : formats) {
+            const auto fmt = v.toObject();
+            const QString url = fmt.value(QStringLiteral("url")).toString().trimmed();
+            if (url.isEmpty())
+                continue;
+            const int rank = captionExtRank(fmt.value(QStringLiteral("ext")).toString());
+            if (rank > bestRank) {
+                bestRank = rank;
+                bestUrl = url;
+                bestName = fmt.value(QStringLiteral("name")).toString().trimmed();
+            }
+        }
+        if (bestUrl.isEmpty())
+            continue;
+        if (largeAuto) {
+            const bool isTranslated = bestUrl.contains(QLatin1String("tlang="), Qt::CaseInsensitive);
+            const bool keepPriority = code.startsWith(QLatin1String("en"), Qt::CaseInsensitive) ||
+                                      code.startsWith(QLatin1String("da"), Qt::CaseInsensitive);
+            if (isTranslated && !keepPriority)
+                continue;
+        }
+        const QString dedup = code.toLower() + (isAuto ? QStringLiteral(":auto") : QStringLiteral(":man"));
+        if (seen.contains(dedup))
+            continue;
+        seen.insert(dedup);
+        VideoCaptionTrack track;
+        track.languageCode = code;
+        track.name = bestName.isEmpty() ? code : bestName;
+        track.url = bestUrl;
+        track.isAuto = isAuto;
+        out.append(track);
+    }
 }
 
 void walkSearchNode(const QJsonValue &node, QVector<VideoSearchHit> &results, QSet<QString> &seen) {
@@ -316,6 +434,14 @@ ResolvedVideo parseYtDlpInfo(const QByteArray &jsonBytes) {
         res.author = obj.value(QStringLiteral("channel")).toString().trimmed();
     if (res.author.isEmpty())
         res.author = obj.value(QStringLiteral("creator")).toString().trimmed();
+    res.channelId = extractYouTubeChannelId(obj.value(QStringLiteral("channel_id")).toString());
+    if (res.channelId.isEmpty())
+        res.channelId = extractYouTubeChannelId(obj.value(QStringLiteral("channel_url")).toString());
+    if (res.channelId.isEmpty())
+        res.channelId = extractYouTubeChannelId(obj.value(QStringLiteral("uploader_url")).toString());
+    QSet<QString> seenCaptions;
+    collectYtDlpCaptions(obj.value(QStringLiteral("subtitles")).toObject(), false, res.captionTracks, seenCaptions);
+    collectYtDlpCaptions(obj.value(QStringLiteral("automatic_captions")).toObject(), true, res.captionTracks, seenCaptions);
     const double seconds = obj.value(QStringLiteral("duration")).toDouble();
     if (std::isfinite(seconds) && seconds > 0)
         res.durationMs = qRound64(seconds * 1000.0);
@@ -651,6 +777,29 @@ ResolvedVideo parseInnerTubePlayer(const QByteArray &jsonBytes) {
     if (res.title.isEmpty())
         res.title = QStringLiteral("Video");
     res.author = details.value(QStringLiteral("author")).toString().trimmed();
+    res.channelId = extractYouTubeChannelId(details.value(QStringLiteral("channelId")).toString());
+    const auto captionTracks = player.value(QStringLiteral("captions"))
+                                   .toObject()
+                                   .value(QStringLiteral("playerCaptionsTracklistRenderer"))
+                                   .toObject()
+                                   .value(QStringLiteral("captionTracks"))
+                                   .toArray();
+    for (const auto &v : captionTracks) {
+        const auto obj = v.toObject();
+        QString url = obj.value(QStringLiteral("baseUrl")).toString().trimmed();
+        if (url.isEmpty())
+            url = obj.value(QStringLiteral("url")).toString().trimmed();
+        if (url.isEmpty())
+            continue;
+        VideoCaptionTrack track;
+        track.languageCode = obj.value(QStringLiteral("languageCode")).toString().trimmed();
+        track.name = textOfNode(obj.value(QStringLiteral("name")));
+        if (track.name.isEmpty())
+            track.name = track.languageCode.isEmpty() ? QStringLiteral("Captions") : track.languageCode;
+        track.url = url;
+        track.isAuto = obj.value(QStringLiteral("kind")).toString().compare(QLatin1String("asr"), Qt::CaseInsensitive) == 0;
+        res.captionTracks.append(track);
+    }
     const double seconds = details.value(QStringLiteral("lengthSeconds")).toString().toDouble();
     if (std::isfinite(seconds) && seconds > 0)
         res.durationMs = qRound64(seconds * 1000.0);
@@ -684,6 +833,7 @@ ResolvedVideo parseWorkerVideoResponse(const QJsonObject &body, const QString &a
     res.id = body.value(QStringLiteral("id")).toString().trimmed();
     res.title = body.value(QStringLiteral("title")).toString().trimmed();
     res.author = body.value(QStringLiteral("author")).toString().trimmed();
+    res.channelId = extractYouTubeChannelId(body.value(QStringLiteral("channelId")).toString());
     res.durationMs = qMax<qint64>(0, qint64(body.value(QStringLiteral("durationMs")).toDouble()));
     res.description = body.value(QStringLiteral("description")).toString();
     res.thumbnailUrl = body.value(QStringLiteral("thumbnailUrl")).toString().trimmed();
@@ -692,6 +842,21 @@ ResolvedVideo parseWorkerVideoResponse(const QJsonObject &body, const QString &a
     res.audioUrl = resolveRelativeUrl(body.value(QStringLiteral("audioUrl")).toString(), apiBase);
     res.audioType = body.value(QStringLiteral("audioType")).toString();
     res.muxed = body.value(QStringLiteral("muxed")).toBool();
+
+    for (const auto &capVal : body.value(QStringLiteral("captionTracks")).toArray()) {
+        const auto capObj = capVal.toObject();
+        const QString url = resolveRelativeUrl(capObj.value(QStringLiteral("url")).toString(), apiBase);
+        if (url.isEmpty())
+            continue;
+        VideoCaptionTrack track;
+        track.languageCode = capObj.value(QStringLiteral("languageCode")).toString().trimmed();
+        track.name = capObj.value(QStringLiteral("name")).toString().trimmed();
+        if (track.name.isEmpty())
+            track.name = track.languageCode.isEmpty() ? QStringLiteral("Captions") : track.languageCode;
+        track.url = url;
+        track.isAuto = capObj.value(QStringLiteral("isAuto")).toBool();
+        res.captionTracks.append(track);
+    }
 
     for (const auto &chVal : body.value(QStringLiteral("chapters")).toArray()) {
         const auto chObj = chVal.toObject();
@@ -747,6 +912,176 @@ QVector<VideoSearchHit> parseWorkerSearchResponse(const QJsonObject &body) {
         results.append(hit);
     }
     return results;
+}
+
+QVector<SponsorSegment> parseSponsorBlockSegments(const QByteArray &jsonBytes) {
+    QVector<SponsorSegment> segments;
+    const auto doc = QJsonDocument::fromJson(jsonBytes);
+    if (!doc.isArray())
+        return segments;
+    for (const auto &val : doc.array()) {
+        const auto obj = val.toObject();
+        const auto seg = obj.value(QStringLiteral("segment")).toArray();
+        if (seg.size() < 2)
+            continue;
+        const double startSec = seg.at(0).toDouble(-1.0);
+        const double endSec = seg.at(1).toDouble(-1.0);
+        if (!std::isfinite(startSec) || !std::isfinite(endSec) || startSec < 0.0 || endSec <= startSec)
+            continue;
+        SponsorSegment item;
+        item.startMs = qRound64(startSec * 1000.0);
+        item.endMs = qRound64(endSec * 1000.0);
+        item.category = obj.value(QStringLiteral("category")).toString(QStringLiteral("sponsor")).trimmed();
+        if (item.category.isEmpty())
+            item.category = QStringLiteral("sponsor");
+        segments.append(item);
+    }
+    std::stable_sort(segments.begin(), segments.end(), [](const SponsorSegment &a, const SponsorSegment &b) {
+        if (a.startMs != b.startMs)
+            return a.startMs < b.startMs;
+        return a.endMs < b.endMs;
+    });
+    return segments;
+}
+
+QString extractYouTubeChannelId(const QString &raw) {
+    const QString text = raw.trimmed();
+    if (text.isEmpty())
+        return {};
+    static const QRegularExpression directRe(QStringLiteral("^UC[A-Za-z0-9_-]{1,64}$"));
+    if (directRe.match(text).hasMatch())
+        return text;
+    static const QRegularExpression pathRe(QStringLiteral("/channel/(UC[A-Za-z0-9_-]{1,64})"));
+    const auto pm = pathRe.match(text);
+    if (pm.hasMatch())
+        return pm.captured(1);
+    static const QRegularExpression queryRe(QStringLiteral("[?&]channel_id=(UC[A-Za-z0-9_-]{1,64})"));
+    const auto qm = queryRe.match(text);
+    if (qm.hasMatch())
+        return qm.captured(1);
+    return {};
+}
+
+QString extractYouTubeChannelIdFromHtml(const QString &html) {
+    static const QVector<QRegularExpression> patterns = {
+        QRegularExpression(QStringLiteral("\"externalId\"\\s*:\\s*\"(UC[A-Za-z0-9_-]{1,64})\"")),
+        QRegularExpression(QStringLiteral("channel_id=(UC[A-Za-z0-9_-]{1,64})")),
+        QRegularExpression(QStringLiteral("\"channelId\"\\s*:\\s*\"(UC[A-Za-z0-9_-]{1,64})\"")),
+        QRegularExpression(QStringLiteral("<link[^>]+rel=[\"']canonical[\"'][^>]+href=[\"']https?://www\\.youtube\\.com/channel/(UC[A-Za-z0-9_-]{1,64})[\"']"),
+                           QRegularExpression::CaseInsensitiveOption),
+    };
+    for (const auto &re : patterns) {
+        const auto m = re.match(html);
+        if (m.hasMatch())
+            return m.captured(1);
+    }
+    return {};
+}
+
+bool looksLikeYouTubeChannelUrl(const QString &raw) {
+    const QString text = raw.trimmed();
+    if (text.isEmpty())
+        return false;
+    static const QRegularExpression bareIdRe(QStringLiteral("^UC[A-Za-z0-9_-]{10,64}$"));
+    if (bareIdRe.match(text).hasMatch())
+        return true;
+    static const QRegularExpression handleRe(QStringLiteral("^@[A-Za-z0-9._-]{2,64}$"));
+    if (handleRe.match(text).hasMatch())
+        return true;
+    const QString withScheme = text.contains(QLatin1String("://")) ? text : QStringLiteral("https://") + text;
+    const QUrl url(withScheme);
+    const QString host = url.host().toLower();
+    if (host != QLatin1String("youtube.com") && host != QLatin1String("www.youtube.com") &&
+        host != QLatin1String("m.youtube.com")) {
+        return false;
+    }
+    const QString path = url.path();
+    return path.startsWith(QLatin1String("/channel/")) || path.startsWith(QLatin1String("/@")) ||
+           path.startsWith(QLatin1String("/c/")) || path.startsWith(QLatin1String("/user/")) ||
+           !QUrlQuery(url).queryItemValue(QStringLiteral("channel_id")).isEmpty();
+}
+
+YouTubeChannelFeed parseYouTubeChannelFeed(const QByteArray &xmlBytes) {
+    YouTubeChannelFeed feed;
+    const QString raw = QString::fromUtf8(xmlBytes);
+    if (raw.trimmed().isEmpty())
+        return feed;
+
+    static const QRegularExpression entryStartRe(QStringLiteral("<entry\\b"), QRegularExpression::CaseInsensitiveOption);
+    const auto firstEntry = entryStartRe.match(raw);
+    const QString header = firstEntry.hasMatch() ? raw.left(firstEntry.capturedStart()) : raw;
+    feed.channelId = xmlTagText(header, QStringLiteral("yt:channelId"));
+    feed.title = xmlTagText(header, QStringLiteral("title"));
+
+    static const QRegularExpression entryRe(QStringLiteral("<entry\\b[^>]*>([\\s\\S]*?)</entry>"),
+                                            QRegularExpression::CaseInsensitiveOption);
+    static const QRegularExpression linkHrefRe(
+        QStringLiteral("<link\\b[^>]*\\bhref\\s*=\\s*(?:\"([^\"]*)\"|'([^']*)')"),
+        QRegularExpression::CaseInsensitiveOption);
+    static const QRegularExpression authorRe(QStringLiteral("<author\\b[^>]*>([\\s\\S]*?)</author>"),
+                                             QRegularExpression::CaseInsensitiveOption);
+    static const QRegularExpression thumbRe(
+        QStringLiteral("<media:thumbnail\\b[^>]*\\burl\\s*=\\s*(?:\"([^\"]*)\"|'([^']*)')"),
+        QRegularExpression::CaseInsensitiveOption);
+
+    QSet<QString> seen;
+    auto it = entryRe.globalMatch(raw);
+    while (it.hasNext()) {
+        const QString chunk = it.next().captured(1);
+        if (feed.channelId.isEmpty())
+            feed.channelId = xmlTagText(chunk, QStringLiteral("yt:channelId"));
+        QString id = youtubeIdOf(xmlTagText(chunk, QStringLiteral("yt:videoId")));
+        if (id.isEmpty()) {
+            const auto lm = linkHrefRe.match(chunk);
+            if (lm.hasMatch()) {
+                const QString href = decodeXmlEntities(!lm.captured(1).isNull() ? lm.captured(1) : lm.captured(2));
+                id = youtubeIdOf(href);
+            }
+        }
+        if (id.isEmpty()) {
+            const QString entryId = xmlTagText(chunk, QStringLiteral("id"));
+            if (entryId.startsWith(QLatin1String("yt:video:")))
+                id = youtubeIdOf(entryId.mid(9));
+        }
+        if (id.isEmpty() || seen.contains(id))
+            continue;
+        const QString videoTitle = xmlTagText(chunk, QStringLiteral("title"));
+        if (videoTitle.isEmpty())
+            continue;
+        seen.insert(id);
+
+        const auto am = authorRe.match(chunk);
+        QString author = am.hasMatch() ? xmlTagText(am.captured(1), QStringLiteral("name")) : QString();
+        if (author.isEmpty())
+            author = feed.title;
+
+        const QString pubRaw = xmlTagText(chunk, QStringLiteral("published"));
+        qint64 publishedAt = 0;
+        if (!pubRaw.isEmpty()) {
+            const QDateTime dt = QDateTime::fromString(pubRaw, Qt::ISODate);
+            if (dt.isValid())
+                publishedAt = qMax<qint64>(0, dt.toMSecsSinceEpoch());
+        }
+
+        const auto tm = thumbRe.match(chunk);
+        QString thumb;
+        if (tm.hasMatch())
+            thumb = decodeXmlEntities(!tm.captured(1).isNull() ? tm.captured(1) : tm.captured(2)).trimmed();
+        if (thumb.isEmpty())
+            thumb = QStringLiteral("https://i.ytimg.com/vi/%1/hqdefault.jpg").arg(id);
+
+        YouTubeChannelVideo vid;
+        vid.id = id;
+        vid.url = QStringLiteral("https://www.youtube.com/watch?v=") + id;
+        vid.title = videoTitle;
+        vid.author = author;
+        vid.publishedAt = publishedAt;
+        vid.thumbnailUrl = thumb;
+        feed.videos.append(vid);
+    }
+
+    feed.feedUrl = videoChannelFeedUrl(feed.channelId);
+    return feed;
 }
 
 } // namespace VideoExtractor
