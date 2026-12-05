@@ -34,15 +34,25 @@ import {
 import {
 	VIDEO_SPEED_STEPS,
 	activeChapterIndex,
+	buildVideoCaptionsUrl,
+	buildVideoChannelUrl,
 	buildVideoResolveUrl,
 	buildVideoSearchUrl,
+	buildVideoSponsorBlockUrl,
 	canUseBrowserPip,
+	captionTrackKey,
 	clampFloatingPosition,
+	findSponsorBlockSegment,
 	formatVideoSpeed,
+	isChannelSubscribed,
 	isVideoUrlInput,
+	isYouTubeChannelInput,
+	mergeChannelFeedVideos,
+	pickCaptionTrack,
 	selectVideoQualityPlan,
 	shouldCheckpointVideo,
 	shouldShowFloatingVideo,
+	sponsorSkipLabel,
 	videoQualityOptions,
 	videoResolverQuery,
 	videoResumeSeconds,
@@ -181,20 +191,21 @@ test('deleting a saved video records deletedIds and deletedAt and survives merge
 });
 
 test('saved video UI keeps persistent video element, passes resolved streams, and offers delete and audio-only', async () => {
-	const js = await readFile(new URL('../public/web/app.js', import.meta.url), 'utf8');
+	const app = await readFile(new URL('../public/web/app.js', import.meta.url), 'utf8');
+	const ctrl = await readFile(new URL('../public/web/video-controller.js', import.meta.url), 'utf8');
 	const ui = await readFile(new URL('../public/web/video-ui.js', import.meta.url), 'utf8');
-	assert.match(js, /const videoEl = document\.createElement\('video'\);/);
-	const videoScreenBody = js.slice(js.indexOf('function videoScreen('), js.indexOf('function readScreen('));
+	assert.match(ctrl, /const videoEl = document\.createElement\('video'\);/);
+	const videoScreenBody = ctrl.slice(ctrl.indexOf('function videoScreen('));
 	assert.doesNotMatch(videoScreenBody, /document\.createElement\('video'\)/);
 	assert.doesNotMatch(ui, /document\.createElement\('video'\)/);
 	assert.match(ui, /stage\.append\(videoEl\)/);
 	assert.match(ui, /audio only/);
 	assert.match(videoScreenBody, /onRemove: \(id\) => removeVideo\(id\)/);
-	const videosScreenBody = js.slice(js.indexOf('function videosScreen('), js.indexOf('function videoScreen('));
+	const videosScreenBody = ctrl.slice(ctrl.indexOf('function videosScreen('), ctrl.indexOf('function videoScreen('));
 	assert.match(videosScreenBody, /onRemoveVideo: \(id\) => removeVideo\(id\)/);
-	assert.match(js, /if \(state\.tab === 'video'\) updateVideoPlayButton\(\);/);
-	assert.match(js, /await playSavedVideo\(videosOf\(state\.doc\)\.videos\.find\(\(item\) => item\.id === id\), Boolean\(videoSpeak\.audioOnly\), picked\)/);
-	assert.match(js, /if \(tab !== 'video'\) state\.videoId = tab === 'videos' \? state\.videoId : null;/);
+	assert.match(ctrl, /if \(state\.tab === 'video'\) updateVideoPlayButton\(\);/);
+	assert.match(ctrl, /await playSavedVideo\(videosOf\(state\.doc\)\.videos\.find\(\(item\) => item\.id === id\), Boolean\(videoSpeak\.audioOnly\), picked\)/);
+	assert.match(app, /if \(tab !== 'video'\) state\.videoId = tab === 'videos' \? state\.videoId : null;/);
 });
 
 test('pickStreams extracts description, best thumbnail, chapters, and deduplicated h264-preferred qualities', () => {
@@ -523,13 +534,16 @@ test('video-ui helpers cover search/resolve URLs, qualities, speed, chapters, fl
 
 test('PWA wires YouTube search, NewPipe player controls, floating mini-player outside #app, browser PiP, progress sync, and resolver setting', async () => {
 	const app = await readFile(new URL('../public/web/app.js', import.meta.url), 'utf8');
+	const ctrl = await readFile(new URL('../public/web/video-controller.js', import.meta.url), 'utf8');
+	const settingsUi = await readFile(new URL('../public/web/settings-ui.js', import.meta.url), 'utf8');
 	const ui = await readFile(new URL('../public/web/video-ui.js', import.meta.url), 'utf8');
 	const css = await readFile(new URL('../public/web/app.css', import.meta.url), 'utf8');
 
-	// Search vs URL handling
-	assert.match(app, /if \(!isVideoUrlInput\(raw\)\) \{\s*await searchYouTubeVideos\(raw\);/);
-	assert.match(app, /buildVideoSearchUrl\(q, videoResolverUrl\(\)\)/);
-	assert.match(app, /buildVideoResolveUrl\(raw, videoResolverUrl\(\)\)/);
+	// Search vs URL vs Channel handling
+	assert.match(ctrl, /if \(isYouTubeChannelInput\(raw\)\) \{\s*await subscribeChannelUrl\(raw\);/);
+	assert.match(ctrl, /if \(!isVideoUrlInput\(raw\)\) \{\s*await searchYouTubeVideos\(raw\);/);
+	assert.match(ctrl, /buildVideoSearchUrl\(q, videoResolverUrl\(\)\)/);
+	assert.match(ctrl, /buildVideoResolveUrl\(raw, videoResolverUrl\(\)\)/);
 	assert.match(ui, /video-search-results/);
 	assert.match(ui, /onPickSearchHit\?\.\(hit\)/);
 
@@ -541,30 +555,43 @@ test('PWA wires YouTube search, NewPipe player controls, floating mini-player ou
 	assert.match(app, /if \(state\.tab !== 'video'\) syncFloatingVideo\(\);\s*app\.replaceChildren\(\);/);
 
 	// Browser PiP + split audio sync + Fullscreen + Float
-	assert.match(app, /videoEl\.requestPictureInPicture\(\)/);
-	assert.match(app, /document\.exitPictureInPicture\(\)/);
-	assert.match(app, /videoEl\.addEventListener\('enterpictureinpicture'/);
-	assert.match(app, /videoEl\.addEventListener\('leavepictureinpicture'/);
-	assert.match(app, /videoEl\.requestFullscreen/);
-	assert.match(app, /webkitEnterFullscreen/);
-	assert.match(app, /function floatCurrentVideo\(/);
+	assert.match(ctrl, /videoEl\.requestPictureInPicture\(\)/);
+	assert.match(ctrl, /document\.exitPictureInPicture\(\)/);
+	assert.match(ctrl, /videoEl\.addEventListener\('enterpictureinpicture'/);
+	assert.match(ctrl, /videoEl\.addEventListener\('leavepictureinpicture'/);
+	assert.match(ctrl, /videoEl\.requestFullscreen/);
+	assert.match(ctrl, /webkitEnterFullscreen/);
+	assert.match(ctrl, /function floatCurrentVideo\(/);
 
-	// NewPipe controls: scrub, -15s/+15s, speed, quality, chapters, description, progress checkpoint & resume
+	// NewPipe controls: scrub, -15s/+15s, speed, quality, CC, SponsorBlock, Subscribe, chapters, description, progress checkpoint & resume
 	assert.match(ui, /id = 'video-scrub'/);
 	assert.match(ui, /id = 'video-speed'/);
 	assert.match(ui, /id = 'video-quality'/);
+	assert.match(ui, /id = 'video-cc-btn'/);
+	assert.match(ui, /id = 'video-caption-lang'/);
+	assert.match(ui, /id = 'video-subscribe-btn'/);
+	assert.match(ui, /id = 'video-channels'/);
+	assert.match(ui, /id = 'video-channel-feed'/);
 	assert.match(ui, /button\('-15s'/);
 	assert.match(ui, /button\('\+15s'/);
 	assert.match(ui, /className = 'video-chapters'/);
 	assert.match(ui, /className = 'video-description'/);
-	assert.match(app, /upsertVideoProgress\(/);
-	assert.match(app, /videoResumeSeconds\(/);
-	assert.match(app, /progress: bag\.progress/);
+	assert.match(ctrl, /upsertVideoProgress\(/);
+	assert.match(ctrl, /videoResumeSeconds\(/);
+	assert.match(ctrl, /progress: bag\.progress/);
+	assert.match(ctrl, /syncVideoCaptionTracks\(/);
+	assert.match(ctrl, /loadSponsorBlockSegments\(/);
+	assert.match(ctrl, /checkSponsorBlockSkip\(\)/);
+	assert.match(ctrl, /upsertChannel\(/);
+	assert.match(ctrl, /deleteChannel\(/);
 
-	// Settings custom video resolver URL
-	assert.match(app, /function videoSettingsCard\(/);
-	assert.match(app, /'videoResolverUrl'/);
+	// Settings custom video resolver URL & SponsorBlock toggle
+	assert.match(settingsUi, /export function buildVideoSettingsCard\(/);
+	assert.match(settingsUi, /'videoResolverUrl'/);
+	assert.match(settingsUi, /sponsorBlockEnabled/);
+	assert.match(settingsUi, /Skip sponsors \(SponsorBlock\)/);
 	assert.match(css, /\.floating-video \{/);
+	assert.match(css, /\.video-frame::cue \{/);
 });
 
 test('timedTextToVtt converts srv1/srv3 XML with entities to WEBVTT and passes WEBVTT through', () => {
@@ -655,4 +682,52 @@ test('video channels upsert, delete tombstone, merge, revive, preserve in slimDo
 	assert.deepEqual(slim.videos.channels, mergedRevive.channels);
 	assert.deepEqual(slim.videos.deletedChannelIds, []);
 	assert.deepEqual(slim.videos.deletedChannelsAt, {});
+});
+
+test('video-ui power helpers cover captions, SponsorBlock auto-skip, and YouTube channels', () => {
+	assert.equal(
+		buildVideoCaptionsUrl('https://www.youtube.com/api/timedtext?v=abc', 'https://pipedapi.kavin.rocks/'),
+		'/api/videos/captions?url=https%3A%2F%2Fwww.youtube.com%2Fapi%2Ftimedtext%3Fv%3Dabc&resolver=https%3A%2F%2Fpipedapi.kavin.rocks',
+	);
+	assert.equal(buildVideoSponsorBlockUrl('dQw4w9WgXcQ'), '/api/videos/sponsorblock?id=dQw4w9WgXcQ');
+	assert.equal(buildVideoChannelUrl({ id: 'UC_abc12345678' }), '/api/videos/channel?id=UC_abc12345678');
+	assert.equal(
+		buildVideoChannelUrl({ url: 'https://www.youtube.com/@builder' }),
+		'/api/videos/channel?url=https%3A%2F%2Fwww.youtube.com%2F%40builder',
+	);
+
+	assert.equal(isYouTubeChannelInput('https://www.youtube.com/@woodshop'), true);
+	assert.equal(isYouTubeChannelInput('youtube.com/channel/UC_x5XG1OV2P6uZZ5FSM9Ttw'), true);
+	assert.equal(isYouTubeChannelInput('UC_x5XG1OV2P6uZZ5FSM9Ttw'), true);
+	assert.equal(isYouTubeChannelInput('https://www.youtube.com/watch?v=dQw4w9WgXcQ'), false);
+	assert.equal(isYouTubeChannelInput('joinery tips'), false);
+
+	const tracks = [
+		{ languageCode: 'en', name: 'English (auto)', url: 'https://youtube.com/t1', isAuto: true },
+		{ languageCode: 'en', name: 'English', url: 'https://youtube.com/t2', isAuto: false },
+		{ languageCode: 'es', name: 'Spanish', url: 'https://youtube.com/t3', isAuto: false },
+	];
+	assert.equal(pickCaptionTrack(tracks, '')?.url, 'https://youtube.com/t2');
+	assert.equal(pickCaptionTrack(tracks, 'es')?.url, 'https://youtube.com/t3');
+	assert.equal(pickCaptionTrack(tracks, captionTrackKey(tracks[0]))?.url, 'https://youtube.com/t1');
+
+	const segments = [
+		{ startSec: 10, endSec: 25, category: 'sponsor' },
+		{ startSec: 0, endSec: 5, category: 'intro' },
+	];
+	const skipped = new Set();
+	const hit1 = findSponsorBlockSegment(segments, 12, skipped);
+	assert.equal(hit1?.endSec, 25);
+	assert.equal(sponsorSkipLabel(hit1?.category), 'Skipped sponsor');
+	assert.equal(sponsorSkipLabel('intro'), 'Skipped intro');
+	skipped.add(hit1.key);
+	assert.equal(findSponsorBlockSegment(segments, 12, skipped), null);
+
+	assert.equal(isChannelSubscribed([{ channelId: 'UC_1' }], 'UC_1'), true);
+	assert.equal(isChannelSubscribed([{ channelId: 'UC_1' }], 'UC_2'), false);
+	const merged = mergeChannelFeedVideos({
+		UC_1: { videos: [{ id: 'a', publishedAt: 100 }, { id: 'b', publishedAt: 300 }] },
+		UC_2: { videos: [{ id: 'b', publishedAt: 200 }, { id: 'c', publishedAt: 400 }] },
+	});
+	assert.deepEqual(merged.map((v) => v.id), ['c', 'b', 'a']);
 });

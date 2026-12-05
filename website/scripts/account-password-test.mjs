@@ -75,14 +75,18 @@ test('account login fields prompt the password manager', async () => {
 	});
 	assert.deepEqual(cred, { email: 'me@adrw.xyz', password: 'saved' });
 	assert.equal(await requestAccountCredential({ get: async () => { throw new Error('no'); } }), null);
-	const app = await readFile(new URL('../public/web/app.js', import.meta.url), 'utf8');
+	const app = [
+		await readFile(new URL('../public/web/app.js', import.meta.url), 'utf8'),
+		await readFile(new URL('../public/web/settings-ui.js', import.meta.url), 'utf8'),
+		await readFile(new URL('../public/web/dom-ui.js', import.meta.url), 'utf8'),
+	].join('\n');
 	assert.match(app, /form\.id = 'builder-account-form'/);
 	assert.match(app, /field\('Code', 'code'/);
 	assert.match(app, /signupCodeOpens/);
 	assert.match(app, /create account/);
 	assert.match(app, /join waitlist/);
 	assert.match(app, /signIn\.type = 'submit'/);
-	assert.match(app, /promptAccountPassword\(form\)/);
+	assert.match(app, /onPromptAccountPassword\?\.\(form\)|promptAccountPassword\(form\)/);
 	assert.match(app, /await storeAccountCredential\(email, password\)/);
 	assert.match(app, /applyPasswordManagerAttrs\(input, name, type\)/);
 	assert.doesNotMatch(app, /button\('sign in', \(\) => submitAccount\(form, 'login'\)/);

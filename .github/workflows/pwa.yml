@@ -6,6 +6,8 @@ on:
       - "cloudflare/**"
       - "website/public/web/**"
       - "website/scripts/**"
+      - "website/e2e/**"
+      - "website/playwright.config.mjs"
       - "website/package.json"
       - ".github/workflows/pwa.yml"
   push:
@@ -14,6 +16,8 @@ on:
       - "cloudflare/**"
       - "website/public/web/**"
       - "website/scripts/**"
+      - "website/e2e/**"
+      - "website/playwright.config.mjs"
       - "website/package.json"
       - ".github/workflows/pwa.yml"
   workflow_dispatch:
@@ -37,6 +41,15 @@ jobs:
       - name: Run PWA script tests
         working-directory: website
         run: npm test
+      - name: Install website dependencies for Playwright E2E
+        working-directory: website
+        run: npm ci
+      - name: Install Playwright Chromium
+        working-directory: website
+        run: npx playwright install --with-deps chromium
+      - name: Run Playwright browser E2E tests
+        working-directory: website
+        run: npm run test:e2e
 
   deploy:
     if: github.event_name != 'pull_request' && github.ref == 'refs/heads/master'

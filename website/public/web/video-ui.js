@@ -4,6 +4,8 @@ import { videoPlaybackPlan, videoProgressFor, youtubeId } from './videos.js';
 export const VIDEO_SPEED_STEPS = [0.8, 1, 1.2, 1.5, 1.8, 2];
 export const VIDEO_CHECKPOINT_MS = 5000;
 
+const CHANNEL_ID_RE = /^UC[A-Za-z0-9_-]{10,64}$/;
+
 export function formatVideoSpeed(rate) {
 	const num = Number(rate);
 	if (!Number.isFinite(num) || num <= 0) return '1×';
@@ -39,8 +41,195 @@ export function buildVideoSearchUrl(query, resolver = '') {
 	return `/api/videos/search?${params}`;
 }
 
+export function buildVideoCaptionsUrl(captionUrl, resolver = '') {
+	const target = String(captionUrl || '').trim();
+	if (!target) return '';
+	const params = new URLSearchParams({ url: target });
+	const clean = videoResolverQuery(resolver);
+	if (clean) params.set('resolver', clean);
+	return `/api/videos/captions?${params}`;
+}
+
+export function buildVideoSponsorBlockUrl(ytId) {
+	const id = youtubeId(ytId) || String(ytId || '').trim();
+	if (!id) return '';
+	return `/api/videos/sponsorblock?id=${encodeURIComponent(id)}`;
+}
+
+export function buildVideoChannelUrl({ id = '', url = '' } = {}) {
+	const cleanId = String(id || '').trim();
+	if (cleanId) return `/api/videos/channel?id=${encodeURIComponent(cleanId)}`;
+	const cleanUrl = String(url || '').trim();
+	if (cleanUrl) return `/api/videos/channel?url=${encodeURIComponent(cleanUrl)}`;
+	return '';
+}
+
 export function isVideoUrlInput(text) {
 	return Boolean(youtubeId(text));
+}
+
+export function isYouTubeChannelInput(text) {
+	const raw = String(text || '').trim();
+	if (!raw || youtubeId(raw)) return false;
+	if (CHANNEL_ID_RE.test(raw)) return true;
+	const withScheme = raw.includes('://') ? raw : (/(?:^|\.)youtube\.com\//i.test(raw) ? `https://${raw}` : '');
+	if (!withScheme) return false;
+	try {
+		const url = new URL(withScheme);
+		const host = url.hostname.toLowerCase();
+		if (host !== 'youtube.com' && host !== 'www.youtube.com' && host !== 'm.youtube.com') return false;
+		const path = url.pathname || '';
+		return /^\/(?:@[^/?#]+|channel\/UC[A-Za-z0-9_-]{1,64}|c\/[^/?#]+|user\/[^/?#]+)/i.test(path);
+	} catch {
+		return false;
+	}
+}
+
+export function isChannelSubscribed(channels, channelId) {
+	const key = String(channelId || '').trim();
+	if (!key) return false;
+	return (channels || []).some((ch) => String(ch?.channelId || '').trim() === key);
+}
+
+export function mergeChannelFeedVideos(feedsByChannel) {
+	const byId = new Map();
+	const source = feedsByChannel instanceof Map ? [...feedsByChannel.values()] : Object.values(feedsByChannel || {});
+	for (const feed of source) {
+		const list = Array.isArray(feed?.videos) ? feed.videos : Array.isArray(feed) ? feed : [];
+		for (const item of list) {
+			const id = String(item?.id || '').trim();
+			if (!id) continue;
+			const prev = byId.get(id);
+			if (!prev || (Number(item.publishedAt || 0) > Number(prev.publishedAt || 0))) {
+				byId.set(id, item);
+			}
+		}
+	}
+	return [...byId.values()].sort((a, b) => (Number(b.publishedAt || 0) - Number(a.publishedAt || 0)));
+}
+
+export function captionTrackKey(track) {
+	if (!track) return '';
+	return `${String(track.languageCode || '').toLowerCase()}|${track.isAuto ? 'auto' : 'manual'}`;
+}
+
+export function pickCaptionTrack(tracks, preferredLang = '') {
+	const list = Array.isArray(tracks) ? tracks.filter((t) => t && t.url) : [];
+	if (!list.length) return null;
+	const pref = String(preferredLang || '').trim().toLowerCase();
+	if (pref) {
+		const exactKey = list.find((t) => captionTrackKey(t) === pref);
+		if (exactKey) return exactKey;
+		const exactManual = list.find((t) => String(t.languageCode || '').toLowerCase() === pref && !t.isAuto);
+		if (exactManual) return exactManual;
+		const exactAny = list.find((t) => String(t.languageCode || '').toLowerCase() === pref);
+		if (exactAny) return exactAny;
+		const base = pref.split('-')[0];
+		const baseMatch = list.find((t) => String(t.languageCode || '').toLowerCase().split('-')[0] === base && !t.isAuto)
+			|| list.find((t) => String(t.languageCode || '').toLowerCase().split('-')[0] === base);
+		if (baseMatch) return baseMatch;
+	}
+	const enManual = list.find((t) => String(t.languageCode || '').toLowerCase().startsWith('en') && !t.isAuto);
+	if (enManual) return enManual;
+	const enAny = list.find((t) => String(t.languageCode || '').toLowerCase().startsWith('en'));
+	if (enAny) return enAny;
+	return list[0];
+}
+
+export function syncVideoCaptionTracks(videoEl, { tracks = [], enabled = false, preferredLang = '', resolver = '' } = {}) {
+	if (!videoEl) return null;
+	const existing = videoEl.querySelectorAll ? [...videoEl.querySelectorAll('track[data-bl-caption="true"]')] : [];
+	const chosen = enabled ? pickCaptionTrack(tracks, preferredLang) : null;
+	const targetSrc = chosen ? buildVideoCaptionsUrl(chosen.url, resolver) : '';
+
+	if (!chosen || !targetSrc) {
+		for (const node of existing) node.remove();
+		if (videoEl.textTracks) {
+			for (let i = 0; i < videoEl.textTracks.length; i += 1) {
+				try {
+					videoEl.textTracks[i].mode = 'disabled';
+				} catch {
+					/* ignore */
+				}
+			}
+		}
+		return null;
+	}
+
+	if (existing.length === 1 && existing[0].getAttribute('src') === targetSrc) {
+		if (videoEl.textTracks) {
+			for (let i = 0; i < videoEl.textTracks.length; i += 1) {
+				try {
+					videoEl.textTracks[i].mode = i === 0 ? 'showing' : 'disabled';
+				} catch {
+					/* ignore */
+				}
+			}
+		}
+		return chosen;
+	}
+
+	for (const node of existing) node.remove();
+	const doc = videoEl.ownerDocument || (typeof document !== 'undefined' ? document : null);
+	if (!doc) return chosen;
+	const trackEl = doc.createElement('track');
+	trackEl.setAttribute('data-bl-caption', 'true');
+	trackEl.kind = 'subtitles';
+	trackEl.src = targetSrc;
+	trackEl.srclang = String(chosen.languageCode || 'en');
+	trackEl.label = chosen.isAuto ? `${chosen.name || chosen.languageCode || 'Captions'} (auto)` : (chosen.name || chosen.languageCode || 'Captions');
+	trackEl.default = true;
+	videoEl.append(trackEl);
+	if (trackEl.track) {
+		try {
+			trackEl.track.mode = 'showing';
+		} catch {
+			/* ignore */
+		}
+	}
+	if (videoEl.textTracks) {
+		for (let i = 0; i < videoEl.textTracks.length; i += 1) {
+			try {
+				videoEl.textTracks[i].mode = videoEl.textTracks[i] === trackEl.track ? 'showing' : 'disabled';
+			} catch {
+				/* ignore */
+			}
+		}
+	}
+	return chosen;
+}
+
+export function sponsorSegmentKey(seg) {
+	if (!seg) return '';
+	return `${Number(seg.startSec || 0).toFixed(2)}:${Number(seg.endSec || 0).toFixed(2)}:${String(seg.category || 'sponsor')}`;
+}
+
+export function findSponsorBlockSegment(segments, currentSec, skippedSet = null) {
+	const pos = Number(currentSec);
+	if (!Array.isArray(segments) || !segments.length || !Number.isFinite(pos) || pos < 0) return null;
+	for (const seg of segments) {
+		const start = Number(seg?.startSec);
+		const end = Number(seg?.endSec);
+		if (!Number.isFinite(start) || !Number.isFinite(end) || end <= start) continue;
+		if (pos >= start && pos < end - 0.35) {
+			const key = sponsorSegmentKey(seg);
+			if (skippedSet && skippedSet.has(key)) continue;
+			return { ...seg, key };
+		}
+	}
+	return null;
+}
+
+export function sponsorSkipLabel(category) {
+	const cat = String(category || 'sponsor').trim().toLowerCase();
+	const labels = {
+		sponsor: 'Skipped sponsor',
+		selfpromo: 'Skipped self-promo',
+		interaction: 'Skipped interaction',
+		intro: 'Skipped intro',
+		outro: 'Skipped outro',
+	};
+	return labels[cat] || `Skipped ${cat || 'segment'}`;
 }
 
 export function videoQualityOptions(picked) {
@@ -172,6 +361,9 @@ export function videoTimeLabel(positionMs, durationMs) {
 export function buildVideosScreen({
 	videos = [],
 	progress = [],
+	channels = [],
+	channelFeed = [],
+	channelFeedLoading = false,
 	searchQuery = '',
 	searchHits = [],
 	searching = false,
@@ -179,6 +371,9 @@ export function buildVideosScreen({
 	onPickSearchHit,
 	onOpenVideo,
 	onRemoveVideo,
+	onUnsubscribeChannel,
+	onRefreshChannels,
+	onPickFeedVideo,
 	empty,
 	button,
 }) {
@@ -232,12 +427,86 @@ export function buildVideosScreen({
 		wrap.append(section);
 	}
 
-	if (!videos.length && !searching && !searchHits.length) {
-		wrap.append(empty('Paste a YouTube URL or search YouTube.'));
+	if (channels.length || channelFeedLoading) {
+		const chanSec = document.createElement('div');
+		chanSec.className = 'video-channels';
+		chanSec.id = 'video-channels';
+		const head = document.createElement('div');
+		head.className = 'video-search-header';
+		const label = document.createElement('span');
+		label.className = 'hint';
+		label.textContent = channelFeedLoading ? 'Channels · refreshing…' : 'Channels';
+		head.append(label);
+		if (typeof onRefreshChannels === 'function') {
+			const refreshBtn = button('Refresh', () => onRefreshChannels(), 'ghost');
+			refreshBtn.id = 'video-channels-refresh';
+			refreshBtn.disabled = Boolean(channelFeedLoading);
+			head.append(refreshBtn);
+		}
+		chanSec.append(head);
+		for (const ch of channels) {
+			const row = document.createElement('div');
+			row.className = 'row video-channel-row';
+			row.dataset.channelId = ch.channelId;
+			const copy = document.createElement('span');
+			copy.className = 'copy';
+			const titleEl = document.createElement('span');
+			titleEl.className = 'body';
+			titleEl.textContent = ch.title || ch.channelId;
+			copy.append(titleEl);
+			const unsub = button('×', () => onUnsubscribeChannel?.(ch.channelId), 'ghost danger');
+			unsub.setAttribute('aria-label', 'unsubscribe channel');
+			row.append(copy, unsub);
+			chanSec.append(row);
+		}
+		wrap.append(chanSec);
+
+		const feedSec = document.createElement('div');
+		feedSec.className = 'video-channel-feed';
+		feedSec.id = 'video-channel-feed';
+		const feedHead = document.createElement('p');
+		feedHead.className = 'hint video-section-label';
+		feedHead.textContent = 'Channel Feed';
+		feedSec.append(feedHead);
+		if (!channelFeed.length) {
+			feedSec.append(empty(channelFeedLoading ? 'Loading channel feed…' : 'No recent channel videos.'));
+		} else {
+			for (const item of channelFeed) {
+				const row = document.createElement('button');
+				row.type = 'button';
+				row.className = 'row video-feed-row';
+				const copy = document.createElement('span');
+				copy.className = 'copy';
+				const titleEl = document.createElement('span');
+				titleEl.className = 'body';
+				titleEl.textContent = item.title || 'Video';
+				copy.append(titleEl);
+				const subParts = [];
+				if (item.author) subParts.push(item.author);
+				if (item.publishedAt > 0) {
+					const dt = new Date(item.publishedAt);
+					if (!Number.isNaN(dt.getTime())) subParts.push(dt.toLocaleDateString());
+				}
+				if (subParts.length) {
+					const sub = document.createElement('span');
+					sub.className = 'sub';
+					sub.textContent = subParts.join(' · ');
+					copy.append(sub);
+				}
+				row.append(copy);
+				row.addEventListener('click', () => onPickFeedVideo?.(item));
+				feedSec.append(row);
+			}
+		}
+		wrap.append(feedSec);
+	}
+
+	if (!videos.length && !channels.length && !searching && !searchHits.length && !channelFeedLoading) {
+		wrap.append(empty('Paste a YouTube video or channel URL, or search YouTube.'));
 		return wrap;
 	}
 
-	if (videos.length && (searchHits.length || searching || searchQuery)) {
+	if (videos.length && (searchHits.length || searching || searchQuery || channels.length || channelFeedLoading)) {
 		const savedHeading = document.createElement('p');
 		savedHeading.className = 'hint video-section-label';
 		savedHeading.textContent = 'Saved videos';
@@ -284,6 +553,9 @@ export function buildVideoScreen({
 	positionMs = 0,
 	durationMs = 0,
 	speed = 1,
+	captionsOn = false,
+	captionLang = '',
+	subscribed = false,
 	pipSupported = false,
 	pipActive = false,
 	onTogglePlay,
@@ -291,6 +563,9 @@ export function buildVideoScreen({
 	onSeekMs,
 	onSelectSpeed,
 	onSelectQuality,
+	onToggleCaptions,
+	onSelectCaptionLang,
+	onToggleSubscribe,
 	onToggleAudioOnly,
 	onFloat,
 	onTogglePip,
@@ -306,20 +581,37 @@ export function buildVideoScreen({
 	const wrap = document.createElement('div');
 	wrap.className = 'player video-player';
 	if (!video) {
-		wrap.append(empty('Paste a YouTube URL or search YouTube.'));
+		wrap.append(empty('Paste a YouTube video or channel URL, or search YouTube.'));
 		return wrap;
 	}
 
 	const active = videoSpeak.id === video.id;
 	const picked = active ? videoSpeak.picked : null;
 	const hasPicture = Boolean(active && !videoSpeak.audioOnly && videoSpeak.picture);
+	const captionTracks = Array.isArray(picked?.captionTracks) ? picked.captionTracks.filter((t) => t && t.url) : [];
+	const channelId = String(picked?.channelId || '').trim();
 
 	wrap.append(title(video.title || 'Video'));
-	if (video.author) {
-		const author = document.createElement('p');
-		author.className = 'hint video-author';
-		author.textContent = video.author;
-		wrap.append(author);
+	if (video.author || channelId) {
+		const authorRow = document.createElement('div');
+		authorRow.className = 'video-author-row';
+		if (video.author) {
+			const author = document.createElement('p');
+			author.className = 'hint video-author';
+			author.textContent = video.author;
+			authorRow.append(author);
+		}
+		if (channelId) {
+			const subBtn = button(
+				subscribed ? 'Subscribed' : 'Subscribe',
+				() => onToggleSubscribe?.({ channelId, title: picked?.author || video.author || channelId }),
+				subscribed ? 'primary' : 'ghost',
+			);
+			subBtn.id = 'video-subscribe-btn';
+			subBtn.setAttribute('aria-pressed', subscribed ? 'true' : 'false');
+			authorRow.append(subBtn);
+		}
+		wrap.append(authorRow);
 	}
 
 	if (hasPicture && videoEl) {
@@ -375,6 +667,27 @@ export function buildVideoScreen({
 	qualitySelect.addEventListener('change', () => onSelectQuality?.(qualitySelect.value));
 	selectors.append(qualitySelect);
 
+	if (captionTracks.length) {
+		const activeTrack = pickCaptionTrack(captionTracks, captionLang);
+		const activeKey = captionTrackKey(activeTrack);
+		const langSelect = document.createElement('select');
+		langSelect.id = 'video-caption-lang';
+		langSelect.className = 'video-select';
+		langSelect.setAttribute('aria-label', 'caption language');
+		for (const track of captionTracks) {
+			const opt = document.createElement('option');
+			const key = captionTrackKey(track);
+			opt.value = key;
+			opt.textContent = track.isAuto
+				? `${track.name || track.languageCode} (auto)`
+				: (track.name || track.languageCode);
+			if (key === activeKey) opt.selected = true;
+			langSelect.append(opt);
+		}
+		langSelect.addEventListener('change', () => onSelectCaptionLang?.(langSelect.value));
+		selectors.append(langSelect);
+	}
+
 	metaRow.append(timeEl, selectors);
 
 	const scrub = document.createElement('div');
@@ -410,6 +723,15 @@ export function buildVideoScreen({
 
 	const actions = document.createElement('div');
 	actions.className = 'actions video-actions';
+
+	if (captionTracks.length) {
+		const ccBtn = button('CC', () => onToggleCaptions?.(!captionsOn), captionsOn ? 'primary' : 'ghost');
+		ccBtn.id = 'video-cc-btn';
+		ccBtn.setAttribute('aria-label', captionsOn ? 'disable captions' : 'enable captions');
+		ccBtn.setAttribute('aria-pressed', captionsOn ? 'true' : 'false');
+		actions.append(ccBtn);
+	}
+
 	const audioToggle = button(
 		videoSpeak.audioOnly ? 'with video' : 'audio only',
 		() => onToggleAudioOnly?.(),

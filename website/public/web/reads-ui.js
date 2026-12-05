@@ -1,0 +1,163 @@
+import { XAI_VOICES, voiceId } from './ai.js';
+import { bindScrub, button, empty, playPauseButton, setScrub } from './dom-ui.js';
+import { formatSpeed } from './media.js';
+import {
+	chunks as readChunks,
+	durationMs as readDurationMs,
+	positionLabel,
+	progressFor,
+	readsOf,
+} from './reads.js';
+
+export function buildReadScreen({
+	doc,
+	busy = false,
+	onOpenArticle,
+	renderAudioState,
+	renderDownloadControl,
+	onProbeAudio,
+}) {
+	const wrap = document.createElement('div');
+	const bag = readsOf(doc);
+	if (busy) wrap.append(empty('Reading…'));
+	if (!bag.articles.length && !busy) wrap.append(empty('Paste a URL.'));
+	bag.articles.forEach((article, index) => {
+		const row = document.createElement('div');
+		row.className = 'row';
+		const mark = document.createElement('span');
+		mark.className = 'read-index';
+		mark.textContent = String(index + 1);
+		const copy = document.createElement('div');
+		copy.className = 'copy';
+		const openBtn = document.createElement('button');
+		openBtn.type = 'button';
+		openBtn.className = 'row-open copy';
+		const titleEl = document.createElement('span');
+		titleEl.className = 'body';
+		titleEl.textContent = article.title;
+		const sub = document.createElement('span');
+		sub.className = 'sub';
+		sub.textContent = article.publication || '';
+		openBtn.append(titleEl, sub);
+		openBtn.addEventListener('click', () => onOpenArticle?.(article.id));
+		copy.append(openBtn, renderAudioState(article));
+		const meta = document.createElement('span');
+		meta.className = 'meta';
+		const saved = progressFor(bag.progress, article.id)?.positionMs || 0;
+		meta.textContent = positionLabel(saved, readDurationMs(article.text));
+		const side = document.createElement('span');
+		side.className = 'article-side';
+		side.append(meta, renderDownloadControl(article));
+		row.append(mark, copy, side);
+		wrap.append(row);
+		onProbeAudio?.(article);
+	});
+	return wrap;
+}
+
+export function buildArticleScreen({
+	doc,
+	articleId,
+	readSpeak,
+	voice,
+	speed,
+	voiceMenu = false,
+	speedMenu = false,
+	renderAudioState,
+	renderDownloadControl,
+	onToggleVoiceMenu,
+	onToggleSpeedMenu,
+	onSeek,
+	onSkip,
+	onTogglePlay,
+	onOpenInBrowser,
+	onRemove,
+}) {
+	const wrap = document.createElement('div');
+	wrap.className = 'player';
+	const bag = readsOf(doc);
+	const article = bag.articles.find((item) => item.id === articleId);
+	if (!article) {
+		wrap.append(empty('Article gone.'));
+		return wrap;
+	}
+	const pub = document.createElement('p');
+	pub.className = 'hint';
+	pub.textContent = article.publication || '';
+	const h = document.createElement('h2');
+	h.className = 'read-title';
+	h.textContent = article.title;
+	const downloadRow = document.createElement('div');
+	downloadRow.className = 'article-download-row';
+	downloadRow.append(renderDownloadControl(article));
+	wrap.append(downloadRow, pub, h, renderAudioState(article));
+	const dur = readDurationMs(article.text);
+	const live = readSpeak.id === article.id;
+	const pos = live ? readSpeak.positionMs : (progressFor(bag.progress, article.id)?.positionMs || 0);
+	const posRow = document.createElement('div');
+	posRow.className = 'player-meta';
+	const posEl = document.createElement('p');
+	posEl.className = 'hint';
+	posEl.id = 'play-pos';
+	posEl.textContent = positionLabel(pos, dur);
+	const voiceWrap = document.createElement('div');
+	voiceWrap.className = 'speed-wrap';
+	const currentVoice = XAI_VOICES.find((row) => row.id === voiceId(voice)) || XAI_VOICES[0];
+	const voiceTrigger = button(currentVoice.label, () => onToggleVoiceMenu?.(), 'ghost speed-trigger voice-trigger');
+	voiceTrigger.setAttribute('aria-label', `voice ${currentVoice.label}`);
+	voiceTrigger.setAttribute('aria-haspopup', 'listbox');
+	voiceTrigger.setAttribute('aria-expanded', voiceMenu ? 'true' : 'false');
+	voiceWrap.append(voiceTrigger);
+	const speedWrap = document.createElement('div');
+	speedWrap.className = 'speed-wrap';
+	const speedTrigger = button(formatSpeed(speed), () => onToggleSpeedMenu?.(), 'ghost speed-trigger');
+	speedTrigger.setAttribute('aria-label', `playback speed ${formatSpeed(speed)}`);
+	speedTrigger.setAttribute('aria-haspopup', 'listbox');
+	speedTrigger.setAttribute('aria-expanded', speedMenu ? 'true' : 'false');
+	speedWrap.append(speedTrigger);
+	const tools = document.createElement('div');
+	tools.className = 'player-tools';
+	tools.append(voiceWrap, speedWrap);
+	posRow.append(posEl, tools);
+	const scrub = document.createElement('div');
+	scrub.className = 'scrub';
+	scrub.id = 'play-scrub';
+	const fill = document.createElement('div');
+	fill.className = 'scrub-fill';
+	fill.id = 'play-scrub-fill';
+	const knob = document.createElement('div');
+	knob.className = 'scrub-knob';
+	knob.id = 'play-scrub-knob';
+	scrub.append(fill, knob);
+	bindScrub(scrub, (t) => onSeek?.(article, Math.floor(t * dur)));
+	setScrub(dur ? pos / dur : 0, fill, knob);
+	const controls = document.createElement('div');
+	controls.className = 'player-controls';
+	controls.append(
+		button('−15', () => onSkip?.(article, -15_000, dur), 'ghost'),
+		playPauseButton(!(live && readSpeak.playing), () => onTogglePlay?.(article)),
+		button('+15', () => onSkip?.(article, 15_000, dur), 'ghost'),
+	);
+	const actions = document.createElement('div');
+	actions.className = 'actions';
+	actions.append(
+		button('open in browser', () => onOpenInBrowser?.(article), 'ghost'),
+		button('remove', () => onRemove?.(article), 'ghost'),
+	);
+	const text = document.createElement('div');
+	text.className = 'read-text';
+	const rows = readChunks(article.text);
+	if (!rows.length) text.textContent = article.text;
+	rows.forEach((row, index) => {
+		if (index) text.append(document.createTextNode(' '));
+		const span = document.createElement('span');
+		span.className = 'read-sentence';
+		span.dataset.i = String(index);
+		span.dataset.start = String(row.start);
+		if (live && readSpeak.playing && index === readSpeak.index) span.classList.add('read-current');
+		span.textContent = article.text.slice(row.start, row.end);
+		text.append(span);
+	});
+	wrap.append(posRow, scrub, controls, actions, text);
+	return wrap;
+}
