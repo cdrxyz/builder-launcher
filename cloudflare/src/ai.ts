@@ -8,6 +8,7 @@ import {
 	continueAnthropic,
 	continueOpenAi,
 	droppedFields,
+	droppedLegacyParams,
 	isPublicHttps,
 	llmError,
 	openaiTools,
@@ -29,7 +30,7 @@ import {
 	ttsSpeed,
 	voiceId,
 } from '../../website/public/web/ai.js';
-import { jsonError } from './safe';
+import { isSafeHttpsUrl, jsonError, readBoundedBytes, safeFetch } from './safe';
 
 type Turn = { role: string; content: string };
 type Plan = {
@@ -181,15 +182,28 @@ const TOOL_ROUNDS = 2;
 const TOOL_FETCH_MS = 8_000;
 const SEARCH_UA = 'BuilderLauncher/0.1 (+https://cdr.xyz)';
 
-function openaiBody(model: string, messages: unknown[], extra: Record<string, unknown>, tools: boolean) {
+const REASONING_MODEL = /^(o[1-9]|gpt-5)/i;
+
+function openaiBody(
+	model: string,
+	messages: unknown[],
+	extra: Record<string, unknown>,
+	tools: boolean,
+	omitLegacyParams = false,
+) {
+	const reasoning = omitLegacyParams || REASONING_MODEL.test(model.trim());
 	const body: Record<string, unknown> = {
 		model,
 		messages,
-		max_tokens: 2048,
-		temperature: 0.4,
 		stream: false,
 		...extra,
 	};
+	if (reasoning) {
+		body.max_completion_tokens = 2048;
+	} else {
+		body.max_tokens = 2048;
+		body.temperature = 0.4;
+	}
 	if (tools) {
 		body.tools = openaiTools();
 		body.tool_choice = 'auto';
@@ -202,11 +216,11 @@ async function openaiAsk(plan: Plan, onProgress?: (lines: string[]) => void): Pr
 	const headers: Record<string, string> = { 'content-type': 'application/json', accept: 'application/json' };
 	if (plan.bearer) headers.authorization = `Bearer ${plan.bearer}`;
 	Object.assign(headers, plan.extraHeaders);
-	return toolLoop(plan.provider || '', [{ role: 'system', content: SYSTEM }, ...plan.messages], 'openai', async (messages, extra, tools) => {
+	return toolLoop(plan.provider || '', [{ role: 'system', content: SYSTEM }, ...plan.messages], 'openai', async (messages, extra, tools, omitLegacyParams) => {
 		const res = await fetch(`${root}/chat/completions`, {
 			method: 'POST',
 			headers,
-			body: openaiBody(plan.model, messages, extra, tools),
+			body: openaiBody(plan.model, messages, extra, tools, omitLegacyParams),
 			signal: AbortSignal.timeout(AI_TIMEOUT_MS),
 		});
 		return { ok: res.ok, status: res.status, raw: await res.text() };
@@ -252,23 +266,31 @@ async function toolLoop(
 	provider: string,
 	start: unknown[],
 	kind: 'openai' | 'anthropic',
-	post: (messages: unknown[], extra: Record<string, unknown>, tools: boolean) => Promise<{ ok: boolean; status: number; raw: string }>,
+	post: (
+		messages: unknown[],
+		extra: Record<string, unknown>,
+		tools: boolean,
+		omitLegacyParams: boolean,
+	) => Promise<{ ok: boolean; status: number; raw: string }>,
 	onProgress?: (lines: string[]) => void,
 ): Promise<string> {
 	let messages = start;
 	let privacy = true;
 	let tools = true;
+	let omitLegacyParams = false;
 	let strips = 0;
 	let round = 0;
 	while (round <= TOOL_ROUNDS) {
 		const extra = privacy ? privacyExtra(provider) : {};
-		const res = await post(messages, extra, tools);
+		const res = await post(messages, extra, tools, omitLegacyParams);
 		if (!res.ok) {
 			const drop = res.status === 400 ? droppedFields(res.raw) : { privacy: false, tools: false };
-			const canStrip = (drop.privacy && privacy) || (drop.tools && tools);
-			if (canStrip && strips < 2) {
+			const dropParams = res.status === 400 && droppedLegacyParams(res.raw);
+			const canStrip = (drop.privacy && privacy) || (drop.tools && tools) || (dropParams && !omitLegacyParams);
+			if (canStrip && strips < 3) {
 				if (drop.privacy) privacy = false;
 				if (drop.tools) tools = false;
+				if (dropParams) omitLegacyParams = true;
 				strips += 1;
 				continue;
 			}
@@ -278,21 +300,22 @@ async function toolLoop(
 		if (!turn) return 'Empty reply from the model.';
 		const step = toolStep(turn.calls, round, tools, TOOL_ROUNDS);
 		if (step === 'answer') return chatDisplay(turn.text || 'Empty reply from the model.');
-		const calls = turn.calls.slice(0, 4);
+		const calls = turn.calls.slice(0, 4) as Array<{ id: string; name: string; arguments: string }>;
 		const started = searchActivity(calls);
 		if (started.length) onProgress?.(started);
 		const sites: string[] = [];
 		let failed = false;
-		const results = [];
-		for (const call of calls) {
-			const outcome = await runTool(call.name, call.arguments);
+		const outcomes = await Promise.all(calls.map((call) => runTool(call.name, call.arguments)));
+		const results = calls.map((call, idx: number) => {
+			const outcome = outcomes[idx];
 			sites.push(...outcome.sites);
 			if (outcome.failed && (call.name === 'web_search' || call.name === 'web_fetch')) failed = true;
-			const lines = searchActivity(calls, sites, failed);
-			if (lines.length) onProgress?.(lines);
-			results.push({ id: call.id, content: outcome.text });
-		}
-		messages = kind === 'anthropic' ? continueAnthropic(messages, turn, results) : continueOpenAi(messages, turn, results);
+			return { id: call.id, content: outcome.text };
+		});
+		const lines = searchActivity(calls, sites, failed);
+		if (lines.length) onProgress?.(lines);
+		const trimmedTurn = calls.length === turn.calls.length ? turn : { ...turn, calls };
+		messages = kind === 'anthropic' ? continueAnthropic(messages, trimmedTurn, results) : continueOpenAi(messages, trimmedTurn, results);
 		if (step === 'finish') tools = false;
 		else round += 1;
 	}
@@ -348,7 +371,9 @@ async function fetchPage(raw: string): Promise<string> {
 				signal: AbortSignal.timeout(TOOL_FETCH_MS),
 			});
 			if (res.status >= 300 && res.status < 400) {
-				const next = publicPageUrl(new URL(res.headers.get('location') || '', url).toString());
+				const loc = res.headers.get('location');
+				if (!loc) return 'Page could not be read.';
+				const next = publicPageUrl(new URL(loc, url).toString());
 				if (!next) return 'Only public HTTPS pages.';
 				url = next;
 				continue;
@@ -356,7 +381,8 @@ async function fetchPage(raw: string): Promise<string> {
 			if (!res.ok) return 'Page could not be read.';
 			const type = res.headers.get('content-type') || '';
 			if (type && !/text\/|json|xml/.test(type)) return 'Page is not text.';
-			const bytes = new Uint8Array(await res.arrayBuffer());
+			const bytes = await readBoundedBytes(res, 160_000);
+			if (!bytes) return 'Page could not be read.';
 			const text = new TextDecoder().decode(bytes.subarray(0, 80_000));
 			if (looksLikeErrorPage(text)) return 'Page could not be read.';
 			const plain = /json|xml/.test(type) ? text : stripHtml(text);
@@ -391,7 +417,7 @@ async function hermesAsk(plan: Plan): Promise<string> {
 	if (!isPublicHttps(root)) return 'The web app can only reach a public HTTPS host. A LAN box stays on the phone.';
 	const jar = new CookieJar();
 	const password = plan.bearer;
-	const status = await hermesFetch(jar, `${root}/api/auth/status`, password);
+	const status = await hermesFetch(jar, `${root}/api/auth/status`, password, undefined, 'application/json');
 	if (!status) return 'Could not reach the Web UI.';
 	const authed = status.code >= 200 && status.code < 300 && /"authenticated"\s*:\s*true/.test(status.body);
 	const needsLogin = !authed && (status.code === 401 || status.code === 403 || /"password_required"\s*:\s*true/.test(status.body));
@@ -420,7 +446,7 @@ async function hermesAsk(plan: Plan): Promise<string> {
 	if (start.code < 200 || start.code >= 300) return llmError(start.code, start.body);
 	const streamId = jsonField(start.body, 'stream_id');
 	if (!streamId) return 'Web UI did not return a stream.';
-	const stream = await hermesFetch(jar, `${root}/api/chat/stream?stream_id=${encodeURIComponent(streamId)}`, password);
+	const stream = await hermesFetch(jar, `${root}/api/chat/stream?stream_id=${encodeURIComponent(streamId)}`, password, undefined, 'text/event-stream');
 	if (!stream) return 'Could not reach the Web UI.';
 	if (stream.code < 200 || stream.code >= 300) return llmError(stream.code, stream.body);
 	return readHermesSse(stream.body);
@@ -438,19 +464,30 @@ function jsonField(raw: string, key: string): string {
 	}
 }
 
-async function hermesFetch(jar: CookieJar, url: string, password: string, body?: string): Promise<{ code: number; body: string } | null> {
-	const headers: Record<string, string> = { accept: body ? 'application/json' : 'text/event-stream' };
+async function hermesFetch(
+	jar: CookieJar,
+	url: string,
+	password: string,
+	body?: string,
+	accept = 'application/json',
+): Promise<{ code: number; body: string } | null> {
+	const headers: Record<string, string> = { accept };
 	if (password) headers.authorization = `Bearer ${password}`;
 	const cookie = jar.header();
 	if (cookie) headers.cookie = cookie;
 	if (body) headers['content-type'] = 'application/json';
 	try {
-		const res = await fetch(url, {
-			method: body ? 'POST' : 'GET',
-			headers,
-			body,
-			signal: AbortSignal.timeout(AI_TIMEOUT_MS),
-		});
+		const { response: res } = await safeFetch(
+			url,
+			{
+				method: body ? 'POST' : 'GET',
+				headers,
+				body,
+				signal: AbortSignal.timeout(AI_TIMEOUT_MS),
+			},
+			isSafeHttpsUrl,
+			3,
+		);
 		jar.store(res);
 		return { code: res.status, body: await res.text() };
 	} catch {

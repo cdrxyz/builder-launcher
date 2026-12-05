@@ -10,7 +10,7 @@ import {
 } from './crypto.ts';
 import { jsonError } from './safe.ts';
 
-export type AuthEnv = { DB: D1Database };
+export type AuthEnv = { DB: D1Database; SIGNUP_CODE?: string };
 
 const SESSION_DAYS = 30;
 const REFRESH_DAYS = 400;
@@ -48,8 +48,10 @@ function signupClosed(): Response {
 
 export const SIGNUP_CODE = 'timetobuild';
 
-export function signupCodeOpens(code: string): boolean {
-	return String(code || '').trim().toLowerCase() === SIGNUP_CODE;
+export function signupCodeOpens(code: string, expected = SIGNUP_CODE): boolean {
+	const want = String(expected || SIGNUP_CODE).trim().toLowerCase();
+	if (!want) return false;
+	return String(code || '').trim().toLowerCase() === want;
 }
 
 async function signup(request: Request, env: AuthEnv): Promise<Response> {
@@ -61,7 +63,7 @@ async function signup(request: Request, env: AuthEnv): Promise<Response> {
 	} catch {
 		return jsonError('JSON body required');
 	}
-	if (!signupCodeOpens(String(raw.code || ''))) return signupClosed();
+	if (!signupCodeOpens(String(raw.code || ''), env.SIGNUP_CODE)) return signupClosed();
 	const email = normalizeEmail(String(raw.email || ''));
 	const password = String(raw.password || '');
 	if (!isValidEmail(email)) return jsonError('Enter a valid email');
@@ -136,11 +138,24 @@ async function refresh(request: Request, env: AuthEnv): Promise<Response> {
 		.bind(hash)
 		.first<{ id: string; email: string }>();
 	if (!user) return jsonError('Not signed in', 401);
-	await env.DB.prepare("UPDATE refresh_tokens SET expires_at = datetime('now', ?) WHERE token_hash = ?")
-		.bind(`+${REFRESH_DAYS} days`, hash)
+	const nextRefresh = randomToken(32);
+	const nextRefreshHash = await sha256Hex(nextRefresh);
+	await env.DB.prepare("INSERT INTO refresh_tokens (token_hash, user_id, expires_at) VALUES (?, ?, datetime('now', ?))")
+		.bind(nextRefreshHash, user.id, `+${REFRESH_DAYS} days`)
 		.run();
+	await env.DB.prepare('DELETE FROM refresh_tokens WHERE token_hash = ?').bind(hash).run();
+	await pruneExpiredTokens(env.DB);
 	await writeAudit(env.DB, { actorId: user.id, action: 'auth.refresh', ip: clientIp(request) });
-	return issueAccess(env, user, request, refreshToken);
+	return issueAccess(env, user, request, nextRefresh);
+}
+
+async function pruneExpiredTokens(db: D1Database): Promise<void> {
+	try {
+		await db.prepare("DELETE FROM sessions WHERE expires_at <= datetime('now')").bind().run();
+		await db.prepare("DELETE FROM refresh_tokens WHERE expires_at <= datetime('now')").bind().run();
+	} catch {
+		// Best-effort housekeeping.
+	}
 }
 
 async function me(request: Request, env: AuthEnv): Promise<Response> {
@@ -150,6 +165,7 @@ async function me(request: Request, env: AuthEnv): Promise<Response> {
 }
 
 async function issueSession(env: AuthEnv, user: { id: string; email: string }, request: Request): Promise<Response> {
+	await pruneExpiredTokens(env.DB);
 	const refreshToken = randomToken(32);
 	const refreshHash = await sha256Hex(refreshToken);
 	await env.DB.prepare("INSERT INTO refresh_tokens (token_hash, user_id, expires_at) VALUES (?, ?, datetime('now', ?))")
@@ -216,23 +232,20 @@ function jsonOk(body: unknown): Response {
 }
 
 export async function rateLimit(db: D1Database, key: string, max: number, windowSec: number): Promise<Response | null> {
-	const row = await db.prepare('SELECT count, window_start FROM rate_limits WHERE key = ?').bind(key).first<{
-		count: number;
-		window_start: string;
-	}>();
-	const now = Date.now();
-	const start = row ? Date.parse(row.window_start.includes('T') ? row.window_start : `${row.window_start.replace(' ', 'T')}Z`) : 0;
-	if (!row || Number.isNaN(start) || now - start > windowSec * 1000) {
-		await db
-			.prepare('INSERT INTO rate_limits (key, count, window_start) VALUES (?, 1, datetime(\'now\')) ON CONFLICT(key) DO UPDATE SET count = 1, window_start = datetime(\'now\')')
-			.bind(key)
-			.run();
-		return null;
-	}
-	if (row.count >= max) {
+	const cutoff = `-${Math.max(1, Math.floor(windowSec))} seconds`;
+	const row = await db
+		.prepare(
+			`INSERT INTO rate_limits (key, count, window_start) VALUES (?, 1, datetime('now'))
+			 ON CONFLICT(key) DO UPDATE SET
+			   count = CASE WHEN rate_limits.window_start <= datetime('now', ?) THEN 1 ELSE rate_limits.count + 1 END,
+			   window_start = CASE WHEN rate_limits.window_start <= datetime('now', ?) THEN datetime('now') ELSE rate_limits.window_start END
+			 RETURNING count`,
+		)
+		.bind(key, cutoff, cutoff)
+		.first<{ count: number }>();
+	if (row && row.count > max) {
 		return jsonError('Too many attempts. Try again later.', 429);
 	}
-	await db.prepare('UPDATE rate_limits SET count = count + 1 WHERE key = ?').bind(key).run();
 	return null;
 }
 

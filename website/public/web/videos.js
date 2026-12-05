@@ -117,7 +117,9 @@ export function pickStreams(player) {
 
 export function streamHostAllowed(raw) {
 	try {
-		const host = new URL(raw).hostname.toLowerCase();
+		const url = new URL(raw);
+		if (url.protocol !== 'https:') return false;
+		const host = url.hostname.toLowerCase();
 		return host === 'googlevideo.com' || host.endsWith('.googlevideo.com');
 	} catch {
 		return false;

@@ -1,14 +1,17 @@
 import { objectUrl, regionFor, sign } from '../../website/public/web/s3.js';
-import { handleAuth } from './auth';
+import { clientIp, currentUser, handleAuth, rateLimit } from './auth';
 import {
 	isItunesHost,
 	isFyydHost,
 	isOpenMeteoHost,
 	isSafeHttpsUrl,
+	isSafePublicUrl,
 	isYahooHost,
 	jsonError,
 	MAX_FEED_BYTES,
 	MAX_S3_BYTES,
+	readBoundedBytes,
+	safeFetch,
 	UPSTREAM_TIMEOUT_MS,
 	s3EndpointOk,
 	textError,
@@ -28,6 +31,8 @@ export interface Env {
 	VAULT?: R2Bucket;
 	XAI_API_KEY?: string;
 	XAI_REFRESH_TOKEN?: string;
+	SIGNUP_CODE?: string;
+	STREAM_SECRET?: string;
 }
 
 const STATIC = /\.(css|js|mjs|map|png|jpe?g|gif|svg|ico|webp|woff2?|ttf|webmanifest)$/i;
@@ -61,17 +66,24 @@ async function handleApi(request: Request, url: URL, env: Env, ctx: ExecutionCon
 	try {
 		if (url.pathname.startsWith('/api/auth/') || url.pathname === '/api/vault' || url.pathname === '/api/waitlist') {
 			if (!env.DB) return jsonError('Account sync is not configured on this Worker', 503);
-			const auth = await handleAuth(request, url, { DB: env.DB });
+			const auth = await handleAuth(request, url, { DB: env.DB, SIGNUP_CODE: env.SIGNUP_CODE });
 			if (auth) return auth;
 			const vault = await handleVault(request, url, { DB: env.DB, VAULT: env.VAULT });
 			if (vault) return vault;
 		}
-		if (url.pathname === '/api/s3/get' && request.method === 'POST') return s3Get(request);
-		if (url.pathname === '/api/s3/put' && request.method === 'POST') return s3Put(request);
+		if ((url.pathname === '/api/s3/get' || url.pathname === '/api/s3/put') && request.method === 'POST') {
+			const gated = await requireUserAndLimit(request, env, 's3', 60, 60 * 60);
+			if (gated) return gated;
+			return url.pathname === '/api/s3/get' ? s3Get(request) : s3Put(request);
+		}
 		if (url.pathname === '/api/yahoo/search' && request.method === 'GET') {
+			const limited = await publicIpLimit(request, env, 'yahoo', 120, 60);
+			if (limited) return limited;
 			return yahooSearch(url.searchParams.get('q') || '');
 		}
 		if (url.pathname === '/api/yahoo/chart' && request.method === 'GET') {
+			const limited = await publicIpLimit(request, env, 'yahoo', 120, 60);
+			if (limited) return limited;
 			return yahooChart(
 				url.searchParams.get('symbol') || '',
 				url.searchParams.get('range') || '1d',
@@ -79,18 +91,26 @@ async function handleApi(request: Request, url: URL, env: Env, ctx: ExecutionCon
 			);
 		}
 		if (url.pathname === '/api/yahoo/timeseries' && request.method === 'GET') {
+			const limited = await publicIpLimit(request, env, 'yahoo', 120, 60);
+			if (limited) return limited;
 			return yahooTimeseries(url.searchParams.get('symbol') || '');
 		}
 		if (url.pathname === '/api/podcasts/search' && request.method === 'GET') {
+			const limited = await publicIpLimit(request, env, 'podcasts', 60, 60);
+			if (limited) return limited;
 			return itunesSearch(url.searchParams.get('q') || '');
 		}
 		if (url.pathname === '/api/feed' && request.method === 'GET') {
+			const limited = await publicIpLimit(request, env, 'feed', 120, 60);
+			if (limited) return limited;
 			return fetchFeed(url.searchParams.get('url') || '', request, ctx);
 		}
 		if ((url.pathname === '/api/articles' || url.pathname === '/api/read') && request.method === 'GET') {
+			const limited = await publicIpLimit(request, env, 'articles', 30, 60);
+			if (limited) return limited;
 			return fetchArticle(url.searchParams.get('url') || '');
 		}
-		const videos = await handleVideos(request, url);
+		const videos = await handleVideos(request, url, { DB: env.DB, VAULT: env.VAULT, STREAM_SECRET: env.STREAM_SECRET });
 		if (videos) return videos;
 		if (url.pathname === '/api/articles/audio') {
 			if (!env.DB) return jsonError('Account sync is not configured on this Worker', 503);
@@ -103,13 +123,23 @@ async function handleApi(request: Request, url: URL, env: Env, ctx: ExecutionCon
 			if (audio) return audio;
 		}
 		if (url.pathname === '/api/weather/search' && request.method === 'GET') {
+			const limited = await publicIpLimit(request, env, 'weather', 60, 60);
+			if (limited) return limited;
 			return weatherSearch(url.searchParams.get('q') || '');
 		}
 		if (url.pathname === '/api/weather/forecast' && request.method === 'GET') {
+			const limited = await publicIpLimit(request, env, 'weather', 60, 60);
+			if (limited) return limited;
 			return weatherForecast(url.searchParams.get('lat') || '', url.searchParams.get('lon') || '');
 		}
 		if (url.pathname === '/api/weather/air' && request.method === 'GET') {
+			const limited = await publicIpLimit(request, env, 'weather', 60, 60);
+			if (limited) return limited;
 			return weatherAir(url.searchParams.get('lat') || '', url.searchParams.get('lon') || '');
+		}
+		if (url.pathname.startsWith('/api/ai/')) {
+			const gated = await requireUserAndLimit(request, env, 'ai', 60, 60 * 60);
+			if (gated) return gated;
 		}
 		const ai = await handleAi(request, url);
 		if (ai) return ai;
@@ -120,10 +150,34 @@ async function handleApi(request: Request, url: URL, env: Env, ctx: ExecutionCon
 	}
 }
 
+async function requireUserAndLimit(
+	request: Request,
+	env: Env,
+	bucket: string,
+	max: number,
+	windowSec: number,
+): Promise<Response | null> {
+	if (!env.DB) return null;
+	const user = await currentUser(request, { DB: env.DB });
+	if (!user) return jsonError('Not signed in', 401);
+	return rateLimit(env.DB, `${bucket}:${user.id}`, max, windowSec);
+}
+
+async function publicIpLimit(
+	request: Request,
+	env: Env,
+	bucket: string,
+	max: number,
+	windowSec: number,
+): Promise<Response | null> {
+	if (!env.DB) return null;
+	const ip = clientIp(request) || 'anon';
+	return rateLimit(env.DB, `pub:${bucket}:${ip}`, max, windowSec);
+}
+
 type Creds = { endpoint: string; bucket: string; accessKey: string; secretKey: string };
 
-async function readCreds(request: Request): Promise<Creds> {
-	const body = (await request.json()) as Record<string, unknown>;
+function parseCreds(body: Record<string, unknown>): Creds {
 	const creds = {
 		endpoint: String(body.endpoint || '').trim(),
 		bucket: String(body.bucket || '').trim(),
@@ -138,7 +192,8 @@ async function readCreds(request: Request): Promise<Creds> {
 }
 
 async function s3Get(request: Request): Promise<Response> {
-	const creds = await readCreds(request);
+	const body = (await request.json()) as Record<string, unknown>;
+	const creds = parseCreds(body);
 	const bytes = await s3Fetch('GET', creds, new Uint8Array(0));
 	return new Response(bytes, {
 		headers: { 'content-type': 'application/octet-stream', 'cache-control': 'no-store' },
@@ -147,13 +202,7 @@ async function s3Get(request: Request): Promise<Response> {
 
 async function s3Put(request: Request): Promise<Response> {
 	const body = (await request.json()) as Record<string, unknown>;
-	const creds = {
-		endpoint: String(body.endpoint || '').trim(),
-		bucket: String(body.bucket || '').trim(),
-		accessKey: String(body.accessKey || '').trim(),
-		secretKey: String(body.secretKey || '').trim(),
-	};
-	if (!s3EndpointOk(creds.endpoint)) throw new Error('S3 endpoint must be https on a public host');
+	const creds = parseCreds(body);
 	const b64 = String(body.bodyB64 || '');
 	if (!b64) throw new Error('bodyB64 is required');
 	const raw = Uint8Array.from(atob(b64), (c) => c.charCodeAt(0));
@@ -187,13 +236,19 @@ async function s3Fetch(
 		if (k === 'host') continue;
 		headers[k === 'authorization' ? 'Authorization' : k === 'content-type' ? 'Content-Type' : k] = v;
 	}
-	const res = await fetch(url, {
-		method,
-		headers,
-		body: method === 'GET' ? undefined : payload,
-	});
-	const bytes = new Uint8Array(await res.arrayBuffer());
-	if (bytes.length > MAX_S3_BYTES) throw new Error('Backup too large');
+	const { response: res } = await safeFetch(
+		url,
+		{
+			method,
+			headers,
+			body: method === 'GET' ? undefined : payload,
+			signal: AbortSignal.timeout(20_000),
+		},
+		isSafeHttpsUrl,
+		3,
+	);
+	const bytes = await readBoundedBytes(res, MAX_S3_BYTES);
+	if (!bytes) throw new Error('Backup too large');
 	if (!res.ok) {
 		const snippet = new TextDecoder().decode(bytes).replace(/\s+/g, ' ').slice(0, 180);
 		if (res.status === 403) throw new Error('S3 access denied');
@@ -291,8 +346,8 @@ async function fetchArticle(raw: string): Promise<Response> {
 			if (!res.ok) return jsonError(`Article HTTP ${res.status}`, 502);
 			const type = res.headers.get('content-type') || '';
 			if (/pdf|image\//i.test(type)) return jsonError('That link is not an article');
-			const buf = await res.arrayBuffer();
-			if (buf.byteLength > 1_500_000) return jsonError('Article too large', 413);
+			const buf = await readBoundedBytes(res, 1_500_000);
+			if (!buf) return jsonError('Article too large', 413);
 			const html = new TextDecoder().decode(buf);
 			const article = extractArticle(html, current);
 			if (!article) return jsonError('Could not read that page', 422);
@@ -308,8 +363,8 @@ async function fetchArticle(raw: string): Promise<Response> {
 }
 
 async function fetchFeed(raw: string, request: Request, ctx: ExecutionContext): Promise<Response> {
-	const url = isSafeHttpsUrl(raw);
-	if (!url) return textError('Feed URL must be https on a public host');
+	const url = isSafePublicUrl(raw);
+	if (!url) return textError('Feed URL must be http or https on a public host');
 	const cache = workerCache();
 	const cacheKey = new Request(request.url, { method: 'GET' });
 	if (cache) {
@@ -317,19 +372,26 @@ async function fetchFeed(raw: string, request: Request, ctx: ExecutionContext): 
 		if (hit) return hit;
 	}
 	try {
-		const res = await fetch(url.toString(), {
-			headers: { 'user-agent': USER_AGENT, accept: 'application/rss+xml, application/xml, text/xml, */*' },
-			signal: AbortSignal.timeout(UPSTREAM_TIMEOUT_MS),
-		});
-		const buf = await res.arrayBuffer();
-		if (buf.byteLength > MAX_FEED_BYTES) return textError('Feed too large', 413);
+		const { response: res } = await safeFetch(
+			url.toString(),
+			{
+				headers: { 'user-agent': USER_AGENT, accept: 'application/rss+xml, application/xml, text/xml, */*' },
+				signal: AbortSignal.timeout(UPSTREAM_TIMEOUT_MS),
+			},
+			isSafePublicUrl,
+			5,
+		);
+		const buf = await readBoundedBytes(res, MAX_FEED_BYTES);
+		if (!buf) return textError('Feed too large', 413);
 		if (!res.ok) return textError(`Feed HTTP ${res.status}`, 502);
 		const response = new Response(buf, {
 			headers: { 'content-type': 'application/xml; charset=utf-8', 'cache-control': FEED_CACHE_CONTROL },
 		});
 		if (cache) ctx.waitUntil(cache.put(cacheKey, response.clone()).catch(() => {}));
 		return response;
-	} catch {
+	} catch (err) {
+		const msg = err instanceof Error ? err.message : '';
+		if (/redirect|host/i.test(msg)) return textError('Feed URL must be http or https on a public host', 400);
 		return textError('Feed timed out', 504);
 	}
 }

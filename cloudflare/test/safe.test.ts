@@ -1,11 +1,15 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { isSafeHttpsUrl, isYahooHost, isOpenMeteoHost, s3EndpointOk } from '../src/safe.ts';
+import { isSafeHttpsUrl, isSafePublicUrl, isYahooHost, isOpenMeteoHost, s3EndpointOk } from '../src/safe.ts';
 
 test('rejects private feed hosts', () => {
 	assert.equal(isSafeHttpsUrl('http://example.com/rss'), null);
+	assert.ok(isSafePublicUrl('http://example.com/rss'));
 	assert.equal(isSafeHttpsUrl('https://localhost/rss'), null);
 	assert.equal(isSafeHttpsUrl('https://127.0.0.1/rss'), null);
+	assert.equal(isSafeHttpsUrl('https://127.0.0.2/rss'), null);
+	assert.equal(isSafeHttpsUrl('https://0.1.2.3/rss'), null);
+	assert.equal(isSafeHttpsUrl('https://100.64.0.1/rss'), null);
 	assert.equal(isSafeHttpsUrl('https://10.0.0.3/rss'), null);
 	assert.equal(isSafeHttpsUrl('https://192.168.1.8/rss'), null);
 	assert.equal(isSafeHttpsUrl('https://169.254.169.254/latest/meta-data'), null);
