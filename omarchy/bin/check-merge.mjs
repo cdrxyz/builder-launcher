@@ -203,9 +203,47 @@ const cases = [
 			deletedWatchAt: { AAPL: 200.4 },
 			podcasts: { shows: [], episodes: [], progress: [], deletedShowAt: { 'https://ex.ample/feed': 300.7 } },
 			reads: { articles: [], progress: [], deletedIds: ['r1'], deletedAt: { r1: 400.5 } },
-			videos: { videos: [], deletedIds: ['v1'], deletedAt: { v1: 500.2 } },
+			videos: { videos: [], progress: [{ videoId: 'v1', positionMs: 12000.4, durationMs: 60000.6, lastPlayedAt: 500.5 }], deletedIds: ['v1'], deletedAt: { v1: 500.2 } },
 		},
 		b: emptyDoc(1),
+	},
+	{
+		name: 'video progress keeps newer play, drops deleted video, and keeps fresh re-added progress',
+		a: {
+			exportedAt: 300,
+			videos: {
+				videos: [
+					{ id: 'vKeep', title: 'Keep', addedAt: 50 },
+					{ id: 'vTie', title: 'Tie', addedAt: 50 },
+					{ id: 'vReadd', title: 'Readded', addedAt: 250 },
+				],
+				progress: [
+					{ videoId: 'vKeep', positionMs: 45000, durationMs: 120000, lastPlayedAt: 280 },
+					{ videoId: 'vTie', positionMs: 15000, durationMs: 60000, lastPlayedAt: 200 },
+					{ videoId: 'vReadd', positionMs: 8000, durationMs: 90000, lastPlayedAt: 260 },
+				],
+				deletedIds: ['vDrop'],
+				deletedAt: { vDrop: 200 },
+			},
+		},
+		b: {
+			exportedAt: 220,
+			videos: {
+				videos: [
+					{ id: 'vKeep', title: 'Keep', addedAt: 50 },
+					{ id: 'vTie', title: 'Tie', addedAt: 50 },
+					{ id: 'vDrop', title: 'Dropped', addedAt: 50 },
+				],
+				progress: [
+					{ videoId: 'vKeep', positionMs: 12000, durationMs: 120000, lastPlayedAt: 150 },
+					{ videoId: 'vTie', positionMs: 30000, durationMs: 60000, lastPlayedAt: 200 },
+					{ videoId: 'vDrop', positionMs: 25000, durationMs: 60000, lastPlayedAt: 190 },
+					{ videoId: 'vReadd', positionMs: 2000, durationMs: 90000, lastPlayedAt: 90 },
+				],
+				deletedIds: ['vReadd'],
+				deletedAt: { vReadd: 100 },
+			},
+		},
 	},
 ];
 

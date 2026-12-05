@@ -1,7 +1,28 @@
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import test from 'node:test';
-import { addVideo, deleteVideo, mergeVideos, pickStreams, videoPlaybackPlan, youtubeId } from '../public/web/videos.js';
+import {
+	addVideo,
+	deleteVideo,
+	mergeVideoProgress,
+	mergeVideos,
+	parsePipedSearch,
+	parsePipedStreams,
+	parseSearchResults,
+	parseVideoChapters,
+	pickStreams,
+	playerAttempts,
+	playerRequest,
+	publicVideoError,
+	searchRequest,
+	streamHostAllowed,
+	upsertVideoProgress,
+	videoPlaybackPlan,
+	videoProgressFor,
+	videosOf,
+	youtubeId,
+} from '../public/web/videos.js';
+import { mergeDocs, mergeVideoProgress as mergeVideoProgressFromMerge, slimDoc } from '../public/web/merge.js';
 
 test('a youtube link becomes an id', () => {
 	assert.equal(youtubeId('https://www.youtube.com/watch?v=dQw4w9WgXcQ'), 'dQw4w9WgXcQ');
@@ -31,12 +52,30 @@ test('a player response keeps audio separate from the picture', () => {
 	assert.equal(pickStreams({ playabilityStatus: { status: 'LOGIN_REQUIRED', reason: 'Sign in' } }).ok, false);
 });
 
-test('a bot sign-in is not something the user can complete', async () => {
-	const { playerAttempts, publicVideoError } = await import('../public/web/videos.js');
+test('playerAttempts uses ANDROID_VR, ANDROID, IOS, and TV_EMBEDDED in order and sanitizes bot errors', () => {
 	const attempts = playerAttempts('dQw4w9WgXcQ');
-	assert.equal(attempts.length, 2);
-	assert.match(attempts[0].body, /ANDROID/);
-	assert.match(attempts[1].body, /IOS/);
+	assert.equal(attempts.length, 4);
+	assert.equal(attempts[0].client, 'ANDROID_VR');
+	assert.match(attempts[0].headers['user-agent'], /com\.google\.android\.apps\.youtube\.vr\.oculus\/1\.60\.19/);
+	const vrBody = JSON.parse(attempts[0].body);
+	assert.equal(vrBody.context.client.clientName, 'ANDROID_VR');
+	assert.equal(vrBody.context.client.deviceMake, 'Oculus');
+	assert.equal(vrBody.context.client.deviceModel, 'Quest 3');
+	assert.equal(vrBody.context.client.androidSdkVersion, 32);
+
+	const androidBody = JSON.parse(attempts[1].body);
+	assert.equal(androidBody.context.client.clientName, 'ANDROID');
+	assert.equal(androidBody.context.client.clientVersion, '20.10.38');
+
+	const iosBody = JSON.parse(attempts[2].body);
+	assert.equal(iosBody.context.client.clientName, 'IOS');
+	assert.equal(iosBody.context.client.clientVersion, '20.10.4');
+
+	const tvBody = JSON.parse(attempts[3].body);
+	assert.equal(tvBody.context.client.clientName, 'TVHTML5_SIMPLY_EMBEDDED_PLAYER');
+	assert.equal(tvBody.context.thirdParty.embedUrl, 'https://www.youtube.com/');
+
+	assert.equal(playerRequest('dQw4w9WgXcQ').client, 'ANDROID_VR');
 	assert.equal(publicVideoError("Sign in to confirm you're not a bot"), 'Could not play that video.');
 	assert.equal(publicVideoError('This video is private.'), 'This video is private.');
 });
@@ -128,4 +167,232 @@ test('saved video UI keeps persistent video element, passes resolved streams, an
 	assert.match(js, /if \(state\.tab === 'video'\) updateVideoPlayButton\(\);/);
 	assert.match(js, /await playSavedVideo\(videosOf\(state\.doc\)\.videos\.find\(\(item\) => item\.id === id\), Boolean\(videoSpeak\.audioOnly\), picked\)/);
 	assert.match(js, /if \(tab !== 'video'\) state\.videoId = tab === 'videos' \? state\.videoId : null;/);
+});
+
+test('pickStreams extracts description, best thumbnail, chapters, and deduplicated h264-preferred qualities', () => {
+	const picked = pickStreams({
+		playabilityStatus: { status: 'OK' },
+		videoDetails: {
+			videoId: 'dQw4w9WgXcQ',
+			title: 'Workshop Build',
+			author: 'Builder',
+			lengthSeconds: '6000',
+			shortDescription: 'Intro notes\n0:00 Intro\n- 02:15 Topic\n01:23:45 Outro\n02:00:00 Beyond End',
+			thumbnail: {
+				thumbnails: [
+					{ url: 'https://i.ytimg.com/vi/dQw4w9WgXcQ/default.jpg', width: 120, height: 90 },
+					{ url: 'https://i.ytimg.com/vi/dQw4w9WgXcQ/maxresdefault.jpg', width: 1280, height: 720 },
+				],
+			},
+		},
+		streamingData: {
+			formats: [
+				{
+					mimeType: 'video/mp4; codecs="avc1.42001E, mp4a.40.2"',
+					height: 360,
+					bitrate: 400000,
+					url: 'https://rr1.googlevideo.com/360-muxed',
+				},
+			],
+			adaptiveFormats: [
+				{ mimeType: 'audio/mp4; codecs="mp4a.40.2"', bitrate: 128000, url: 'https://rr1.googlevideo.com/audio-m4a' },
+				{ mimeType: 'video/webm; codecs="vp9"', height: 1080, bitrate: 3000000, url: 'https://rr1.googlevideo.com/1080-vp9' },
+				{ mimeType: 'video/mp4; codecs="av01.0.08M.08"', height: 1080, bitrate: 3500000, url: 'https://rr1.googlevideo.com/1080-av1' },
+				{ mimeType: 'video/mp4; codecs="avc1.640028"', height: 1080, bitrate: 2200000, url: 'https://rr1.googlevideo.com/1080-h264' },
+				{ mimeType: 'video/mp4; codecs="avc1.4d401f"', height: 720, bitrate: 1500000, url: 'https://rr1.googlevideo.com/720-h264' },
+				{ mimeType: 'video/mp4; codecs="avc1.42001E"', height: 360, bitrate: 500000, url: 'https://rr1.googlevideo.com/360-adapt' },
+			],
+		},
+	});
+	assert.equal(picked.ok, true);
+	assert.equal(picked.thumbnailUrl, 'https://i.ytimg.com/vi/dQw4w9WgXcQ/maxresdefault.jpg');
+	assert.match(picked.description, /0:00 Intro/);
+	assert.deepEqual(picked.chapters, [
+		{ title: 'Intro', startMs: 0 },
+		{ title: 'Topic', startMs: 135000 },
+		{ title: 'Outro', startMs: 5025000 },
+	]);
+	assert.deepEqual(
+		picked.qualities.map((q) => [q.label, q.height, q.videoUrl, q.muxed]),
+		[
+			['1080p', 1080, 'https://rr1.googlevideo.com/1080-h264', false],
+			['720p', 720, 'https://rr1.googlevideo.com/720-h264', false],
+			['360p', 360, 'https://rr1.googlevideo.com/360-muxed', true],
+		],
+	);
+	assert.equal(picked.qualities[0].audioUrl, 'https://rr1.googlevideo.com/audio-m4a');
+	assert.equal(picked.qualities[0].audioType, 'audio/mp4');
+});
+
+test('parseVideoChapters handles bullets, hours, trailing timestamps, and ignores prose', () => {
+	const desc = [
+		'Visit at 2:15 for coffee with friends',
+		'0:00 Opening',
+		'• 01:30 - Middle',
+		'Outro (01:02:03)',
+		'02:00:00 Past duration',
+	].join('\n');
+	assert.deepEqual(parseVideoChapters(desc, 4_000_000), [
+		{ title: 'Opening', startMs: 0 },
+		{ title: 'Middle', startMs: 90_000 },
+		{ title: 'Outro', startMs: 3_723_000 },
+	]);
+});
+
+test('searchRequest and parseSearchResults extract up to 15 ad-free hits and skip ads/shorts', () => {
+	const req = searchRequest('woodworking joinery');
+	assert.match(req.url, /youtubei\/v1\/search/);
+	assert.equal(JSON.parse(req.body).context.client.clientName, 'WEB');
+	assert.equal(JSON.parse(req.body).query, 'woodworking joinery');
+
+	const items = [];
+	for (let i = 0; i < 20; i++) {
+		const id = `vid${String(i).padStart(8, '0')}`;
+		items.push({
+			videoRenderer: {
+				videoId: id,
+				title: { runs: [{ text: `Video ${i}` }] },
+				ownerText: { runs: [{ text: `Channel ${i}` }] },
+				lengthText: { simpleText: '12:34' },
+				thumbnail: { thumbnails: [{ url: `https://i.ytimg.com/vi/${id}/hq.jpg`, width: 480, height: 360 }] },
+			},
+		});
+	}
+	const body = {
+		contents: {
+			twoColumnSearchResultsRenderer: {
+				primaryContents: {
+					sectionListRenderer: {
+						contents: [
+							{
+								adSlotRenderer: {
+									videoRenderer: { videoId: 'adVideo1234', title: { simpleText: 'Buy Now' } },
+								},
+							},
+							{
+								reelShelfRenderer: {
+									items: [{ videoRenderer: { videoId: 'shortVid123', title: { simpleText: 'Short' } } }],
+								},
+							},
+							{ itemSectionRenderer: { contents: items } },
+						],
+					},
+				},
+			},
+		},
+	};
+	const hits = parseSearchResults(body);
+	assert.equal(hits.length, 15);
+	assert.equal(hits[0].id, 'vid00000000');
+	assert.equal(hits[0].url, 'https://www.youtube.com/watch?v=vid00000000');
+	assert.equal(hits[0].title, 'Video 0');
+	assert.equal(hits[0].author, 'Channel 0');
+	assert.equal(hits[0].durationMs, 754_000);
+	assert.equal(hits[0].thumbnailUrl, 'https://i.ytimg.com/vi/vid00000000/hq.jpg');
+	assert.equal(hits.some((h) => h.id === 'adVideo1234' || h.id === 'shortVid123'), false);
+});
+
+test('parsePipedStreams and parsePipedSearch match InnerTube shapes and streamHostAllowed supports extraOrigin', () => {
+	const piped = parsePipedStreams('dQw4w9WgXcQ', {
+		title: 'Piped Song',
+		uploader: 'Piped Artist',
+		description: 'Notes',
+		duration: 180,
+		thumbnailUrl: 'https://pipedproxy.example.com/thumb.jpg',
+		chapters: [
+			{ title: 'Start', start: 0 },
+			{ title: 'Chorus', start: 45 },
+		],
+		audioStreams: [
+			{ url: 'https://pipedproxy.example.com/audio.m4a', mimeType: 'audio/mp4', bitrate: 128000, videoOnly: false },
+		],
+		videoStreams: [
+			{ url: 'https://pipedproxy.example.com/1080.mp4', mimeType: 'video/mp4', codec: 'avc1.640028', height: 1080, bitrate: 2000000, videoOnly: true },
+			{ url: 'https://pipedproxy.example.com/360.mp4', mimeType: 'video/mp4', codec: 'avc1.42001E', height: 360, bitrate: 400000, videoOnly: false },
+		],
+	});
+	assert.equal(piped.ok, true);
+	assert.equal(piped.id, 'dQw4w9WgXcQ');
+	assert.equal(piped.title, 'Piped Song');
+	assert.equal(piped.author, 'Piped Artist');
+	assert.equal(piped.durationMs, 180_000);
+	assert.equal(piped.muxed, true);
+	assert.equal(piped.videoUrl, 'https://pipedproxy.example.com/360.mp4');
+	assert.equal(piped.audioUrl, 'https://pipedproxy.example.com/audio.m4a');
+	assert.deepEqual(piped.chapters, [
+		{ title: 'Start', startMs: 0 },
+		{ title: 'Chorus', startMs: 45_000 },
+	]);
+	assert.deepEqual(piped.qualities.map((q) => q.label), ['1080p', '360p']);
+
+	const search = parsePipedSearch({
+		items: [
+			{ type: 'channel', url: '/channel/abc', title: 'Chan' },
+			{ type: 'stream', url: '/watch?v=dQw4w9WgXcQ', title: 'Hit', uploaderName: 'Artist', duration: 213, thumbnail: 'https://img.example/1.jpg' },
+			{ type: 'stream', url: '/watch?v=aaaaaaaaaaa', title: 'Short', isShort: true, duration: 15 },
+		],
+	});
+	assert.deepEqual(search, [
+		{
+			id: 'dQw4w9WgXcQ',
+			url: 'https://www.youtube.com/watch?v=dQw4w9WgXcQ',
+			title: 'Hit',
+			author: 'Artist',
+			durationMs: 213_000,
+			thumbnailUrl: 'https://img.example/1.jpg',
+		},
+	]);
+
+	assert.equal(streamHostAllowed('https://pipedproxy.example.com/v', 'https://pipedproxy.example.com'), true);
+	assert.equal(streamHostAllowed('https://other.example.com/v', 'https://pipedproxy.example.com'), false);
+});
+
+test('video progress upserts, merges with tie-breaks, survives slimDoc, and drops deleted videos', () => {
+	assert.equal(mergeVideoProgressFromMerge, mergeVideoProgress);
+	let list = upsertVideoProgress([], { videoId: 'v1', positionMs: 12000, durationMs: 60000, lastPlayedAt: 100 });
+	list = upsertVideoProgress(list, { videoId: 'v1', positionMs: 24000, durationMs: 60000, lastPlayedAt: 200 });
+	assert.equal(list.length, 1);
+	assert.deepEqual(videoProgressFor(list, 'v1'), { videoId: 'v1', positionMs: 24000, durationMs: 60000, lastPlayedAt: 200 });
+	assert.equal(videoProgressFor(list, 'missing'), null);
+	assert.deepEqual(videosOf({ videos: { videos: [], progress: list } }).progress, list);
+
+	const a = {
+		exportedAt: 200,
+		videos: {
+			videos: [
+				{ id: 'v1', title: 'One', addedAt: 10 },
+				{ id: 'vTie', title: 'Tie', addedAt: 10 },
+			],
+			progress: [
+				{ videoId: 'v1', positionMs: 30000, durationMs: 60000, lastPlayedAt: 150 },
+				{ videoId: 'vTie', positionMs: 10000, durationMs: 60000, lastPlayedAt: 100 },
+			],
+			deletedIds: ['vDel'],
+			deletedAt: { vDel: 120 },
+		},
+	};
+	const b = {
+		exportedAt: 100,
+		videos: {
+			videos: [
+				{ id: 'v1', title: 'One', addedAt: 10 },
+				{ id: 'vTie', title: 'Tie', addedAt: 10 },
+				{ id: 'vDel', title: 'Del', addedAt: 10 },
+			],
+			progress: [
+				{ videoId: 'v1', positionMs: 40000, durationMs: 60000, lastPlayedAt: 120 },
+				{ videoId: 'vTie', positionMs: 10000, durationMs: 90000, lastPlayedAt: 100 },
+				{ videoId: 'vDel', positionMs: 5000, durationMs: 30000, lastPlayedAt: 110 },
+			],
+		},
+	};
+	const merged = mergeDocs(a, b);
+	assert.equal(merged.videos.progress.length, 2);
+	assert.equal(videoProgressFor(merged.videos.progress, 'v1').positionMs, 30000);
+	// Tie on lastPlayedAt & positionMs keeps a's entry (durationMs 60000).
+	assert.equal(videoProgressFor(merged.videos.progress, 'vTie').durationMs, 60000);
+	assert.equal(videoProgressFor(merged.videos.progress, 'vDel'), null);
+
+	const slim = slimDoc(merged);
+	assert.deepEqual(slim.videos.progress, merged.videos.progress);
 });

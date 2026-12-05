@@ -139,6 +139,8 @@ bool playbackFinished(qint64 positionMs, qint64 durationMs);
 QJsonObject saveEpisodeProgress(QJsonObject doc, const QString &episodeId, qint64 positionMs, qint64 durationMs,
                                 qint64 now, bool ended);
 qint64 savedResumeMs(const QJsonObject &doc, const QString &episodeId);
+QJsonObject saveVideoProgress(QJsonObject doc, const QString &videoId, qint64 positionMs, qint64 durationMs, qint64 now);
+qint64 videoResumeMs(const QJsonObject &doc, const QString &videoId);
 
 QJsonObject touchExported(QJsonObject doc, qint64 now);
 QJsonObject restoreLocalMedia(QJsonObject adopted, const QJsonObject &local);

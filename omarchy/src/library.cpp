@@ -2094,6 +2094,49 @@ QJsonObject saveEpisodeProgress(QJsonObject doc, const QString &episodeId, qint6
     return touchExported(doc, now);
 }
 
+qint64 videoResumeMs(const QJsonObject &doc, const QString &videoId) {
+    if (videoId.isEmpty())
+        return 0;
+    const auto progress = doc.value(QStringLiteral("videos")).toObject().value(QStringLiteral("progress")).toArray();
+    for (const auto &value : progress) {
+        const auto row = value.toObject();
+        if (row.value(QStringLiteral("videoId")).toString() != videoId)
+            continue;
+        const qint64 pos = qint64(row.value(QStringLiteral("positionMs")).toDouble());
+        const qint64 dur = qint64(row.value(QStringLiteral("durationMs")).toDouble());
+        if (dur > 0 && playbackFinished(pos, dur))
+            return 0;
+        return qMax<qint64>(0, pos);
+    }
+    return 0;
+}
+
+QJsonObject saveVideoProgress(QJsonObject doc, const QString &videoId, qint64 positionMs, qint64 durationMs, qint64 now) {
+    if (videoId.isEmpty())
+        return doc;
+    auto videos = doc.value(QStringLiteral("videos")).toObject();
+    QJsonArray kept;
+    QJsonObject prev;
+    for (const auto &value : videos.value(QStringLiteral("progress")).toArray()) {
+        const auto row = value.toObject();
+        if (row.value(QStringLiteral("videoId")).toString() == videoId)
+            prev = row;
+        else
+            kept.append(value);
+    }
+    const qint64 dur = durationMs > 0 ? durationMs : qint64(prev.value(QStringLiteral("durationMs")).toDouble());
+    const qint64 pos = qMax<qint64>(0, positionMs);
+    QJsonObject next;
+    next.insert(QStringLiteral("videoId"), videoId);
+    next.insert(QStringLiteral("positionMs"), double(pos));
+    next.insert(QStringLiteral("durationMs"), double(qMax<qint64>(0, dur)));
+    next.insert(QStringLiteral("lastPlayedAt"), double(now));
+    kept.append(next);
+    videos.insert(QStringLiteral("progress"), kept);
+    doc.insert(QStringLiteral("videos"), videos);
+    return touchExported(doc, now);
+}
+
 constexpr int kDefaultMinute = 8 * 60;
 constexpr int kDayMinutes = 24 * 60;
 

@@ -105,6 +105,7 @@ data class BackupSettings(
     val pinUsage: Boolean = false,
     val clockFace: ClockFace = ClockFace.ANALOG,
     val homeTodoCount: Int = HomeTodos.PREVIEW,
+    val videoResolverUrl: String = "",
 ) {
     companion object {
         fun from(settings: BuilderSettings, includeApiKey: Boolean): BackupSettings = BackupSettings(
@@ -135,6 +136,7 @@ data class BackupSettings(
             pinUsage = settings.pinUsage,
             clockFace = settings.clockFace,
             homeTodoCount = settings.homeTodoCount,
+            videoResolverUrl = settings.videoResolverUrl,
         )
     }
 }

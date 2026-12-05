@@ -76,4 +76,54 @@ class VideosTest {
         assertFalse(merged.videos.isEmpty())
         assertFalse(merged.deletedIds.contains("vdQw4w9WgXcQ"))
     }
+
+    @Test
+    fun mergingVideoProgressPicksNewerPlayTieBreaksPositionAndDropsDeleted() {
+        val keep = SavedVideo("vKeep", "https://www.youtube.com/watch?v=aaaaaaaaaaa", "Keep", addedAt = 50L)
+        val tie = SavedVideo("vTie", "https://www.youtube.com/watch?v=bbbbbbbbbbb", "Tie", addedAt = 50L)
+        val drop = SavedVideo("vDrop", "https://www.youtube.com/watch?v=ccccccccccc", "Drop", addedAt = 50L)
+        val readd = SavedVideo("vReadd", "https://www.youtube.com/watch?v=ddddddddddd", "Readd", addedAt = 250L)
+
+        val a = VideoBackup(
+            videos = listOf(keep, tie, readd),
+            progress = listOf(
+                VideoProgress("vKeep", positionMs = 45_000L, durationMs = 120_000L, lastPlayedAt = 280L),
+                VideoProgress("vTie", positionMs = 15_000L, durationMs = 60_000L, lastPlayedAt = 200L),
+                VideoProgress("vReadd", positionMs = 8_000L, durationMs = 90_000L, lastPlayedAt = 260L),
+            ),
+            deletedIds = listOf("vDrop"),
+            deletedAt = mapOf("vDrop" to 200L),
+        )
+        val b = VideoBackup(
+            videos = listOf(keep, tie, drop),
+            progress = listOf(
+                VideoProgress("vKeep", positionMs = 12_000L, durationMs = 120_000L, lastPlayedAt = 150L),
+                VideoProgress("vTie", positionMs = 30_000L, durationMs = 60_000L, lastPlayedAt = 200L),
+                VideoProgress("vDrop", positionMs = 25_000L, durationMs = 60_000L, lastPlayedAt = 190L),
+                VideoProgress("vReadd", positionMs = 2_000L, durationMs = 90_000L, lastPlayedAt = 90L),
+            ),
+            deletedIds = listOf("vReadd"),
+            deletedAt = mapOf("vReadd" to 100L),
+        )
+
+        val merged = Videos.mergeBackup(a, b)
+        val byId = merged.progress.associateBy { it.videoId }
+        assertEquals(setOf("vKeep", "vTie", "vReadd"), byId.keys)
+        assertEquals(45_000L, byId["vKeep"]?.positionMs)
+        assertEquals(30_000L, byId["vTie"]?.positionMs)
+        assertEquals(8_000L, byId["vReadd"]?.positionMs)
+
+        // Equal lastPlayedAt and equal positionMs keeps `a` (e.g. a's durationMs).
+        val tieSamePos = Videos.mergeBackup(
+            VideoBackup(
+                videos = listOf(keep),
+                progress = listOf(VideoProgress("vKeep", positionMs = 10_000L, durationMs = 60_000L, lastPlayedAt = 100L)),
+            ),
+            VideoBackup(
+                videos = listOf(keep),
+                progress = listOf(VideoProgress("vKeep", positionMs = 10_000L, durationMs = 90_000L, lastPlayedAt = 100L)),
+            ),
+        )
+        assertEquals(60_000L, tieSamePos.progress.single().durationMs)
+    }
 }

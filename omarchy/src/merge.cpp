@@ -669,6 +669,20 @@ QJsonObject mergeReads(const QJsonValue &a, const QJsonValue &b, const QSet<QStr
     return out;
 }
 
+QJsonObject mergeVideoProgressRow(const QJsonObject &prev, const QJsonObject &row, bool hasPrev) {
+    if (!hasPrev)
+        return row;
+    const double nextAt = orNum(row, "lastPlayedAt");
+    const double prevAt = orNum(prev, "lastPlayedAt");
+    if (nextAt > prevAt)
+        return row;
+    if (nextAt < prevAt)
+        return prev;
+    if (orNum(row, "positionMs") > orNum(prev, "positionMs"))
+        return row;
+    return prev;
+}
+
 QJsonObject mergeVideos(const QJsonValue &a, const QJsonValue &b, const QStringList &restoredList) {
     QSet<QString> restored(restoredList.begin(), restoredList.end());
     const auto left = obj(a);
@@ -739,15 +753,33 @@ QJsonObject mergeVideos(const QJsonValue &a, const QJsonValue &b, const QStringL
         }
     }
 
+    QStringList progressOrder;
+    QHash<QString, QJsonObject> progress;
+    for (const auto &value : concat(arr(left.value(QStringLiteral("progress"))), arr(right.value(QStringLiteral("progress"))))) {
+        if (!value.isObject())
+            continue;
+        const auto row = value.toObject();
+        const QString id = idOf(row, "videoId");
+        if (id.isEmpty() || !videos.contains(id))
+            continue;
+        const bool known = progress.contains(id);
+        progress.insert(id, mergeVideoProgressRow(progress.value(id), row, known));
+        if (!known)
+            progressOrder.append(id);
+    }
+
     QJsonArray list;
     for (const auto &id : order)
         list.append(videos.value(id));
+    QJsonArray progressList;
+    for (const auto &id : progressOrder)
+        progressList.append(progress.value(id));
     QJsonArray deleted;
     for (const auto &id : deletedIds)
         deleted.append(id);
     QJsonObject out;
     out.insert(QStringLiteral("videos"), list);
-    out.insert(QStringLiteral("progress"), QJsonArray());
+    out.insert(QStringLiteral("progress"), progressList);
     out.insert(QStringLiteral("deletedIds"), deleted);
     out.insert(QStringLiteral("deletedAt"), deletedAt);
     return out;
@@ -964,6 +996,7 @@ QJsonObject emptyDoc(qint64 now) {
     doc.insert(QStringLiteral("reads"), reads);
     QJsonObject videos;
     videos.insert(QStringLiteral("videos"), QJsonArray());
+    videos.insert(QStringLiteral("progress"), QJsonArray());
     videos.insert(QStringLiteral("deletedIds"), QJsonArray());
     videos.insert(QStringLiteral("deletedAt"), QJsonObject());
     doc.insert(QStringLiteral("videos"), videos);
@@ -1007,6 +1040,7 @@ QJsonObject slimDoc(const QJsonObject &doc) {
         slimReads.insert(QStringLiteral("voice"), reads.value(QStringLiteral("voice")));
     QJsonObject slimVideos;
     slimVideos.insert(QStringLiteral("videos"), arr(videos.value(QStringLiteral("videos"))));
+    slimVideos.insert(QStringLiteral("progress"), arr(videos.value(QStringLiteral("progress"))));
     slimVideos.insert(QStringLiteral("deletedIds"), arr(videos.value(QStringLiteral("deletedIds"))));
     slimVideos.insert(QStringLiteral("deletedAt"), obj(videos.value(QStringLiteral("deletedAt"))));
     QJsonObject out = doc;
