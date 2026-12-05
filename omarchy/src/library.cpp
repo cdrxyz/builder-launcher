@@ -132,8 +132,18 @@ QJsonObject withoutOrderStamps(QJsonObject item) {
     return item;
 }
 
+QJsonObject withoutUpdatedAt(QJsonObject item) {
+    item.remove(QStringLiteral("updatedAt"));
+    return item;
+}
+
+void scanStampMap(const QJsonObject &map, qint64 &latest) {
+    for (auto it = map.begin(); it != map.end(); ++it)
+        latest = std::max(latest, qint64(it.value().toDouble()));
+}
+
 qint64 newerEditStamp(const QJsonObject &current, qint64 now) {
-    qint64 latest = 0;
+    qint64 latest = qint64(docNum(current, "exportedAt"));
     for (const auto &value : itemsOf(current)) {
         const auto item = value.toObject();
         latest = std::max(latest, qint64(docNum(item, "updatedAt")));
@@ -141,7 +151,144 @@ qint64 newerEditStamp(const QJsonObject &current, qint64 now) {
         latest = std::max(latest, qint64(docNum(item, "createdAt")));
         latest = std::max(latest, qint64(docNum(item, "orderedAt")));
     }
+    for (const auto &value : current.value(QStringLiteral("alarms")).toArray()) {
+        const auto alarm = value.toObject();
+        latest = std::max(latest, qint64(docNum(alarm, "updatedAt")));
+        latest = std::max(latest, qint64(docNum(alarm, "lastFiredAt")));
+        latest = std::max(latest, qint64(docNum(alarm, "snoozeUntil")));
+    }
+    for (const auto &value : current.value(QStringLiteral("habits")).toArray()) {
+        const auto habit = value.toObject();
+        latest = std::max(latest, qint64(docNum(habit, "updatedAt")));
+        latest = std::max(latest, qint64(docNum(habit, "createdAt")));
+    }
+    for (const auto &value : current.value(QStringLiteral("habitMarks")).toArray()) {
+        const auto mark = value.toObject();
+        latest = std::max(latest, qint64(docNum(mark, "updatedAt")));
+    }
+    for (const auto &value : current.value(QStringLiteral("chats")).toArray()) {
+        const auto chat = value.toObject();
+        latest = std::max(latest, qint64(docNum(chat, "updatedAt")));
+        latest = std::max(latest, qint64(docNum(chat, "createdAt")));
+    }
+    for (const auto &value : current.value(QStringLiteral("zones")).toArray()) {
+        const auto zone = value.toObject();
+        latest = std::max(latest, qint64(docNum(zone, "updatedAt")));
+        latest = std::max(latest, qint64(docNum(zone, "createdAt")));
+    }
+    for (const auto &value : current.value(QStringLiteral("watchlist")).toArray()) {
+        const auto item = value.toObject();
+        latest = std::max(latest, qint64(docNum(item, "addedAt")));
+    }
+    scanStampMap(current.value(QStringLiteral("deletedWatchAt")).toObject(), latest);
+    const auto pods = current.value(QStringLiteral("podcasts")).toObject();
+    for (const auto &value : pods.value(QStringLiteral("shows")).toArray())
+        latest = std::max(latest, qint64(docNum(value.toObject(), "subscribedAt")));
+    scanStampMap(pods.value(QStringLiteral("deletedShowAt")).toObject(), latest);
+    const auto reads = current.value(QStringLiteral("reads")).toObject();
+    for (const auto &value : reads.value(QStringLiteral("articles")).toArray())
+        latest = std::max(latest, qint64(docNum(value.toObject(), "addedAt")));
+    scanStampMap(reads.value(QStringLiteral("deletedAt")).toObject(), latest);
+    const auto videos = current.value(QStringLiteral("videos")).toObject();
+    for (const auto &value : videos.value(QStringLiteral("videos")).toArray())
+        latest = std::max(latest, qint64(docNum(value.toObject(), "addedAt")));
+    scanStampMap(videos.value(QStringLiteral("deletedAt")).toObject(), latest);
     return std::max(now, latest + 1);
+}
+
+void stampIdCollection(const QJsonArray &currentArr, const QJsonArray &restoredArr, const QJsonArray &restoredDelArr,
+                       qint64 at, QJsonArray *outArr, QJsonArray *outDelArr) {
+    QHash<QString, QJsonObject> live;
+    QStringList liveOrder;
+    for (const auto &value : currentArr) {
+        const auto obj = value.toObject();
+        const QString id = itemId(obj);
+        if (!id.isEmpty()) {
+            if (!live.contains(id))
+                liveOrder.append(id);
+            live.insert(id, obj);
+        }
+    }
+    QSet<QString> restoredIds;
+    QJsonArray items;
+    for (const auto &value : restoredArr) {
+        auto obj = value.toObject();
+        const QString id = itemId(obj);
+        if (!id.isEmpty())
+            restoredIds.insert(id);
+        const auto found = live.constFind(id);
+        if (found == live.constEnd() || !jsonEqual(withoutUpdatedAt(obj), withoutUpdatedAt(found.value())))
+            obj.insert(QStringLiteral("updatedAt"), double(at));
+        items.append(obj);
+    }
+    QJsonArray deleted;
+    QSet<QString> seenDelete;
+    for (const auto &value : restoredDelArr) {
+        const QString id = value.toString();
+        if (id.isEmpty() || restoredIds.contains(id) || seenDelete.contains(id))
+            continue;
+        seenDelete.insert(id);
+        deleted.append(id);
+    }
+    for (const auto &id : liveOrder) {
+        if (restoredIds.contains(id) || seenDelete.contains(id))
+            continue;
+        seenDelete.insert(id);
+        deleted.append(id);
+    }
+    *outArr = items;
+    *outDelArr = deleted;
+}
+
+QJsonObject stampTimedBag(const QJsonObject &currentBag, QJsonObject restoredBag, const QString &listKey, qint64 at) {
+    QSet<QString> liveIds;
+    QStringList liveOrder;
+    for (const auto &value : currentBag.value(listKey).toArray()) {
+        const QString id = itemId(value.toObject());
+        if (!id.isEmpty() && !liveIds.contains(id)) {
+            liveIds.insert(id);
+            liveOrder.append(id);
+        }
+    }
+    QSet<QString> restoredIds;
+    auto deletedAt = restoredBag.value(QStringLiteral("deletedAt")).toObject();
+    QJsonArray items;
+    for (const auto &value : restoredBag.value(listKey).toArray()) {
+        auto item = value.toObject();
+        const QString id = itemId(item);
+        if (!id.isEmpty()) {
+            restoredIds.insert(id);
+            if (!liveIds.contains(id)) {
+                deletedAt.remove(id);
+                item.insert(QStringLiteral("addedAt"), double(at));
+            }
+        }
+        items.append(item);
+    }
+    for (const auto &id : liveOrder) {
+        if (!restoredIds.contains(id))
+            deletedAt.insert(id, double(at));
+    }
+    QJsonArray deletedIds;
+    QSet<QString> seenDelete;
+    for (const auto &value : restoredBag.value(QStringLiteral("deletedIds")).toArray()) {
+        const QString id = value.toString();
+        if (id.isEmpty() || restoredIds.contains(id) || seenDelete.contains(id))
+            continue;
+        seenDelete.insert(id);
+        deletedIds.append(id);
+    }
+    for (auto it = deletedAt.begin(); it != deletedAt.end(); ++it) {
+        const QString id = it.key();
+        if (id.isEmpty() || restoredIds.contains(id) || seenDelete.contains(id))
+            continue;
+        seenDelete.insert(id);
+        deletedIds.append(id);
+    }
+    restoredBag.insert(listKey, items);
+    restoredBag.insert(QStringLiteral("deletedAt"), deletedAt);
+    restoredBag.insert(QStringLiteral("deletedIds"), deletedIds);
+    return restoredBag;
 }
 
 } // namespace
@@ -206,7 +353,181 @@ QJsonObject stampUndo(const QJsonObject &current, QJsonObject restored, qint64 n
     }
     restored.insert(QStringLiteral("items"), items);
     restored.insert(QStringLiteral("deletedIds"), deleted);
-    return restored;
+
+    if (current.contains(QStringLiteral("alarms")) || restored.contains(QStringLiteral("alarms")) ||
+        current.contains(QStringLiteral("deletedAlarmIds")) || restored.contains(QStringLiteral("deletedAlarmIds"))) {
+        QJsonArray alarms;
+        QJsonArray deletedAlarms;
+        stampIdCollection(current.value(QStringLiteral("alarms")).toArray(),
+                          restored.value(QStringLiteral("alarms")).toArray(),
+                          restored.value(QStringLiteral("deletedAlarmIds")).toArray(), at, &alarms, &deletedAlarms);
+        restored.insert(QStringLiteral("alarms"), alarms);
+        restored.insert(QStringLiteral("deletedAlarmIds"), deletedAlarms);
+    }
+
+    if (current.contains(QStringLiteral("habits")) || restored.contains(QStringLiteral("habits")) ||
+        current.contains(QStringLiteral("deletedHabitIds")) || restored.contains(QStringLiteral("deletedHabitIds"))) {
+        QJsonArray habits;
+        QJsonArray deletedHabits;
+        stampIdCollection(current.value(QStringLiteral("habits")).toArray(),
+                          restored.value(QStringLiteral("habits")).toArray(),
+                          restored.value(QStringLiteral("deletedHabitIds")).toArray(), at, &habits, &deletedHabits);
+        restored.insert(QStringLiteral("habits"), habits);
+        restored.insert(QStringLiteral("deletedHabitIds"), deletedHabits);
+    }
+
+    if (current.contains(QStringLiteral("habitMarks")) || restored.contains(QStringLiteral("habitMarks"))) {
+        QSet<QString> restoredHabitIds;
+        for (const auto &value : restored.value(QStringLiteral("habits")).toArray()) {
+            const QString hid = itemId(value.toObject());
+            if (!hid.isEmpty())
+                restoredHabitIds.insert(hid);
+        }
+        QHash<QString, QJsonObject> liveMarks;
+        for (const auto &value : current.value(QStringLiteral("habitMarks")).toArray()) {
+            const auto mark = value.toObject();
+            const QString id = itemId(mark);
+            if (!id.isEmpty())
+                liveMarks.insert(id, mark);
+        }
+        QSet<QString> restoredMarkIds;
+        QJsonArray marks;
+        for (const auto &value : restored.value(QStringLiteral("habitMarks")).toArray()) {
+            auto mark = value.toObject();
+            const QString id = itemId(mark);
+            if (!id.isEmpty())
+                restoredMarkIds.insert(id);
+            const auto found = liveMarks.constFind(id);
+            if (found == liveMarks.constEnd() || !jsonEqual(withoutUpdatedAt(mark), withoutUpdatedAt(found.value())))
+                mark.insert(QStringLiteral("updatedAt"), double(at));
+            marks.append(mark);
+        }
+        // Undoing the very first check of a habit removes the mark from restored;
+        // emit an explicit done=false mark with a newer stamp so mergeMarkList keeps it open.
+        for (const auto &value : current.value(QStringLiteral("habitMarks")).toArray()) {
+            const auto mark = value.toObject();
+            const QString id = itemId(mark);
+            const QString hid = mark.value(QStringLiteral("habitId")).toString();
+            if (id.isEmpty() || restoredMarkIds.contains(id) || !restoredHabitIds.contains(hid))
+                continue;
+            if (!mark.value(QStringLiteral("done")).toBool())
+                continue;
+            QJsonObject cleared = mark;
+            cleared.insert(QStringLiteral("done"), false);
+            cleared.insert(QStringLiteral("updatedAt"), double(at));
+            marks.append(cleared);
+            restoredMarkIds.insert(id);
+        }
+        restored.insert(QStringLiteral("habitMarks"), marks);
+    }
+
+    if (current.contains(QStringLiteral("chats")) || restored.contains(QStringLiteral("chats")) ||
+        current.contains(QStringLiteral("deletedChatIds")) || restored.contains(QStringLiteral("deletedChatIds"))) {
+        QJsonArray chats;
+        QJsonArray deletedChats;
+        stampIdCollection(current.value(QStringLiteral("chats")).toArray(),
+                          restored.value(QStringLiteral("chats")).toArray(),
+                          restored.value(QStringLiteral("deletedChatIds")).toArray(), at, &chats, &deletedChats);
+        restored.insert(QStringLiteral("chats"), chats);
+        restored.insert(QStringLiteral("deletedChatIds"), deletedChats);
+    }
+
+    if (current.contains(QStringLiteral("zones")) || restored.contains(QStringLiteral("zones")) ||
+        current.contains(QStringLiteral("deletedZoneIds")) || restored.contains(QStringLiteral("deletedZoneIds"))) {
+        QJsonArray zones;
+        QJsonArray deletedZones;
+        stampIdCollection(current.value(QStringLiteral("zones")).toArray(),
+                          restored.value(QStringLiteral("zones")).toArray(),
+                          restored.value(QStringLiteral("deletedZoneIds")).toArray(), at, &zones, &deletedZones);
+        restored.insert(QStringLiteral("zones"), zones);
+        restored.insert(QStringLiteral("deletedZoneIds"), deletedZones);
+    }
+
+    if (current.contains(QStringLiteral("watchlist")) || restored.contains(QStringLiteral("watchlist")) ||
+        current.contains(QStringLiteral("deletedWatchAt")) || restored.contains(QStringLiteral("deletedWatchAt"))) {
+        QSet<QString> liveWatch;
+        QStringList liveWatchOrder;
+        for (const auto &value : current.value(QStringLiteral("watchlist")).toArray()) {
+            const QString sym = value.toObject().value(QStringLiteral("symbol")).toString().toUpper();
+            if (!sym.isEmpty() && !liveWatch.contains(sym)) {
+                liveWatch.insert(sym);
+                liveWatchOrder.append(sym);
+            }
+        }
+        QSet<QString> restoredWatch;
+        auto deletedWatchAt = restored.value(QStringLiteral("deletedWatchAt")).toObject();
+        QJsonArray watchlist;
+        for (const auto &value : restored.value(QStringLiteral("watchlist")).toArray()) {
+            auto item = value.toObject();
+            const QString sym = item.value(QStringLiteral("symbol")).toString().toUpper();
+            if (!sym.isEmpty()) {
+                restoredWatch.insert(sym);
+                if (!liveWatch.contains(sym)) {
+                    deletedWatchAt.remove(sym);
+                    item.insert(QStringLiteral("addedAt"), double(at));
+                }
+            }
+            watchlist.append(item);
+        }
+        for (const auto &sym : liveWatchOrder) {
+            if (!restoredWatch.contains(sym))
+                deletedWatchAt.insert(sym, double(at));
+        }
+        restored.insert(QStringLiteral("watchlist"), watchlist);
+        restored.insert(QStringLiteral("deletedWatchAt"), deletedWatchAt);
+    }
+
+    if (current.contains(QStringLiteral("podcasts")) || restored.contains(QStringLiteral("podcasts"))) {
+        const auto currentPods = current.value(QStringLiteral("podcasts")).toObject();
+        auto restoredPods = restored.value(QStringLiteral("podcasts")).toObject();
+        QSet<QString> liveShows;
+        QStringList liveShowOrder;
+        for (const auto &value : currentPods.value(QStringLiteral("shows")).toArray()) {
+            const QString key = value.toObject().value(QStringLiteral("feedUrl")).toString().toLower();
+            if (!key.isEmpty() && !liveShows.contains(key)) {
+                liveShows.insert(key);
+                liveShowOrder.append(key);
+            }
+        }
+        QSet<QString> restoredShows;
+        auto deletedShowAt = restoredPods.value(QStringLiteral("deletedShowAt")).toObject();
+        QJsonArray shows;
+        for (const auto &value : restoredPods.value(QStringLiteral("shows")).toArray()) {
+            auto show = value.toObject();
+            const QString key = show.value(QStringLiteral("feedUrl")).toString().toLower();
+            if (!key.isEmpty()) {
+                restoredShows.insert(key);
+                if (!liveShows.contains(key)) {
+                    deletedShowAt.remove(key);
+                    show.insert(QStringLiteral("subscribedAt"), double(at));
+                }
+            }
+            shows.append(show);
+        }
+        for (const auto &key : liveShowOrder) {
+            if (!restoredShows.contains(key))
+                deletedShowAt.insert(key, double(at));
+        }
+        restoredPods.insert(QStringLiteral("shows"), shows);
+        restoredPods.insert(QStringLiteral("deletedShowAt"), deletedShowAt);
+        restored.insert(QStringLiteral("podcasts"), restoredPods);
+    }
+
+    if (current.contains(QStringLiteral("reads")) || restored.contains(QStringLiteral("reads"))) {
+        restored.insert(QStringLiteral("reads"),
+                        stampTimedBag(current.value(QStringLiteral("reads")).toObject(),
+                                      restored.value(QStringLiteral("reads")).toObject(),
+                                      QStringLiteral("articles"), at));
+    }
+
+    if (current.contains(QStringLiteral("videos")) || restored.contains(QStringLiteral("videos"))) {
+        restored.insert(QStringLiteral("videos"),
+                        stampTimedBag(current.value(QStringLiteral("videos")).toObject(),
+                                      restored.value(QStringLiteral("videos")).toObject(),
+                                      QStringLiteral("videos"), at));
+    }
+
+    return touchExported(restored, at);
 }
 
 QJsonObject toggleTask(QJsonObject doc, const QString &id, qint64 now) {
@@ -886,10 +1207,10 @@ QString savedVideoId(const QString &raw) {
 }
 
 QStringList slashNames() {
-    return {QStringLiteral("articles"), QStringLiteral("clock"),       QStringLiteral("help"),     QStringLiteral("home"),
-            QStringLiteral("keybindings"), QStringLiteral("notes"),    QStringLiteral("podcasts"), QStringLiteral("pull"),
-            QStringLiteral("push"),     QStringLiteral("settings"),    QStringLiteral("stocks"),   QStringLiteral("tasks"),
-            QStringLiteral("videos"),   QStringLiteral("weather")};
+    return {QStringLiteral("articles"), QStringLiteral("clock"),    QStringLiteral("habits"),   QStringLiteral("help"),
+            QStringLiteral("home"),     QStringLiteral("keybindings"), QStringLiteral("notes"), QStringLiteral("podcasts"),
+            QStringLiteral("pull"),     QStringLiteral("push"),     QStringLiteral("settings"), QStringLiteral("stocks"),
+            QStringLiteral("tasks"),    QStringLiteral("videos"),   QStringLiteral("weather")};
 }
 
 QString slashCommand(const QString &query) {
@@ -897,6 +1218,7 @@ QString slashCommand(const QString &query) {
     if (q.isEmpty())
         return {};
     const QHash<QString, QString> alias = {
+        {QStringLiteral("habit"), QStringLiteral("habits")},
         {QStringLiteral("note"), QStringLiteral("notes")},       {QStringLiteral("stock"), QStringLiteral("stocks")},
         {QStringLiteral("podcast"), QStringLiteral("podcasts")}, {QStringLiteral("pods"), QStringLiteral("podcasts")},
         {QStringLiteral("article"), QStringLiteral("articles")}, {QStringLiteral("video"), QStringLiteral("videos")},
@@ -1696,12 +2018,21 @@ QJsonObject parseHabit(const QString &raw) {
     return {};
 }
 
+QString habitMinuteLabel(int minute) {
+    const int h24 = minute / 60;
+    const int m = minute % 60;
+    const QString ap = h24 < 12 ? QStringLiteral("am") : QStringLiteral("pm");
+    const int h = h24 % 12 == 0 ? 12 : h24 % 12;
+    return m == 0 ? QStringLiteral("%1%2").arg(h).arg(ap)
+                  : QStringLiteral("%1:%2%3").arg(h).arg(m, 2, 10, QLatin1Char('0')).arg(ap);
+}
+
 QString habitSchedule(const QJsonObject &habit) {
     const QString kind = habit.value(QStringLiteral("kind")).toString();
     if (kind == QLatin1String("daily")) {
         const auto times = habit.value(QStringLiteral("times")).toArray();
         const int minute = times.isEmpty() ? kDefaultMinute : times.first().toInt();
-        return minute == kDefaultMinute ? QStringLiteral("daily") : QStringLiteral("daily at %1").arg(formatAlarmTime(minute / 60, minute % 60).toLower());
+        return minute == kDefaultMinute ? QStringLiteral("daily") : QStringLiteral("daily at %1").arg(habitMinuteLabel(minute));
     }
     if (kind == QLatin1String("interval")) {
         const int every = habit.value(QStringLiteral("everyMinutes")).toInt();
@@ -1710,7 +2041,7 @@ QString habitSchedule(const QJsonObject &habit) {
     QStringList labels;
     for (const auto &value : habit.value(QStringLiteral("times")).toArray()) {
         const int minute = value.toInt();
-        labels.append(formatAlarmTime(minute / 60, minute % 60).toLower());
+        labels.append(habitMinuteLabel(minute));
     }
     return labels.join(QStringLiteral(" and "));
 }
@@ -1738,15 +2069,6 @@ bool habitDone(const QJsonObject &doc, const QString &habitId, qint64 slot) {
             return true;
     }
     return false;
-}
-
-QString habitMinuteLabel(int minute) {
-    const int h24 = minute / 60;
-    const int m = minute % 60;
-    const QString ap = h24 < 12 ? QStringLiteral("am") : QStringLiteral("pm");
-    const int h = h24 % 12 == 0 ? 12 : h24 % 12;
-    return m == 0 ? QStringLiteral("%1%2").arg(h).arg(ap)
-                  : QStringLiteral("%1:%2%3").arg(h).arg(m, 2, 10, QLatin1Char('0')).arg(ap);
 }
 
 QString habitPhrase(const QJsonObject &habit) {

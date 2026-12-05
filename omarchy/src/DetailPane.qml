@@ -15,6 +15,7 @@ Flickable {
     }
     property alias cursorPosition: editor.cursorPosition
     property alias length: editor.length
+    readonly property bool editorFocused: editor.activeFocus
 
     // Qt's wheel handler on Wayland moves about one row per notch, and a
     // trackpad pixelDelta is left raw. Four desktop steps matches the list.
