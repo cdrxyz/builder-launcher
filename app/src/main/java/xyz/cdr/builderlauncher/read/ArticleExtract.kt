@@ -87,7 +87,7 @@ object ArticleExtract {
             } else {
                 token.toIntOrNull()
             }
-            if (code == null || code !in 1..0x10FFFF) match.value else Character.toString(code)
+            if (code == null || code !in 1..0x10FFFF) match.value else String(Character.toChars(code))
         }
     }
 }

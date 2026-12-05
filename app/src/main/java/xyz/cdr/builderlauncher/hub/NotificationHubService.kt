@@ -31,6 +31,7 @@ data class HubItem(
     val notifId: Int,
     val tag: String?,
     val canInlineReply: Boolean,
+    val sbnKey: String = key,
 )
 
 object HubStore {
@@ -104,7 +105,7 @@ class NotificationHubService : NotificationListenerService() {
     override fun onNotificationPosted(sbn: StatusBarNotification) {
         val item = toItem(sbn)
         if (item == null) {
-            val key = "${sbn.packageName}:${sbn.id}:${sbn.tag}"
+            val key = itemKey(sbn)
             intents.remove(key)
             replies.remove(key)
             HubStore.remove(key)
@@ -115,7 +116,7 @@ class NotificationHubService : NotificationListenerService() {
     }
 
     override fun onNotificationRemoved(sbn: StatusBarNotification) {
-        val key = "${sbn.packageName}:${sbn.id}:${sbn.tag}"
+        val key = itemKey(sbn)
         intents.remove(key)
         replies.remove(key)
         HubStore.remove(key)
@@ -173,7 +174,7 @@ class NotificationHubService : NotificationListenerService() {
 
     private fun dismiss(key: String) {
         val item = HubStore.items.value.find { it.key == key } ?: return
-        runCatching { cancelNotification(item.key) }
+        runCatching { cancelNotification(item.sbnKey) }
         intents.remove(key)
         replies.remove(key)
         HubStore.remove(key)
@@ -230,7 +231,7 @@ class NotificationHubService : NotificationListenerService() {
         } catch (_: Exception) {
             sbn.packageName
         }
-        val key = "${sbn.packageName}:${sbn.id}:${sbn.tag}"
+        val key = itemKey(sbn)
         intents[key] = notification.contentIntent
         if (replyAction != null && remoteInputs != null) {
             replies[key] = replyAction.actionIntent to remoteInputs
@@ -247,8 +248,12 @@ class NotificationHubService : NotificationListenerService() {
             notifId = sbn.id,
             tag = sbn.tag,
             canInlineReply = hasRemoteInput,
+            sbnKey = key,
         )
     }
+
+    private fun itemKey(sbn: StatusBarNotification): String =
+        HubMessages.notificationKey(sbn.key, sbn.packageName, sbn.id, sbn.tag)
 
     private fun messageLines(extras: Bundle): List<String> = runCatching {
         val raw = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {

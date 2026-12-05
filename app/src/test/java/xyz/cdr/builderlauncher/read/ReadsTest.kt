@@ -292,6 +292,12 @@ class ReadsTest {
         assertEquals(false, Reads.readingMoved(100, 110))
     }
 
+    @Test
+    fun decodeHandlesBmpAndSupplementaryNumericEntities() {
+        assertEquals("A—😀", ArticleExtract.decode("&#65;&#x2014;&#x1F600;"))
+        assertEquals("&#99999999;", ArticleExtract.decode("&#99999999;"))
+    }
+
     private fun article(id: String, title: String = id, text: String = "body", addedAt: Long = 0) =
         ReadArticle(id = id, url = "https://example.com/$id", title = title, publication = "Example", text = text, addedAt = addedAt)
 }

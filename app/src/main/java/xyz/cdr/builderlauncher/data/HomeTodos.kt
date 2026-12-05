@@ -1,7 +1,6 @@
 package xyz.cdr.builderlauncher.data
 
 import java.time.Instant
-import java.time.LocalDate
 import java.time.ZoneId
 
 object HomeTodos {
@@ -43,7 +42,9 @@ object HomeTodos {
     fun showDelete(done: Boolean): Boolean = done
 
     fun dayStartMs(now: Long, zone: ZoneId = ZoneId.systemDefault()): Long =
-        LocalDate.ofInstant(Instant.ofEpochMilli(now), zone)
+        Instant.ofEpochMilli(now)
+            .atZone(zone)
+            .toLocalDate()
             .atStartOfDay(zone)
             .toInstant()
             .toEpochMilli()
@@ -53,8 +54,10 @@ object HomeTodos {
         count: Int = 7,
         zone: ZoneId = ZoneId.systemDefault(),
     ): List<Long> {
-        val today = dayStartMs(now, zone)
-        return (count - 1 downTo 0).map { today - it * DAY_MS }
+        val today = Instant.ofEpochMilli(now).atZone(zone).toLocalDate()
+        return (count - 1 downTo 0).map {
+            today.minusDays(it.toLong()).atStartOfDay(zone).toInstant().toEpochMilli()
+        }
     }
 
     fun completedCount(todos: List<LocalItem>, startMs: Long, endMs: Long): Int =
@@ -68,15 +71,25 @@ object HomeTodos {
         now: Long = System.currentTimeMillis(),
         zone: ZoneId = ZoneId.systemDefault(),
     ): Int {
-        val start = dayStartMs(now, zone)
-        return completedCount(todos, start, start + DAY_MS)
+        val today = Instant.ofEpochMilli(now).atZone(zone).toLocalDate()
+        val start = today.atStartOfDay(zone).toInstant().toEpochMilli()
+        val end = today.plusDays(1).atStartOfDay(zone).toInstant().toEpochMilli()
+        return completedCount(todos, start, end)
     }
 
     fun completedByDays(
         todos: List<LocalItem>,
         dayStarts: List<Long>,
         dayMs: Long = DAY_MS,
-    ): List<Int> = dayStarts.map { completedCount(todos, it, it + dayMs) }
+        zone: ZoneId = ZoneId.systemDefault(),
+    ): List<Int> = dayStarts.mapIndexed { index, start ->
+        val end = when {
+            dayMs != DAY_MS -> start + dayMs
+            index + 1 < dayStarts.size && dayStarts[index + 1] > start -> dayStarts[index + 1]
+            else -> Instant.ofEpochMilli(start).atZone(zone).plusDays(1).toInstant().toEpochMilli()
+        }
+        completedCount(todos, start, end)
+    }
 
     fun completedLabel(count: Int): String =
         if (count == 1) "1 completed" else "$count completed"

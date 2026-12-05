@@ -3,7 +3,9 @@ package xyz.cdr.builderlauncher.data
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import java.time.Instant
+import java.time.LocalTime
 import java.time.ZoneId
+import java.time.ZonedDateTime
 
 @Serializable
 enum class HabitKind {
@@ -57,6 +59,7 @@ data class HabitReminder(
 object Habits {
     const val DEFAULT_MINUTE = 8 * 60
     const val DAY_MINUTES = 24 * 60
+    const val REMINDED_MAX_AGE_MS = 7L * 24 * 60 * 60 * 1_000L
     const val PREVIEW = 3
     const val GRAPH_DAYS = 14
     const val TITLE = "habits"
@@ -131,7 +134,8 @@ object Habits {
         Instant.ofEpochMilli(epoch).atZone(zone).toLocalDate().atStartOfDay(zone).toInstant().toEpochMilli()
 
     fun plusDays(dayStart: Long, days: Int, zone: ZoneId): Long =
-        Instant.ofEpochMilli(dayStart).atZone(zone).plusDays(days.toLong()).toInstant().toEpochMilli()
+        Instant.ofEpochMilli(dayStart).atZone(zone).toLocalDate().plusDays(days.toLong())
+            .atStartOfDay(zone).toInstant().toEpochMilli()
 
     fun slotsOnDay(habit: Habit, dayStart: Long, zone: ZoneId): List<Long> {
         if (!habit.enabled) return emptyList()
@@ -139,8 +143,8 @@ object Habits {
         if (habit.createdAt >= end) return emptyList()
         return when (habit.kind) {
             HabitKind.DAILY -> listOf(dayStart)
-            HabitKind.TIMES -> minutesOn(habit.times, dayStart).filter { it >= habit.createdAt }
-            HabitKind.INTERVAL -> minutesOn(intervalMinutes(habit), dayStart).filter { it >= habit.createdAt }
+            HabitKind.TIMES -> minutesOn(habit.times, dayStart, zone).filter { it >= habit.createdAt }
+            HabitKind.INTERVAL -> minutesOn(intervalMinutes(habit), dayStart, zone).filter { it >= habit.createdAt }
         }
     }
 
@@ -190,8 +194,25 @@ object Habits {
     }
 
     fun reminderAt(habit: Habit, slotAt: Long, zone: ZoneId): Long = when (habit.kind) {
-        HabitKind.DAILY -> dayStart(slotAt, zone) + (habit.times.firstOrNull() ?: DEFAULT_MINUTE) * 60_000L
+        HabitKind.DAILY -> atMinute(slotAt, habit.times.firstOrNull() ?: DEFAULT_MINUTE, zone)
         else -> slotAt
+    }
+
+    fun dueReminders(
+        habits: List<Habit>,
+        marks: List<HabitMark>,
+        now: Long,
+        reminded: Set<String>,
+        zone: ZoneId,
+    ): List<HabitReminder> = buildList {
+        habits.filter { it.enabled }.forEach { habit ->
+            val slot = openSlot(habit, now, zone) ?: return@forEach
+            if (done(marks, habit.id, slot)) return@forEach
+            if (now < reminderAt(habit, slot, zone)) return@forEach
+            val key = markId(habit.id, slot)
+            if (key in reminded) return@forEach
+            add(HabitReminder(habit.id, slot, habit.name))
+        }
     }
 
     fun dueReminder(
@@ -200,25 +221,34 @@ object Habits {
         now: Long,
         reminded: Set<String>,
         zone: ZoneId,
-    ): HabitReminder? {
-        habits.filter { it.enabled }.forEach { habit ->
-            val slot = openSlot(habit, now, zone) ?: return@forEach
-            if (done(marks, habit.id, slot)) return@forEach
-            if (now < reminderAt(habit, slot, zone)) return@forEach
-            val key = markId(habit.id, slot)
-            if (key in reminded) return@forEach
-            return HabitReminder(habit.id, slot, habit.name)
+    ): HabitReminder? = dueReminders(habits, marks, now, reminded, zone).firstOrNull()
+
+    fun pruneReminded(
+        reminded: Set<String>,
+        now: Long,
+        maxAgeMs: Long = REMINDED_MAX_AGE_MS,
+    ): Set<String> {
+        val cutoff = now - maxAgeMs
+        return reminded.filterTo(LinkedHashSet<String>()) { key ->
+            val slot = key.substringAfterLast(':', "").toLongOrNull() ?: return@filterTo false
+            slot >= cutoff
         }
-        return null
     }
 
-    fun nextReminderAt(habits: List<Habit>, marks: List<HabitMark>, now: Long, zone: ZoneId): Long? {
+    fun nextReminderAt(
+        habits: List<Habit>,
+        marks: List<HabitMark>,
+        now: Long,
+        zone: ZoneId,
+        reminded: Set<String> = emptySet(),
+    ): Long? {
         var next: Long? = null
         val today = dayStart(now, zone)
         habits.filter { it.enabled }.forEach { habit ->
             listOf(today, plusDays(today, 1, zone)).forEach { day ->
                 slotsOnDay(habit, day, zone).forEach { slot ->
                     if (done(marks, habit.id, slot)) return@forEach
+                    if (markId(habit.id, slot) in reminded) return@forEach
                     val at = reminderAt(habit, slot, zone)
                     if (at <= now) {
                         if (openSlot(habit, now, zone) == slot) next = now
@@ -286,8 +316,14 @@ object Habits {
         return generateSequence(phase) { it + step }.takeWhile { it < DAY_MINUTES }.toList()
     }
 
-    private fun minutesOn(minutes: List<Int>, dayStart: Long): List<Long> =
-        minutes.map { dayStart + it * 60_000L }
+    private fun atMinute(dayStart: Long, minute: Int, zone: ZoneId): Long {
+        val date = Instant.ofEpochMilli(dayStart).atZone(zone).toLocalDate()
+        val clamped = minute.coerceIn(0, DAY_MINUTES - 1)
+        return ZonedDateTime.of(date, LocalTime.of(clamped / 60, clamped % 60), zone).toInstant().toEpochMilli()
+    }
+
+    private fun minutesOn(minutes: List<Int>, dayStart: Long, zone: ZoneId): List<Long> =
+        minutes.map { atMinute(dayStart, it, zone) }.distinct().sorted()
 
     private data class ClockHit(val minute: Int, val range: IntRange)
 

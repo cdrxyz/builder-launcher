@@ -2,6 +2,7 @@ package xyz.cdr.builderlauncher.ui
 
 import android.content.Context
 import android.net.Uri
+import android.os.Build
 import android.os.Handler
 import android.provider.MediaStore
 import android.os.Looper
@@ -105,7 +106,7 @@ internal class ArticleSpeech(
     }
 
     private fun findDownloaded(name: String): Uri? {
-        if (name.isBlank()) return null
+        if (name.isBlank() || Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return null
         val uri = MediaStore.Downloads.EXTERNAL_CONTENT_URI
         val projection = arrayOf(MediaStore.Downloads._ID, MediaStore.Downloads.SIZE)
         context.contentResolver.query(

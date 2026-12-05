@@ -5,19 +5,29 @@ import android.app.usage.UsageEvents
 import android.app.usage.UsageStatsManager
 import android.content.Context
 import android.content.Intent
+import android.os.Build
 import android.os.Process
 import android.provider.Settings
-import java.time.LocalDate
+import java.time.Instant
 import java.time.ZoneId
 
 class UsageReader(private val context: Context) {
     fun granted(): Boolean {
         val ops = context.getSystemService(AppOpsManager::class.java) ?: return false
-        val mode = ops.unsafeCheckOpNoThrow(
-            AppOpsManager.OPSTR_GET_USAGE_STATS,
-            Process.myUid(),
-            context.packageName,
-        )
+        val mode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            ops.unsafeCheckOpNoThrow(
+                AppOpsManager.OPSTR_GET_USAGE_STATS,
+                Process.myUid(),
+                context.packageName,
+            )
+        } else {
+            @Suppress("DEPRECATION")
+            ops.checkOpNoThrow(
+                AppOpsManager.OPSTR_GET_USAGE_STATS,
+                Process.myUid(),
+                context.packageName,
+            )
+        }
         return mode == AppOpsManager.MODE_ALLOWED
     }
 
@@ -121,7 +131,9 @@ class UsageReader(private val context: Context) {
 
     private object InstantDay {
         fun start(nowMs: Long, zone: ZoneId): Long {
-            return LocalDate.ofInstant(java.time.Instant.ofEpochMilli(nowMs), zone)
+            return Instant.ofEpochMilli(nowMs)
+                .atZone(zone)
+                .toLocalDate()
                 .atStartOfDay(zone)
                 .toInstant()
                 .toEpochMilli()

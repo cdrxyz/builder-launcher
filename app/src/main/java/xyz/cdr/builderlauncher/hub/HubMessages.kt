@@ -55,6 +55,13 @@ object HubMessages {
             p.contains("slack")
     }
 
+    fun notificationKey(
+        sbnKey: String?,
+        packageName: String,
+        notifId: Int,
+        tag: String?,
+    ): String = if (!sbnKey.isNullOrBlank()) sbnKey else "$packageName:$notifId:$tag"
+
     /** Slack often leaves android.text empty and puts the preview in the message lines. */
     fun notificationBody(
         text: String,
