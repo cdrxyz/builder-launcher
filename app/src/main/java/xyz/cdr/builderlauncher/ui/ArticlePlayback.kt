@@ -6,6 +6,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import xyz.cdr.builderlauncher.ai.oauth.CredentialResolver
+import xyz.cdr.builderlauncher.backup.BackupService
 import xyz.cdr.builderlauncher.data.BuilderSettings
 import xyz.cdr.builderlauncher.data.LlmProvider
 import xyz.cdr.builderlauncher.podcasts.PodcastPlaybackService
@@ -30,10 +31,11 @@ internal class ArticlePlayback(
     private val articlePlayer: ArticlePlayer,
     private val reads: ReadsRepository,
     private val settings: () -> BuilderSettings,
+    private val backup: BackupService? = null,
     private val setAudio: (String, String) -> Unit,
 ) {
     private val token = intArrayOf(0)
-    val speech = ArticleSpeech(scope, context, settings, { reads.voice.value })
+    val speech = ArticleSpeech(scope, context, settings, { reads.voice.value }, backup)
 
     val controls: ArticleControls = ChosenSpeaker(
         speaker,

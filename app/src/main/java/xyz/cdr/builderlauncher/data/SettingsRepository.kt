@@ -101,6 +101,7 @@ enum class WeatherUnits {
 
 class SettingsRepository(context: Context) {
     private val appContext = context.applicationContext
+    private val lock = Any()
     private val prefs: SharedPreferences = createPrefs(appContext)
     private val json = Json { ignoreUnknownKeys = true }
     private val _settings = MutableStateFlow(read())
@@ -108,16 +109,26 @@ class SettingsRepository(context: Context) {
     private var accounts: Map<String, ProviderAccount> = readAccounts()
 
     fun update(transform: (BuilderSettings) -> BuilderSettings) {
-        val next = transform(_settings.value)
-        write(next)
-        _settings.value = next
+        synchronized(lock) {
+            val next = transform(_settings.value)
+            write(next)
+            _settings.value = next
+        }
     }
 
     fun saveOAuth(tokens: OAuthTokens) {
-        saveOAuth(_settings.value.provider, tokens)
+        synchronized(lock) {
+            saveOAuthLocked(_settings.value.provider, tokens)
+        }
     }
 
     fun saveOAuth(provider: LlmProvider, tokens: OAuthTokens) {
+        synchronized(lock) {
+            saveOAuthLocked(provider, tokens)
+        }
+    }
+
+    private fun saveOAuthLocked(provider: LlmProvider, tokens: OAuthTokens) {
         val current = _settings.value
         val (nextAccounts, nextSettings) = ProviderAccounts.saveOAuth(accounts, current, provider, tokens)
         accounts = nextAccounts
@@ -142,11 +153,13 @@ class SettingsRepository(context: Context) {
         }
     }
 
-    fun viewAs(provider: LlmProvider): BuilderSettings =
+    fun viewAs(provider: LlmProvider): BuilderSettings = synchronized(lock) {
         ProviderAccounts.view(accounts, _settings.value, provider)
+    }
 
-    fun connectedProviders(nowMs: Long = System.currentTimeMillis()): List<LlmProvider> =
+    fun connectedProviders(nowMs: Long = System.currentTimeMillis()): List<LlmProvider> = synchronized(lock) {
         ProviderAccounts.connected(accounts, _settings.value, nowMs)
+    }
 
     fun markBackup(atEpochMs: Long) {
         update { it.copy(lastBackupAtEpochMs = atEpochMs, lastSyncError = "", lastSyncErrorAtEpochMs = 0L) }
@@ -416,52 +429,91 @@ class SettingsRepository(context: Context) {
         private const val KEY_ACCOUNTS = "provider_accounts"
 
         private fun createPrefs(context: Context): SharedPreferences {
-            return try {
+            fun open(): SharedPreferences {
                 val master = MasterKey.Builder(context)
                     .setKeyScheme(MasterKey.KeyScheme.AES256_GCM)
                     .build()
-                EncryptedSharedPreferences.create(
+                return EncryptedSharedPreferences.create(
                     context,
                     PREFS,
                     master,
                     EncryptedSharedPreferences.PrefKeyEncryptionScheme.AES256_SIV,
                     EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM,
                 )
+            }
+            return try {
+                open()
             } catch (_: Exception) {
-                MemoryPrefs()
+                runCatching { context.deleteSharedPreferences(PREFS) }
+                try {
+                    open()
+                } catch (_: Exception) {
+                    MemoryPrefs()
+                }
             }
         }
     }
 }
 
-private class MemoryPrefs : SharedPreferences {
-    private val values = mutableMapOf<String, String>()
+internal class MemoryPrefs : SharedPreferences {
+    private val lock = Any()
+    private val values = mutableMapOf<String, Any>()
 
-    override fun getAll(): MutableMap<String, *> = values.toMutableMap()
-    override fun getString(key: String?, defValue: String?) = values[key] ?: defValue
-    override fun getStringSet(key: String?, defValues: MutableSet<String>?) = defValues
-    override fun getInt(key: String?, defValue: Int) = defValue
-    override fun getLong(key: String?, defValue: Long) = defValue
-    override fun getFloat(key: String?, defValue: Float) = defValue
-    override fun getBoolean(key: String?, defValue: Boolean) = defValue
-    override fun contains(key: String?) = values.containsKey(key)
+    override fun getAll(): MutableMap<String, *> = synchronized(lock) { values.toMutableMap() }
+    override fun getString(key: String?, defValue: String?): String? = synchronized(lock) {
+        (values[key] as? String) ?: defValue
+    }
+    @Suppress("UNCHECKED_CAST")
+    override fun getStringSet(key: String?, defValues: MutableSet<String>?): MutableSet<String>? = synchronized(lock) {
+        (values[key] as? Set<String>)?.toMutableSet() ?: defValues
+    }
+    override fun getInt(key: String?, defValue: Int): Int = synchronized(lock) {
+        (values[key] as? Int) ?: defValue
+    }
+    override fun getLong(key: String?, defValue: Long): Long = synchronized(lock) {
+        (values[key] as? Long) ?: defValue
+    }
+    override fun getFloat(key: String?, defValue: Float): Float = synchronized(lock) {
+        (values[key] as? Float) ?: defValue
+    }
+    override fun getBoolean(key: String?, defValue: Boolean): Boolean = synchronized(lock) {
+        (values[key] as? Boolean) ?: defValue
+    }
+    override fun contains(key: String?): Boolean = synchronized(lock) { values.containsKey(key) }
     override fun edit(): SharedPreferences.Editor = object : SharedPreferences.Editor {
-        private val staged = mutableMapOf<String, String?>()
+        private val staged = mutableMapOf<String, Any?>()
+        private var clearRequested = false
         override fun putString(key: String?, value: String?): SharedPreferences.Editor {
             if (key != null) staged[key] = value
             return this
         }
-        override fun putStringSet(key: String?, values: MutableSet<String>?) = this
-        override fun putInt(key: String?, value: Int) = this
-        override fun putLong(key: String?, value: Long) = this
-        override fun putFloat(key: String?, value: Float) = this
-        override fun putBoolean(key: String?, value: Boolean) = this
+        override fun putStringSet(key: String?, values: MutableSet<String>?): SharedPreferences.Editor {
+            if (key != null) staged[key] = values?.toSet()
+            return this
+        }
+        override fun putInt(key: String?, value: Int): SharedPreferences.Editor {
+            if (key != null) staged[key] = value
+            return this
+        }
+        override fun putLong(key: String?, value: Long): SharedPreferences.Editor {
+            if (key != null) staged[key] = value
+            return this
+        }
+        override fun putFloat(key: String?, value: Float): SharedPreferences.Editor {
+            if (key != null) staged[key] = value
+            return this
+        }
+        override fun putBoolean(key: String?, value: Boolean): SharedPreferences.Editor {
+            if (key != null) staged[key] = value
+            return this
+        }
         override fun remove(key: String?): SharedPreferences.Editor {
             if (key != null) staged[key] = null
             return this
         }
         override fun clear(): SharedPreferences.Editor {
-            values.clear()
+            clearRequested = true
+            staged.clear()
             return this
         }
         override fun commit(): Boolean {
@@ -469,9 +521,13 @@ private class MemoryPrefs : SharedPreferences {
             return true
         }
         override fun apply() {
-            staged.forEach { (k, v) ->
-                if (v == null) values.remove(k) else values[k] = v
+            synchronized(lock) {
+                if (clearRequested) values.clear()
+                staged.forEach { (k, v) ->
+                    if (v == null) values.remove(k) else values[k] = v
+                }
             }
+            clearRequested = false
             staged.clear()
         }
     }

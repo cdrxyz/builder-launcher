@@ -7,10 +7,15 @@ import android.provider.MediaStore
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import xyz.cdr.builderlauncher.backup.AccountClient
+import xyz.cdr.builderlauncher.backup.AccountRefresh
+import xyz.cdr.builderlauncher.net.HttpClients
 import java.io.ByteArrayOutputStream
 import java.io.File
 
-class ArticleDownload(private val context: Context) {
+class ArticleDownload(
+    private val context: Context,
+    private val http: OkHttpClient = DOWNLOAD_CLIENT,
+) {
     fun localFile(articleId: String, hash: String, voice: String = Reads.GROK_VOICE): File =
         File(context.cacheDir, Reads.cacheFileName(articleId, voice, hash))
 
@@ -37,7 +42,8 @@ class ArticleDownload(private val context: Context) {
             .header("Authorization", "Bearer $token")
             .header("Accept", "audio/mpeg")
             .build()
-        return OkHttpClient().newCall(req).execute().use { resp ->
+        return http.newCall(req).execute().use { resp ->
+            if (resp.code == 401) throw IllegalStateException(AccountRefresh.SIGNED_OUT)
             if (!resp.isSuccessful) return null
             val body = resp.body ?: return null
             val total = body.contentLength().coerceAtLeast(0L)
@@ -85,6 +91,15 @@ class ArticleDownload(private val context: Context) {
         return 0L
     }
 
+    fun deleteCached(articleId: String) {
+        if (articleId.isBlank()) return
+        context.cacheDir.listFiles()?.forEach { file ->
+            if (file.isFile && file.name.startsWith("article-$articleId-") && file.name.endsWith(".mp3")) {
+                file.delete()
+            }
+        }
+    }
+
     fun save(name: String, bytes: ByteArray): Boolean {
         if (bytes.size < 64) return false
         if (Build.VERSION.SDK_INT >= 29) {
@@ -103,5 +118,11 @@ class ArticleDownload(private val context: Context) {
         val dir = File(context.cacheDir, "articles").apply { mkdirs() }
         File(dir, name).writeBytes(bytes)
         return true
+    }
+
+    companion object {
+        private val DOWNLOAD_CLIENT: OkHttpClient by lazy {
+            HttpClients.derived(connectSec = 20, readSec = 120)
+        }
     }
 }

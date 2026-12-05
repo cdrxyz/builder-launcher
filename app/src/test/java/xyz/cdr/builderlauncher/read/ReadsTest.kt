@@ -298,6 +298,78 @@ class ReadsTest {
         assertEquals("&#99999999;", ArticleExtract.decode("&#99999999;"))
     }
 
+    @Test
+    fun jsonEscapeEscapesControlCharacters() {
+        val raw = "a\u0000b\u0007c\bd\u000Ce\nf\rg\th\u001Fi\"\\z"
+        val escaped = Reads.jsonEscape(raw)
+        assertEquals("""a\u0000b\u0007c\bd\fe\nf\rg\th\u001fi\"\\z""", escaped)
+        val frames = Reads.speechTextFrames("hi\u0001there")
+        assertTrue(frames.first().contains("""\u0001"""))
+    }
+
+    @Test
+    fun readBoundedStopsReadingAtLimit() {
+        var totalServed = 0
+        val infinite = object : java.io.InputStream() {
+            override fun read(): Int {
+                totalServed++
+                return 'a'.code
+            }
+
+            override fun read(b: ByteArray, off: Int, len: Int): Int {
+                java.util.Arrays.fill(b, off, off + len, 'a'.code.toByte())
+                totalServed += len
+                return len
+            }
+        }
+        val bytes = ReadsRepository.readBounded(infinite, 1024)
+        assertEquals(1024, bytes.size)
+        assertEquals(1024, totalServed)
+    }
+
+    @Test
+    fun chosenSpeakerAndPlaybackSelectionHonorLocalCachedAudio() {
+        assertEquals(
+            true,
+            Reads.shouldControlStored(activeStoredId = "r1", articleId = "r1", hasLocal = false, useGrok = false),
+        )
+        assertEquals(
+            true,
+            Reads.shouldControlStored(activeStoredId = null, articleId = "r1", hasLocal = true, useGrok = false),
+        )
+        assertEquals(
+            true,
+            Reads.shouldControlStored(activeStoredId = "r1", articleId = null, hasLocal = false, useGrok = false),
+        )
+        assertEquals(
+            false,
+            Reads.shouldControlStored(activeStoredId = null, articleId = "r1", hasLocal = false, useGrok = false),
+        )
+        assertEquals(
+            false,
+            Reads.shouldControlStored(activeStoredId = "other", articleId = "r1", hasLocal = false, useGrok = false),
+        )
+
+        val grok = ReadPlayback(articleId = "r1", positionMs = 5_000L, durationMs = 60_000L, playing = true)
+        val idleSys = ReadPlayback()
+        assertEquals(grok, Reads.activePlayback(grok, idleSys))
+
+        val grokPaused = grok.copy(playing = false)
+        assertEquals(grokPaused, Reads.activePlayback(grokPaused, idleSys))
+
+        val sysPlaying = ReadPlayback(articleId = "r2", positionMs = 1_000L, durationMs = 30_000L, playing = true)
+        assertEquals(sysPlaying, Reads.activePlayback(grokPaused, sysPlaying))
+    }
+
+    @Test
+    fun readSpeakerUtteranceIdEncodesTokenAndIndex() {
+        val id = ReadSpeaker.formatUtteranceId(7L, 12)
+        assertEquals(7L to 12, ReadSpeaker.parseUtteranceId(id))
+        assertNull(ReadSpeaker.parseUtteranceId("r12"))
+        assertNull(ReadSpeaker.parseUtteranceId(null))
+        assertNull(ReadSpeaker.parseUtteranceId("bad"))
+    }
+
     private fun article(id: String, title: String = id, text: String = "body", addedAt: Long = 0) =
         ReadArticle(id = id, url = "https://example.com/$id", title = title, publication = "Example", text = text, addedAt = addedAt)
 }

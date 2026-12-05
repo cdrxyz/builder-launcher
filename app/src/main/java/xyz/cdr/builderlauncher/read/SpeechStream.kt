@@ -10,6 +10,7 @@ import java.io.File
 import java.io.FileOutputStream
 import java.util.Base64
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 
 class SpeechStream(
     private val client: OkHttpClient = HttpClients.derived(connectSec = 20, readSec = 360, writeSec = 60),
@@ -24,10 +25,9 @@ class SpeechStream(
             .build()
         val sink = FileOutputStream(file, true).buffered()
         var received = 0
-        var finished = false
+        val finished = AtomicBoolean(false)
         fun finish(err: Throwable?) {
-            if (finished) return
-            finished = true
+            if (!finished.compareAndSet(false, true)) return
             runCatching { sink.close() }
             onDone(err)
         }
@@ -56,6 +56,15 @@ class SpeechStream(
                         webSocket.close(1000, null)
                     }
                 }
+            }
+
+            override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
+                webSocket.close(1000, null)
+                finish(if (received > 0) null else IllegalStateException(reason.ifBlank { "Speech stream closed." }))
+            }
+
+            override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
+                finish(if (received > 0) null else IllegalStateException(reason.ifBlank { "Speech stream closed." }))
             }
 
             override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {

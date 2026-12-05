@@ -299,8 +299,7 @@ fun BuilderRoot(
     val readSpeed by reads.speed.collectAsState()
     val systemPlayback by speaker.state.collectAsState()
     val grokPlayback by articlePlayer.state.collectAsState()
-    val grokOn = Reads.usesAccountSpeech(settings.accountToken)
-    val readPlayback = if (grokOn && grokPlayback.articleId != null) grokPlayback else systemPlayback
+    val readPlayback = Reads.activePlayback(grokPlayback, systemPlayback)
     val playback by PodcastPlayer.state.collectAsState()
     val emptyVideoPlayback = remember { MutableStateFlow(VideoPlayback()) }
     val emptySavedVideos = remember { MutableStateFlow(emptyList<SavedVideo>()) }
@@ -811,7 +810,7 @@ fun BuilderRoot(
     }
 
     val articlePlayback = remember {
-        ArticlePlayback(scope, ctx, speaker, articlePlayer, reads, { settings }) { id, label ->
+        ArticlePlayback(scope, ctx, speaker, articlePlayer, reads, { settings }, backup) { id, label ->
             articleAudio = articleAudio + (id to label)
         }
     }
@@ -934,9 +933,15 @@ fun BuilderRoot(
                 }
             }
         }
+        PodcastPlayer.onError = { reason ->
+            Handler(Looper.getMainLooper()).post {
+                Toast.makeText(ctx, reason, Toast.LENGTH_SHORT).show()
+            }
+        }
         onDispose {
             PodcastPlayer.persist()
             PodcastPlayer.onProgress = null
+            PodcastPlayer.onError = null
         }
     }
 
@@ -3209,6 +3214,10 @@ fun BuilderRoot(
                                         PodcastPlayer.pause()
                                         PodcastPlaybackService.pause(ctx)
                                     } else if (playingThis) {
+                                        speaker.pause()
+                                        articlePlayer.pause()
+                                        ArticlePlaybackService.stop(ctx)
+                                        VideoMedia.stop(ctx)
                                         PodcastPlayer.resume()
                                         PodcastPlaybackService.start(
                                             ctx,
@@ -3357,6 +3366,7 @@ fun BuilderRoot(
                 setAudio = { articleAudio = it },
                 prepareSpeech = { prepareArticleSpeech(settings.accountToken, settings, it) },
                 settings = { settings },
+                backup = backup,
                 onEvent = { event ->
                     when (event) {
                         ReadEvent.Home -> page = Page.Home

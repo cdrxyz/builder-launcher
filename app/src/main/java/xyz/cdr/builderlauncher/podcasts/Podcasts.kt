@@ -183,8 +183,9 @@ object Podcasts {
     }
 
     fun cacheFileName(episodeId: String): String {
-        val hex = episodeId.hashCode().toUInt().toString(16)
-        return "$hex.bin"
+        val digest = MessageDigest.getInstance("SHA-256")
+            .digest(episodeId.toByteArray(Charsets.UTF_8))
+        return digest.take(16).joinToString("") { "%02x".format(it) } + ".bin"
     }
 
     /** One file per show. Unsubscribe deletes it instead of rewriting every other show's notes. */
@@ -236,6 +237,7 @@ object Podcasts {
         if (previous.speed != next.speed) return true
         if (previous.skipSilence != next.skipSilence) return true
         if (previous.durationMs != next.durationMs) return true
+        if (previous.error != next.error) return true
         return previous.positionMs / POSITION_PUBLISH_MS != next.positionMs / POSITION_PUBLISH_MS
     }
 
@@ -278,6 +280,7 @@ object Podcasts {
             lastPlayedAt = now,
             finished = false,
             skipped = previous?.skipped == true,
+            savedAt = previous?.savedAt ?: 0L,
         )
     }
 

@@ -22,12 +22,14 @@ class ClockAlertService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
             ACTION_STOP, ACTION_DISMISS -> {
+                promoteForeground(minimalNotification(this))
                 acknowledgeShowingAlarm()
                 finishAlert()
                 ClockScheduler.reconcile(this, ClockStore.get(this))
                 return START_NOT_STICKY
             }
             ACTION_RUN_AGAIN -> {
+                promoteForeground(minimalNotification(this))
                 val store = ClockStore.get(this)
                 val alert = store.snapshot().alert
                 if (alert != null && alert.kind == ClockAlertKind.TIMER) {
@@ -38,6 +40,7 @@ class ClockAlertService : Service() {
                 return START_NOT_STICKY
             }
             ACTION_SNOOZE -> {
+                promoteForeground(minimalNotification(this))
                 val store = ClockStore.get(this)
                 val alert = store.snapshot().alert
                 val alarm = alert?.alarmId?.let { id -> store.snapshot().alarms.find { it.id == id } }
@@ -51,10 +54,20 @@ class ClockAlertService : Service() {
         }
         val alert = ClockStore.get(this).snapshot().alert
         if (alert == null) {
+            promoteForeground(minimalNotification(this))
+            ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
             stopSelf()
             return START_NOT_STICKY
         }
-        val notification = notification(this, alert)
+        promoteForeground(notification(this, alert))
+        if (!ClockSoundPlayer.alerting) startTone()
+        if (ClockAlertLock.shouldLaunch(true, ClockAlertLock.keyguardLocked(this))) {
+            ClockAlertLock.tryLaunch(this)
+        }
+        return START_STICKY
+    }
+
+    private fun promoteForeground(notification: Notification) {
         if (Build.VERSION.SDK_INT >= 34) {
             ServiceCompat.startForeground(
                 this,
@@ -65,11 +78,6 @@ class ClockAlertService : Service() {
         } else {
             startForeground(NOTIFY, notification)
         }
-        if (!ClockSoundPlayer.alerting) startTone()
-        if (ClockAlertLock.shouldLaunch(true, ClockAlertLock.keyguardLocked(this))) {
-            ClockAlertLock.tryLaunch(this)
-        }
-        return START_STICKY
     }
 
     override fun onDestroy() {
@@ -88,6 +96,7 @@ class ClockAlertService : Service() {
     private fun finishAlert() {
         ClockStore.get(this).setAlert(null)
         ClockSoundPlayer.stop()
+        ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
         stopSelf()
     }
 
@@ -112,9 +121,19 @@ class ClockAlertService : Service() {
         }
 
         fun stop(context: Context) {
-            context.applicationContext.startService(
-                Intent(context.applicationContext, ClockAlertService::class.java).setAction(ACTION_STOP),
-            )
+            val app = context.applicationContext
+            val intent = Intent(app, ClockAlertService::class.java).setAction(ACTION_STOP)
+            runCatching { app.startService(intent) }
+                .onFailure { ContextCompat.startForegroundService(app, intent) }
+        }
+
+        private fun minimalNotification(context: Context): Notification {
+            ensureChannel(context)
+            return NotificationCompat.Builder(context, CHANNEL)
+                .setSmallIcon(R.mipmap.ic_launcher)
+                .setContentTitle("Clock")
+                .setSilent(true)
+                .build()
         }
 
         fun ensureChannel(context: Context) {
@@ -169,12 +188,13 @@ class ClockAlertService : Service() {
         }
 
         private fun serviceIntent(context: Context, action: String, code: Int): PendingIntent {
-            return PendingIntent.getService(
-                context,
-                code,
-                Intent(context, ClockAlertService::class.java).setAction(action),
-                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
-            )
+            val intent = Intent(context, ClockAlertService::class.java).setAction(action)
+            val flags = PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                PendingIntent.getForegroundService(context, code, intent, flags)
+            } else {
+                PendingIntent.getService(context, code, intent, flags)
+            }
         }
     }
 }

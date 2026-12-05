@@ -2,9 +2,8 @@ package xyz.cdr.builderlauncher.clock
 
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
+import xyz.cdr.builderlauncher.data.AtomicFileWrite
 import java.io.File
-import java.nio.file.Files
-import java.nio.file.StandardCopyOption
 
 object ClockPersistence {
     private val json = Json { ignoreUnknownKeys = true; prettyPrint = true }
@@ -21,19 +20,6 @@ object ClockPersistence {
     }
 
     fun write(file: File, snapshot: ClockSnapshot) {
-        file.parentFile?.mkdirs()
-        val tmp = File(file.parentFile, "${file.name}.tmp")
-        tmp.writeText(encode(snapshot))
-        runCatching {
-            Files.move(
-                tmp.toPath(),
-                file.toPath(),
-                StandardCopyOption.ATOMIC_MOVE,
-                StandardCopyOption.REPLACE_EXISTING,
-            )
-        }.onFailure {
-            runCatching { file.writeText(tmp.readText()) }
-            tmp.delete()
-        }
+        AtomicFileWrite.writeText(file, encode(snapshot))
     }
 }

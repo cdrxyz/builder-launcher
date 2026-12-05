@@ -4,6 +4,7 @@ import android.content.Context
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import xyz.cdr.builderlauncher.data.AtomicFileWrite
 import xyz.cdr.builderlauncher.data.ListReorder
 import java.io.File
 
@@ -49,7 +50,7 @@ class ClockStore internal constructor(private val file: File) {
 
     fun addAlarm(hour: Int, minute: Int, label: String = "", days: Set<Int> = emptySet()): ClockAlarm {
         val alarm = ClockAlarm(
-            id = System.currentTimeMillis().toString(36),
+            id = AtomicFileWrite.newId(),
             hour = hour,
             minute = minute,
             label = label.trim(),
@@ -106,7 +107,7 @@ class ClockStore internal constructor(private val file: File) {
         val existing = _state.value.zones
         if (existing.any { it.zoneId == zone.id }) return existing.find { it.zoneId == zone.id }
         val row = WorldClock(
-            id = System.currentTimeMillis().toString(36),
+            id = AtomicFileWrite.newId(),
             label = label,
             zoneId = zone.id,
         )

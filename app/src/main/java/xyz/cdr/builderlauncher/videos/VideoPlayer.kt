@@ -104,6 +104,7 @@ class VideoPlayer(context: Context) {
         player?.let { return it }
         return runCatching {
             ExoPlayer.Builder(app)
+                .setHandleAudioBecomingNoisy(true)
                 .setAudioAttributes(
                     AudioAttributes.Builder()
                         .setUsage(C.USAGE_MEDIA)

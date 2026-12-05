@@ -33,7 +33,7 @@ class HabitStore internal constructor(
 
     fun add(draft: HabitDraft, now: Long = System.currentTimeMillis()): Habit {
         val habit = Habit(
-            id = now.toString(36),
+            id = AtomicFileWrite.newId(now),
             name = draft.name,
             kind = draft.kind,
             everyMinutes = draft.everyMinutes,
@@ -90,9 +90,9 @@ class HabitStore internal constructor(
 
     private fun persist(next: HabitSnapshot) {
         _state.value = next
-        file.writeText(json.encodeToString(next.habits))
-        marksFile.writeText(json.encodeToString(next.marks))
-        deletedFile.writeText(json.encodeToString(next.deletedIds))
+        AtomicFileWrite.writeText(file, json.encodeToString(next.habits))
+        AtomicFileWrite.writeText(marksFile, json.encodeToString(next.marks))
+        AtomicFileWrite.writeText(deletedFile, json.encodeToString(next.deletedIds))
     }
 
     private fun load(): HabitSnapshot {

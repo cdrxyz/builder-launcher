@@ -11,6 +11,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import xyz.cdr.builderlauncher.podcasts.Podcasts
 import java.util.Locale
+import java.util.concurrent.atomic.AtomicLong
 
 data class ReadPlayback(
     val articleId: String? = null,
@@ -21,6 +22,13 @@ data class ReadPlayback(
 )
 
 class ReadSpeaker(context: Context) : ArticleControls {
+    private data class UtteranceSession(
+        val token: Long,
+        val articleId: String,
+        val body: String,
+        val chunks: List<ReadChunk>,
+    )
+
     private val main = Handler(Looper.getMainLooper())
     private var engine: TextToSpeech? = null
     private var ready = false
@@ -28,41 +36,61 @@ class ReadSpeaker(context: Context) : ArticleControls {
     private val _state = MutableStateFlow(ReadPlayback())
     val state: StateFlow<ReadPlayback> = _state.asStateFlow()
     var onCheckpoint: ((String, Long) -> Unit)? = null
-    private var chunks: List<ReadChunk> = emptyList()
-    private var body: String = ""
+    private val tokenGen = AtomicLong(0L)
+    @Volatile private var session: UtteranceSession? = null
     private var lastSavedMs = -1L
 
     private val listener = object : UtteranceProgressListener() {
         override fun onStart(utteranceId: String?) {
-            val index = indexOf(utteranceId) ?: return
-            val chunk = chunks.getOrNull(index) ?: return
-            main.post { publish(chunk.startMs, playing = true) }
+            val snap = session ?: return
+            val (tok, index) = parseUtteranceId(utteranceId) ?: return
+            if (tok != snap.token) return
+            val chunk = snap.chunks.getOrNull(index) ?: return
+            main.post {
+                if (session?.token != snap.token) return@post
+                publish(chunk.startMs, playing = true)
+            }
         }
 
         override fun onRangeStart(utteranceId: String?, start: Int, end: Int, frame: Int) {
-            val index = indexOf(utteranceId) ?: return
-            val chunk = chunks.getOrNull(index) ?: return
-            val slice = body.substring(chunk.start, chunk.end)
+            val snap = session ?: return
+            val (tok, index) = parseUtteranceId(utteranceId) ?: return
+            if (tok != snap.token) return
+            val chunk = snap.chunks.getOrNull(index) ?: return
+            if (chunk.start < 0 || chunk.end > snap.body.length || chunk.start > chunk.end) return
+            val slice = snap.body.substring(chunk.start, chunk.end)
             val cut = start.coerceIn(0, slice.length)
             val before = Reads.wordCount(slice.substring(0, cut))
             val words = Reads.wordCount(slice).coerceAtLeast(1)
             val span = (chunk.endMs - chunk.startMs).coerceAtLeast(1L)
             val pos = chunk.startMs + span * before / words
-            main.post { publish(pos, playing = true) }
+            main.post {
+                if (session?.token != snap.token) return@post
+                publish(pos, playing = true)
+            }
         }
 
         override fun onDone(utteranceId: String?) {
-            val index = indexOf(utteranceId) ?: return
-            val chunk = chunks.getOrNull(index) ?: return
+            val snap = session ?: return
+            val (tok, index) = parseUtteranceId(utteranceId) ?: return
+            if (tok != snap.token) return
+            val chunk = snap.chunks.getOrNull(index) ?: return
             main.post {
-                if (index == chunks.lastIndex) {
+                if (session?.token != snap.token) return@post
+                if (index == snap.chunks.lastIndex) {
                     publish(chunk.endMs, playing = false, force = true)
                 }
             }
         }
 
         override fun onError(utteranceId: String?) {
-            main.post { publish(_state.value.positionMs, playing = false, force = true) }
+            val snap = session ?: return
+            val parsed = parseUtteranceId(utteranceId)
+            if (parsed != null && parsed.first != snap.token) return
+            main.post {
+                if (session?.token != snap.token) return@post
+                publish(_state.value.positionMs, playing = false, force = true)
+            }
         }
     }
 
@@ -89,9 +117,16 @@ class ReadSpeaker(context: Context) : ArticleControls {
     fun play(article: ReadArticle, startMs: Long, speed: Float) {
         runWhenReady {
             val rate = Podcasts.snapSpeed(speed)
-            chunks = Reads.chunks(article.text)
-            body = article.text
-            val duration = Reads.durationMs(article.text)
+            val chunks = Reads.chunks(article.text)
+            val body = article.text
+            val nextSession = UtteranceSession(
+                token = tokenGen.incrementAndGet(),
+                articleId = article.id,
+                body = body,
+                chunks = chunks,
+            )
+            session = nextSession
+            val duration = Reads.durationMs(body)
             val start = startMs.coerceIn(0L, duration)
             _state.value = ReadPlayback(article.id, start, duration, playing = true, speed = rate)
             lastSavedMs = -1L
@@ -105,12 +140,19 @@ class ReadSpeaker(context: Context) : ArticleControls {
             val from = Reads.chunkIndexAt(chunks, start)
             chunks.drop(from).forEachIndexed { offset, chunk ->
                 val queue = if (offset == 0) TextToSpeech.QUEUE_FLUSH else TextToSpeech.QUEUE_ADD
-                tts.speak(body.substring(chunk.start, chunk.end), queue, Bundle(), "r${from + offset}")
+                tts.speak(
+                    body.substring(chunk.start, chunk.end),
+                    queue,
+                    Bundle(),
+                    formatUtteranceId(nextSession.token, from + offset),
+                )
             }
         }
     }
 
     override fun pause() {
+        tokenGen.incrementAndGet()
+        session = null
         engine?.stop()
         val current = _state.value
         if (current.articleId != null) publish(current.positionMs, playing = false, force = true)
@@ -164,6 +206,17 @@ class ReadSpeaker(context: Context) : ArticleControls {
         onCheckpoint?.invoke(id, positionMs)
     }
 
-    private fun indexOf(utteranceId: String?): Int? =
-        utteranceId?.removePrefix("r")?.toIntOrNull()
+    companion object {
+        internal fun formatUtteranceId(token: Long, index: Int): String = "r$token:$index"
+
+        internal fun parseUtteranceId(utteranceId: String?): Pair<Long, Int>? {
+            if (utteranceId == null || !utteranceId.startsWith("r")) return null
+            val rest = utteranceId.substring(1)
+            val sep = rest.indexOf(':')
+            if (sep <= 0) return null
+            val tok = rest.substring(0, sep).toLongOrNull() ?: return null
+            val idx = rest.substring(sep + 1).toIntOrNull() ?: return null
+            return tok to idx
+        }
+    }
 }

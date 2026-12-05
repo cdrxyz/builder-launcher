@@ -15,9 +15,11 @@ object PodcastRss {
         val channel = first(doc.documentElement, "channel") ?: return null
         val title = text(channel, "title").ifBlank { return null }
         val author = text(channel, "itunes:author").ifBlank { text(channel, "author") }
-        val artwork = attr(first(channel, "itunes:image"), "href").ifBlank {
-            attr(first(first(channel, "image"), "url")?.let { it } ?: first(channel, "image"), "href")
-        }.ifBlank { text(first(channel, "image"), "url") }
+        val images = children(channel, "image")
+        val itunesImage = images.firstOrNull { attr(it, "href").isNotBlank() }
+        val rssImage = images.firstOrNull { !it.tagName.contains(':') && text(it, "url").isNotBlank() }
+            ?: images.firstOrNull { !it.tagName.contains(':') }
+        val artwork = attr(itunesImage, "href").ifBlank { text(rssImage, "url") }
         val show = PodcastShow(
             feedUrl = feedUrl,
             title = title,
@@ -62,6 +64,10 @@ object PodcastRss {
     internal fun first(parent: Node?, name: String): Element? {
         if (parent == null) return null
         val kids = parent.childNodes
+        for (i in 0 until kids.length) {
+            val n = kids.item(i)
+            if (n is Element && n.tagName.equals(name, ignoreCase = true)) return n
+        }
         for (i in 0 until kids.length) {
             val n = kids.item(i)
             if (n is Element && local(n) == localName(name)) return n

@@ -24,6 +24,7 @@ data class PlaybackState(
     val durationMs: Long = 0L,
     val speed: Float = 1.0f,
     val skipSilence: Boolean = Podcasts.DEFAULT_SKIP_SILENCE,
+    val error: String? = null,
 )
 
 object PodcastPlayer {
@@ -33,6 +34,7 @@ object PodcastPlayer {
     val state: StateFlow<PlaybackState> = _state.asStateFlow()
     var onProgress: ((String, Long, Long, Boolean) -> Unit)? = null
     var onCheckpoint: ((String, Long, Long) -> Unit)? = null
+    var onError: ((String) -> Unit)? = null
     private val handler = Handler(Looper.getMainLooper())
     private var lastSavedAtElapsedMs = 0L
     private var lastSavedEpisodeId: String? = null
@@ -197,13 +199,17 @@ object PodcastPlayer {
         _state.value = PlaybackState(speed = _state.value.speed, skipSilence = _state.value.skipSilence)
     }
 
-    private fun abandon(exo: ExoPlayer) {
+    private fun abandon(exo: ExoPlayer, error: String? = null) {
         if (player === exo) {
             player = null
             stopTick()
         }
         runCatching { exo.release() }
-        _state.value = PlaybackState(speed = _state.value.speed, skipSilence = _state.value.skipSilence)
+        _state.value = PlaybackState(
+            speed = _state.value.speed,
+            skipSilence = _state.value.skipSilence,
+            error = error,
+        )
     }
 
     private fun playing(exo: ExoPlayer): Boolean =
@@ -228,7 +234,9 @@ object PodcastPlayer {
     private fun obtain(): ExoPlayer? {
         player?.let { return it }
         val ctx = app ?: return null
-        val created = ExoPlayer.Builder(ctx).build()
+        val created = ExoPlayer.Builder(ctx)
+            .setHandleAudioBecomingNoisy(true)
+            .build()
         created.setAudioAttributes(
             AudioAttributes.Builder()
                 .setUsage(C.USAGE_MEDIA)
@@ -267,7 +275,12 @@ object PodcastPlayer {
                 }
 
                 override fun onPlayerError(error: PlaybackException) {
-                    if (player === created) abandon(created)
+                    if (player === created) {
+                        val reason = error.message?.lineSequence()?.firstOrNull()?.take(80)?.ifBlank { null }
+                            ?: "Could not play episode."
+                        abandon(created, reason)
+                        onError?.invoke(reason)
+                    }
                 }
             },
         )

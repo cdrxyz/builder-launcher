@@ -604,6 +604,38 @@ class PodcastsTest {
         assertFalse(Podcasts.catalogName("https://keep.fm/rss") == Podcasts.catalogName("https://drop.fm/rss"))
     }
 
+    @Test
+    fun cacheFileNameUsesSha256AndAvoidsHashCodeCollisions() {
+        // "FB" and "Ea" share the exact same 32-bit String.hashCode() (2236).
+        assertEquals("FB".hashCode(), "Ea".hashCode())
+        val a = Podcasts.cacheFileName("FB")
+        val b = Podcasts.cacheFileName("Ea")
+        assertTrue(a.endsWith(".bin"))
+        assertTrue(b.endsWith(".bin"))
+        assertEquals(36, a.length)
+        assertFalse(a == b)
+        assertEquals(a, Podcasts.cacheFileName("FB"))
+    }
+
+    @Test
+    fun checkpointProgressPreservesSavedAt() {
+        val saved = Podcasts.savedProgress(previous = null, episodeId = "ep", durationMs = 60_000L, now = 500L)
+        val next = Podcasts.checkpointProgress(saved, "ep", positionMs = 10_000L, durationMs = 60_000L, now = 900L)
+        assertEquals(500L, next.savedAt)
+        assertEquals(10_000L, next.positionMs)
+        assertEquals(900L, next.lastPlayedAt)
+    }
+
+    @Test
+    fun artworkSampleSizeDownsamplesLargeCovers() {
+        assertEquals(1, PodcastArtwork.computeSampleSize(256, 256))
+        assertEquals(1, PodcastArtwork.computeSampleSize(400, 400))
+        assertEquals(2, PodcastArtwork.computeSampleSize(600, 600))
+        assertEquals(4, PodcastArtwork.computeSampleSize(1400, 1400))
+        assertEquals(8, PodcastArtwork.computeSampleSize(3000, 3000))
+        assertEquals(1, PodcastArtwork.computeSampleSize(0, 0))
+    }
+
     private fun episode(id: String, showId: String, title: String, pubDate: Long) = PodcastEpisode(
         id = id,
         showId = showId,
@@ -711,6 +743,51 @@ class PodcastRssTest {
     fun nullOnJunk() {
         assertEquals(null, PodcastRss.parse("not xml", "https://x"))
         assertEquals(null, PodcastRss.parse("<rss></rss>", "https://x"))
+    }
+
+    @Test
+    fun itunesImageIsNotShadowedByRssImage() {
+        val xml = """
+            <?xml version="1.0"?>
+            <rss version="2.0" xmlns:itunes="http://www.itunes.com/dtds/podcast-1.0.dtd">
+              <channel>
+                <title>Test Show</title>
+                <image>
+                  <url>https://example.com/small-rss.jpg</url>
+                  <title>Test Show</title>
+                </image>
+                <itunes:image href="https://example.com/large-itunes.jpg" />
+                <item>
+                  <title>Ep 1</title>
+                  <enclosure url="https://cdn.example/1.mp3" type="audio/mpeg" />
+                </item>
+              </channel>
+            </rss>
+        """.trimIndent()
+        val feed = PodcastRss.parse(xml, "https://example.com/rss")!!
+        assertEquals("https://example.com/large-itunes.jpg", feed.show.artworkUrl)
+    }
+
+    @Test
+    fun fallsBackToRssImageUrlWhenItunesImageAbsentOrBlank() {
+        val xml = """
+            <?xml version="1.0"?>
+            <rss version="2.0" xmlns:itunes="http://www.itunes.com/dtds/podcast-1.0.dtd">
+              <channel>
+                <title>Test Show</title>
+                <itunes:image href="" />
+                <image>
+                  <url>https://example.com/rss-cover.jpg</url>
+                </image>
+                <item>
+                  <title>Ep 1</title>
+                  <enclosure url="https://cdn.example/1.mp3" type="audio/mpeg" />
+                </item>
+              </channel>
+            </rss>
+        """.trimIndent()
+        val feed = PodcastRss.parse(xml, "https://example.com/rss")!!
+        assertEquals("https://example.com/rss-cover.jpg", feed.show.artworkUrl)
     }
 }
 

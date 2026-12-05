@@ -258,7 +258,10 @@ object Clock {
     ): Boolean {
         if (!alarm.enabled) return false
         val snooze = alarm.snoozeUntil
-        if (snooze != null && snooze > now) return false
+        if (snooze != null) {
+            if (snooze > now) return false
+            return (now - snooze) < CATCH_UP_MS
+        }
         val prev = previousTrigger(alarm.hour, alarm.minute, now, alarm.days, zone) ?: return false
         val age = now - prev
         if (age !in 1 until CATCH_UP_MS) return false
@@ -277,25 +280,48 @@ object Clock {
             .format(Instant.ofEpochMilli(now).atZone(zone))
     }
 
-    fun formatZoneDate(zoneId: String, now: Long): String {
+    fun formatZoneDate(
+        zoneId: String,
+        now: Long,
+        localZone: ZoneId = ZoneId.systemDefault(),
+    ): String {
         val zone = runCatching { ZoneId.of(zoneId) }.getOrDefault(ZoneId.of("UTC"))
         val there = Instant.ofEpochMilli(now).atZone(zone)
-        val here = Instant.ofEpochMilli(now).atZone(ZoneId.systemDefault())
         val fmt = DateTimeFormatter.ofPattern("EEE d MMM", Locale.US)
         val date = fmt.format(there)
-        val offsetHours = java.time.Duration.between(
-            here.toLocalDateTime(),
-            there.toLocalDateTime(),
-        ).toHours()
-        val sign = if (offsetHours >= 0) "+" else ""
-        return "$date  $sign${offsetHours}h"
+        val offset = formatOffset(offsetMinutes(zoneId, now, localZone))
+        return "$date  $offset"
     }
 
-    fun offsetHours(zoneId: String, now: Long): Long {
-        val there = Instant.ofEpochMilli(now).atZone(runCatching { ZoneId.of(zoneId) }.getOrDefault(ZoneId.of("UTC")))
-        val here = Instant.ofEpochMilli(now).atZone(ZoneId.systemDefault())
-        return java.time.Duration.between(here.toLocalDateTime(), there.toLocalDateTime()).toHours()
+    fun offsetMinutes(
+        zoneId: String,
+        now: Long,
+        localZone: ZoneId = ZoneId.systemDefault(),
+    ): Long {
+        val zone = runCatching { ZoneId.of(zoneId) }.getOrDefault(ZoneId.of("UTC"))
+        val instant = Instant.ofEpochMilli(now)
+        val there = instant.atZone(zone)
+        val here = instant.atZone(localZone)
+        return ((there.offset.totalSeconds - here.offset.totalSeconds) / 60).toLong()
     }
+
+    fun formatOffset(totalMinutes: Long): String {
+        val sign = if (totalMinutes >= 0L) "+" else "-"
+        val abs = kotlin.math.abs(totalMinutes)
+        val hours = abs / 60L
+        val mins = abs % 60L
+        return if (mins == 0L) {
+            "$sign${hours}h"
+        } else {
+            "$sign$hours:%02d".format(Locale.US, mins)
+        }
+    }
+
+    fun offsetHours(
+        zoneId: String,
+        now: Long,
+        localZone: ZoneId = ZoneId.systemDefault(),
+    ): Long = offsetMinutes(zoneId, now, localZone) / 60L
 
     fun volumePercent(raw: Int?): Int {
         val n = raw ?: DEFAULT_VOLUME
@@ -357,6 +383,7 @@ object Clock {
     fun acknowledge(alarm: ClockAlarm, now: Long): ClockAlarm {
         val last = alarm.lastFiredAt
         return alarm.copy(
+            enabled = if (alarm.days.isEmpty()) false else alarm.enabled,
             snoozeUntil = null,
             lastFiredAt = if (last == null || now > last) now else last,
             updatedAt = now,

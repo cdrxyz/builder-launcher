@@ -12,9 +12,12 @@ import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import xyz.cdr.builderlauncher.data.AtomicFileWrite
 import xyz.cdr.builderlauncher.net.HttpClients
 import xyz.cdr.builderlauncher.podcasts.Podcasts
+import java.io.ByteArrayOutputStream
 import java.io.File
+import java.io.InputStream
 
 @Serializable
 private data class ReadStore(
@@ -31,6 +34,7 @@ class ReadsRepository(
     private val http: OkHttpClient = HttpClients.derived(connectSec = 15, readSec = 20),
 ) {
     private val file = File(context.applicationContext.filesDir, "reads.json")
+    private val noRedirectHttp = http.newBuilder().followRedirects(false).followSslRedirects(false).build()
     private val json = Json { ignoreUnknownKeys = true; prettyPrint = true }
     private val _articles = MutableStateFlow<List<ReadArticle>>(emptyList())
     val articles: StateFlow<List<ReadArticle>> = _articles.asStateFlow()
@@ -132,8 +136,7 @@ class ReadsRepository(
                 .header("User-Agent", USER_AGENT)
                 .header("Accept", "text/html,application/xhtml+xml")
                 .build()
-            val call = http.newBuilder().followRedirects(false).followSslRedirects(false).build()
-            call.newCall(request).execute().use { response ->
+            noRedirectHttp.newCall(request).execute().use { response ->
                 if (response.code in 300..399) {
                     val loc = response.header("Location") ?: return null
                     current = Reads.nextFetchUrl(current, loc) ?: return null
@@ -142,8 +145,8 @@ class ReadsRepository(
                 if (!response.isSuccessful) return null
                 val type = response.header("Content-Type").orEmpty()
                 if (type.contains("pdf", ignoreCase = true) || type.startsWith("image/")) return null
-                val bytes = response.body?.bytes() ?: return null
-                val capped = if (bytes.size > MAX_BYTES) bytes.copyOf(MAX_BYTES) else bytes
+                val body = response.body ?: return null
+                val capped = body.byteStream().use { readBounded(it, MAX_BYTES) }
                 return String(capped, Charsets.UTF_8)
             }
         }
@@ -164,11 +167,24 @@ class ReadsRepository(
             speed = _speed.value,
             voice = _voice.value,
         )
-        runCatching { file.writeText(json.encodeToString(store)) }
+        runCatching { AtomicFileWrite.writeText(file, json.encodeToString(store)) }
     }
 
     companion object {
         const val USER_AGENT = "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 BuilderLauncher"
         const val MAX_BYTES = 1_500_000
+
+        internal fun readBounded(input: InputStream, maxBytes: Int = MAX_BYTES): ByteArray {
+            val out = ByteArrayOutputStream()
+            val buf = ByteArray(16 * 1024)
+            var remaining = maxBytes.coerceAtLeast(0)
+            while (remaining > 0) {
+                val n = input.read(buf, 0, minOf(buf.size, remaining))
+                if (n < 0) break
+                out.write(buf, 0, n)
+                remaining -= n
+            }
+            return out.toByteArray()
+        }
     }
 }

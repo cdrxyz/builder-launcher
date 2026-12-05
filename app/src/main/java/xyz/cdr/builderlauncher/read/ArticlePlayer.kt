@@ -171,6 +171,15 @@ class ArticlePlayer(context: Context) : ArticleControls {
         publish(save = true)
     }
 
+    fun clear(articleId: String) {
+        if (_state.value.articleId != articleId) return
+        player?.playWhenReady = false
+        runCatching { player?.stop() }
+        runCatching { player?.clearMediaItems() }
+        main.removeCallbacks(tick)
+        _state.value = ReadPlayback(speed = _state.value.speed)
+    }
+
     override fun seek(article: ReadArticle, positionMs: Long, speed: Float) {
         val duration = Reads.durationMs(article.text)
         val word = positionMs.coerceIn(0L, duration)
@@ -206,7 +215,9 @@ class ArticlePlayer(context: Context) : ArticleControls {
 
     private fun obtain(): ExoPlayer? {
         player?.let { return it }
-        val created = ExoPlayer.Builder(app).build()
+        val created = ExoPlayer.Builder(app)
+            .setHandleAudioBecomingNoisy(true)
+            .build()
         created.setAudioAttributes(
             AudioAttributes.Builder().setUsage(C.USAGE_MEDIA).setContentType(C.AUDIO_CONTENT_TYPE_SPEECH).build(),
             true,
@@ -308,8 +319,16 @@ class ChosenSpeaker(
         system.pause()
     }
 
+    private fun usesStored(article: ReadArticle?): Boolean =
+        Reads.shouldControlStored(
+            activeStoredId = grok.state.value.articleId,
+            articleId = article?.id,
+            hasLocal = article != null && hasLocal(article),
+            useGrok = useGrok(),
+        )
+
     override fun seek(article: ReadArticle, positionMs: Long, speed: Float) {
-        if (useGrok()) {
+        if (usesStored(article)) {
             system.pause()
             grok.seek(article, positionMs, speed)
         } else {
@@ -319,7 +338,7 @@ class ChosenSpeaker(
     }
 
     override fun skip(article: ReadArticle, deltaMs: Long, speed: Float) {
-        if (useGrok()) {
+        if (usesStored(article)) {
             system.pause()
             grok.skip(article, deltaMs, speed)
         } else {
@@ -329,6 +348,6 @@ class ChosenSpeaker(
     }
 
     override fun setSpeed(article: ReadArticle?, speed: Float) {
-        if (useGrok()) grok.setSpeed(article, speed) else system.setSpeed(article, speed)
+        if (usesStored(article)) grok.setSpeed(article, speed) else system.setSpeed(article, speed)
     }
 }

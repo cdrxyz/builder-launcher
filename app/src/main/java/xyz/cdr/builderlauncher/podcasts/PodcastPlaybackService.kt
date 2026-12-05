@@ -30,6 +30,13 @@ import xyz.cdr.builderlauncher.backup.AccountSync
 import android.os.SystemClock
 
 class PodcastPlaybackService : Service() {
+    private data class NotificationKey(
+        val showTitle: String,
+        val episodeTitle: String,
+        val playing: Boolean,
+        val artwork: Bitmap?,
+    )
+
     private var session: MediaSession? = null
     private var job: Job? = null
     private var scope: CoroutineScope? = null
@@ -37,12 +44,16 @@ class PodcastPlaybackService : Service() {
     private var episodeTitle = ""
     private var artworkUrl = ""
     private var artwork: Bitmap? = null
+    private var artworkToken = 0
     private var ready = false
+    private var inForeground = false
+    private var lastNotifKey: NotificationKey? = null
 
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onCreate() {
         super.onCreate()
+        ensureChannel(this)
         AccountSync.install(this)
         val created = MediaSession(this, "podcasts")
         created.setSessionActivity(nowPlayingIntent(this))
@@ -113,55 +124,73 @@ class PodcastPlaybackService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
             ACTION_PAUSE -> {
+                ensureForeground()
                 ready = true
                 PodcastPlayer.pause()
                 publish()
                 AccountSync.pulse()
-                return START_STICKY
+                return START_NOT_STICKY
             }
             ACTION_PLAY -> {
+                ensureForeground()
                 ready = true
                 PodcastPlayer.resume()
                 publish()
-                return START_STICKY
+                return START_NOT_STICKY
             }
             ACTION_STOP -> {
-                startInForeground()
+                ensureForeground()
                 ready = false
                 PodcastPlayer.stop()
                 AccountSync.pulse()
-                stopForeground(STOP_FOREGROUND_REMOVE)
-                stopSelf()
+                stopForegroundAndSelf()
                 return START_NOT_STICKY
             }
             ACTION_REWIND -> {
+                ensureForeground()
                 ready = true
                 skip(forward = false)
-                return START_STICKY
+                return START_NOT_STICKY
             }
             ACTION_FORWARD -> {
+                ensureForeground()
                 ready = true
                 skip(forward = true)
-                return START_STICKY
+                return START_NOT_STICKY
             }
         }
         ready = true
-        showTitle = intent?.getStringExtra(EXTRA_TITLE).orEmpty().ifBlank { "Podcast" }
-        episodeTitle = intent?.getStringExtra(EXTRA_BODY).orEmpty()
-        artworkUrl = intent?.getStringExtra(EXTRA_ART).orEmpty()
-        if (artworkUrl.isNotBlank()) {
-            scope?.launch(Dispatchers.IO) {
-                artwork = PodcastArtwork.get(artworkUrl)
-                launch(Dispatchers.Main) { publish() }
+        val nextShow = intent?.getStringExtra(EXTRA_TITLE).orEmpty().ifBlank { "Podcast" }
+        val nextEpisode = intent?.getStringExtra(EXTRA_BODY).orEmpty()
+        val nextArtUrl = intent?.getStringExtra(EXTRA_ART).orEmpty()
+        showTitle = nextShow
+        episodeTitle = nextEpisode
+        if (nextArtUrl != artworkUrl) {
+            artworkUrl = nextArtUrl
+            artwork = null
+            val token = ++artworkToken
+            if (artworkUrl.isNotBlank()) {
+                val urlToLoad = artworkUrl
+                scope?.launch(Dispatchers.IO) {
+                    val loaded = PodcastArtwork.get(urlToLoad)
+                    launch(Dispatchers.Main) {
+                        if (token == artworkToken && artworkUrl == urlToLoad) {
+                            artwork = loaded
+                            publish()
+                        }
+                    }
+                }
             }
         }
-        startInForeground()
+        ensureForeground()
         publish()
-        return START_STICKY
+        return START_NOT_STICKY
     }
 
     override fun onDestroy() {
         ready = false
+        inForeground = false
+        lastNotifKey = null
         scope?.cancel()
         scope = null
         job = null
@@ -211,25 +240,49 @@ class PodcastPlaybackService : Service() {
                 .build(),
         )
         if (!active) {
-            stopForeground(STOP_FOREGROUND_REMOVE)
-            stopSelf()
+            stopForegroundAndSelf()
             return
         }
-        startInForeground()
+        updateNotification(playing)
     }
 
-    private fun startInForeground() {
-        val notification = notification(this, showTitle, episodeTitle, session, artwork, PodcastPlayer.state.value.playing)
+    private fun ensureForeground() {
+        if (inForeground) return
+        val playing = PodcastPlayer.state.value.playing
+        val key = NotificationKey(showTitle, episodeTitle, playing, artwork)
+        val notif = notification(this, showTitle, episodeTitle, session, artwork, playing)
         if (Build.VERSION.SDK_INT >= 34) {
             ServiceCompat.startForeground(
                 this,
                 NOTIFY,
-                notification,
+                notif,
                 ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK,
             )
         } else {
-            startForeground(NOTIFY, notification)
+            startForeground(NOTIFY, notif)
         }
+        inForeground = true
+        lastNotifKey = key
+    }
+
+    private fun updateNotification(playing: Boolean) {
+        if (!inForeground) {
+            ensureForeground()
+            return
+        }
+        val key = NotificationKey(showTitle, episodeTitle, playing, artwork)
+        if (key == lastNotifKey) return
+        lastNotifKey = key
+        val notif = notification(this, showTitle, episodeTitle, session, artwork, playing)
+        getSystemService(NotificationManager::class.java)?.notify(NOTIFY, notif)
+    }
+
+    private fun stopForegroundAndSelf() {
+        if (!inForeground) ensureForeground()
+        stopForeground(STOP_FOREGROUND_REMOVE)
+        inForeground = false
+        lastNotifKey = null
+        stopSelf()
     }
 
     private fun skip(forward: Boolean) {
@@ -271,6 +324,16 @@ class PodcastPlaybackService : Service() {
             }
         }
 
+        private fun ensureChannel(context: Context) {
+            if (Build.VERSION.SDK_INT < 26) return
+            val manager = context.getSystemService(NotificationManager::class.java)
+            if (manager.getNotificationChannel(CHANNEL) == null) {
+                manager.createNotificationChannel(
+                    NotificationChannel(CHANNEL, "Podcasts", NotificationManager.IMPORTANCE_LOW),
+                )
+            }
+        }
+
         private fun notification(
             context: Context,
             show: String,
@@ -279,12 +342,7 @@ class PodcastPlaybackService : Service() {
             art: Bitmap?,
             playing: Boolean,
         ): Notification {
-            val manager = context.getSystemService(NotificationManager::class.java)
-            if (Build.VERSION.SDK_INT >= 26) {
-                manager.createNotificationChannel(
-                    NotificationChannel(CHANNEL, "Podcasts", NotificationManager.IMPORTANCE_LOW),
-                )
-            }
+            ensureChannel(context)
             val open = nowPlayingIntent(context)
             val rewind = serviceIntent(context, ACTION_REWIND, 2)
             val toggle = serviceIntent(
@@ -334,12 +392,13 @@ class PodcastPlaybackService : Service() {
         }
 
         private fun serviceIntent(context: Context, action: String, code: Int): PendingIntent {
-            return PendingIntent.getService(
-                context,
-                code,
-                Intent(context, PodcastPlaybackService::class.java).setAction(action),
-                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
-            )
+            val intent = Intent(context, PodcastPlaybackService::class.java).setAction(action)
+            val flags = PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                PendingIntent.getForegroundService(context, code, intent, flags)
+            } else {
+                PendingIntent.getService(context, code, intent, flags)
+            }
         }
     }
 }

@@ -90,6 +90,26 @@ class PodcastsRepositoryTest {
         dir.deleteRecursively()
     }
 
+    @Test
+    fun saveProgressPreservesSavedAt() {
+        val dir = tempDir()
+        val repo = PodcastsRepository(File(dir, "podcasts.json"), File(dir, "cache"))
+        val show = PodcastShow("https://keep.fm/rss", "Keep")
+        repo.importBackup(
+            PodcastBackup(
+                shows = listOf(show),
+                episodes = listOf(episode("ep-1", show.feedUrl)),
+            ),
+        )
+        repo.saveToRecent("ep-1", durationMs = 60_000L)
+        val savedAt = repo.progress.value["ep-1"]!!.savedAt
+        assertTrue(savedAt > 0L)
+        repo.saveProgress("ep-1", positionMs = 15_000L, durationMs = 60_000L)
+        assertEquals(savedAt, repo.progress.value["ep-1"]!!.savedAt)
+        assertEquals(15_000L, repo.progress.value["ep-1"]!!.positionMs)
+        dir.deleteRecursively()
+    }
+
     private fun tempDir(): File = File.createTempFile("podcasts-unsub", "").also { it.delete(); it.mkdirs() }
 
     private fun episode(id: String, showId: String) = PodcastEpisode(
