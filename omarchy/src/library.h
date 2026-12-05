@@ -93,6 +93,7 @@ bool alarmDue(const QJsonObject &alarm, qint64 now);
 
 QString evaluateMath(const QString &text);
 bool looksLikeMath(const QString &text);
+QString weatherCode(int code);
 
 QString articleIdForUrl(const QString &raw);
 QString youtubeIdOf(const QString &raw);
@@ -262,6 +263,7 @@ QVector<StockHit> stockHitsFromYahoo(const QJsonObject &body, int limit = 8);
 // What the top bar is allowed to show. Titles are plain text: a task body is
 // untrusted, and the bar paints it in a process that treats rich text as markup.
 struct BarMedia {
+    QString id;
     QString title;
     QString detail;
     QString kind;

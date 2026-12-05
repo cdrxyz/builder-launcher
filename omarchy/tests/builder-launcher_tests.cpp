@@ -4,6 +4,9 @@
 #include <QHostAddress>
 #include <QJsonArray>
 #include <QJsonDocument>
+#include <QLocalServer>
+#include <QLocalSocket>
+#include <QMetaProperty>
 #include <QSignalSpy>
 #include <QStandardPaths>
 #include <QTcpServer>
@@ -193,6 +196,10 @@ private slots:
     void habitsSlashBarDraftAndReminders();
     void authSyncSignOutRefreshQueueAndAiStrip();
     void noteCoalescingAndFullStampUndo();
+    void videoResolveMuxedAndAudioFallback();
+    void barSettlePublishesLeaveAndIpcRouting();
+    void evaluateMathHandles64BitIntegers();
+    void themeHyprSocketAndHttpDestructorSafety();
 
 private:
     static void finishRemovals(Backend &backend) {
@@ -2280,6 +2287,319 @@ void BuilderLauncherTests::noteCoalescingAndFullStampUndo() {
         QCOMPARE(merged.value(QStringLiteral("chats")).toArray().size(), 0);
         QCOMPARE(merged.value(QStringLiteral("zones")).toArray().size(), 0);
     }
+}
+
+void BuilderLauncherTests::videoResolveMuxedAndAudioFallback() {
+    QStandardPaths::setTestModeEnabled(true);
+    MockHttpServer server;
+    QVERIFY(server.listen());
+
+    bool returnMuxed = true;
+    bool omitVideoUrl = false;
+    server.handler = [&](const MockHttpRequest &req) {
+        MockHttpResponse res;
+        if (req.path.startsWith(QLatin1String("/api/videos/resolve"))) {
+            QJsonObject body;
+            body.insert(QStringLiteral("ok"), true);
+            body.insert(QStringLiteral("title"), QStringLiteral("Cedar Joint"));
+            body.insert(QStringLiteral("author"), QStringLiteral("Shop"));
+            body.insert(QStringLiteral("durationMs"), 60000);
+            body.insert(QStringLiteral("muxed"), returnMuxed);
+            body.insert(QStringLiteral("videoUrl"),
+                        omitVideoUrl ? QString() : QStringLiteral("/api/videos/stream?kind=video&id=dQw4w9WgXcQ&src=v"));
+            body.insert(QStringLiteral("audioUrl"),
+                        QStringLiteral("/api/videos/stream?kind=audio&id=dQw4w9WgXcQ&src=a"));
+            res.body = QJsonDocument(body).toJson(QJsonDocument::Compact);
+        } else if (req.path.startsWith(QLatin1String("/api/videos/stream"))) {
+            // Minimal valid 16-bit mono 8kHz PCM WAV (0.1s silence) so FFmpeg opens cleanly.
+            QByteArray wav;
+            const quint32 dataSize = 1600;
+            const quint32 chunkSize = 36 + dataSize;
+            auto put32 = [&](quint32 v) {
+                wav.append(char(v & 0xff));
+                wav.append(char((v >> 8) & 0xff));
+                wav.append(char((v >> 16) & 0xff));
+                wav.append(char((v >> 24) & 0xff));
+            };
+            auto put16 = [&](quint16 v) {
+                wav.append(char(v & 0xff));
+                wav.append(char((v >> 8) & 0xff));
+            };
+            wav.append("RIFF");
+            put32(chunkSize);
+            wav.append("WAVEfmt ");
+            put32(16);
+            put16(1);
+            put16(1);
+            put32(8000);
+            put32(16000);
+            put16(2);
+            put16(16);
+            wav.append("data");
+            put32(dataSize);
+            wav.append(QByteArray(int(dataSize), '\0'));
+            res.contentType = QByteArrayLiteral("audio/wav");
+            res.body = wav;
+        }
+        return res;
+    };
+
+    Backend backend;
+    backend.loadDemo();
+    backend.m_api = server.url();
+    backend.m_token = QStringLiteral("tok");
+
+    // Verify playback properties use dedicated playbackChanged() signal rather than changed().
+    const QMetaObject *mo = backend.metaObject();
+    for (const char *prop : {"nowPlaying", "playing", "positionLabel", "videoVisible"}) {
+        const int idx = mo->indexOfProperty(prop);
+        QVERIFY(idx >= 0);
+        QCOMPARE(QString::fromLatin1(mo->property(idx).notifySignal().name()), QStringLiteral("playbackChanged"));
+    }
+
+    backend.setVideoSink(nullptr);
+    backend.go(QStringLiteral("videos"));
+    const QString vidId = savedVideoId(QStringLiteral("https://www.youtube.com/watch?v=dQw4w9WgXcQ"));
+    QJsonObject vEntry;
+    vEntry.insert(QStringLiteral("id"), vidId);
+    vEntry.insert(QStringLiteral("url"), QStringLiteral("https://www.youtube.com/watch?v=dQw4w9WgXcQ"));
+    vEntry.insert(QStringLiteral("title"), QStringLiteral("Pending"));
+    QJsonObject vBag;
+    vBag.insert(QStringLiteral("videos"), QJsonArray{vEntry});
+    backend.m_doc.insert(QStringLiteral("videos"), vBag);
+
+    // 1. Muxed stream plays videoUrl on the video page with videoVisible = true.
+    QSignalSpy playbackSpy(&backend, &Backend::playbackChanged);
+    backend.resolveVideo(vidId);
+    QTRY_COMPARE(backend.page(), QStringLiteral("video"));
+    QVERIFY(backend.videoVisible());
+    QCOMPARE(backend.m_player.source(),
+             QUrl(server.url() + QStringLiteral("/api/videos/stream?kind=video&id=dQw4w9WgXcQ&src=v")));
+    QCOMPARE(backend.nowPlaying(), QStringLiteral("Cedar Joint — Shop"));
+    QVERIFY(playbackSpy.count() >= 1);
+
+    // Leaving video page clears videoVisible and notifies playbackChanged.
+    const int beforeLeave = playbackSpy.count();
+    backend.go(QStringLiteral("videos"));
+    QVERIFY(!backend.videoVisible());
+    QVERIFY(playbackSpy.count() > beforeLeave);
+
+    // 2. Non-muxed adaptive stream must NOT play videoUrl; falls back to audioUrl with clear status.
+    returnMuxed = false;
+    omitVideoUrl = false;
+    backend.resolveVideo(vidId);
+    QTRY_COMPARE(backend.m_player.source(),
+                 QUrl(server.url() + QStringLiteral("/api/videos/stream?kind=audio&id=dQw4w9WgXcQ&src=a")));
+    QVERIFY(!backend.videoVisible());
+    QCOMPARE(backend.status(), QStringLiteral("Audio only."));
+
+    // 3. muxed=true with empty videoUrl also falls back to audioUrl.
+    returnMuxed = true;
+    omitVideoUrl = true;
+    backend.m_player.stop();
+    backend.m_player.setSource(QUrl());
+    backend.resolveVideo(vidId);
+    QTRY_COMPARE(backend.m_player.source(),
+                 QUrl(server.url() + QStringLiteral("/api/videos/stream?kind=audio&id=dQw4w9WgXcQ&src=a")));
+    QVERIFY(!backend.videoVisible());
+    QCOMPARE(backend.status(), QStringLiteral("Audio only."));
+}
+
+void BuilderLauncherTests::barSettlePublishesLeaveAndIpcRouting() {
+    QStandardPaths::setTestModeEnabled(true);
+    const QLocale en(QLocale::English, QLocale::UnitedStates);
+
+    // 1. barStatus skips invalid todo IDs without burning visible task slots, and includes reading.id.
+    QJsonObject doc = emptyDoc(1000);
+    QJsonArray items;
+    auto makeTodo = [](const QString &id, const QString &text, double createdAt) {
+        QJsonObject item;
+        item.insert(QStringLiteral("id"), id);
+        item.insert(QStringLiteral("kind"), QStringLiteral("todo"));
+        item.insert(QStringLiteral("text"), text);
+        item.insert(QStringLiteral("createdAt"), createdAt);
+        item.insert(QStringLiteral("updatedAt"), createdAt);
+        item.insert(QStringLiteral("completedAt"), QJsonValue::Null);
+        return item;
+    };
+    items.append(makeTodo(QStringLiteral("bad id!"), QStringLiteral("Invalid"), 5000));
+    items.append(makeTodo(QStringLiteral("t1"), QStringLiteral("One"), 4000));
+    items.append(makeTodo(QStringLiteral("t2"), QStringLiteral("Two"), 3000));
+    items.append(makeTodo(QStringLiteral("t3"), QStringLiteral("Three"), 2000));
+    items.append(makeTodo(QStringLiteral("t4"), QStringLiteral("Four"), 1000));
+    doc.insert(QStringLiteral("items"), items);
+
+    BarMedia reading;
+    reading.id = QStringLiteral("r0123456789abcdef");
+    reading.title = QStringLiteral("Essay");
+    reading.detail = QStringLiteral("Journal");
+    reading.kind = QStringLiteral("article");
+    const auto status = barStatus(doc, {}, BarMedia(), reading, {}, en);
+    const auto todos = status.value(QStringLiteral("todos")).toArray();
+    QCOMPARE(todos.size(), 3);
+    QCOMPARE(todos.at(0).toObject().value(QStringLiteral("id")).toString(), QStringLiteral("t1"));
+    QCOMPARE(todos.at(1).toObject().value(QStringLiteral("id")).toString(), QStringLiteral("t2"));
+    QCOMPARE(todos.at(2).toObject().value(QStringLiteral("id")).toString(), QStringLiteral("t3"));
+    QCOMPARE(status.value(QStringLiteral("reading")).toObject().value(QStringLiteral("id")).toString(),
+             QStringLiteral("r0123456789abcdef"));
+
+    // 2. hold -> leave publishes bar.json immediately, handleBar routes stock/article/clock & rejects bad cmds,
+    //    and startBar IPC replies ok:true/ok:false + removes bar.json on clean exit.
+    {
+        Backend backend;
+        backend.m_token.clear();
+        backend.m_doc = addTask(emptyDoc(1000), QStringLiteral("Finish joint"), 2000);
+        auto reads = backend.m_doc.value(QStringLiteral("reads")).toObject();
+        reads.insert(QStringLiteral("articles"),
+                     QJsonArray{QJsonObject{{QStringLiteral("id"), QStringLiteral("r0123456789abcdef")},
+                                            {QStringLiteral("title"), QStringLiteral("Essay")},
+                                            {QStringLiteral("text"), QStringLiteral("Body")}}});
+        backend.m_doc.insert(QStringLiteral("reads"), reads);
+        backend.rebuild();
+        backend.startBar();
+        backend.publishBar();
+
+        const QString todoId = openTodos(backend.m_doc).first().value(QStringLiteral("id")).toString();
+        backend.toggleTodo(todoId);
+        QCOMPARE(backend.taskPhase(todoId), QStringLiteral("hold"));
+        QFile holdFile(barStatusPath());
+        QVERIFY(holdFile.open(QIODevice::ReadOnly));
+        const auto holdJson = QJsonDocument::fromJson(holdFile.readAll()).object();
+        holdFile.close();
+        QCOMPARE(holdJson.value(QStringLiteral("todos")).toArray().first().toObject().value(QStringLiteral("phase")).toString(),
+                 QStringLiteral("hold"));
+
+        // Force hold -> leave transition without removing the row.
+        auto entry = backend.m_settling.value(todoId);
+        entry.until = QDateTime::currentMSecsSinceEpoch() - 1;
+        backend.m_settling.insert(todoId, entry);
+        backend.advanceSettling();
+        QCOMPARE(backend.taskPhase(todoId), QStringLiteral("leave"));
+
+        QFile leaveFile(barStatusPath());
+        QVERIFY(leaveFile.open(QIODevice::ReadOnly));
+        const auto leaveJson = QJsonDocument::fromJson(leaveFile.readAll()).object();
+        leaveFile.close();
+        const auto leaveTodo = leaveJson.value(QStringLiteral("todos")).toArray().first().toObject();
+        QCOMPARE(leaveTodo.value(QStringLiteral("phase")).toString(), QStringLiteral("leave"));
+        QVERIFY(leaveTodo.value(QStringLiteral("leaveAt")).toDouble() > 0);
+
+        // handleBar click routing & validation.
+        QVERIFY(backend.handleBar(QJsonObject{{QStringLiteral("cmd"), QStringLiteral("open")},
+                                              {QStringLiteral("page"), QStringLiteral("stock")},
+                                              {QStringLiteral("id"), QStringLiteral("AAPL")}}));
+        QCOMPARE(backend.page(), QStringLiteral("stock"));
+        QCOMPARE(backend.stockSymbol(), QStringLiteral("AAPL"));
+        backend.back();
+        QCOMPARE(backend.page(), QStringLiteral("stocks"));
+
+        QVERIFY(backend.handleBar(QJsonObject{{QStringLiteral("cmd"), QStringLiteral("open")},
+                                              {QStringLiteral("page"), QStringLiteral("stocks")},
+                                              {QStringLiteral("id"), QStringLiteral("BRK.B")}}));
+        QCOMPARE(backend.page(), QStringLiteral("stock"));
+        QCOMPARE(backend.stockSymbol(), QStringLiteral("BRK.B"));
+
+        QVERIFY(backend.handleBar(QJsonObject{{QStringLiteral("cmd"), QStringLiteral("open")},
+                                              {QStringLiteral("page"), QStringLiteral("article")},
+                                              {QStringLiteral("id"), QStringLiteral("r0123456789abcdef")}}));
+        QCOMPARE(backend.page(), QStringLiteral("article"));
+        QCOMPARE(backend.detailKey(), QStringLiteral("article:r0123456789abcdef"));
+
+        QVERIFY(backend.handleBar(QJsonObject{{QStringLiteral("cmd"), QStringLiteral("open")},
+                                              {QStringLiteral("page"), QStringLiteral("clock")}}));
+        QCOMPARE(backend.page(), QStringLiteral("clock"));
+
+        QVERIFY(!backend.handleBar(QJsonObject{{QStringLiteral("cmd"), QStringLiteral("open")},
+                                               {QStringLiteral("page"), QStringLiteral("bogus")}}));
+        QVERIFY(!backend.handleBar(QJsonObject{{QStringLiteral("cmd"), QStringLiteral("unknown")}}));
+        QVERIFY(!backend.handleBar(QJsonObject{{QStringLiteral("cmd"), QStringLiteral("add")},
+                                               {QStringLiteral("text"), QStringLiteral("   ")}}));
+
+        // Socket IPC replies ok:true on valid commands and ok:false on invalid/oversize input.
+        auto sendRaw = [](const QByteArray &wire) -> QByteArray {
+            QLocalSocket sock;
+            sock.connectToServer(barSocketPath());
+            if (!sock.waitForConnected(500))
+                return {};
+            sock.write(wire);
+            sock.flush();
+            QByteArray reply;
+            QElapsedTimer timer;
+            timer.start();
+            while (timer.elapsed() < 500 && !reply.contains('\n')) {
+                QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
+                reply.append(sock.readAll());
+            }
+            return reply.trimmed();
+        };
+        QCOMPARE(sendRaw(QByteArrayLiteral("{\"cmd\":\"ping\"}\n")), QByteArrayLiteral("{\"ok\":true}"));
+        QCOMPARE(sendRaw(QByteArrayLiteral("{\"cmd\":\"bogus\"}\n")), QByteArrayLiteral("{\"ok\":false}"));
+        QCOMPARE(sendRaw(QByteArrayLiteral("not-json\n")), QByteArrayLiteral("{\"ok\":false}"));
+        QCOMPARE(sendRaw(QByteArray(5000, 'a')), QByteArrayLiteral("{\"ok\":false}"));
+    }
+
+    // Destructor removes bar.json on clean exit when Backend owned the bar server.
+    QVERIFY(!QFile::exists(barStatusPath()));
+}
+
+void BuilderLauncherTests::evaluateMathHandles64BitIntegers() {
+    QCOMPARE(evaluateMath(QStringLiteral("3000000000 + 1")), QStringLiteral("3000000001"));
+    QCOMPARE(evaluateMath(QStringLiteral("-3000000000 - 1")), QStringLiteral("-3000000001"));
+    QCOMPARE(evaluateMath(QStringLiteral("1000000 * 1000000")), QStringLiteral("1000000000000"));
+    QCOMPARE(evaluateMath(QStringLiteral("2 - 2")), QStringLiteral("0"));
+}
+
+void BuilderLauncherTests::themeHyprSocketAndHttpDestructorSafety() {
+    // 1. Theme reloads rounding via Hyprland .socket2.sock configreloaded event (no polling).
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    const QString stateFile = dir.path() + QStringLiteral("/rounding.txt");
+    write(stateFile, QByteArrayLiteral("8"));
+    const QString scriptPath = dir.path() + QStringLiteral("/fake-hyprctl.sh");
+    write(scriptPath,
+          QByteArray("#!/bin/sh\n"
+                     "val=$(cat \"") + stateFile.toUtf8() + QByteArray("\")\n"
+                     "printf '{\"int\":%s}\\n' \"$val\"\n"));
+    QFile::setPermissions(scriptPath, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner);
+
+    const QString sockPath = dir.path() + QStringLiteral("/hypr.sock");
+    QLocalServer hyprServer;
+    QLocalServer::removeServer(sockPath);
+    QVERIFY(hyprServer.listen(sockPath));
+    QLocalSocket *serverClient = nullptr;
+    QObject::connect(&hyprServer, &QLocalServer::newConnection, &hyprServer, [&] {
+        serverClient = hyprServer.nextPendingConnection();
+    });
+
+    Theme theme(dir.path(), nullptr, scriptPath, sockPath);
+    QTRY_COMPARE(theme.radius(), 8);
+    QTRY_VERIFY(serverClient != nullptr);
+
+    write(stateFile, QByteArrayLiteral("14"));
+    serverClient->write(QByteArrayLiteral("configreloaded>>\n"));
+    serverClient->flush();
+    QTRY_COMPARE(theme.radius(), 14);
+
+    // 2. Destroying Http with an in-flight request aborts cleanly without firing callbacks.
+    QTcpServer stallServer;
+    QVERIFY(stallServer.listen(QHostAddress::LocalHost, 0));
+    QList<QTcpSocket *> heldSockets;
+    QObject::connect(&stallServer, &QTcpServer::newConnection, &stallServer, [&] {
+        while (auto *s = stallServer.nextPendingConnection())
+            heldSockets.append(s);
+    });
+
+    bool callbackFired = false;
+    {
+        Http http;
+        http.request(QStringLiteral("GET"),
+                     QUrl(QStringLiteral("http://127.0.0.1:%1/stall").arg(stallServer.serverPort())),
+                     {}, {}, [&](int, const QByteArray &, const QString &) { callbackFired = true; });
+        QTRY_VERIFY(!heldSockets.isEmpty());
+    }
+    QTest::qWait(50);
+    QVERIFY(!callbackFired);
+    qDeleteAll(heldSockets);
 }
 
 QTEST_MAIN(BuilderLauncherTests)

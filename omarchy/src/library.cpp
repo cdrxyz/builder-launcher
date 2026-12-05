@@ -1166,9 +1166,28 @@ QString evaluateMath(const QString &text) {
     parser.skip();
     if (!parser.ok || parser.index != parser.text.size() || !std::isfinite(value))
         return {};
-    if (qFuzzyCompare(value, qRound(value)) && qAbs(value) < 1e15)
-        return QString::number(qRound(value));
+    if (qAbs(value) < 1e15) {
+        const qint64 rounded = qRound64(value);
+        if (qFuzzyCompare(value, double(rounded)))
+            return QString::number(rounded);
+    }
     return QString::number(value, 'g', 12);
+}
+
+QString weatherCode(int code) {
+    if (code == 0)
+        return QStringLiteral("clear");
+    if (code <= 3)
+        return QStringLiteral("cloud");
+    if (code <= 48)
+        return QStringLiteral("fog");
+    if (code <= 67)
+        return QStringLiteral("rain");
+    if (code <= 77)
+        return QStringLiteral("snow");
+    if (code <= 82)
+        return QStringLiteral("showers");
+    return QStringLiteral("storm");
 }
 
 QString articleIdForUrl(const QString &raw) {
@@ -1528,6 +1547,11 @@ bool barIdOk(const QString &id) {
     return pattern.match(id).hasMatch();
 }
 
+bool barStockSymbolOk(const QString &symbol) {
+    static const QRegularExpression pattern(QStringLiteral("^[A-Za-z0-9.^=_-]{1,20}$"));
+    return pattern.match(symbol).hasMatch();
+}
+
 } // namespace
 
 QString barTaskText(const QString &text) {
@@ -1632,11 +1656,12 @@ QJsonObject barStatus(const QJsonObject &doc, const QHash<QString, Quote> &quote
     QJsonArray todos;
     int shown = 0;
     for (const auto &item : displayOpenTodos(doc, settling)) {
-        if (shown++ >= 3)
+        if (shown >= 3)
             break;
         const QString id = item.value(QStringLiteral("id")).toString();
         if (!barIdOk(id))
             continue;
+        ++shown;
         QJsonObject row;
         row.insert(QStringLiteral("id"), id);
         row.insert(QStringLiteral("title"), plainBar(item.value(QStringLiteral("text")).toString()));
@@ -1653,6 +1678,8 @@ QJsonObject barStatus(const QJsonObject &doc, const QHash<QString, Quote> &quote
 
     const auto mediaRow = [](const BarMedia &item) {
         QJsonObject row;
+        if (barIdOk(item.id))
+            row.insert(QStringLiteral("id"), item.id);
         row.insert(QStringLiteral("title"), plainBar(item.title));
         row.insert(QStringLiteral("detail"), plainBar(item.detail));
         row.insert(QStringLiteral("kind"), item.kind == QLatin1String("article") ? QStringLiteral("article") : QStringLiteral("episode"));
@@ -1668,11 +1695,12 @@ QJsonObject barStatus(const QJsonObject &doc, const QHash<QString, Quote> &quote
     QJsonArray ticker;
     int quoted = 0;
     for (const auto &value : doc.value(QStringLiteral("watchlist")).toArray()) {
-        if (quoted++ >= 12)
+        if (quoted >= 12)
             break;
         const QString symbol = value.toObject().value(QStringLiteral("symbol")).toString().trimmed();
         if (symbol.isEmpty())
             continue;
+        ++quoted;
         QJsonObject row;
         row.insert(QStringLiteral("symbol"), plainBar(symbol));
         const Quote quote = quotes.value(symbol.toUpper());
@@ -1743,10 +1771,15 @@ int sendBarCommand(const QStringList &args) {
         cmd.insert(QStringLiteral("id"), args.at(1));
     } else if (name == QLatin1String("open")) {
         cmd.insert(QStringLiteral("cmd"), QStringLiteral("open"));
-        if (args.size() >= 2)
-            cmd.insert(QStringLiteral("page"), args.at(1));
-        if (args.size() >= 3 && barIdOk(args.at(2)))
-            cmd.insert(QStringLiteral("id"), args.at(2));
+        const QString page = args.size() >= 2 ? args.at(1) : QString();
+        if (!page.isEmpty())
+            cmd.insert(QStringLiteral("page"), page);
+        if (args.size() >= 3) {
+            const QString target = args.at(2);
+            const bool isStock = page == QLatin1String("stock") || page == QLatin1String("stocks");
+            if (isStock ? barStockSymbolOk(target) : barIdOk(target))
+                cmd.insert(QStringLiteral("id"), target);
+        }
     } else if (name == QLatin1String("add")) {
         const QString text = barTaskText(args.mid(1).join(QLatin1Char(' ')));
         if (text.isEmpty()) {

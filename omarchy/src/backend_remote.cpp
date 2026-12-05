@@ -15,22 +15,6 @@ namespace {
 constexpr double kOauthSkewMs = 120000.0;
 constexpr int kAiChatTimeoutMs = 100000;
 
-QString weatherCode(int code) {
-    if (code == 0)
-        return QStringLiteral("clear");
-    if (code <= 3)
-        return QStringLiteral("cloud");
-    if (code <= 48)
-        return QStringLiteral("fog");
-    if (code <= 67)
-        return QStringLiteral("rain");
-    if (code <= 77)
-        return QStringLiteral("snow");
-    if (code <= 82)
-        return QStringLiteral("showers");
-    return QStringLiteral("storm");
-}
-
 bool isPublicHttps(const QString &raw) {
     const QUrl url(raw.trimmed());
     if (!url.isValid() || url.scheme().compare(QLatin1String("https"), Qt::CaseInsensitive) != 0)
@@ -553,12 +537,41 @@ void Backend::resolveVideo(const QString &id) {
             auto next = m_doc;
             next.insert(QStringLiteral("videos"), videos);
             mutate(touchExported(next, QDateTime::currentMSecsSinceEpoch()));
-            QString url = body.value(QStringLiteral("videoUrl")).toString();
-            if (url.isEmpty())
-                url = body.value(QStringLiteral("audioUrl")).toString();
-            if (url.startsWith(QLatin1Char('/')))
-                url = m_api + url;
-            playUrl(url, title.isEmpty() ? id : title, author.isEmpty() ? tr("Saved Videos") : author);
+            const auto resolveStreamUrl = [this](const QString &raw) -> QString {
+                const QString trimmed = raw.trimmed();
+                if (trimmed.isEmpty())
+                    return {};
+                if (trimmed.startsWith(QLatin1Char('/'))) {
+                    QString base = m_api;
+                    while (base.endsWith(QLatin1Char('/')))
+                        base.chop(1);
+                    return base + trimmed;
+                }
+                return trimmed;
+            };
+            const bool muxed = body.value(QStringLiteral("muxed")).toBool();
+            const QString videoUrl = resolveStreamUrl(body.value(QStringLiteral("videoUrl")).toString());
+            const QString audioUrl = resolveStreamUrl(body.value(QStringLiteral("audioUrl")).toString());
+            const QString displayTitle = title.isEmpty() ? id : title;
+            const QString displayAuthor = author.isEmpty() ? tr("Saved Videos") : author;
+            if (muxed && !videoUrl.isEmpty()) {
+                m_detailId = id;
+                m_page = QStringLiteral("video");
+                playUrl(videoUrl, displayTitle, displayAuthor, {}, true);
+                rebuild();
+                return;
+            }
+            if (audioUrl.isEmpty()) {
+                m_videoHasPicture = false;
+                if (m_lastVideoVisible) {
+                    m_lastVideoVisible = false;
+                    emit playbackChanged();
+                }
+                setStatus(tr("Nothing to play."));
+                return;
+            }
+            playUrl(audioUrl, displayTitle, displayAuthor, {}, false);
+            setStatus(tr("Audio only."));
         });
 }
 

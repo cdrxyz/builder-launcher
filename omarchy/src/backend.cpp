@@ -4,6 +4,7 @@
 #include "merge.h"
 #include "translator.h"
 
+#include <QCoreApplication>
 #include <QDate>
 #include <QDateTime>
 #include <QDir>
@@ -17,11 +18,12 @@
 #include <QStandardPaths>
 #include <QTimeZone>
 #include <QUrlQuery>
+#include <QVideoSink>
 #include <QXmlStreamReader>
 
 namespace {
 
-const QString kApi = QStringLiteral("https://builder.cdr.xyz");
+constexpr qint64 kMaxBarLineBytes = 4096;
 
 QString dataDir() {
     return deskDataDir();
@@ -31,10 +33,9 @@ QLocale deskLocale() {
     return Translator::formatLocale(Translator::readLanguage(QDir::homePath() + QStringLiteral("/.config/omarchy/language")));
 }
 
-QVariantMap withQuote(QVariantMap entry, const Quote &quote) {
+QVariantMap withQuote(QVariantMap entry, const Quote &quote, const QLocale &locale) {
     if (!quote.ok)
         return entry;
-    const QLocale locale = deskLocale();
     entry.insert(QStringLiteral("trailing"), formatQuotePrice(quote, locale));
     entry.insert(QStringLiteral("change"), formatQuoteChange(quote, locale));
     entry.insert(QStringLiteral("tone"), quoteTone(quote.percent));
@@ -68,32 +69,6 @@ QVariantMap row(const QString &id, const QString &title, const QString &subtitle
             {QStringLiteral("kind"), kind}};
 }
 
-QString jsonError(const QByteArray &body, int status) {
-    const auto object = QJsonDocument::fromJson(body).object();
-    const QString message = object.value(QStringLiteral("error")).toString();
-    if (!message.isEmpty())
-        return message;
-    if (status == 0)
-        return QStringLiteral("Could not reach builder.cdr.xyz.");
-    return QStringLiteral("HTTP %1").arg(status);
-}
-
-QString weatherCode(int code) {
-    if (code == 0)
-        return QStringLiteral("clear");
-    if (code <= 3)
-        return QStringLiteral("cloud");
-    if (code <= 48)
-        return QStringLiteral("fog");
-    if (code <= 67)
-        return QStringLiteral("rain");
-    if (code <= 77)
-        return QStringLiteral("snow");
-    if (code <= 82)
-        return QStringLiteral("showers");
-    return QStringLiteral("storm");
-}
-
 QString leadingPrompt(const QString &draft) {
     if (draft.isEmpty())
         return {};
@@ -111,7 +86,7 @@ QString clockText(qint64 ms) {
 
 } // namespace
 
-Backend::Backend(QObject *parent) : QObject(parent), m_audio(this), m_player(this) {
+Backend::Backend(QObject *parent) : QObject(parent), m_audio(this), m_player(this), m_locale(deskLocale()) {
     m_player.setAudioOutput(&m_audio);
     m_syncTimer.setSingleShot(true);
     connect(&m_syncTimer, &QTimer::timeout, this, &Backend::syncIfDue);
@@ -128,9 +103,6 @@ Backend::Backend(QObject *parent) : QObject(parent), m_audio(this), m_player(thi
     connect(&m_barTimer, &QTimer::timeout, this, &Backend::publishBar);
     m_settleTimer.setSingleShot(true);
     connect(&m_settleTimer, &QTimer::timeout, this, &Backend::advanceSettling);
-    m_barPulse.setInterval(2000);
-    connect(&m_barPulse, &QTimer::timeout, this, &Backend::publishBar);
-    m_barPulse.start();
     // Same pause as the phone before a ticker search replaces the watchlist.
     m_stockSearchTimer.setSingleShot(true);
     m_stockSearchTimer.setInterval(280);
@@ -139,12 +111,15 @@ Backend::Backend(QObject *parent) : QObject(parent), m_audio(this), m_player(thi
         if (state != QMediaPlayer::PlayingState)
             checkpointPlayback(true, false);
         scheduleBar();
-        emit changed();
+        emit playbackChanged();
     });
     connect(&m_player, &QMediaPlayer::positionChanged, this, [this] {
         checkpointPlayback(false, false);
         scheduleBar();
-        emit changed();
+        emit playbackChanged();
+    });
+    connect(&m_player, &QMediaPlayer::durationChanged, this, [this] {
+        emit playbackChanged();
     });
     connect(&m_player, &QMediaPlayer::mediaStatusChanged, this, [this](QMediaPlayer::MediaStatus status) {
         if (m_resumeMs > 0 && (status == QMediaPlayer::LoadedMedia || status == QMediaPlayer::BufferedMedia)) {
@@ -164,6 +139,24 @@ Backend::Backend(QObject *parent) : QObject(parent), m_audio(this), m_player(thi
 
 Backend::~Backend() {
     flushNoteSave();
+    m_player.stop();
+    m_player.setVideoSink(nullptr);
+    m_player.setAudioOutput(nullptr);
+    if (m_barServer.isListening()) {
+        m_barServer.close();
+        QLocalServer::removeServer(barSocketPath());
+        QFile::remove(barStatusPath());
+    }
+}
+
+void Backend::setVideoSink(QObject *sink) {
+    m_player.setVideoSink(qobject_cast<QVideoSink *>(sink));
+}
+
+void Backend::refreshLocale() {
+    m_locale = deskLocale();
+    rebuild();
+    publishBar();
 }
 
 void Backend::start() {
@@ -174,7 +167,7 @@ void Backend::start() {
     if (m_token == QLatin1String("demo"))
         return;
     startBar();
-    scheduleBar();
+    publishBar();
     if (m_token.isEmpty())
         return;
     armBackgroundSync();
@@ -186,7 +179,6 @@ void Backend::loadDemo() {
     ++m_authGen;
     m_sendIsPush = false;
     m_backgroundSync.stop();
-    m_barPulse.stop();
     m_barTimer.stop();
     m_noteSaveTimer.stop();
     m_vaultPending = false;
@@ -360,9 +352,12 @@ void Backend::advanceSettling() {
             finishedRemovals.append(it.key());
     }
     // A phase change keeps the row. Clearing the phase before the row is
-    // removed would play the leave backwards.
+    // removed would play the leave backwards. Publish the bar snapshot right
+    // away so DeskBar receives leaveAt and plays the 700ms fade-out.
     if (removedIds.isEmpty() && finishedRemovals.isEmpty()) {
         noteSettle();
+        if (m_settling != tasksBefore)
+            publishBar();
         armSettleTimer(now);
         return;
     }
@@ -463,6 +458,7 @@ void Backend::publishBar() {
     if (m_page == QLatin1String("article") && !m_detailId.isEmpty()) {
         const auto article =
             findById(m_doc.value(QStringLiteral("reads")).toObject().value(QStringLiteral("articles")).toArray(), m_detailId);
+        reading.id = m_detailId;
         reading.title = article.value(QStringLiteral("title")).toString();
         reading.detail = article.value(QStringLiteral("publication")).toString();
         reading.kind = QStringLiteral("article");
@@ -472,12 +468,17 @@ void Backend::publishBar() {
     const auto current = m_forecast.value(QStringLiteral("current")).toObject();
     if (current.contains(QStringLiteral("temperature_2m")))
         temp = tr("%1°").arg(displayTemp(current.value(QStringLiteral("temperature_2m")).toDouble()));
-    auto status = barStatus(m_doc, m_quotes, media, reading, temp, deskLocale(), m_settling);
-    status.insert(QStringLiteral("at"), double(QDateTime::currentMSecsSinceEpoch()));
-    writePrivate(barStatusPath(), QJsonDocument(status).toJson(QJsonDocument::Compact));
+    const auto status = barStatus(m_doc, m_quotes, media, reading, temp, m_locale, m_settling);
+    const QByteArray payload = QJsonDocument(status).toJson(QJsonDocument::Compact);
+    const QString path = barStatusPath();
+    if (payload == m_lastBarPayload && QFile::exists(path))
+        return;
+    if (writePrivate(path, payload))
+        m_lastBarPayload = payload;
 }
 
 void Backend::startBar() {
+    m_lastBarPayload.clear();
     m_barServer.setSocketOptions(QLocalServer::UserAccessOption);
     QLocalServer::removeServer(barSocketPath());
     if (!m_barServer.listen(barSocketPath()))
@@ -485,31 +486,47 @@ void Backend::startBar() {
     connect(&m_barServer, &QLocalServer::newConnection, this, [this] {
         while (auto *socket = m_barServer.nextPendingConnection()) {
             connect(socket, &QLocalSocket::readyRead, this, [this, socket] {
-                while (socket->canReadLine()) {
-                    const auto command = QJsonDocument::fromJson(socket->readLine()).object();
-                    handleBar(command);
-                    socket->write(QByteArrayLiteral("{\"ok\":true}\n"));
+                if (socket->bytesAvailable() > kMaxBarLineBytes && !socket->canReadLine()) {
+                    socket->write(QByteArrayLiteral("{\"ok\":false}\n"));
                     socket->flush();
                     socket->disconnectFromServer();
+                    return;
                 }
+                if (!socket->canReadLine())
+                    return;
+                const QByteArray line = socket->readLine(kMaxBarLineBytes + 1);
+                if (line.size() > kMaxBarLineBytes || !line.endsWith('\n')) {
+                    socket->write(QByteArrayLiteral("{\"ok\":false}\n"));
+                    socket->flush();
+                    socket->disconnectFromServer();
+                    return;
+                }
+                QJsonParseError err;
+                const auto doc = QJsonDocument::fromJson(line, &err);
+                const bool ok = err.error == QJsonParseError::NoError && doc.isObject() && handleBar(doc.object());
+                socket->write(ok ? QByteArrayLiteral("{\"ok\":true}\n") : QByteArrayLiteral("{\"ok\":false}\n"));
+                socket->flush();
+                socket->disconnectFromServer();
+                return;
             });
             connect(socket, &QLocalSocket::disconnected, socket, &QObject::deleteLater);
         }
     });
 }
 
-void Backend::handleBar(const QJsonObject &command) {
+bool Backend::handleBar(const QJsonObject &command) {
     const QString name = command.value(QStringLiteral("cmd")).toString();
     if (name == QLatin1String("ping"))
-        return;
+        return true;
     if (name == QLatin1String("play-pause")) {
-        if (!m_nowPlaying.isEmpty())
-            playPause();
-        return;
+        if (m_nowPlaying.isEmpty())
+            return false;
+        playPause();
+        return true;
     }
     if (name == QLatin1String("seek")) {
         if (m_nowPlaying.isEmpty())
-            return;
+            return false;
         const int delta = qBound(-300000, command.value(QStringLiteral("ms")).toInt(), 300000);
         qint64 next = m_player.position() + delta;
         if (next < 0)
@@ -518,37 +535,50 @@ void Backend::handleBar(const QJsonObject &command) {
         if (dur > 0 && next > dur)
             next = dur;
         m_player.setPosition(next);
-        return;
+        return true;
     }
     if (name == QLatin1String("toggle")) {
-        toggleTodo(command.value(QStringLiteral("id")).toString());
-        return;
+        const QString id = command.value(QStringLiteral("id")).toString();
+        const auto item = findById(m_doc.value(QStringLiteral("items")).toArray(), id);
+        if (id.isEmpty() || item.value(QStringLiteral("kind")).toString().compare(QLatin1String("todo"), Qt::CaseInsensitive) != 0)
+            return false;
+        toggleTodo(id);
+        return true;
     }
     if (name == QLatin1String("add")) {
         if (m_token == QLatin1String("demo"))
-            return;
+            return false;
         const QString text = barTaskText(command.value(QStringLiteral("text")).toString());
         if (text.isEmpty())
-            return;
+            return false;
         mutate(addTask(m_doc, text, QDateTime::currentMSecsSinceEpoch()));
-        return;
+        return true;
     }
     if (name != QLatin1String("open"))
-        return;
+        return false;
     static const QRegularExpression pageOk(
-        QStringLiteral("^(home|tasks|habits|notes|stocks|podcasts|articles|article|videos|weather|clock|settings)$"));
+        QStringLiteral("^(home|tasks|habits|notes|stocks|stock|podcasts|articles|article|videos|weather|clock|settings)$"));
     const QString page = command.value(QStringLiteral("page")).toString();
     const QString id = command.value(QStringLiteral("id")).toString();
-    if (pageOk.match(page).hasMatch()) {
+    if (!page.isEmpty() && !pageOk.match(page).hasMatch())
+        return false;
+    if (page == QLatin1String("stock") || (page == QLatin1String("stocks") && !id.isEmpty())) {
+        go(QStringLiteral("stocks"));
+        if (!id.isEmpty())
+            openStock(id);
+    } else if (page == QLatin1String("article")) {
         // Opening an article from the list leaves Back on the list.
-        go(page == QLatin1String("article") ? QStringLiteral("articles") : page);
-        if (page == QLatin1String("article") && !id.isEmpty()) {
+        go(QStringLiteral("articles"));
+        if (!id.isEmpty()) {
             m_detailId = id;
             m_page = QStringLiteral("article");
             rebuild();
         }
+    } else if (!page.isEmpty()) {
+        go(page);
     }
     emit raiseRequested();
+    return true;
 }
 
 void Backend::setStatus(const QString &status) {
@@ -1093,7 +1123,7 @@ void Backend::rebuild() {
         if (!watch.isEmpty()) {
             const QString symbol = watch.first().toObject().value(QStringLiteral("symbol")).toString();
             add(withQuote(row(QStringLiteral("stocks"), symbol, tr("stock"), {}, QStringLiteral("link")),
-                          m_quotes.value(symbol.trimmed().toUpper())));
+                          m_quotes.value(symbol.trimmed().toUpper()), m_locale));
         }
         for (const auto &value : m_doc.value(QStringLiteral("alarms")).toArray()) {
             const auto alarm = value.toObject();
@@ -1165,7 +1195,7 @@ void Backend::rebuild() {
             const auto item = value.toObject();
             const QString symbol = item.value(QStringLiteral("symbol")).toString();
             add(withQuote(row(symbol, symbol, item.value(QStringLiteral("name")).toString(), {}, QStringLiteral("stock")),
-                          m_quotes.value(symbol.trimmed().toUpper())));
+                          m_quotes.value(symbol.trimmed().toUpper()), m_locale));
         }
     } else if (m_page == QLatin1String("weather")) {
         const auto current = m_forecast.value(QStringLiteral("current")).toObject();
@@ -1253,6 +1283,11 @@ void Backend::rebuild() {
     visit();
     emit rowsChanged();
     emit changed();
+    const bool nextVideoVisible = videoVisible();
+    if (nextVideoVisible != m_lastVideoVisible) {
+        m_lastVideoVisible = nextVideoVisible;
+        emit playbackChanged();
+    }
     scheduleBar();
     armSettleTimer(QDateTime::currentMSecsSinceEpoch());
 }

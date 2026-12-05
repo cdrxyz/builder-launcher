@@ -1,4 +1,4 @@
-QT += core gui widgets printsupport qml quick quickcontrols2 network multimedia testlib dbus
+QT += core gui widgets printsupport qml quick quickcontrols2 network multimedia testlib
 CONFIG += c++17 testcase
 CONFIG -= app_bundle
 TARGET = builder-launcher_tests
