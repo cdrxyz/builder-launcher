@@ -39,13 +39,19 @@ class Backend : public QObject {
     Q_PROPERTY(QString nowPlaying READ nowPlaying NOTIFY playbackChanged)
     Q_PROPERTY(bool playing READ playing NOTIFY playbackChanged)
     Q_PROPERTY(QString positionLabel READ positionLabel NOTIFY playbackChanged)
+    Q_PROPERTY(double playbackPosition READ playbackPosition NOTIFY playbackChanged)
+    Q_PROPERTY(bool playbackSeekable READ playbackSeekable NOTIFY playbackChanged)
+    Q_PROPERTY(double playbackRate READ playbackRate NOTIFY playbackChanged)
     Q_PROPERTY(bool videoVisible READ videoVisible NOTIFY playbackChanged)
+    Q_PROPERTY(QString showEpisodeOrder READ showEpisodeOrder NOTIFY changed)
     Q_PROPERTY(QVariantList menu READ menu NOTIFY rowsChanged)
     Q_PROPERTY(bool menuOpen READ menuOpen NOTIFY rowsChanged)
     Q_PROPERTY(QString alert READ alert NOTIFY changed)
     Q_PROPERTY(QString alertTime READ alertTime NOTIFY changed)
     Q_PROPERTY(bool includeAi READ includeAi NOTIFY changed)
     Q_PROPERTY(QString weatherPlace READ weatherPlace NOTIFY changed)
+    Q_PROPERTY(QString weatherUnits READ weatherUnits NOTIFY changed)
+    Q_PROPERTY(QVariantList habitGraph READ habitGraph NOTIFY rowsChanged)
     Q_PROPERTY(QString commandHint READ commandHint NOTIFY changed)
     Q_PROPERTY(bool dirty READ dirty NOTIFY changed)
     Q_PROPERTY(bool asking READ asking NOTIFY changed)
@@ -93,13 +99,19 @@ public:
     QString nowPlaying() const { return m_nowPlaying; }
     bool playing() const { return m_player.playbackState() == QMediaPlayer::PlayingState; }
     QString positionLabel() const;
+    double playbackPosition() const;
+    bool playbackSeekable() const { return m_player.duration() > 0; }
+    double playbackRate() const { return m_playbackRate; }
     bool videoVisible() const { return m_page == QLatin1String("video") && m_videoHasPicture; }
+    QString showEpisodeOrder() const;
     QVariantList menu() const { return m_menu; }
     bool menuOpen() const { return m_prompt == QLatin1String("/"); }
     QString alert() const { return m_alert; }
     QString alertTime() const { return m_alertTime; }
     bool includeAi() const { return m_includeAi; }
     QString weatherPlace() const;
+    QString weatherUnits() const;
+    QVariantList habitGraph() const { return m_habitGraph; }
     QString commandHint() const;
     bool dirty() const { return m_dirty; }
     bool asking() const { return m_asking; }
@@ -140,6 +152,7 @@ public:
     QString stockChartNote() const { return m_viewNote; }
     Q_INVOKABLE void setStockRange(const QString &label);
     Q_INVOKABLE void setStockScrub(double x, double width);
+    Q_INVOKABLE void stepStockScrub(int delta);
     Q_INVOKABLE void clearStockScrub();
     Q_INVOKABLE void moveRow(int from, int to);
     int reorderCount() const;
@@ -162,12 +175,25 @@ public:
     Q_INVOKABLE void setIncludeAi(bool on);
     Q_INVOKABLE void saveApiKey(const QString &key);
     Q_INVOKABLE void playPause();
+    Q_INVOKABLE void seekPlayback(double fraction);
+    Q_INVOKABLE void skipPlayback(int deltaMs);
+    Q_INVOKABLE void setPlaybackRate(double rate);
+    Q_INVOKABLE void toggleShowEpisodeOrder();
     Q_INVOKABLE void setVideoSink(QObject *sink);
     Q_INVOKABLE void dismissAlert();
     Q_INVOKABLE void snoozeAlert();
     Q_INVOKABLE void setComposing(bool on);
     Q_INVOKABLE void saveDetail(const QString &text);
+    Q_INVOKABLE void saveReadingProgress(double fraction);
     Q_INVOKABLE void setWeatherPlace(const QString &query);
+    Q_INVOKABLE void setWeatherUnits(const QString &units);
+    Q_INVOKABLE void startTimer(int seconds, const QString &label = {});
+    Q_INVOKABLE void toggleTimer(const QString &id);
+    Q_INVOKABLE void deleteTimer(const QString &id);
+    Q_INVOKABLE bool addWorldClock(const QString &query);
+    Q_INVOKABLE void exportBackup();
+    Q_INVOKABLE bool exportBackupToPath(const QString &path);
+    Q_INVOKABLE void navigateUp();
     Q_INVOKABLE bool signupOpens(const QString &code) const;
     Q_INVOKABLE QStringList shortcutRows() const;
     Q_INVOKABLE void showHelp();
@@ -200,6 +226,22 @@ private:
         bool operator==(const Place &other) const;
     };
 
+    struct CountdownTimer {
+        QString id;
+        QString label;
+        qint64 durationMs = 0;
+        qint64 remainingMs = 0;
+        qint64 endAtMs = 0;
+        bool running = false;
+    };
+
+    struct PendingAlert {
+        QString id;
+        QString title;
+        QString time;
+        bool isTimer = false;
+    };
+
     void applyPrompt(const QString &page);
     Place capture() const;
     void visit();
@@ -213,6 +255,7 @@ private:
     void openSelection();
     void hydrate();
     int displayTemp(double celsius) const;
+    QString formatWind(double kmh) const;
     QString placeLabel(qint64 positionMs, qint64 durationMs) const;
     QString articlePlace(const QJsonObject &article) const;
     QString episodePlace(const QJsonObject &episode) const;
@@ -240,6 +283,12 @@ private:
                  bool hasVideo = false);
     void checkpointPlayback(bool force, bool ended);
     void checkAlarms();
+    void startAlarmSound();
+    void stopAlarmSound();
+    void playAlarmChime();
+    void showNextAlert();
+    void tickTimers();
+    void updateSecondTimer();
     void notify(const QString &title, const QString &body);
     void setHabitReminders(bool on);
     void setHabitSound(const QString &sound);
@@ -305,8 +354,12 @@ private:
     QString m_alert;
     QString m_alertTime;
     QString m_alertId;
+    bool m_alertIsTimer = false;
+    QVector<PendingAlert> m_pendingAlerts;
+    QVector<CountdownTimer> m_timers;
     QVariantList m_rows;
     QVariantList m_menu;
+    QVariantList m_habitGraph;
     QVector<QJsonObject> m_undo;
     QVector<QJsonObject> m_redo;
     int m_selected = 0;
@@ -335,6 +388,8 @@ private:
     QTimer m_syncTimer;
     QTimer m_backgroundSync;
     QTimer m_clockTimer;
+    QTimer m_secondTimer;
+    QTimer m_alarmSoundTimer;
     QTimer m_noteSaveTimer;
     bool m_vaultPending = false;
     QString m_noteUndoId;
@@ -342,9 +397,11 @@ private:
     QString m_editingHabitId;
     QAudioOutput m_audio;
     QMediaPlayer m_player;
+    double m_playbackRate = 1.0;
     bool m_videoHasPicture = false;
     bool m_lastVideoVisible = false;
     QJsonObject m_forecast;
+    QJsonObject m_airQuality;
     QHash<QString, Quote> m_quotes;
     QLocale m_locale;
     QLocalServer m_barServer;
@@ -380,6 +437,7 @@ private:
     double m_stockBeta = 0;
     StockChart m_stockChart;
     StockChart m_stockLong;
+    QHash<QString, StockChart> m_stockDayCache;
     StockFundamentals m_stockFunds;
     QVector<qint64> m_stockVols;
     QVector<StockPoint> m_marketPoints;

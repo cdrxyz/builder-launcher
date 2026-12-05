@@ -13,7 +13,9 @@ Checking a task on the desk, or the circle in the bar panel, fills the mark and 
 
 A note can be deleted from the list or from the open note, and a podcast can be removed from its list. The row holds, then slowly leaves. Pressing the ×, Delete, or X again keeps it. Print or Ctrl+P prints the open note with headings, lists, and emphasis.
 
-Clicking a ticker, or pressing Enter on the stocks list, opens the chart with ranges 1D/1W/1M/3M/1Y/5Y, scrub, session stats, and CAGR. The header back button returns to the list. Typing a ticker or a company name lists the matches. Enter adds the highlighted one. Delete or Backspace, with an empty bar, removes the selected stock. The same keys remove the stock that is open on its chart.
+Clicking a ticker, or pressing Enter on the stocks list, opens the chart with ranges 1D/1W/1M/3M/1Y/5Y (`1`–`6`), keyboard and pointer scrub (`Left`/`Right`), 1D session stats preserved across ranges, and CAGR. The header back button or `Esc` steps up one level. Typing a ticker or a company name lists the matches. Enter adds the highlighted one. Delete or Backspace, with an empty bar, removes the selected stock. The same keys remove the stock that is open on its chart.
+
+Saved videos play inline when a muxed stream is available and fall back to audio-only otherwise. Podcasts support RSS and Atom feeds, newest/oldest episode order, and now-playing controls (`-15s`, play/pause, `+30s`, seek bar, and `0.8×`–`2×` speed). Scrolling a saved article writes reading progress back to your synced vault. Weather shows hourly rows, feels-like, humidity, wind, UV, sunrise/sunset, AQI, and a `°C`/`°F` toggle in Settings alongside local JSON backup export. Clock adds alarm chimes, countdown timers (`5m tea` or header presets), and live world clocks (`zone Tokyo`), while Habits displays a 14-day completion chart.
 
 ## Install
 

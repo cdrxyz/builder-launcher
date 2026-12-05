@@ -200,6 +200,13 @@ private slots:
     void barSettlePublishesLeaveAndIpcRouting();
     void evaluateMathHandles64BitIntegers();
     void themeHyprSocketAndHttpDestructorSafety();
+    void articleReadingProgressSavesWithoutUndo();
+    void podcastAtomOrderShowTitleAndSavedAt();
+    void stockPreserves1dStatsFormattingAndScrub();
+    void weatherUnitsAndRichForecastDetails();
+    void clockAlarmsWordBoundariesTimersZonesAndNonBlocking();
+    void habits14DayGraphBackupExportAndNavigateUp();
+    void liveLanguageSwitchUpdatesBackendStrings();
 
 private:
     static void finishRemovals(Backend &backend) {
@@ -2600,6 +2607,410 @@ void BuilderLauncherTests::themeHyprSocketAndHttpDestructorSafety() {
     QTest::qWait(50);
     QVERIFY(!callbackFired);
     qDeleteAll(heldSockets);
+}
+
+void BuilderLauncherTests::articleReadingProgressSavesWithoutUndo() {
+    QTemporaryDir home;
+    QVERIFY(home.isValid());
+    qputenv("XDG_DATA_HOME", home.path().toUtf8());
+
+    Backend backend;
+    backend.m_token.clear();
+    const QString text = QString(QStringLiteral("word ")).repeated(320); // 2 minutes = 120000 ms
+    QJsonObject article{{QStringLiteral("id"), QStringLiteral("r1234567890abcdef")},
+                        {QStringLiteral("title"), QStringLiteral("Deep Work")},
+                        {QStringLiteral("text"), text}};
+    QJsonObject doc = emptyDoc(1000);
+    auto reads = doc.value(QStringLiteral("reads")).toObject();
+    reads.insert(QStringLiteral("articles"), QJsonArray{article});
+    doc.insert(QStringLiteral("reads"), reads);
+    backend.m_doc = doc;
+    backend.m_page = QStringLiteral("article");
+    backend.m_detailId = QStringLiteral("r1234567890abcdef");
+    backend.m_undo.clear();
+    backend.m_dirty = false;
+
+    const double prevExported = backend.m_doc.value(QStringLiteral("exportedAt")).toDouble();
+    backend.saveReadingProgress(0.5);
+
+    QVERIFY(backend.m_undo.isEmpty());
+    QVERIFY(backend.dirty());
+    QVERIFY(backend.m_vaultPending);
+    QCOMPARE(articlePositionMs(backend.m_doc, QStringLiteral("r1234567890abcdef")), qint64(60000));
+    QVERIFY(qAbs(backend.readingFraction() - 0.5) < 0.01);
+    QVERIFY(backend.m_doc.value(QStringLiteral("exportedAt")).toDouble() >= prevExported);
+
+    backend.flushNoteSave();
+    QVERIFY(!backend.m_vaultPending);
+    QFile saved(deskDataDir() + QStringLiteral("/vault.json"));
+    QVERIFY(saved.open(QIODevice::ReadOnly));
+    const auto persisted = QJsonDocument::fromJson(saved.readAll()).object().value(QStringLiteral("document")).toObject();
+    QCOMPARE(articlePositionMs(persisted, QStringLiteral("r1234567890abcdef")), qint64(60000));
+}
+
+void BuilderLauncherTests::podcastAtomOrderShowTitleAndSavedAt() {
+    const QByteArray atomXml = R"(<?xml version="1.0" encoding="utf-8"?>
+<feed xmlns="http://www.w3.org/2005/Atom">
+  <title>Builder Atom Cast</title>
+  <entry>
+    <id>urn:ep:older</id>
+    <title>Episode One</title>
+    <updated>2025-01-10T12:00:00Z</updated>
+    <link rel="enclosure" type="audio/mpeg" href="https://example.com/ep1.mp3"/>
+    <summary>&lt;p&gt;First &lt;b&gt;notes&lt;/b&gt;.&lt;/p&gt;</summary>
+  </entry>
+  <entry>
+    <id>urn:ep:newer</id>
+    <title>Episode Two</title>
+    <published>2025-02-15T18:30:00Z</published>
+    <link href="https://example.com/ep2.mp3" rel="enclosure"/>
+    <content>Second show notes</content>
+  </entry>
+</feed>)";
+    const QString feedUrl = QStringLiteral("https://example.com/atom.xml");
+    const auto episodes = parseFeedEpisodes(atomXml, feedUrl);
+    QCOMPARE(episodes.size(), 2);
+    QCOMPARE(episodes.at(0).toObject().value(QStringLiteral("id")).toString(), QStringLiteral("urn:ep:older"));
+    QCOMPARE(episodes.at(0).toObject().value(QStringLiteral("enclosureUrl")).toString(), QStringLiteral("https://example.com/ep1.mp3"));
+    QCOMPARE(episodes.at(0).toObject().value(QStringLiteral("description")).toString(), QStringLiteral("First notes."));
+    QVERIFY(episodes.at(0).toObject().value(QStringLiteral("pubDate")).toDouble() > 0);
+    QVERIFY(episodes.at(1).toObject().value(QStringLiteral("pubDate")).toDouble() >
+            episodes.at(0).toObject().value(QStringLiteral("pubDate")).toDouble());
+
+    // saveEpisodeProgress preserves savedAt and touches exportedAt.
+    QJsonObject doc = emptyDoc(100);
+    QJsonObject pods = doc.value(QStringLiteral("podcasts")).toObject();
+    pods.insert(QStringLiteral("progress"), QJsonArray{QJsonObject{{QStringLiteral("episodeId"), QStringLiteral("urn:ep:older")},
+                                                                   {QStringLiteral("positionMs"), 1000.0},
+                                                                   {QStringLiteral("durationMs"), 60000.0},
+                                                                   {QStringLiteral("savedAt"), 5555.0}}});
+    doc.insert(QStringLiteral("podcasts"), pods);
+    const auto updated = saveEpisodeProgress(doc, QStringLiteral("urn:ep:older"), 15000, 60000, 9999, false);
+    QCOMPARE(updated.value(QStringLiteral("exportedAt")).toDouble(), 9999.0);
+    const auto prog = updated.value(QStringLiteral("podcasts")).toObject().value(QStringLiteral("progress")).toArray().first().toObject();
+    QCOMPARE(prog.value(QStringLiteral("savedAt")).toDouble(), 5555.0);
+
+    // episodeOrder honors OLDEST vs NEWEST, and activateSelection passes actual show title.
+    QTemporaryDir home;
+    QVERIFY(home.isValid());
+    qputenv("XDG_DATA_HOME", home.path().toUtf8());
+    Backend backend;
+    backend.m_token.clear();
+    QJsonObject show{{QStringLiteral("feedUrl"), feedUrl},
+                     {QStringLiteral("title"), QStringLiteral("Founders Radio")},
+                     {QStringLiteral("episodeOrder"), QStringLiteral("OLDEST")}};
+    pods = emptyDoc(1000).value(QStringLiteral("podcasts")).toObject();
+    pods.insert(QStringLiteral("shows"), QJsonArray{show});
+    pods.insert(QStringLiteral("episodes"), episodes);
+    QJsonObject showDoc = emptyDoc(1000);
+    showDoc.insert(QStringLiteral("podcasts"), pods);
+    backend.m_doc = showDoc;
+    backend.m_page = QStringLiteral("show");
+    backend.m_detailId = feedUrl;
+    backend.rebuild();
+
+    QCOMPARE(backend.showEpisodeOrder(), QStringLiteral("OLDEST"));
+    QCOMPARE(backend.rows().size(), 2);
+    QCOMPARE(backend.rows().at(0).toMap().value(QStringLiteral("title")).toString(), QStringLiteral("Episode One"));
+    QCOMPARE(backend.rows().at(1).toMap().value(QStringLiteral("title")).toString(), QStringLiteral("Episode Two"));
+
+    backend.toggleShowEpisodeOrder();
+    QCOMPARE(backend.showEpisodeOrder(), QStringLiteral("NEWEST"));
+    QCOMPARE(backend.rows().at(0).toMap().value(QStringLiteral("title")).toString(), QStringLiteral("Episode Two"));
+
+    backend.activateSelection();
+    QCOMPARE(backend.nowPlaying(), QStringLiteral("Episode Two — Founders Radio"));
+    backend.setPlaybackRate(1.5);
+    QCOMPARE(backend.playbackRate(), 1.5);
+}
+
+void BuilderLauncherTests::stockPreserves1dStatsFormattingAndScrub() {
+    // Negative-zero normalization & non-USD Market Cap currency formatting.
+    QCOMPARE(formatStockChange(-0.001), QStringLiteral("+0.00"));
+    QCOMPARE(formatStockPercent(-0.001), QStringLiteral("+0.00%"));
+    QCOMPARE(formatStockNumber(-0.001, true), QStringLiteral("0.00"));
+    QCOMPARE(formatStockRatio(-0.001, true), QStringLiteral("0.00"));
+    QCOMPARE(formatStockMarketCap(4.67e12, true, QStringLiteral("USD")), QStringLiteral("$4.7T"));
+    QCOMPARE(formatStockMarketCap(4.67e12, true, QStringLiteral("EUR")), QStringLiteral("€4.7T"));
+    QCOMPARE(formatStockMarketCap(1.25e9, true, QStringLiteral("GBP")), QStringLiteral("£1.3B"));
+    QCOMPARE(formatStockMarketCap(8.5e11, true, QStringLiteral("DKK")), QStringLiteral("850.0B kr"));
+    QCOMPARE(formatStockMarketCap(2.5e9, true, QStringLiteral("CHF")), QStringLiteral("2.5B CHF"));
+
+    // Switching from 1D to 5Y preserves 1D Open/High/Low/Volume stats.
+    QTemporaryDir home;
+    QVERIFY(home.isValid());
+    qputenv("XDG_DATA_HOME", home.path().toUtf8());
+    MockHttpServer server;
+    QVERIFY(server.listen());
+    server.handler = [](const MockHttpRequest &req) -> MockHttpResponse {
+        if (req.path.contains(QLatin1String("range=1d"))) {
+            return {200, "application/json",
+                    R"({"chart":{"result":[{"meta":{"currency":"EUR","symbol":"NOVO","shortName":"Novo Nordisk","regularMarketPrice":102.50,"chartPreviousClose":100.00,"regularMarketOpen":101.00,"regularMarketDayHigh":103.25,"regularMarketDayLow":99.80,"regularMarketVolume":1234567,"fiftyTwoWeekHigh":140.0,"fiftyTwoWeekLow":80.0},"timestamp":[1000,2000,3000],"indicators":{"quote":[{"close":[101.0,102.0,102.5]}]}}],"error":null}})",
+                    {}};
+        }
+        if (req.path.contains(QLatin1String("range=5y"))) {
+            return {200, "application/json",
+                    R"({"chart":{"result":[{"meta":{"currency":"EUR","symbol":"NOVO","shortName":"Novo Nordisk","regularMarketPrice":102.50,"chartPreviousClose":50.00},"timestamp":[100,200,300],"indicators":{"quote":[{"open":[45.0,60.0,100.0],"high":[150.0,140.0,105.0],"low":[40.0,55.0,95.0],"close":[50.0,75.0,102.5],"volume":[99999999,88888888,77777777]}]}}],"error":null}})",
+                    {}};
+        }
+        if (req.path.contains(QLatin1String("timeseries"))) {
+            return {200, "application/json",
+                    R"({"timeseries":{"result":[{"meta":{"symbol":["NOVO"],"type":["trailingMarketCap"]},"trailingMarketCap":[{"reportedValue":{"raw":350000000000.0}}]}],"error":null}})",
+                    {}};
+        }
+        return {200, "application/json", R"({"chart":{"result":[],"error":null}})", {}};
+    };
+
+    Backend backend;
+    backend.m_api = server.url();
+    backend.m_token = QStringLiteral("tok");
+    backend.openStock(QStringLiteral("NOVO"));
+    QTRY_COMPARE(backend.stockCloses().size(), 3);
+    QTRY_COMPARE(backend.stockStats().at(2).toMap().value(QStringLiteral("rightValue")).toString(), QStringLiteral("€350.0B"));
+    QCOMPARE(backend.stockStats().at(0).toMap().value(QStringLiteral("leftValue")).toString(), QStringLiteral("101.00"));
+    QCOMPARE(backend.stockStats().at(0).toMap().value(QStringLiteral("rightValue")).toString(), QStringLiteral("103.25"));
+    QCOMPARE(backend.stockStats().at(1).toMap().value(QStringLiteral("leftValue")).toString(), QStringLiteral("99.80"));
+    QCOMPARE(backend.stockStats().at(1).toMap().value(QStringLiteral("rightValue")).toString(), QStringLiteral("1.2M"));
+
+    backend.setStockRange(QStringLiteral("5Y"));
+    QTRY_VERIFY(backend.stockCloses().size() == 3 && qFuzzyCompare(backend.stockCloses().at(0).toDouble(), 50.0));
+    // 1D stats must remain 101.00 / 103.25 / 99.80 / 1.2M instead of 5Y candle stats 45 / 150 / 40 / 77.8M.
+    QCOMPARE(backend.stockStats().at(0).toMap().value(QStringLiteral("leftValue")).toString(), QStringLiteral("101.00"));
+    QCOMPARE(backend.stockStats().at(0).toMap().value(QStringLiteral("rightValue")).toString(), QStringLiteral("103.25"));
+    QCOMPARE(backend.stockStats().at(1).toMap().value(QStringLiteral("leftValue")).toString(), QStringLiteral("99.80"));
+    QCOMPARE(backend.stockStats().at(1).toMap().value(QStringLiteral("rightValue")).toString(), QStringLiteral("1.2M"));
+
+    // Keyboard scrub stepping & Esc clears scrub before navigating up to stocks.
+    QCOMPARE(backend.stockScrub(), -1);
+    backend.stepStockScrub(1);
+    QCOMPARE(backend.stockScrub(), 0);
+    backend.stepStockScrub(1);
+    QCOMPARE(backend.stockScrub(), 1);
+    backend.navigateUp();
+    QCOMPARE(backend.page(), QStringLiteral("stock"));
+    QCOMPARE(backend.stockScrub(), -1);
+    backend.navigateUp();
+    QCOMPARE(backend.page(), QStringLiteral("stocks"));
+}
+
+void BuilderLauncherTests::weatherUnitsAndRichForecastDetails() {
+    QTemporaryDir home;
+    QVERIFY(home.isValid());
+    qputenv("XDG_DATA_HOME", home.path().toUtf8());
+
+    Backend backend;
+    backend.m_token.clear();
+    auto settings = backend.m_doc.value(QStringLiteral("settings")).toObject();
+    settings.insert(QStringLiteral("weatherPlace"), QStringLiteral("Copenhagen"));
+    backend.m_doc.insert(QStringLiteral("settings"), settings);
+    backend.m_forecast = QJsonDocument::fromJson(
+        R"({"current":{"temperature_2m":20.0,"apparent_temperature":18.0,"weather_code":0,"relative_humidity_2m":65,"wind_speed_10m":16.0},"hourly":{"time":["2099-01-01T10:00","2099-01-01T11:00"],"temperature_2m":[21.0,22.0],"weather_code":[1,61],"precipitation_probability":[0,40]},"daily":{"time":["2099-01-01"],"temperature_2m_max":[23.0],"temperature_2m_min":[14.0],"weather_code":[0],"sunrise":["2099-01-01T06:15"],"sunset":["2099-01-01T20:45"],"uv_index_max":[5.4]}})")
+                             .object();
+    backend.m_airQuality = QJsonDocument::fromJson(R"({"current":{"us_aqi":32}})").object();
+
+    QCOMPARE(backend.weatherUnits(), QStringLiteral("METRIC"));
+    backend.m_page = QStringLiteral("weather");
+    backend.rebuild();
+
+    auto findRow = [&](const QString &id) -> QVariantMap {
+        for (const auto &v : backend.rows()) {
+            const auto m = v.toMap();
+            if (m.value(QStringLiteral("id")).toString() == id)
+                return m;
+        }
+        return {};
+    };
+    QCOMPARE(findRow(QStringLiteral("now")).value(QStringLiteral("title")).toString(), QStringLiteral("20°"));
+    QCOMPARE(findRow(QStringLiteral("weather-feels")).value(QStringLiteral("title")).toString(), QStringLiteral("Feels like 18°"));
+    QCOMPARE(findRow(QStringLiteral("weather-feels")).value(QStringLiteral("subtitle")).toString(), QStringLiteral("Humidity 65%"));
+    QCOMPARE(findRow(QStringLiteral("weather-wind")).value(QStringLiteral("title")).toString(), QStringLiteral("Wind 16 km/h"));
+    QCOMPARE(findRow(QStringLiteral("weather-wind")).value(QStringLiteral("subtitle")).toString(), QStringLiteral("UV 5.4"));
+    QCOMPARE(findRow(QStringLiteral("weather-sun")).value(QStringLiteral("title")).toString(), QStringLiteral("Sunrise 06:15"));
+    QCOMPARE(findRow(QStringLiteral("weather-sun")).value(QStringLiteral("trailing")).toString(), QStringLiteral("Sunset 20:45"));
+    QCOMPARE(findRow(QStringLiteral("weather-aqi")).value(QStringLiteral("title")).toString(), QStringLiteral("AQI 32"));
+    QVERIFY(!findRow(QStringLiteral("hour-2099-01-01T10:00")).isEmpty());
+
+    backend.setWeatherUnits(QStringLiteral("IMPERIAL"));
+    QCOMPARE(backend.weatherUnits(), QStringLiteral("IMPERIAL"));
+    QCOMPARE(findRow(QStringLiteral("now")).value(QStringLiteral("title")).toString(), QStringLiteral("68°"));
+    QCOMPARE(findRow(QStringLiteral("weather-wind")).value(QStringLiteral("title")).toString(), QStringLiteral("Wind 10 mph"));
+}
+
+void BuilderLauncherTests::clockAlarmsWordBoundariesTimersZonesAndNonBlocking() {
+    // 1. Word boundaries in extractDays: must not strip "daily" inside "dailymotion".
+    const auto dm = parseAlarmInputs(QStringLiteral("7:30 watch dailymotion"));
+    QCOMPARE(dm.size(), 1);
+    QCOMPARE(dm.first().label, QStringLiteral("watch dailymotion"));
+    QVERIFY(dm.first().days.isEmpty());
+
+    // 2. parseAlarmInputs supports "every 30 minutes".
+    const auto halfHour = parseAlarmInputs(QStringLiteral("every 30 minutes starting at 8:00 hydrate"));
+    QCOMPARE(halfHour.size(), 48);
+    QCOMPARE(halfHour.at(0).hour, 8);
+    QCOMPARE(halfHour.at(0).minute, 0);
+    QCOMPARE(halfHour.at(1).hour, 8);
+    QCOMPARE(halfHour.at(1).minute, 30);
+    QCOMPARE(halfHour.at(0).label, QStringLiteral("hydrate"));
+
+    // 3. Countdown timer parsing & Backend lifecycle.
+    const auto tea = parseTimerInput(QStringLiteral("10m tea"));
+    QCOMPARE(tea.durationSec, 600);
+    QCOMPARE(tea.label, QStringLiteral("tea"));
+    QCOMPARE(parseTimerInput(QStringLiteral("7:30 stand up")).durationSec, 0);
+
+    QTemporaryDir home;
+    QVERIFY(home.isValid());
+    qputenv("XDG_DATA_HOME", home.path().toUtf8());
+    Backend backend;
+    backend.m_token.clear();
+    backend.go(QStringLiteral("clock"));
+    backend.setDraft(QStringLiteral("5m stretch"));
+    backend.submit();
+    QCOMPARE(backend.m_timers.size(), 1);
+    const QString tid = backend.m_timers.first().id;
+    QVERIFY(backend.m_secondTimer.isActive());
+    backend.toggleTimer(tid);
+    QVERIFY(!backend.m_timers.first().running);
+    QVERIFY(!backend.m_secondTimer.isActive());
+    backend.deleteTimer(tid);
+    QVERIFY(backend.m_timers.isEmpty());
+
+    // 4. World clock add & delete records deletedZoneIds.
+    QVERIFY(backend.addWorldClock(QStringLiteral("Tokyo")));
+    const auto zones = backend.m_doc.value(QStringLiteral("zones")).toArray();
+    QCOMPARE(zones.size(), 1);
+    const QString zid = zones.first().toObject().value(QStringLiteral("id")).toString();
+    QCOMPARE(zones.first().toObject().value(QStringLiteral("zoneId")).toString(), QStringLiteral("Asia/Tokyo"));
+    backend.deleteSelection();
+    QVERIFY(backend.m_doc.value(QStringLiteral("zones")).toArray().isEmpty());
+    QVERIFY(backend.m_doc.value(QStringLiteral("deletedZoneIds")).toArray().contains(zid));
+
+    // 5. Active alarm overlay must not block other due alarms or habit reminders in checkAlarms().
+    const QDateTime nowDt = QDateTime::currentDateTime();
+    const QDateTime pastDt = nowDt.addSecs(-120);
+    const qint64 nowMs = nowDt.toMSecsSinceEpoch();
+    QJsonObject doc = emptyDoc(nowMs - 3600000);
+    QJsonObject a1{{QStringLiteral("id"), QStringLiteral("a1")},
+                   {QStringLiteral("hour"), pastDt.time().hour()},
+                   {QStringLiteral("minute"), pastDt.time().minute()},
+                   {QStringLiteral("enabled"), true},
+                   {QStringLiteral("label"), QStringLiteral("First")}};
+    QJsonObject a2{{QStringLiteral("id"), QStringLiteral("a2")},
+                   {QStringLiteral("hour"), pastDt.time().hour()},
+                   {QStringLiteral("minute"), pastDt.time().minute()},
+                   {QStringLiteral("enabled"), true},
+                   {QStringLiteral("label"), QStringLiteral("Second")}};
+    doc.insert(QStringLiteral("alarms"), QJsonArray{a1, a2});
+    QJsonObject habit{{QStringLiteral("id"), QStringLiteral("h1")},
+                      {QStringLiteral("name"), QStringLiteral("Water")},
+                      {QStringLiteral("kind"), QStringLiteral("daily")},
+                      {QStringLiteral("times"), QJsonArray{0}},
+                      {QStringLiteral("createdAt"), double(nowMs - 24LL * 3600 * 1000)},
+                      {QStringLiteral("enabled"), true}};
+    doc.insert(QStringLiteral("habits"), QJsonArray{habit});
+    backend.m_doc = doc;
+    backend.checkAlarms();
+    QCOMPARE(backend.m_alertId, QStringLiteral("a1"));
+    QCOMPARE(backend.m_pendingAlerts.size(), 1);
+    QCOMPARE(backend.m_pendingAlerts.first().id, QStringLiteral("a2"));
+    QVERIFY(!backend.m_habitReminded.isEmpty());
+    QVERIFY(backend.m_alarmSoundTimer.isActive());
+
+    backend.dismissAlert();
+    QCOMPARE(backend.m_alertId, QStringLiteral("a2"));
+    backend.dismissAlert();
+    QVERIFY(backend.m_alertId.isEmpty());
+    QVERIFY(!backend.m_alarmSoundTimer.isActive());
+}
+
+void BuilderLauncherTests::habits14DayGraphBackupExportAndNavigateUp() {
+    QTemporaryDir home;
+    QVERIFY(home.isValid());
+    qputenv("XDG_DATA_HOME", home.path().toUtf8());
+
+    const qint64 now = QDateTime::currentMSecsSinceEpoch();
+    QJsonObject doc = emptyDoc(now - 20LL * 86400 * 1000);
+    doc = addHabit(doc, parseHabit(QStringLiteral("stretch daily")), now - 15LL * 86400 * 1000);
+    const auto habit = doc.value(QStringLiteral("habits")).toArray().first().toObject();
+    const qint64 todaySlot = openHabitSlot(habit, now);
+    doc = toggleHabit(doc, habit.value(QStringLiteral("id")).toString(), todaySlot, now);
+
+    const auto graph = habitHistory14(doc, now);
+    QCOMPARE(graph.size(), 14);
+    QVERIFY(graph.last().toMap().value(QStringLiteral("isToday")).toBool());
+    QCOMPARE(graph.last().toMap().value(QStringLiteral("completed")).toInt(), 1);
+    QCOMPARE(graph.last().toMap().value(QStringLiteral("due")).toInt(), 1);
+    QCOMPARE(graph.last().toMap().value(QStringLiteral("ratio")).toDouble(), 1.0);
+
+    Backend backend;
+    backend.m_token.clear();
+    backend.m_doc = doc;
+    backend.go(QStringLiteral("habits"));
+    QCOMPARE(backend.habitGraph().size(), 14);
+
+    // Backup export strips AI credentials when includeAi is off.
+    auto settings = backend.m_doc.value(QStringLiteral("settings")).toObject();
+    settings.insert(QStringLiteral("apiKey"), QStringLiteral("secret-key"));
+    backend.m_doc.insert(QStringLiteral("settings"), settings);
+    backend.m_includeAi = false;
+    const QString outPath = home.path() + QStringLiteral("/backup.json");
+    QVERIFY(backend.exportBackupToPath(outPath));
+    QFile exported(outPath);
+    QVERIFY(exported.open(QIODevice::ReadOnly));
+    const auto exportedObj = QJsonDocument::fromJson(exported.readAll()).object();
+    QVERIFY(!exportedObj.value(QStringLiteral("settings")).toObject().contains(QStringLiteral("apiKey")));
+    QCOMPARE(exportedObj.value(QStringLiteral("habits")).toArray().size(), 1);
+
+    // Esc one-level-up navigation.
+    backend.m_page = QStringLiteral("note");
+    backend.navigateUp();
+    QCOMPARE(backend.page(), QStringLiteral("notes"));
+    backend.navigateUp();
+    QCOMPARE(backend.page(), QStringLiteral("home"));
+
+    backend.m_page = QStringLiteral("article");
+    backend.navigateUp();
+    QCOMPARE(backend.page(), QStringLiteral("articles"));
+
+    backend.m_page = QStringLiteral("show");
+    backend.navigateUp();
+    QCOMPARE(backend.page(), QStringLiteral("podcasts"));
+
+    backend.m_page = QStringLiteral("video");
+    backend.navigateUp();
+    QCOMPARE(backend.page(), QStringLiteral("videos"));
+}
+
+void BuilderLauncherTests::liveLanguageSwitchUpdatesBackendStrings() {
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    qputenv("XDG_DATA_HOME", dir.path().toUtf8());
+    const QString langFile = dir.path() + QStringLiteral("/language");
+    write(langFile, QByteArrayLiteral("en\n"));
+
+    QString catalogDir = QStringLiteral(QT_TESTCASE_BUILDDIR "/../../src/i18n");
+    if (!QFile::exists(catalogDir + QStringLiteral("/da.json")))
+        catalogDir = QStringLiteral("src/i18n");
+    QVERIFY(QFile::exists(catalogDir + QStringLiteral("/da.json")));
+
+    const QLocale originalLocale;
+    Translator translator(langFile, catalogDir);
+    QCoreApplication::installTranslator(&translator);
+
+    Backend backend;
+    backend.m_token.clear();
+    QObject::connect(&translator, &Translator::changed, &backend, &Backend::refreshLocale);
+    backend.go(QStringLiteral("habits"));
+    QCOMPARE(backend.title(), QStringLiteral("Habits"));
+    QCOMPARE(stockQuoteStats(StockChart{}, StockFundamentals{}, false, 0, false, 0).first().leftLabel, QStringLiteral("Open"));
+
+    write(langFile, QByteArrayLiteral("da\n"));
+    QTRY_COMPARE(translator.language(), QStringLiteral("da"));
+    QCOMPARE(backend.title(), QStringLiteral("Vaner"));
+    QCOMPARE(stockQuoteStats(StockChart{}, StockFundamentals{}, false, 0, false, 0).first().leftLabel, QStringLiteral("Åben"));
+
+    QCoreApplication::removeTranslator(&translator);
+    QLocale::setDefault(originalLocale);
 }
 
 QTEST_MAIN(BuilderLauncherTests)

@@ -1,5 +1,6 @@
 #include "library.h"
 
+#include <QCoreApplication>
 #include <QDateTime>
 #include <QJsonArray>
 #include <QLocale>
@@ -31,9 +32,10 @@ qint64 readInt(const QJsonValue &value) {
 QString dash() { return QStringLiteral("—"); }
 
 QString amount(double value) {
+    const double clean = std::abs(value) < 0.005 ? 0.0 : value;
     const QLocale locale(QLocale::English, QLocale::UnitedStates);
-    const bool negative = value < 0;
-    QString raw = locale.toString(qAbs(value), 'f', 2);
+    const bool negative = clean < 0;
+    QString raw = locale.toString(qAbs(clean), 'f', 2);
     const QString group = locale.groupSeparator();
     if (!group.isEmpty())
         raw.remove(group);
@@ -50,26 +52,59 @@ QString amount(double value) {
     return (negative ? locale.negativeSign() : QString()) + grouped + frac;
 }
 
-QString compact(double value, const QString &prefix) {
-    const double abs = qAbs(value);
-    double scaled = value;
+QString compact(double value, const QString &prefix, const QString &suffixUnit = {}) {
+    const double clean = std::abs(value) < 0.005 ? 0.0 : value;
+    const double abs = qAbs(clean);
+    double scaled = clean;
     QString suffix;
     if (abs >= 1e12) {
-        scaled = value / 1e12;
+        scaled = clean / 1e12;
         suffix = QStringLiteral("T");
     } else if (abs >= 1e9) {
-        scaled = value / 1e9;
+        scaled = clean / 1e9;
         suffix = QStringLiteral("B");
     } else if (abs >= 1e6) {
-        scaled = value / 1e6;
+        scaled = clean / 1e6;
         suffix = QStringLiteral("M");
     } else if (abs >= 1e3) {
-        scaled = value / 1e3;
+        scaled = clean / 1e3;
         suffix = QStringLiteral("K");
     } else {
-        return prefix + formatStockNumber(value, true);
+        return prefix + formatStockNumber(clean, true) + suffixUnit;
     }
-    return prefix + QString::number(scaled, 'f', 1) + suffix;
+    return prefix + QString::number(scaled, 'f', 1) + suffix + suffixUnit;
+}
+
+QString stockCurrencyPrefix(const QString &currency, QString *suffixOut) {
+    const QString code = currency.trimmed();
+    const QString upper = code.toUpper();
+    if (suffixOut)
+        suffixOut->clear();
+    if (upper.isEmpty() || upper == QLatin1String("USD"))
+        return QStringLiteral("$");
+    if (upper == QLatin1String("EUR"))
+        return QStringLiteral("€");
+    if (upper == QLatin1String("GBP"))
+        return QStringLiteral("£");
+    if (upper == QLatin1String("JPY") || upper == QLatin1String("CNY"))
+        return QStringLiteral("¥");
+    if (upper == QLatin1String("INR"))
+        return QStringLiteral("₹");
+    if (upper == QLatin1String("KRW"))
+        return QStringLiteral("₩");
+    if (upper == QLatin1String("TRY"))
+        return QStringLiteral("₺");
+    if (upper == QLatin1String("BRL"))
+        return QStringLiteral("R$");
+    if (upper == QLatin1String("DKK") || upper == QLatin1String("SEK") || upper == QLatin1String("NOK") ||
+        upper == QLatin1String("ISK")) {
+        if (suffixOut)
+            *suffixOut = QStringLiteral(" kr");
+        return {};
+    }
+    if (suffixOut)
+        *suffixOut = QLatin1Char(' ') + code;
+    return {};
 }
 
 QString extendedSession(qint64 nowSec, bool hasPrePost, const QJsonObject &periods) {
@@ -85,15 +120,15 @@ QString extendedSession(qint64 nowSec, bool hasPrePost, const QJsonObject &perio
     const qint64 postStart = readInt(post.value(QStringLiteral("start")));
     const qint64 postEnd = readInt(post.value(QStringLiteral("end")));
     if (preStart >= 0 && preEnd >= 0 && nowSec >= preStart && nowSec <= preEnd)
-        return QStringLiteral("Pre-Market");
+        return QCoreApplication::translate("Backend", "Pre-Market");
     if (postStart >= 0 && postEnd >= 0 && nowSec >= postStart && nowSec <= postEnd)
-        return QStringLiteral("After Hours");
+        return QCoreApplication::translate("Backend", "After Hours");
     if (regStart >= 0 && regEnd >= 0 && nowSec >= regStart && nowSec <= regEnd)
         return {};
     if (regEnd >= 0 && nowSec > regEnd)
-        return QStringLiteral("After Hours");
+        return QCoreApplication::translate("Backend", "After Hours");
     if (preStart >= 0 && nowSec < preStart)
-        return QStringLiteral("After Hours");
+        return QCoreApplication::translate("Backend", "After Hours");
     return {};
 }
 
@@ -163,7 +198,8 @@ QString formatStockNumber(double value, bool ok) {
 QString formatStockRatio(double value, bool ok) {
     if (!ok || !qIsFinite(value))
         return dash();
-    return QString::number(value, 'f', 2);
+    const double clean = std::abs(value) < 0.005 ? 0.0 : value;
+    return QString::number(clean, 'f', 2);
 }
 
 QString formatStockPrice(double price, const QString &currency) {
@@ -174,13 +210,15 @@ QString formatStockPrice(double price, const QString &currency) {
 }
 
 QString formatStockChange(double change) {
-    const QString sign = change >= 0 ? QStringLiteral("+") : QString();
-    return sign + QString::number(change, 'f', 2);
+    const double clean = std::abs(change) < 0.005 ? 0.0 : change;
+    const QString sign = clean >= 0 ? QStringLiteral("+") : QString();
+    return sign + QString::number(clean, 'f', 2);
 }
 
 QString formatStockPercent(double percent) {
-    const QString sign = percent >= 0 ? QStringLiteral("+") : QString();
-    return sign + QString::number(percent, 'f', 2) + QLatin1Char('%');
+    const double clean = std::abs(percent) < 0.005 ? 0.0 : percent;
+    const QString sign = clean >= 0 ? QStringLiteral("+") : QString();
+    return sign + QString::number(clean, 'f', 2) + QLatin1Char('%');
 }
 
 QString formatStockVolume(qint64 volume, bool ok) {
@@ -196,24 +234,26 @@ QString formatStockVolume(qint64 volume, bool ok) {
     return QString::number(volume);
 }
 
-QString formatStockMarketCap(double value, bool ok) {
+QString formatStockMarketCap(double value, bool ok, const QString &currency) {
     if (!ok || !qIsFinite(value))
         return dash();
-    return compact(value, QStringLiteral("$"));
+    QString suffix;
+    const QString prefix = stockCurrencyPrefix(currency, &suffix);
+    return compact(value, prefix, suffix);
 }
 
 QString formatStockYield(double ratio, bool ok) {
     if (!ok || !qIsFinite(ratio))
         return dash();
     const double percent = qAbs(ratio) <= 1.0 ? ratio * 100.0 : ratio;
-    return QString::number(percent, 'f', 2) + QLatin1Char('%');
+    const double clean = std::abs(percent) < 0.005 ? 0.0 : percent;
+    return QString::number(clean, 'f', 2) + QLatin1Char('%');
 }
 
-QString formatStockChartTime(qint64 timeSec, const QString &range, const QTimeZone &zone) {
+QString formatStockChartTime(qint64 timeSec, const QString &range, const QTimeZone &zone, const QLocale &locale) {
     if (timeSec <= 0)
         return {};
     const QDateTime when = QDateTime::fromSecsSinceEpoch(timeSec, zone);
-    const QLocale locale(QLocale::English, QLocale::UnitedStates);
     QString pattern = QStringLiteral("MMM d, yyyy");
     if (range == QLatin1String("1D"))
         pattern = QStringLiteral("h:mm AP");
@@ -540,18 +580,19 @@ QVector<StockStatRow> stockQuoteStats(const StockChart &day, const StockFundamen
     const auto row = [](const QString &leftLabel, const QString &leftValue, const QString &rightLabel, const QString &rightValue) {
         return StockStatRow{leftLabel, leftValue, rightLabel, rightValue};
     };
-    return {row(QStringLiteral("Open"), formatStockNumber(day.open, day.hasOpen), QStringLiteral("High"),
-                formatStockNumber(day.high, day.hasHigh)),
-            row(QStringLiteral("Low"), formatStockNumber(day.low, day.hasLow), QStringLiteral("Vol"),
-                formatStockVolume(day.volume, day.hasVolume)),
-            row(QStringLiteral("P/E"), formatStockRatio(funds.pe, funds.hasPe), QStringLiteral("Mkt Cap"),
-                formatStockMarketCap(funds.marketCap, funds.hasMarketCap)),
-            row(QStringLiteral("EPS"), formatStockRatio(funds.eps, funds.hasEps), QStringLiteral("Yield"),
-                formatStockYield(funds.dividendYield, funds.hasYield)),
-            row(QStringLiteral("Beta"), formatStockRatio(beta, hasBeta), QStringLiteral("Avg Vol"),
-                formatStockVolume(avgVolume, hasAvgVolume)),
-            row(QStringLiteral("52W H"), formatStockNumber(day.week52High, day.hasWeek52High), QStringLiteral("52W L"),
-                formatStockNumber(day.week52Low, day.hasWeek52Low))};
+    return {row(QCoreApplication::translate("Backend", "Open"), formatStockNumber(day.open, day.hasOpen),
+                QCoreApplication::translate("Backend", "High"), formatStockNumber(day.high, day.hasHigh)),
+            row(QCoreApplication::translate("Backend", "Low"), formatStockNumber(day.low, day.hasLow),
+                QCoreApplication::translate("Backend", "Vol"), formatStockVolume(day.volume, day.hasVolume)),
+            row(QCoreApplication::translate("Backend", "P/E"), formatStockRatio(funds.pe, funds.hasPe),
+                QCoreApplication::translate("Backend", "Mkt Cap"),
+                formatStockMarketCap(funds.marketCap, funds.hasMarketCap, day.currency)),
+            row(QCoreApplication::translate("Backend", "EPS"), formatStockRatio(funds.eps, funds.hasEps),
+                QCoreApplication::translate("Backend", "Yield"), formatStockYield(funds.dividendYield, funds.hasYield)),
+            row(QCoreApplication::translate("Backend", "Beta"), formatStockRatio(beta, hasBeta),
+                QCoreApplication::translate("Backend", "Avg Vol"), formatStockVolume(avgVolume, hasAvgVolume)),
+            row(QCoreApplication::translate("Backend", "52W H"), formatStockNumber(day.week52High, day.hasWeek52High),
+                QCoreApplication::translate("Backend", "52W L"), formatStockNumber(day.week52Low, day.hasWeek52Low))};
 }
 
 QVector<StockStatRow> stockCagrStats(const StockCagr &cagr) {

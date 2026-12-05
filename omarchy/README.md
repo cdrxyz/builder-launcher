@@ -35,7 +35,7 @@ To try it without installing the package:
 ./build/builder-launcher
 ```
 
-`./bin/test` checks the account merge against the web client's rules, plus tasks, alarms, quotes, and the theme fallback.
+`./bin/test` checks the account merge against the web client's rules, verifies the i18n catalogs for duplicate, missing, or stale keys, and tests tasks, habits, alarms, timers, world clocks, podcasts, articles, weather, quotes, stocks, and theme/locale fallbacks.
 
 The top bar shows the Builder mark. Click it and a panel opens under the bar with a line to add a task, the first three open tasks, play and pause for the podcast that is on, the article that is open, and the watchlist. Enter on that line adds the task. A circle marks a task done. The row stays put, with the circle filled, for a little over a second, then slowly leaves. Click the circle again before it is gone, or press Space on that row, and the task comes back. The same pause runs on the home list and the tasks page. The title opens that page. Article speech is not on this desk, so an open article is shown as reading rather than as something playing. Clicks go through `bar/desk`, which uses this checkout's build when that binary is present.
 
@@ -48,17 +48,18 @@ After a later `git pull`, run `./bin/install` again. Sign in from Settings with 
 | Enter | Submit the command bar. With an empty bar, open or play the selection |
 | Tab | Cycle the prompt: task, note, stock, ask, slash, search |
 | `-` `+` `$` `?` `/` | Type the prefix at the start of the bar to switch mode, same as the phone |
-| `-` | Add a task. On Clock, a time such as `weekdays 7:30` saves an alarm |
+| `-` | Add a task. On Clock, a time such as `weekdays 7:30` saves an alarm, a duration such as `5m tea` starts a countdown timer, and a city or IANA name such as `zone Tokyo` adds a world clock. On Habits, a schedule such as `stretch daily` adds a habit |
 | `+` | New note |
 | `$` | On the watchlist, type a ticker or a company name. Matches replace the list. Enter adds the selected one |
 | `?` | Ask, once Include AI credentials is on |
-| `/` | Open a page: tasks, notes, podcasts, articles, videos, weather, clock, settings, keybindings. A unique prefix is enough |
+| `/` | Open a page: tasks, habits, notes, podcasts, articles, videos, weather, clock, settings, keybindings. A unique prefix is enough |
 | Up / Down | Move the selection |
 | Drag | On Tasks, Notes, and Stocks, drag a row to change its order. The circle completes a task or reopens it. A click renames a task or opens the row. Enter saves the task, Esc cancels. Done tasks stay put |
-| Space | Complete or reopen the selected task, or toggle an alarm, when the bar is empty |
+| Space | Complete or reopen the selected task, toggle a habit, alarm, or countdown timer, when the bar is empty |
 | Click a task title | Rename it. Enter saves, Esc cancels. There is no key that starts the rename |
-| Delete / Backspace | Delete the selected row when the bar is empty. On an Apple keyboard the key labeled Delete sends Backspace. A note or a podcast holds, then leaves. Press it again and the row stays |
+| Delete / Backspace | Delete the selected row when the bar is empty (tasks, habits, alarms, timers, world clocks, stocks, articles, videos). On an Apple keyboard the key labeled Delete sends Backspace. A note or a podcast holds, then leaves. Press it again and the row stays |
 | × | Hold, then delete that note or podcast. Press it again to keep the row. On an open note, the header × does this too |
+| `1`–`6` / Left / Right | On a stock chart, `1`–`6` switch between 1D/1W/1M/3M/1Y/5Y ranges and Left/Right scrub points |
 | Ctrl+P | Print the open note. Headings, lists, and emphasis are printed as formatted Markdown. The header Print button does this too |
 | Ctrl+Z / Ctrl+Shift+Z | Undo / redo a local edit. Both stay off while a title is open. Ctrl+Y also redoes |
 | `/keybindings` | Show every shortcut. `/keys`, `/shortcuts`, and `/k` do the same. `/help` does too |
@@ -66,9 +67,9 @@ After a later `git pull`, run `./bin/install` again. Sign in from Settings with 
 | ← / Cmd+[ / Alt+Left | Back. The header button, the mouse back button, and the Back key do this too |
 | → / Cmd+] / Alt+Right | Forward, same as the header button, the mouse forward button, and the Forward key |
 | Ctrl+Q | Quit. Asks first when a sync is still waiting |
-| Esc | Close the quit dialog, then the shortcuts. In a note, return to the list. Otherwise go home |
+| Esc | Close the quit dialog or shortcuts overlay, clear stock chart scrub, or step up one level (`note -> notes`, `article -> articles`, `stock -> stocks`, `show -> podcasts`, `video -> videos`, otherwise home) |
 
-`?` in the command bar asks. `/keybindings` and Ctrl+/ show the shortcuts. Enter on the stocks list opens the selected ticker's chart. Typing a ticker or a company name there lists the matches. Enter adds the highlighted one. Delete or Backspace, with an empty bar, removes the selected stock, and does the same for the stock open on its chart. On articles, `1` opens the first article. On videos, paste a YouTube link. The saved id matches the phone (`v` plus the video id). Podcast episodes use the same `showId` as the phone, so a show synced from the phone opens here.
+`?` in the command bar asks. `/keybindings` and Ctrl+/ show the shortcuts. Enter on the stocks list opens the selected ticker's chart with 1D session stats preserved across range switches. Typing a ticker or a company name there lists the matches. Enter adds the highlighted one. Delete or Backspace, with an empty bar, removes the selected stock, and does the same for the stock open on its chart. On articles, `1` opens the first article and scrolling saves your reading progress back to the vault. On videos, paste a YouTube link to play muxed video inline (or fall back to audio-only when no muxed stream is available). Podcast feeds support both RSS `<item>` and Atom `<entry>`, honor each show's newest/oldest episode order, and the now-playing bar includes `-15s`, play/pause, `+30s`, seek slider, and speed (`0.8×`–`2×`). Weather shows current conditions, feels-like, humidity, wind, UV, sunrise/sunset, AQI, hourly rows, and 7-day forecast, with a `°C`/`°F` toggle in Settings. Habits shows a 14-day completion chart. Settings also includes a local JSON backup export.
 
 ## Account
 

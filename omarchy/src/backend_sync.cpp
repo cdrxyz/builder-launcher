@@ -3,11 +3,17 @@
 #include "library.h"
 #include "merge.h"
 
+#include <QCoreApplication>
+#include <QDate>
 #include <QDateTime>
+#include <QDir>
+#include <QFileDialog>
 #include <QGuiApplication>
 #include <QJsonArray>
 #include <QPrintDialog>
 #include <QPrinter>
+#include <QSaveFile>
+#include <QStandardPaths>
 #include <QTextDocument>
 #include <QJsonDocument>
 #include <QSet>
@@ -16,6 +22,7 @@
 #include <QUrlQuery>
 #include <QWindow>
 #include <QXmlStreamReader>
+#include <algorithm>
 
 namespace {
 
@@ -29,7 +36,7 @@ QString failure(const QByteArray &body, int status, const QString &transport) {
     const QString message = objectOf(body).value(QStringLiteral("error")).toString();
     if (!message.isEmpty())
         return message;
-    return status == 0 ? QStringLiteral("Could not reach builder.cdr.xyz.") : QStringLiteral("HTTP %1").arg(status);
+    return status == 0 ? QCoreApplication::translate("Backend", "Could not reach builder.cdr.xyz.") : QStringLiteral("HTTP %1").arg(status);
 }
 
 // The server copy wins a subscribedAt tie and drops a local feed check.
@@ -237,6 +244,71 @@ void Backend::saveApiKey(const QString &key) {
     next.insert(QStringLiteral("settings"), settings);
     mutate(touchExported(next, QDateTime::currentMSecsSinceEpoch()));
     setStatus(key.trimmed().isEmpty() ? tr("Cleared the API key.") : tr("Saved the API key."));
+}
+
+void Backend::setWeatherUnits(const QString &units) {
+    const QString nextUnit = units.trimmed().toUpper() == QLatin1String("IMPERIAL") ? QStringLiteral("IMPERIAL") : QStringLiteral("METRIC");
+    if (weatherUnits() == nextUnit)
+        return;
+    auto settings = m_doc.value(QStringLiteral("settings")).toObject();
+    settings.insert(QStringLiteral("weatherUnits"), nextUnit);
+    auto next = m_doc;
+    next.insert(QStringLiteral("settings"), settings);
+    mutate(touchExported(next, QDateTime::currentMSecsSinceEpoch()));
+    publishBar();
+}
+
+bool Backend::exportBackupToPath(const QString &path) {
+    if (path.trimmed().isEmpty())
+        return false;
+    flushNoteSave();
+    QJsonObject exported = m_doc;
+    if (!m_includeAi) {
+        auto settings = exported.value(QStringLiteral("settings")).toObject();
+        if (!settings.isEmpty()) {
+            settings.remove(QStringLiteral("apiKey"));
+            settings.remove(QStringLiteral("oauthAccess"));
+            settings.remove(QStringLiteral("oauthRefresh"));
+            settings.remove(QStringLiteral("oauthAccount"));
+            settings.remove(QStringLiteral("oauthExpiresAtEpochMs"));
+            exported.insert(QStringLiteral("settings"), settings);
+        }
+    }
+    QSaveFile file(path);
+    if (!file.open(QIODevice::WriteOnly)) {
+        setStatus(tr("Could not save backup."));
+        return false;
+    }
+    file.setPermissions(QFileDevice::ReadOwner | QFileDevice::WriteOwner);
+    const QByteArray bytes = QJsonDocument(exported).toJson(QJsonDocument::Indented);
+    if (file.write(bytes) != bytes.size() || !file.commit()) {
+        setStatus(tr("Could not save backup."));
+        return false;
+    }
+    setStatus(tr("Backup saved."));
+    return true;
+}
+
+void Backend::exportBackup() {
+    QString dir = QStandardPaths::writableLocation(QStandardPaths::DownloadLocation);
+    if (dir.isEmpty())
+        dir = QDir::homePath();
+    const QString suggested = dir + QStringLiteral("/builder-launcher-backup-") +
+                              QDate::currentDate().toString(Qt::ISODate) + QStringLiteral(".json");
+    QFileDialog dialog;
+    dialog.setAcceptMode(QFileDialog::AcceptSave);
+    dialog.setWindowTitle(tr("Export backup"));
+    dialog.setNameFilter(tr("JSON files (*.json)"));
+    dialog.selectFile(suggested);
+    if (!dialog.windowHandle())
+        dialog.winId();
+    if (QWindow *window = dialog.windowHandle())
+        window->setTransientParent(QGuiApplication::focusWindow());
+    if (dialog.exec() != QDialog::Accepted)
+        return;
+    const QStringList files = dialog.selectedFiles();
+    if (!files.isEmpty())
+        exportBackupToPath(files.first());
 }
 
 void Backend::pull() { pull(false); }
@@ -534,6 +606,28 @@ void Backend::submit() {
                 setStatus(tr("Alarm saved."));
                 return;
             }
+            const auto timer = parseTimerInput(text);
+            if (timer.durationSec > 0) {
+                startTimer(timer.durationSec, timer.label);
+                clearDraft();
+                setStatus(tr("Timer started."));
+                return;
+            }
+            const bool explicitZone = text.startsWith(QLatin1String("zone "), Qt::CaseInsensitive) ||
+                                      text.startsWith(QLatin1String("tz "), Qt::CaseInsensitive);
+            if (explicitZone || !looksLikeMath(text)) {
+                QString label;
+                const QString cleaned = explicitZone ? text.section(QLatin1Char(' '), 1).trimmed() : text;
+                if (!resolveTimeZoneId(cleaned, &label).isEmpty()) {
+                    addWorldClock(cleaned);
+                    clearDraft();
+                    return;
+                }
+                if (explicitZone) {
+                    setStatus(tr("Unknown time zone."));
+                    return;
+                }
+            }
         }
         if (looksLikeMath(text)) {
             setStatus(evaluateMath(text));
@@ -703,6 +797,8 @@ void Backend::toggleSelection() {
         toggleTodo(id);
     else if (kind == QLatin1String("alarm"))
         mutate(toggleAlarm(m_doc, id, now));
+    else if (kind == QLatin1String("timer"))
+        toggleTimer(id);
 }
 
 void Backend::renameTask(const QString &id, const QString &text) {
@@ -829,6 +925,10 @@ void Backend::deleteSelection() {
         mutate(deleteHabit(m_doc, id, now));
     else if (kind == QLatin1String("alarm"))
         mutate(deleteAlarm(m_doc, id, now));
+    else if (kind == QLatin1String("timer"))
+        deleteTimer(id);
+    else if (kind == QLatin1String("zone"))
+        mutate(deleteZone(m_doc, id, now));
     else if (kind == QLatin1String("todo") || kind == QLatin1String("done"))
         mutate(deleteItem(m_doc, id, now));
     else if (kind == QLatin1String("stock"))
@@ -938,7 +1038,7 @@ void Backend::activateSelection() {
     const auto rows = visibleRows();
     const QString kind = rows.at(m_selected).toMap().value(QStringLiteral("kind")).toString();
     if (kind == QLatin1String("todo") || kind == QLatin1String("done") || kind == QLatin1String("habit") ||
-        kind == QLatin1String("habit-reminders") || kind == QLatin1String("habit-sound")) {
+        kind == QLatin1String("habit-reminders") || kind == QLatin1String("habit-sound") || kind == QLatin1String("timer")) {
         toggleSelection();
         return;
     }
@@ -955,9 +1055,19 @@ void Backend::activateSelection() {
         return;
     }
     if (kind == QLatin1String("episode")) {
-        const auto episode = findById(m_doc.value(QStringLiteral("podcasts")).toObject().value(QStringLiteral("episodes")).toArray(), id);
+        const auto pods = m_doc.value(QStringLiteral("podcasts")).toObject();
+        const auto episode = findById(pods.value(QStringLiteral("episodes")).toArray(), id);
+        const QString showId = episode.value(QStringLiteral("showId")).toString(episode.value(QStringLiteral("feedUrl")).toString());
+        QString showTitle;
+        for (const auto &value : pods.value(QStringLiteral("shows")).toArray()) {
+            const auto show = value.toObject();
+            if (show.value(QStringLiteral("feedUrl")).toString().compare(showId, Qt::CaseInsensitive) == 0) {
+                showTitle = show.value(QStringLiteral("title")).toString();
+                break;
+            }
+        }
         playUrl(episode.value(QStringLiteral("enclosureUrl")).toString(), episode.value(QStringLiteral("title")).toString(),
-                tr("Podcasts"), id);
+                showTitle.isEmpty() ? tr("Podcasts") : showTitle, id);
         return;
     }
     if (kind == QLatin1String("article")) {
@@ -1022,11 +1132,91 @@ void Backend::saveDetail(const QString &text) {
     emit changed();
 }
 
+void Backend::saveReadingProgress(double fraction) {
+    if (m_detailId.isEmpty() || m_page != QLatin1String("article"))
+        return;
+    const auto article = findById(m_doc.value(QStringLiteral("reads")).toObject().value(QStringLiteral("articles")).toArray(), m_detailId);
+    if (article.isEmpty())
+        return;
+    const qint64 duration = speechDurationMs(article.value(QStringLiteral("text")).toString());
+    if (duration <= 0)
+        return;
+    const double clamped = std::clamp(fraction, 0.0, 1.0);
+    const qint64 pos = qRound64(clamped * double(duration));
+    if (pos == articlePositionMs(m_doc, m_detailId))
+        return;
+    const qint64 now = QDateTime::currentMSecsSinceEpoch();
+    m_doc = saveArticleProgress(m_doc, m_detailId, pos, now);
+    ++m_editGen;
+    const bool wasDirty = m_dirty;
+    m_dirty = true;
+    m_vaultPending = true;
+    m_noteSaveTimer.start();
+    scheduleSync({});
+    scheduleBar();
+    if (!wasDirty)
+        emit changed();
+}
+
 void Backend::playPause() {
     if (m_player.playbackState() == QMediaPlayer::PlayingState)
         m_player.pause();
     else
         m_player.play();
+}
+
+void Backend::seekPlayback(double fraction) {
+    const qint64 dur = m_player.duration();
+    if (dur <= 0)
+        return;
+    const qint64 target = qRound64(std::clamp(fraction, 0.0, 1.0) * double(dur));
+    m_player.setPosition(target);
+    emit playbackChanged();
+}
+
+void Backend::skipPlayback(int deltaMs) {
+    if (m_nowPlaying.isEmpty())
+        return;
+    qint64 next = m_player.position() + deltaMs;
+    if (next < 0)
+        next = 0;
+    const qint64 dur = m_player.duration();
+    if (dur > 0 && next > dur)
+        next = dur;
+    m_player.setPosition(next);
+    emit playbackChanged();
+}
+
+void Backend::setPlaybackRate(double rate) {
+    const double clamped = std::clamp(rate, 0.5, 3.0);
+    if (qFuzzyCompare(m_playbackRate, clamped))
+        return;
+    m_playbackRate = clamped;
+    m_player.setPlaybackRate(m_playbackRate);
+    emit playbackChanged();
+}
+
+void Backend::toggleShowEpisodeOrder() {
+    if (m_page != QLatin1String("show") || m_detailId.isEmpty())
+        return;
+    const QString nextOrder = showEpisodeOrder() == QLatin1String("OLDEST") ? QStringLiteral("NEWEST") : QStringLiteral("OLDEST");
+    auto pods = m_doc.value(QStringLiteral("podcasts")).toObject();
+    QJsonArray shows;
+    bool updated = false;
+    for (const auto &value : pods.value(QStringLiteral("shows")).toArray()) {
+        auto show = value.toObject();
+        if (show.value(QStringLiteral("feedUrl")).toString().compare(m_detailId, Qt::CaseInsensitive) == 0) {
+            show.insert(QStringLiteral("episodeOrder"), nextOrder);
+            updated = true;
+        }
+        shows.append(show);
+    }
+    if (!updated)
+        return;
+    pods.insert(QStringLiteral("shows"), shows);
+    auto next = m_doc;
+    next.insert(QStringLiteral("podcasts"), pods);
+    mutate(touchExported(next, QDateTime::currentMSecsSinceEpoch()));
 }
 
 void Backend::playUrl(const QString &url, const QString &title, const QString &show, const QString &episodeId, bool hasVideo) {
@@ -1046,6 +1236,7 @@ void Backend::playUrl(const QString &url, const QString &title, const QString &s
     m_videoHasPicture = hasVideo;
     m_lastVideoVisible = videoVisible();
     m_player.setSource(QUrl(url));
+    m_player.setPlaybackRate(m_playbackRate);
     m_player.play();
     m_nowPlaying = title + QStringLiteral(" — ") + show;
     emit playbackChanged();
@@ -1082,51 +1273,238 @@ void Backend::checkpointPlayback(bool force, bool ended) {
         emit changed();
 }
 
+void Backend::playAlarmChime() {
+    QProcess::startDetached(QStringLiteral("canberra-gtk-play"), {QStringLiteral("-i"), QStringLiteral("alarm-clock-elapsed")});
+}
+
+void Backend::startAlarmSound() {
+    playAlarmChime();
+    if (!m_alarmSoundTimer.isActive())
+        m_alarmSoundTimer.start();
+}
+
+void Backend::stopAlarmSound() {
+    m_alarmSoundTimer.stop();
+}
+
+void Backend::showNextAlert() {
+    if (m_pendingAlerts.isEmpty()) {
+        stopAlarmSound();
+        return;
+    }
+    const PendingAlert next = m_pendingAlerts.takeFirst();
+    m_alertId = next.id;
+    m_alert = next.title;
+    m_alertTime = next.time;
+    m_alertIsTimer = next.isTimer;
+    startAlarmSound();
+    emit changed();
+    emit raiseRequested();
+}
+
+void Backend::startTimer(int seconds, const QString &label) {
+    if (seconds <= 0)
+        return;
+    const qint64 now = QDateTime::currentMSecsSinceEpoch();
+    const qint64 ms = qint64(seconds) * 1000;
+    CountdownTimer timer;
+    timer.id = QStringLiteral("t") + newId(now + m_timers.size());
+    timer.label = label.trimmed();
+    timer.durationMs = ms;
+    timer.remainingMs = ms;
+    timer.endAtMs = now + ms;
+    timer.running = true;
+    m_timers.prepend(timer);
+    updateSecondTimer();
+    if (m_page == QLatin1String("clock"))
+        rebuild();
+}
+
+void Backend::toggleTimer(const QString &id) {
+    const qint64 now = QDateTime::currentMSecsSinceEpoch();
+    bool found = false;
+    for (auto &timer : m_timers) {
+        if (timer.id != id)
+            continue;
+        found = true;
+        if (timer.running) {
+            timer.remainingMs = qMax<qint64>(0, timer.endAtMs - now);
+            timer.running = false;
+        } else if (timer.remainingMs > 0) {
+            timer.endAtMs = now + timer.remainingMs;
+            timer.running = true;
+        }
+        break;
+    }
+    if (!found)
+        return;
+    updateSecondTimer();
+    if (m_page == QLatin1String("clock"))
+        rebuild();
+}
+
+void Backend::deleteTimer(const QString &id) {
+    bool removed = false;
+    for (int i = m_timers.size() - 1; i >= 0; --i) {
+        if (m_timers.at(i).id == id) {
+            m_timers.removeAt(i);
+            removed = true;
+        }
+    }
+    if (!removed)
+        return;
+    updateSecondTimer();
+    if (m_page == QLatin1String("clock"))
+        rebuild();
+}
+
+bool Backend::addWorldClock(const QString &query) {
+    QString clean = query.trimmed();
+    if (clean.startsWith(QLatin1String("zone "), Qt::CaseInsensitive))
+        clean = clean.mid(5).trimmed();
+    else if (clean.startsWith(QLatin1String("tz "), Qt::CaseInsensitive))
+        clean = clean.mid(3).trimmed();
+    QString label;
+    const QString zoneId = resolveTimeZoneId(clean, &label);
+    if (zoneId.isEmpty()) {
+        setStatus(tr("Unknown time zone."));
+        return false;
+    }
+    mutate(addZone(m_doc, zoneId, label, QDateTime::currentMSecsSinceEpoch()));
+    setStatus(tr("World clock saved."));
+    return true;
+}
+
+void Backend::updateSecondTimer() {
+    bool anyRunning = false;
+    for (const auto &timer : m_timers) {
+        if (timer.running) {
+            anyRunning = true;
+            break;
+        }
+    }
+    if (anyRunning) {
+        if (!m_secondTimer.isActive())
+            m_secondTimer.start();
+    } else {
+        m_secondTimer.stop();
+    }
+}
+
+void Backend::tickTimers() {
+    const qint64 now = QDateTime::currentMSecsSinceEpoch();
+    bool fired = false;
+    for (int i = m_timers.size() - 1; i >= 0; --i) {
+        auto &timer = m_timers[i];
+        if (!timer.running)
+            continue;
+        const qint64 left = timer.endAtMs - now;
+        if (left > 0) {
+            timer.remainingMs = left;
+            continue;
+        }
+        const QString title = timer.label.isEmpty() ? tr("Timer") : timer.label;
+        const QString id = timer.id;
+        m_timers.removeAt(i);
+        fired = true;
+        notify(title, QStringLiteral("0:00"));
+        if (m_alertId.isEmpty()) {
+            m_alertId = id;
+            m_alert = title;
+            m_alertTime = QStringLiteral("0:00");
+            m_alertIsTimer = true;
+            startAlarmSound();
+            emit changed();
+            emit raiseRequested();
+        } else {
+            m_pendingAlerts.append(PendingAlert{id, title, QStringLiteral("0:00"), true});
+        }
+    }
+    updateSecondTimer();
+    if (m_page == QLatin1String("clock") || fired)
+        rebuild();
+}
+
 void Backend::dismissAlert() {
     if (m_alertId.isEmpty())
         return;
-    mutate(acknowledgeAlarm(m_doc, m_alertId, QDateTime::currentMSecsSinceEpoch()));
+    const QString id = m_alertId;
+    const bool isTimer = m_alertIsTimer;
     m_alert.clear();
     m_alertTime.clear();
     m_alertId.clear();
-    rebuild();
+    m_alertIsTimer = false;
+    stopAlarmSound();
+    if (!isTimer)
+        mutate(acknowledgeAlarm(m_doc, id, QDateTime::currentMSecsSinceEpoch()));
+    else
+        rebuild();
+    showNextAlert();
 }
 
 void Backend::snoozeAlert() {
     if (m_alertId.isEmpty())
         return;
-    mutate(snoozeAlarm(m_doc, m_alertId, QDateTime::currentMSecsSinceEpoch()));
+    const QString id = m_alertId;
+    const QString title = m_alert;
+    const bool isTimer = m_alertIsTimer;
     m_alert.clear();
     m_alertTime.clear();
     m_alertId.clear();
+    m_alertIsTimer = false;
+    stopAlarmSound();
+    if (isTimer)
+        startTimer(8 * 60, title);
+    else
+        mutate(snoozeAlarm(m_doc, id, QDateTime::currentMSecsSinceEpoch()));
     setStatus(tr("Snoozed 8 min."));
+    showNextAlert();
 }
 
 void Backend::checkAlarms() {
-    if (!m_alertId.isEmpty())
-        return;
     const qint64 now = QDateTime::currentMSecsSinceEpoch();
-    for (const auto &value : m_doc.value(QStringLiteral("alarms")).toArray()) {
+    bool alarmFired = false;
+    const auto alarms = m_doc.value(QStringLiteral("alarms")).toArray();
+    for (const auto &value : alarms) {
         const auto alarm = value.toObject();
         if (!alarmDue(alarm, now))
             continue;
-        m_alertId = alarm.value(QStringLiteral("id")).toString();
-        m_alert = alarm.value(QStringLiteral("label")).toString();
-        if (m_alert.isEmpty())
-            m_alert = tr("Alarm");
-        m_alertTime = formatAlarmTime(alarm.value(QStringLiteral("hour")).toInt(), alarm.value(QStringLiteral("minute")).toInt());
+        const QString id = alarm.value(QStringLiteral("id")).toString();
+        QString label = alarm.value(QStringLiteral("label")).toString();
+        if (label.isEmpty())
+            label = tr("Alarm");
+        const QString timeText = formatAlarmTime(alarm.value(QStringLiteral("hour")).toInt(), alarm.value(QStringLiteral("minute")).toInt());
         // Automated alarm firing updates lastFiredAt without pushing an undo entry.
-        m_doc = stampAlarmFired(m_doc, m_alertId, now);
+        m_doc = stampAlarmFired(m_doc, id, now);
         ++m_editGen;
         m_dirty = true;
+        alarmFired = true;
+        notify(label, timeText);
+        if (m_alertId.isEmpty()) {
+            m_alertId = id;
+            m_alert = label;
+            m_alertTime = timeText;
+            m_alertIsTimer = false;
+            startAlarmSound();
+            // The desk may be hidden for the bar. The alarm screen lives on the window.
+            emit raiseRequested();
+        } else {
+            bool alreadyQueued = (m_alertId == id);
+            for (const auto &pending : m_pendingAlerts) {
+                if (pending.id == id)
+                    alreadyQueued = true;
+            }
+            if (!alreadyQueued)
+                m_pendingAlerts.append(PendingAlert{id, label, timeText, false});
+        }
+    }
+    if (alarmFired) {
         saveVault();
         rebuild();
         scheduleSync({});
-        notify(m_alert, m_alertTime);
         emit changed();
-        // The desk may be hidden for the bar. The alarm screen lives on the window.
-        emit raiseRequested();
-        return;
+    } else if (m_page == QLatin1String("clock")) {
+        rebuild();
     }
     const auto settings = m_doc.value(QStringLiteral("settings")).toObject();
     const bool reminders = !settings.contains(QStringLiteral("habitReminders")) || settings.value(QStringLiteral("habitReminders")).toBool();

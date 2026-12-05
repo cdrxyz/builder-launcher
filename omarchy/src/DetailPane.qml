@@ -36,6 +36,27 @@ Flickable {
         return wheel.pixelDelta.y * 4
     }
     onHeightChanged: editor.placeReading()
+    onContentYChanged: {
+        if (backend.page === "article" && !editor.placing && !editor.applying && editor.scrolledKey === backend.detailKey)
+            progressTimer.restart()
+    }
+
+    function reportProgress() {
+        if (backend.page !== "article" || editor.placing || editor.applying || editor.scrolledKey !== backend.detailKey)
+            return
+        const span = Math.max(0, editor.implicitHeight - scroller.height)
+        if (span <= 0)
+            return
+        const fraction = Math.max(0, Math.min(1, (scroller.contentY - scroller.originY) / span))
+        backend.saveReadingProgress(fraction)
+    }
+
+    Timer {
+        id: progressTimer
+        interval: 600
+        repeat: false
+        onTriggered: scroller.reportProgress()
+    }
 
     WheelHandler {
         blocking: true
@@ -73,6 +94,7 @@ Flickable {
             const note = backend.page === "note"
             const article = backend.page === "article"
             if (!note && !article) {
+                progressTimer.stop()
                 placedKey = ""
                 scrolledKey = ""
                 return
@@ -82,6 +104,7 @@ Flickable {
             // A content-height signal during the fill would place, then this reset
             // would throw that place away. Clear first, and place after the fill.
             if (switched) {
+                progressTimer.stop()
                 scrolledKey = ""
                 scroller.contentY = 0
             }
