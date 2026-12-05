@@ -389,7 +389,7 @@ main.home-main {
 	align-items: flex-end;
 	gap: 4px;
 	height: 72px;
-	margin: 0.4rem 0 0.6rem;
+	margin: 0.4rem 0 0.25rem;
 }
 
 .habit-chart span {
@@ -397,6 +397,14 @@ main.home-main {
 	background: var(--accent, #d7a34a);
 	border-radius: 2px;
 	min-height: 2px;
+}
+
+.habit-chart-axis {
+	display: flex;
+	justify-content: space-between;
+	color: var(--muted);
+	font-size: 0.7rem;
+	margin: 0 0 0.5rem;
 }
 
 .weather .weather-glyph {
@@ -951,20 +959,112 @@ form.settings label {
 
 .note-preview h1,
 .note-preview h2,
-.note-preview h3 {
+.note-preview h3,
+.note-preview h4,
+.note-preview h5,
+.note-preview h6 {
 	font-size: 1rem;
 	font-weight: 600;
-	margin: 0.2rem 0 0.6rem;
+	margin: 0.35rem 0 0.55rem;
+}
+
+.note-preview h4,
+.note-preview h5,
+.note-preview h6,
+.chat-assistant h4,
+.chat-assistant h5,
+.chat-assistant h6 {
+	font-size: 0.92rem;
+	color: var(--muted);
 }
 
 .note-preview p,
-.note-preview ul {
+.note-preview ul,
+.note-preview ol {
 	margin: 0 0 0.6rem;
 }
 
-.note-preview code {
+.note-preview ul,
+.note-preview ol,
+.chat-assistant ul,
+.chat-assistant ol {
+	padding-left: 1.4rem;
+}
+
+.note-preview code,
+.chat-assistant code {
 	font: inherit;
 	color: var(--accent);
+	background: #161616;
+	padding: 0.05rem 0.25rem;
+	border-radius: 2px;
+}
+
+.note-preview pre,
+.chat-assistant pre {
+	margin: 0.55rem 0;
+	padding: 0.65rem 0.75rem;
+	background: #141414;
+	border: 1px solid var(--line);
+	overflow-x: auto;
+	line-height: 1.45;
+}
+
+.note-preview pre code,
+.chat-assistant pre code {
+	background: none;
+	padding: 0;
+	color: var(--fg);
+	font-size: 0.9rem;
+	white-space: pre;
+}
+
+.note-preview table,
+.chat-assistant table {
+	width: 100%;
+	border-collapse: collapse;
+	margin: 0.55rem 0;
+	font-size: 0.9rem;
+	display: block;
+	overflow-x: auto;
+}
+
+.note-preview th,
+.note-preview td,
+.chat-assistant th,
+.chat-assistant td {
+	border: 1px solid var(--line);
+	padding: 0.35rem 0.55rem;
+	text-align: left;
+}
+
+.note-preview th,
+.chat-assistant th {
+	color: var(--accent);
+	font-weight: 600;
+	background: #141414;
+}
+
+.note-preview blockquote,
+.chat-assistant blockquote {
+	margin: 0.55rem 0;
+	padding: 0.15rem 0 0.15rem 0.75rem;
+	border-left: 2px solid var(--accent);
+	color: var(--muted);
+}
+
+.note-preview hr,
+.chat-assistant hr {
+	border: 0;
+	border-top: 1px solid var(--line);
+	margin: 0.75rem 0;
+}
+
+.note-preview a,
+.chat-assistant a {
+	color: var(--accent);
+	text-decoration: underline;
+	text-underline-offset: 2px;
 }
 
 .empty {
@@ -1270,7 +1370,11 @@ form.settings input,
 .chat-assistant h1,
 .chat-assistant h2,
 .chat-assistant h3,
-.chat-assistant ul {
+.chat-assistant h4,
+.chat-assistant h5,
+.chat-assistant h6,
+.chat-assistant ul,
+.chat-assistant ol {
 	margin: 0.35rem 0;
 }
 
