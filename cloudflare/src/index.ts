@@ -1,5 +1,5 @@
 import { objectUrl, regionFor, sign } from '../../website/public/web/s3.js';
-import { clientIp, currentUser, handleAuth, rateLimit } from './auth';
+import { clientIp, currentUser, handleAuth, rateLimit } from './auth.ts';
 import {
 	isItunesHost,
 	isFyydHost,
@@ -16,14 +16,14 @@ import {
 	s3EndpointOk,
 	textError,
 	USER_AGENT,
-} from './safe';
+} from './safe.ts';
 import { FEED_CACHE_CONTROL } from '../../website/public/web/media.js';
-import { fyydToItunes } from './podcasts';
+import { fyydToItunes } from './podcasts.ts';
 import { extractArticle, fetchUrl, nextFetchUrl } from '../../website/public/web/reads.js';
-import { handleAi } from './ai';
-import { handleArticleAudio } from './article-audio';
-import { handleVideos } from './videos';
-import { handleVault } from './vault';
+import { handleAi } from './ai.ts';
+import { handleArticleAudio } from './article-audio.ts';
+import { handleVideos } from './videos.ts';
+import { handleVault } from './vault.ts';
 
 export interface Env {
 	ASSETS: { fetch: (request: Request) => Promise<Response> };

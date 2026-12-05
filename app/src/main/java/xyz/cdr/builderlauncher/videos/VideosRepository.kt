@@ -29,15 +29,22 @@ class VideosRepository(
     val videos: StateFlow<List<SavedVideo>> = _videos.asStateFlow()
     private val _progress = MutableStateFlow<Map<String, VideoProgress>>(emptyMap())
     val progress: StateFlow<Map<String, VideoProgress>> = _progress.asStateFlow()
+    private val _channels = MutableStateFlow<List<SavedChannel>>(emptyList())
+    val channels: StateFlow<List<SavedChannel>> = _channels.asStateFlow()
     private var deletedIds: List<String> = emptyList()
     private var deletedAt: Map<String, Long> = emptyMap()
+    private var deletedChannelIds: List<String> = emptyList()
+    private var deletedChannelsAt: Map<String, Long> = emptyMap()
 
     init {
         val stored = load()
         _videos.value = Videos.sorted(stored.videos)
         _progress.value = stored.progress.associateBy { it.videoId }
+        _channels.value = Videos.sortedChannels(stored.channels)
         deletedIds = stored.deletedIds
         deletedAt = stored.deletedAt
+        deletedChannelIds = stored.deletedChannelIds.distinct().sorted()
+        deletedChannelsAt = stored.deletedChannelsAt
     }
 
     fun exportBackup(): VideoBackup = VideoBackup(
@@ -45,13 +52,19 @@ class VideosRepository(
         progress = _progress.value.values.toList(),
         deletedIds = deletedIds,
         deletedAt = deletedAt,
+        channels = _channels.value,
+        deletedChannelIds = deletedChannelIds,
+        deletedChannelsAt = deletedChannelsAt,
     )
 
     fun importBackup(backup: VideoBackup) {
         _videos.value = Videos.sorted(backup.videos)
         _progress.value = backup.progress.associateBy { it.videoId }
+        _channels.value = Videos.sortedChannels(backup.channels)
         deletedIds = backup.deletedIds
         deletedAt = backup.deletedAt
+        deletedChannelIds = backup.deletedChannelIds.distinct().sorted()
+        deletedChannelsAt = backup.deletedChannelsAt
         persist()
     }
 
@@ -71,6 +84,24 @@ class VideosRepository(
         _progress.update { it - id }
         deletedIds = (deletedIds + id).distinct()
         deletedAt = deletedAt + (id to now)
+        persist()
+    }
+
+    fun subscribeChannel(channel: SavedChannel, now: Long = System.currentTimeMillis()) {
+        val id = channel.channelId.trim()
+        if (id.isEmpty()) return
+        _channels.value = Videos.upsertChannel(_channels.value, channel, now)
+        deletedChannelIds = Videos.deletedChannelIdsAfterAdd(deletedChannelIds, id)
+        deletedChannelsAt = Videos.deletedChannelsAtAfterAdd(deletedChannelsAt, id)
+        persist()
+    }
+
+    fun unsubscribeChannel(channelId: String, now: Long = System.currentTimeMillis()) {
+        val id = channelId.trim()
+        if (id.isEmpty()) return
+        _channels.value = Videos.sortedChannels(_channels.value.filterNot { it.channelId.trim() == id })
+        deletedChannelIds = (deletedChannelIds + id).distinct().sorted()
+        deletedChannelsAt = deletedChannelsAt + (id to now)
         persist()
     }
 

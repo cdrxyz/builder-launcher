@@ -109,6 +109,112 @@ export function chatRoot(base) {
 	return `${trimmed}/v1`;
 }
 
+const HERMES_API_PORT = 8642;
+const HERMES_WEBUI_PORT = 9119;
+const HERMES_WEBUI_PORTS = new Set([HERMES_WEBUI_PORT, 8787, 5173]);
+
+function normalizeHermesUrl(raw) {
+	const text = String(raw || '').trim().replace(/\/+$/, '');
+	if (!text) return '';
+	try {
+		const url = new URL(text);
+		if (!url.hostname) return '';
+		url.hash = '';
+		const cleanPath = url.pathname.replace(/\/+$/, '');
+		url.pathname = cleanPath || '/';
+		const out = url.toString();
+		return out.endsWith('/') && !url.search ? out.slice(0, -1) : out;
+	} catch {
+		return '';
+	}
+}
+
+function hermesEffectivePort(url) {
+	if (url.port) return Number(url.port);
+	if (url.protocol === 'https:') return 443;
+	if (url.protocol === 'http:') return 80;
+	return -1;
+}
+
+function hermesLooksLikeWebUi(raw) {
+	const norm = normalizeHermesUrl(raw);
+	if (!norm) return false;
+	try {
+		return HERMES_WEBUI_PORTS.has(hermesEffectivePort(new URL(norm)));
+	} catch {
+		return false;
+	}
+}
+
+function hermesWithPort(raw, port) {
+	const norm = normalizeHermesUrl(raw);
+	if (!norm) return '';
+	try {
+		const url = new URL(norm);
+		url.port = String(port);
+		const out = url.toString();
+		return out.endsWith('/') && !url.search ? out.slice(0, -1) : out;
+	} catch {
+		return '';
+	}
+}
+
+export function hermesApiBaseFromWeb(raw) {
+	const norm = normalizeHermesUrl(raw);
+	if (!norm) return '';
+	if (hermesLooksLikeWebUi(norm)) {
+		return hermesWithPort(norm, HERMES_API_PORT) || norm;
+	}
+	return norm;
+}
+
+export function hermesWebUrlWithPrompt(webUrl, prompt) {
+	const text = String(webUrl || '').trim();
+	if (!text) return '';
+	let url;
+	try {
+		url = new URL(text);
+		if (!url.hostname) return '';
+	} catch {
+		return '';
+	}
+	const q = String(prompt || '').trim().slice(0, 2000);
+	if (q) url.searchParams.set('q', q);
+	return url.toString();
+}
+
+export function hermesResolvedUrls(settings) {
+	const explicitWeb = normalizeHermesUrl(settings?.hermesWebUrl);
+	const explicitBase = normalizeHermesUrl(settings?.hermesBaseUrl);
+
+	let webUrl = explicitWeb;
+	if (!webUrl && explicitBase) {
+		if (hermesLooksLikeWebUi(explicitBase)) {
+			webUrl = explicitBase;
+		} else {
+			try {
+				const parsed = new URL(explicitBase);
+				webUrl = hermesEffectivePort(parsed) === HERMES_API_PORT
+					? (hermesWithPort(explicitBase, HERMES_WEBUI_PORT) || explicitBase)
+					: explicitBase;
+			} catch {
+				webUrl = explicitBase;
+			}
+		}
+	}
+
+	let apiBase = '';
+	if (explicitBase && !hermesLooksLikeWebUi(explicitBase)) {
+		apiBase = explicitBase;
+	} else if (webUrl) {
+		apiBase = hermesApiBaseFromWeb(webUrl);
+	} else if (explicitBase) {
+		apiBase = hermesApiBaseFromWeb(explicitBase);
+	}
+
+	return { webUrl, apiBase };
+}
+
 export function isPublicHttps(raw) {
 	let url;
 	try {

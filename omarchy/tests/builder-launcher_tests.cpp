@@ -167,6 +167,7 @@ private slots:
     void mathDoesNotStealABareNumber();
     void alarmParsesAWeekdayTime();
     void videoIdMatchesThePhone();
+    void videoChannelsUpsertDeleteAndMerge();
     void slashResolvesAUniquePrefix();
     void feedEpisodesUseShowId();
     void playbackWaitsTenSeconds();
@@ -303,6 +304,37 @@ void BuilderLauncherTests::videoIdMatchesThePhone() {
     QCOMPARE(savedVideoId(QStringLiteral("https://www.youtube.com/watch?v=dQw4w9WgXcQ")), QStringLiteral("vdQw4w9WgXcQ"));
     QCOMPARE(savedVideoId(QStringLiteral("https://youtu.be/dQw4w9WgXcQ")), QStringLiteral("vdQw4w9WgXcQ"));
     QCOMPARE(savedVideoId(QStringLiteral("not a video")), QString());
+}
+
+void BuilderLauncherTests::videoChannelsUpsertDeleteAndMerge() {
+    QCOMPARE(videoChannelFeedUrl(QStringLiteral("UC_x5XG1OV2P6uZZ5FSM9Ttw")),
+             QStringLiteral("https://www.youtube.com/feeds/videos.xml?channel_id=UC_x5XG1OV2P6uZZ5FSM9Ttw"));
+    QCOMPARE(videoChannelFeedUrl(QStringLiteral("   ")), QString());
+
+    auto doc = emptyDoc(100);
+    doc = upsertVideoChannel(doc, QStringLiteral("UC_B"), QStringLiteral("Beta"), QString(), 200, 210);
+    doc = upsertVideoChannel(doc, QStringLiteral("UC_A"), QStringLiteral("Alpha"), QString(), 200, 0);
+    const auto channels = doc.value(QStringLiteral("videos")).toObject().value(QStringLiteral("channels")).toArray();
+    QCOMPARE(channels.size(), 2);
+    QCOMPARE(channels.at(0).toObject().value(QStringLiteral("channelId")).toString(), QStringLiteral("UC_A"));
+    QCOMPARE(channels.at(1).toObject().value(QStringLiteral("channelId")).toString(), QStringLiteral("UC_B"));
+    QCOMPARE(channels.at(1).toObject().value(QStringLiteral("lastCheckedAt")).toDouble(), 210.0);
+
+    const auto removed = deleteVideoChannel(doc, QStringLiteral("UC_A"), 300);
+    const auto remVideos = removed.value(QStringLiteral("videos")).toObject();
+    QCOMPARE(remVideos.value(QStringLiteral("channels")).toArray().size(), 1);
+    QCOMPARE(remVideos.value(QStringLiteral("deletedChannelIds")).toArray().first().toString(), QStringLiteral("UC_A"));
+    QCOMPARE(remVideos.value(QStringLiteral("deletedChannelsAt")).toObject().value(QStringLiteral("UC_A")).toDouble(), 300.0);
+
+    const auto mergedDrop = mergeDocs(removed, doc);
+    QCOMPARE(mergedDrop.value(QStringLiteral("videos")).toObject().value(QStringLiteral("channels")).toArray().size(), 1);
+
+    const auto revived = upsertVideoChannel(removed, QStringLiteral("UC_A"), QStringLiteral("Alpha Back"), QString(), 400, 410);
+    const auto mergedRevive = mergeDocs(removed, revived);
+    const auto revChannels = mergedRevive.value(QStringLiteral("videos")).toObject().value(QStringLiteral("channels")).toArray();
+    QCOMPARE(revChannels.size(), 2);
+    QCOMPARE(revChannels.at(0).toObject().value(QStringLiteral("channelId")).toString(), QStringLiteral("UC_A"));
+    QCOMPARE(mergedRevive.value(QStringLiteral("videos")).toObject().value(QStringLiteral("deletedChannelIds")).toArray().size(), 0);
 }
 
 void BuilderLauncherTests::slashResolvesAUniquePrefix() {

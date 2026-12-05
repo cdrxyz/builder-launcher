@@ -146,6 +146,10 @@ QJsonObject saveEpisodeProgress(QJsonObject doc, const QString &episodeId, qint6
 qint64 savedResumeMs(const QJsonObject &doc, const QString &episodeId);
 QJsonObject saveVideoProgress(QJsonObject doc, const QString &videoId, qint64 positionMs, qint64 durationMs, qint64 now);
 qint64 videoResumeMs(const QJsonObject &doc, const QString &videoId);
+QString videoChannelFeedUrl(const QString &channelId);
+QJsonObject upsertVideoChannel(QJsonObject doc, const QString &channelId, const QString &title,
+                               const QString &feedUrl, qint64 now, qint64 lastCheckedAt = 0);
+QJsonObject deleteVideoChannel(QJsonObject doc, const QString &channelId, qint64 now);
 
 QJsonObject touchExported(QJsonObject doc, qint64 now);
 QJsonObject restoreLocalMedia(QJsonObject adopted, const QJsonObject &local);

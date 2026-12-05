@@ -3,19 +3,28 @@ import { readFile } from 'node:fs/promises';
 import test from 'node:test';
 import {
 	addVideo,
+	captionHostAllowed,
+	captionsEnabled,
+	channelFeedUrl,
+	deleteChannel,
 	deleteVideo,
 	mergeVideoProgress,
 	mergeVideos,
 	parsePipedSearch,
 	parsePipedStreams,
 	parseSearchResults,
+	parseSponsorBlockSegments,
 	parseVideoChapters,
+	parseYouTubeChannelFeed,
 	pickStreams,
 	playerAttempts,
 	playerRequest,
 	publicVideoError,
 	searchRequest,
+	sponsorBlockEnabled,
 	streamHostAllowed,
+	timedTextToVtt,
+	upsertChannel,
 	upsertVideoProgress,
 	videoPlaybackPlan,
 	videoProgressFor,
@@ -556,4 +565,94 @@ test('PWA wires YouTube search, NewPipe player controls, floating mini-player ou
 	assert.match(app, /function videoSettingsCard\(/);
 	assert.match(app, /'videoResolverUrl'/);
 	assert.match(css, /\.floating-video \{/);
+});
+
+test('timedTextToVtt converts srv1/srv3 XML with entities to WEBVTT and passes WEBVTT through', () => {
+	const vttIn = 'WEBVTT\n\n00:00:01.000 --> 00:00:02.000\nHi\n';
+	assert.equal(timedTextToVtt(vttIn), vttIn);
+
+	const srv1 = '<transcript><text start="1.2" dur="3.3">Hello &amp; &lt;b&gt;world&lt;/b&gt; &#39;ok&#39; &quot;yes&quot; &#x21;</text><text start="65.5">Tail cue</text></transcript>';
+	const out1 = timedTextToVtt(srv1);
+	assert.match(out1, /^WEBVTT\n\n/);
+	assert.match(out1, /00:00:01\.200 --> 00:00:04\.500\nHello & <b>world<\/b> 'ok' "yes" !/);
+	assert.match(out1, /00:01:05\.500 --> 00:01:07\.500\nTail cue/);
+
+	const srv3 = '<timedtext><body><p t="1200" d="3300"><s>One </s><s>two &amp; three</s></p></body></timedtext>';
+	const out3 = timedTextToVtt(srv3);
+	assert.match(out3, /00:00:01\.200 --> 00:00:04\.500\nOne two & three/);
+
+	assert.equal(captionHostAllowed('https://www.youtube.com/api/timedtext?v=abc'), true);
+	assert.equal(captionHostAllowed('https://rr1.googlevideo.com/timedtext'), true);
+	assert.equal(captionHostAllowed('https://piped.example.com/sub.vtt', 'https://piped.example.com'), true);
+	assert.equal(captionHostAllowed('https://evil.example.com/sub.vtt'), false);
+});
+
+test('parseSponsorBlockSegments filters invalid ranges and sorts by startSec', () => {
+	const raw = JSON.stringify([
+		{ segment: [120.5, 150.0], category: 'sponsor' },
+		{ segment: [5, 5], category: 'intro' },
+		{ segment: [20, 10], category: 'outro' },
+		{ segment: [-1, 4], category: 'intro' },
+		{ segment: [0, 8.2], category: 'intro' },
+	]);
+	assert.deepEqual(parseSponsorBlockSegments(raw), [
+		{ startSec: 0, endSec: 8.2, category: 'intro' },
+		{ startSec: 120.5, endSec: 150, category: 'sponsor' },
+	]);
+	assert.deepEqual(parseSponsorBlockSegments('not json'), []);
+});
+
+test('parseYouTubeChannelFeed parses Atom XML and channelFeedUrl builds RSS URL', () => {
+	assert.equal(channelFeedUrl('UC_x5XG1OV2P6uZZ5FSM9Ttw'), 'https://www.youtube.com/feeds/videos.xml?channel_id=UC_x5XG1OV2P6uZZ5FSM9Ttw');
+	assert.equal(channelFeedUrl(''), '');
+	const xml = `<?xml version="1.0" encoding="UTF-8"?>
+<feed xmlns:yt="http://www.youtube.com/xml/schemas/2015" xmlns:media="http://search.yahoo.com/mrss/" xmlns="http://www.w3.org/2005/Atom">
+  <yt:channelId>UC_x5XG1OV2P6uZZ5FSM9Ttw</yt:channelId>
+  <title>Wood &amp; Wire</title>
+  <entry>
+    <yt:videoId>dQw4w9WgXcQ</yt:videoId>
+    <title>Episode &quot;1&quot;</title>
+    <author><name>Wood &amp; Wire</name></author>
+    <published>2026-01-15T12:00:00+00:00</published>
+    <media:group><media:thumbnail url="https://i.ytimg.com/vi/dQw4w9WgXcQ/hqdefault.jpg"/></media:group>
+  </entry>
+</feed>`;
+	const feed = parseYouTubeChannelFeed(xml);
+	assert.equal(feed.channelId, 'UC_x5XG1OV2P6uZZ5FSM9Ttw');
+	assert.equal(feed.title, 'Wood & Wire');
+	assert.equal(feed.feedUrl, 'https://www.youtube.com/feeds/videos.xml?channel_id=UC_x5XG1OV2P6uZZ5FSM9Ttw');
+	assert.equal(feed.videos.length, 1);
+	assert.equal(feed.videos[0].id, 'dQw4w9WgXcQ');
+	assert.equal(feed.videos[0].title, 'Episode "1"');
+	assert.equal(feed.videos[0].publishedAt, Date.parse('2026-01-15T12:00:00+00:00'));
+});
+
+test('video channels upsert, delete tombstone, merge, revive, preserve in slimDoc, and settings flags default cleanly', () => {
+	assert.equal(sponsorBlockEnabled({}), true);
+	assert.equal(sponsorBlockEnabled({ sponsorBlockEnabled: false }), false);
+	assert.equal(captionsEnabled({}), false);
+	assert.equal(captionsEnabled({ captionsEnabled: true }), true);
+
+	let bag = upsertChannel({}, { channelId: 'UC_B', title: 'Beta', lastCheckedAt: 120 }, 100);
+	bag = upsertChannel(bag, { channelId: 'UC_A', title: 'Alpha' }, 100);
+	assert.deepEqual(bag.channels.map((c) => c.channelId), ['UC_A', 'UC_B']);
+
+	const removed = deleteChannel(bag, 'UC_A', 200);
+	assert.deepEqual(removed.channels.map((c) => c.channelId), ['UC_B']);
+	assert.deepEqual(removed.deletedChannelIds, ['UC_A']);
+	assert.equal(removed.deletedChannelsAt.UC_A, 200);
+
+	const mergedDrop = mergeVideos(removed, bag);
+	assert.deepEqual(mergedDrop.channels.map((c) => c.channelId), ['UC_B']);
+	assert.deepEqual(mergedDrop.deletedChannelIds, ['UC_A']);
+
+	const revived = upsertChannel(removed, { channelId: 'UC_A', title: 'Alpha Back' }, 300);
+	const mergedRevive = mergeVideos(removed, revived);
+	assert.deepEqual(mergedRevive.channels.map((c) => c.channelId), ['UC_A', 'UC_B']);
+	assert.deepEqual(mergedRevive.deletedChannelIds, []);
+
+	const slim = slimDoc({ exportedAt: 300, videos: mergedRevive });
+	assert.deepEqual(slim.videos.channels, mergedRevive.channels);
+	assert.deepEqual(slim.videos.deletedChannelIds, []);
+	assert.deepEqual(slim.videos.deletedChannelsAt, {});
 });

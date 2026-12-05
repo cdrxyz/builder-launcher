@@ -69,6 +69,8 @@ data class BuilderSettings(
     val hubRestrict: Boolean = false,
     val hubPackages: Set<String> = emptySet(),
     val videoResolverUrl: String = "",
+    val sponsorBlockEnabled: Boolean = true,
+    val captionsEnabled: Boolean = false,
 ) {
     val signedIn: Boolean get() = oauthAccess.isNotBlank() || oauthRefresh.isNotBlank()
 
@@ -170,6 +172,14 @@ class SettingsRepository(context: Context) {
         update { it.copy(lastSyncError = message.take(200), lastSyncErrorAtEpochMs = atEpochMs) }
     }
 
+    fun setSponsorBlockEnabled(enabled: Boolean) {
+        update { it.copy(sponsorBlockEnabled = enabled) }
+    }
+
+    fun setCaptionsEnabled(enabled: Boolean) {
+        update { it.copy(captionsEnabled = enabled) }
+    }
+
     fun applyBackup(restored: BackupSettings) {
         update { current ->
             accounts = ProviderAccounts.remember(accounts, current)
@@ -264,6 +274,8 @@ class SettingsRepository(context: Context) {
             hubRestrict = hubApps.restrict,
             hubPackages = hubApps.packages,
             videoResolverUrl = prefs.getString(KEY_VIDEO_RESOLVER_URL, "") ?: "",
+            sponsorBlockEnabled = prefs.getBoolean(KEY_SPONSOR_BLOCK_ENABLED, true),
+            captionsEnabled = prefs.getBoolean(KEY_CAPTIONS_ENABLED, false),
         )
     }
 
@@ -338,6 +350,8 @@ class SettingsRepository(context: Context) {
                 HubAppSelection.encodePackages(HubAppSelection(next.hubRestrict, next.hubPackages)),
             )
             .putString(KEY_VIDEO_RESOLVER_URL, next.videoResolverUrl)
+            .putBoolean(KEY_SPONSOR_BLOCK_ENABLED, next.sponsorBlockEnabled)
+            .putBoolean(KEY_CAPTIONS_ENABLED, next.captionsEnabled)
             .putString(KEY_ACCOUNTS, json.encodeToString(accounts))
             .apply()
     }
@@ -382,6 +396,8 @@ class SettingsRepository(context: Context) {
                 clockFace = restored.clockFace,
                 homeTodoCount = HomeTodos.clampPreview(restored.homeTodoCount),
                 videoResolverUrl = restored.videoResolverUrl,
+                sponsorBlockEnabled = restored.sponsorBlockEnabled,
+                captionsEnabled = restored.captionsEnabled,
             )
         }
 
@@ -431,6 +447,8 @@ class SettingsRepository(context: Context) {
         private const val KEY_HUB_RESTRICT = "hub_restrict"
         private const val KEY_HUB_PACKAGES = "hub_packages"
         private const val KEY_VIDEO_RESOLVER_URL = "video_resolver_url"
+        private const val KEY_SPONSOR_BLOCK_ENABLED = "sponsor_block_enabled"
+        private const val KEY_CAPTIONS_ENABLED = "captions_enabled"
         private const val KEY_ACCOUNTS = "provider_accounts"
 
         private fun createPrefs(context: Context): SharedPreferences {

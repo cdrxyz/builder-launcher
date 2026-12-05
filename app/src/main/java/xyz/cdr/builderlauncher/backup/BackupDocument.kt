@@ -106,6 +106,8 @@ data class BackupSettings(
     val clockFace: ClockFace = ClockFace.ANALOG,
     val homeTodoCount: Int = HomeTodos.PREVIEW,
     val videoResolverUrl: String = "",
+    val sponsorBlockEnabled: Boolean = true,
+    val captionsEnabled: Boolean = false,
 ) {
     companion object {
         fun from(settings: BuilderSettings, includeApiKey: Boolean): BackupSettings = BackupSettings(
@@ -137,6 +139,8 @@ data class BackupSettings(
             clockFace = settings.clockFace,
             homeTodoCount = settings.homeTodoCount,
             videoResolverUrl = settings.videoResolverUrl,
+            sponsorBlockEnabled = settings.sponsorBlockEnabled,
+            captionsEnabled = settings.captionsEnabled,
         )
     }
 }

@@ -37,6 +37,7 @@ object BackupMerge {
         val (pins, pinChanges) = mergePins(a.pins, b.pins, a.pinChanges, b.pinChanges)
         val (watchlist, deletedWatchAt) = mergeWatch(a.watchlist, b.watchlist, preferA, a.deletedWatchAt, b.deletedWatchAt)
         val restoredVideos = Videos.restoredIds(newer.videos)
+        val restoredChannels = Videos.restoredChannelIds(newer.videos)
         return BackupDocument(
             version = maxOf(a.version, b.version),
             exportedAt = maxOf(a.exportedAt, b.exportedAt),
@@ -54,7 +55,7 @@ object BackupMerge {
             deletedWatchAt = deletedWatchAt,
             podcasts = mergePods(a.podcasts, b.podcasts, preferA),
             reads = Reads.mergeBackup(a.reads, b.reads, Reads.restoredIds(newer.reads), preferA),
-            videos = Videos.mergeBackup(a.videos, b.videos, restoredVideos),
+            videos = Videos.mergeBackup(a.videos, b.videos, restoredVideos, restoredChannels),
             alarms = mergeAlarms(a.alarms, b.alarms).filterNot { it.id in dropAlarms },
             zones = mergeZones(a.zones, b.zones).filterNot { it.id in dropZones },
             deletedZoneIds = deletedZones,

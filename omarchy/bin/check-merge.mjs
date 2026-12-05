@@ -245,6 +245,143 @@ const cases = [
 			},
 		},
 	},
+	{
+		name: 'video channels deduplicate, merge lastCheckedAt max, sort deterministically, and survive slim',
+		a: {
+			exportedAt: 300,
+			videos: {
+				videos: [],
+				progress: [],
+				deletedIds: [],
+				deletedAt: {},
+				channels: [
+					{
+						channelId: 'UC_B',
+						title: 'Beta Newer',
+						feedUrl: 'https://www.youtube.com/feeds/videos.xml?channel_id=UC_B',
+						subscribedAt: 200,
+						lastCheckedAt: 250,
+					},
+					{
+						channelId: 'UC_A',
+						title: 'Alpha',
+						feedUrl: 'https://www.youtube.com/feeds/videos.xml?channel_id=UC_A',
+						subscribedAt: 200,
+						lastCheckedAt: 180,
+					},
+				],
+				deletedChannelIds: [],
+				deletedChannelsAt: {},
+			},
+		},
+		b: {
+			exportedAt: 280,
+			videos: {
+				videos: [],
+				progress: [],
+				deletedIds: [],
+				deletedAt: {},
+				channels: [
+					{
+						channelId: 'UC_B',
+						title: 'Beta Older',
+						feedUrl: 'https://www.youtube.com/feeds/videos.xml?channel_id=UC_B',
+						subscribedAt: 150,
+						lastCheckedAt: 310,
+					},
+					{
+						channelId: 'UC_C',
+						title: 'Charlie',
+						feedUrl: 'https://www.youtube.com/feeds/videos.xml?channel_id=UC_C',
+						subscribedAt: 290,
+					},
+				],
+				deletedChannelIds: [],
+				deletedChannelsAt: {},
+			},
+		},
+	},
+	{
+		name: 'deleted video channel tombstone wins over older subscribe and sorts deletedChannelIds',
+		a: {
+			exportedAt: 200,
+			videos: {
+				videos: [],
+				progress: [],
+				deletedIds: [],
+				deletedAt: {},
+				channels: [],
+				deletedChannelIds: ['UC_Z', 'UC_A'],
+				deletedChannelsAt: { UC_Z: 200, UC_A: 200 },
+			},
+		},
+		b: {
+			exportedAt: 500,
+			videos: {
+				videos: [],
+				progress: [],
+				deletedIds: [],
+				deletedAt: {},
+				channels: [
+					{
+						channelId: 'UC_Z',
+						title: 'Gone Z',
+						feedUrl: 'https://www.youtube.com/feeds/videos.xml?channel_id=UC_Z',
+						subscribedAt: 150,
+					},
+					{
+						channelId: 'UC_A',
+						title: 'Equal Stamp Dropped',
+						feedUrl: 'https://www.youtube.com/feeds/videos.xml?channel_id=UC_A',
+						subscribedAt: 200,
+					},
+					{
+						channelId: 'UC_KEEP',
+						title: 'Kept',
+						feedUrl: 'https://www.youtube.com/feeds/videos.xml?channel_id=UC_KEEP',
+						subscribedAt: 120,
+					},
+				],
+				deletedChannelIds: [],
+				deletedChannelsAt: {},
+			},
+		},
+	},
+	{
+		name: 're-subscribing to a video channel revives it and clears its tombstone',
+		a: {
+			exportedAt: 400,
+			videos: {
+				videos: [],
+				progress: [],
+				deletedIds: [],
+				deletedAt: {},
+				channels: [
+					{
+						channelId: 'UC_REVIVE',
+						title: 'Revived Channel',
+						feedUrl: 'https://www.youtube.com/feeds/videos.xml?channel_id=UC_REVIVE',
+						subscribedAt: 350,
+						lastCheckedAt: 360,
+					},
+				],
+				deletedChannelIds: [],
+				deletedChannelsAt: {},
+			},
+		},
+		b: {
+			exportedAt: 300,
+			videos: {
+				videos: [],
+				progress: [],
+				deletedIds: [],
+				deletedAt: {},
+				channels: [],
+				deletedChannelIds: ['UC_REVIVE', 'UC_STILL_GONE'],
+				deletedChannelsAt: { UC_REVIVE: 250, UC_STILL_GONE: 260 },
+			},
+		},
+	},
 ];
 
 function pack(entry) {

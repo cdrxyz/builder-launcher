@@ -21,6 +21,14 @@ function restoredVideoIds(doc) {
 		.filter((id) => id && !deleted.has(id));
 }
 
+function restoredChannelIds(doc) {
+	const bag = doc?.videos || {};
+	const deleted = new Set((bag.deletedChannelIds || []).map(String));
+	return (bag.channels || [])
+		.map((item) => String(item?.channelId || ''))
+		.filter((id) => id && !deleted.has(id));
+}
+
 function mergeStampMap(a, b, normalizeKey = (k) => k) {
 	const out = {};
 	for (const src of [a, b]) {
@@ -387,6 +395,9 @@ export function slimDoc(doc) {
 			progress: videos.progress || [],
 			deletedIds: videos.deletedIds || [],
 			deletedAt: videos.deletedAt && typeof videos.deletedAt === 'object' ? videos.deletedAt : {},
+			channels: videos.channels || [],
+			deletedChannelIds: videos.deletedChannelIds || [],
+			deletedChannelsAt: videos.deletedChannelsAt && typeof videos.deletedChannelsAt === 'object' ? videos.deletedChannelsAt : {},
 		},
 	});
 }
@@ -515,7 +526,7 @@ export function mergeDocs(a, b) {
 		deletedWatchAt: watchMerge.deletedWatchAt,
 		podcasts: mergePods(a.podcasts, b.podcasts, preferA),
 		reads: mergeReads(a.reads, b.reads, { restoredIds: restoredArticleIds(newer), preferA }),
-		videos: mergeVideos(a.videos, b.videos, restoredVideoIds(newer)),
+		videos: mergeVideos(a.videos, b.videos, restoredVideoIds(newer), restoredChannelIds(newer)),
 		alarms: mergeAlarms(a.alarms, b.alarms).filter((alarm) => !dropAlarms.has(String(alarm.id))),
 		zones: mergeById(a.zones, b.zones).filter((zone) => !dropZones.has(String(zone.id))),
 		deletedZoneIds,
@@ -539,7 +550,7 @@ export function emptyDoc(now = Date.now()) {
 		watchlist: [],
 		podcasts: { shows: [], episodes: [], progress: [], deletedShowAt: {} },
 		reads: { articles: [], progress: [], deletedIds: [], deletedAt: {} },
-		videos: { videos: [], progress: [], deletedIds: [], deletedAt: {} },
+		videos: { videos: [], progress: [], deletedIds: [], deletedAt: {}, channels: [], deletedChannelIds: [], deletedChannelsAt: {} },
 		habits: [],
 		habitMarks: [],
 		deletedHabitIds: [],
