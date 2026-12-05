@@ -117,6 +117,11 @@ QJsonArray parseFeedEpisodes(const QByteArray &xml, const QString &feedUrl);
 QStringList feedsToRefresh(const QJsonObject &doc, qint64 now, const QString &openFeed, qint64 staleMs = 30LL * 60 * 1000);
 
 qint64 speechDurationMs(const QString &text);
+QString fnv1a64Hex(const QString &text);
+QString speechHash(const QString &text);
+QStringList storedPieces(const QString &text);
+QStringList articleVoiceIds();
+QString normalizeArticleVoice(const QString &raw);
 qint64 articlePositionMs(const QJsonObject &doc, const QString &articleId);
 double articleReadingFraction(const QJsonObject &doc, const QString &articleId);
 QJsonObject saveArticleProgress(QJsonObject doc, const QString &articleId, qint64 positionMs, qint64 now);

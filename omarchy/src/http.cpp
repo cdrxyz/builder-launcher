@@ -28,11 +28,13 @@ void Http::request(const QString &method, const QUrl &url, const QByteArray &bod
 }
 
 void Http::request(const QString &method, const QUrl &url, const QByteArray &body, const QString &token,
-                   const QByteArray &accept, int timeoutMs, Chunk onChunk, StreamDone done) {
+                   const QByteArray &accept, int timeoutMs, Chunk onChunk, StreamDone done,
+                   const QString &userAgent) {
     if (m_destroying)
         return;
     QNetworkRequest request(url);
-    request.setHeader(QNetworkRequest::UserAgentHeader, QStringLiteral("BuilderLauncher/0.1.0"));
+    request.setHeader(QNetworkRequest::UserAgentHeader,
+                      userAgent.isEmpty() ? QStringLiteral("BuilderLauncher/0.1.0") : userAgent);
     request.setRawHeader("accept", accept.isEmpty() ? QByteArrayLiteral("application/json") : accept);
     if (!body.isEmpty())
         request.setHeader(QNetworkRequest::ContentTypeHeader, QStringLiteral("application/json"));

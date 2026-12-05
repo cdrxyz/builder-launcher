@@ -180,5 +180,85 @@ Flickable {
                 onClicked: backend.exportBackup()
             }
         }
+        Label { text: qsTr("Encrypted S3 backup"); color: "#9a9aa3"; Layout.topMargin: 4 }
+        TextField {
+            id: s3Endpoint
+            property string savedVal: backend.s3Endpoint
+            placeholderText: qsTr("S3 endpoint URL")
+            text: savedVal
+            Material.accent: theme.accent
+            Layout.fillWidth: true
+            onSavedValChanged: if (!activeFocus) text = savedVal
+        }
+        TextField {
+            id: s3Bucket
+            property string savedVal: backend.s3Bucket
+            placeholderText: qsTr("Bucket")
+            text: savedVal
+            Material.accent: theme.accent
+            Layout.fillWidth: true
+            onSavedValChanged: if (!activeFocus) text = savedVal
+        }
+        TextField {
+            id: s3AccessKey
+            property string savedVal: backend.s3AccessKey
+            placeholderText: qsTr("Access key")
+            text: savedVal
+            Material.accent: theme.accent
+            Layout.fillWidth: true
+            onSavedValChanged: if (!activeFocus) text = savedVal
+        }
+        TextField {
+            id: s3SecretKey
+            property string savedVal: backend.s3SecretKey
+            placeholderText: qsTr("Secret key")
+            echoMode: TextInput.Password
+            text: savedVal
+            Material.accent: theme.accent
+            Layout.fillWidth: true
+            onSavedValChanged: if (!activeFocus) text = savedVal
+        }
+        TextField {
+            id: s3EncryptionKey
+            property string savedVal: backend.s3EncryptionKey
+            placeholderText: qsTr("Encryption key")
+            echoMode: TextInput.Password
+            text: savedVal
+            Material.accent: theme.accent
+            Layout.fillWidth: true
+            onSavedValChanged: if (!activeFocus) text = savedVal
+        }
+        Flow {
+            Layout.fillWidth: true
+            spacing: 8
+            Button {
+                text: qsTr("Save S3")
+                enabled: !backend.syncing
+                Material.accent: theme.accent
+                onClicked: backend.saveS3Config(s3Endpoint.text, s3Bucket.text, s3AccessKey.text, s3SecretKey.text, s3EncryptionKey.text)
+            }
+            Button {
+                text: qsTr("S3 Pull")
+                enabled: !backend.syncing
+                onClicked: {
+                    backend.saveS3Config(s3Endpoint.text, s3Bucket.text, s3AccessKey.text, s3SecretKey.text, s3EncryptionKey.text)
+                    backend.s3Pull()
+                }
+            }
+            Button {
+                text: qsTr("S3 Push")
+                enabled: !backend.syncing
+                onClicked: {
+                    backend.saveS3Config(s3Endpoint.text, s3Bucket.text, s3AccessKey.text, s3SecretKey.text, s3EncryptionKey.text)
+                    backend.s3Push()
+                }
+            }
+        }
+        Label {
+            text: qsTr("S3 credentials stay on this desk and are never synced into the vault.")
+            wrapMode: Text.WordWrap
+            color: "#9a9aa3"
+            Layout.fillWidth: true
+        }
     }
 }

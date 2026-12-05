@@ -104,8 +104,12 @@ QString aqiCategory(int aqi) {
 
 } // namespace
 
-Backend::Backend(QObject *parent) : QObject(parent), m_audio(this), m_player(this), m_locale(deskLocale()) {
+Backend::Backend(QObject *parent)
+    : QObject(parent), m_audio(this), m_player(this), m_videoPlayer(this), m_locale(deskLocale()) {
     m_player.setAudioOutput(&m_audio);
+    m_videoPlayer.setAudioOutput(nullptr);
+    m_videoSyncTimer.setInterval(500);
+    connect(&m_videoSyncTimer, &QTimer::timeout, this, &Backend::syncSplitVideo);
     m_syncTimer.setSingleShot(true);
     connect(&m_syncTimer, &QTimer::timeout, this, &Backend::syncIfDue);
     m_backgroundSync.setInterval(int(BACKGROUND_SYNC_MS));
@@ -130,6 +134,20 @@ Backend::Backend(QObject *parent) : QObject(parent), m_audio(this), m_player(thi
     m_stockSearchTimer.setInterval(280);
     connect(&m_stockSearchTimer, &QTimer::timeout, this, &Backend::runStockSearch);
     connect(&m_player, &QMediaPlayer::playbackStateChanged, this, [this](QMediaPlayer::PlaybackState state) {
+        if (m_splitVideo) {
+            if (state == QMediaPlayer::PlayingState) {
+                if (m_videoPlayer.playbackState() != QMediaPlayer::PlayingState)
+                    m_videoPlayer.play();
+                if (!m_videoSyncTimer.isActive())
+                    m_videoSyncTimer.start();
+            } else if (state == QMediaPlayer::PausedState) {
+                m_videoPlayer.pause();
+                m_videoSyncTimer.stop();
+            } else {
+                m_videoPlayer.stop();
+                m_videoSyncTimer.stop();
+            }
+        }
         if (state != QMediaPlayer::PlayingState)
             checkpointPlayback(true, false);
         scheduleBar();
@@ -148,12 +166,34 @@ Backend::Backend(QObject *parent) : QObject(parent), m_audio(this), m_player(thi
             const qint64 resume = m_resumeMs;
             m_resumeMs = 0;
             m_player.setPosition(resume);
+            if (m_splitVideo)
+                m_videoPlayer.setPosition(resume);
         }
-        if (status == QMediaPlayer::EndOfMedia)
-            checkpointPlayback(true, true);
+        if (status == QMediaPlayer::EndOfMedia) {
+            if (!m_articleAudioId.isEmpty()) {
+                onArticlePieceEnded();
+            } else {
+                if (m_splitVideo)
+                    stopVideoPlayer();
+                checkpointPlayback(true, true);
+            }
+        }
     });
     connect(&m_player, &QMediaPlayer::errorOccurred, this, [this](QMediaPlayer::Error, const QString &message) {
         setStatus(message.isEmpty() ? tr("Playback failed.") : message);
+    });
+    connect(&m_videoPlayer, &QMediaPlayer::mediaStatusChanged, this, [this](QMediaPlayer::MediaStatus status) {
+        if (!m_splitVideo)
+            return;
+        if (status == QMediaPlayer::LoadedMedia || status == QMediaPlayer::BufferedMedia) {
+            const qint64 pos = m_player.position();
+            if (pos > 0 && qAbs(m_videoPlayer.position() - pos) > 250)
+                m_videoPlayer.setPosition(pos);
+            if (m_player.playbackState() == QMediaPlayer::PlayingState &&
+                m_videoPlayer.playbackState() != QMediaPlayer::PlayingState) {
+                m_videoPlayer.play();
+            }
+        }
     });
     loadLocal();
     rebuild();
@@ -162,7 +202,23 @@ Backend::Backend(QObject *parent) : QObject(parent), m_audio(this), m_player(thi
 Backend::~Backend() {
     stopAlarmSound();
     m_secondTimer.stop();
+    m_videoSyncTimer.stop();
+    if (m_ytDlpResolveProc) {
+        m_ytDlpResolveProc->disconnect(this);
+        m_ytDlpResolveProc->kill();
+        m_ytDlpResolveProc->waitForFinished(500);
+        m_ytDlpResolveProc = nullptr;
+    }
+    if (m_ytDlpSearchProc) {
+        m_ytDlpSearchProc->disconnect(this);
+        m_ytDlpSearchProc->kill();
+        m_ytDlpSearchProc->waitForFinished(500);
+        m_ytDlpSearchProc = nullptr;
+    }
     flushNoteSave();
+    m_videoPlayer.stop();
+    m_videoPlayer.setVideoSink(nullptr);
+    m_videoPlayer.setAudioOutput(nullptr);
     m_player.stop();
     m_player.setVideoSink(nullptr);
     m_player.setAudioOutput(nullptr);
@@ -174,7 +230,14 @@ Backend::~Backend() {
 }
 
 void Backend::setVideoSink(QObject *sink) {
-    m_player.setVideoSink(qobject_cast<QVideoSink *>(sink));
+    m_activeVideoSink = qobject_cast<QVideoSink *>(sink);
+    if (m_splitVideo) {
+        m_player.setVideoSink(nullptr);
+        m_videoPlayer.setVideoSink(m_activeVideoSink);
+    } else {
+        m_videoPlayer.setVideoSink(nullptr);
+        m_player.setVideoSink(m_activeVideoSink);
+    }
 }
 
 void Backend::refreshLocale() {
@@ -251,10 +314,17 @@ void Backend::loadLocal() {
     m_token = session.value(QStringLiteral("token")).toString();
     m_refresh = session.value(QStringLiteral("refreshToken")).toString();
     m_includeAi = session.value(QStringLiteral("includeAi")).toBool();
+    const QString savedVoice = session.value(QStringLiteral("articleVoice")).toString();
+    if (!savedVoice.isEmpty())
+        m_articleVoice = normalizeArticleVoice(savedVoice);
+    m_s3 = loadS3Config(dataDir() + QStringLiteral("/s3.json"));
     const auto vault = readObject(dataDir() + QStringLiteral("/vault.json"));
     m_doc = vault.value(QStringLiteral("document")).toObject();
     if (m_doc.isEmpty())
         m_doc = emptyDoc(QDateTime::currentMSecsSinceEpoch());
+    const QString docVoice = m_doc.value(QStringLiteral("reads")).toObject().value(QStringLiteral("voice")).toString();
+    if (!docVoice.isEmpty())
+        m_articleVoice = normalizeArticleVoice(docVoice);
     m_revision = vault.value(QStringLiteral("revision")).toInt();
     m_dirty = vault.value(QStringLiteral("dirty")).toBool();
 }
@@ -281,6 +351,7 @@ void Backend::saveSession() {
     payload.insert(QStringLiteral("token"), m_token);
     payload.insert(QStringLiteral("refreshToken"), m_refresh);
     payload.insert(QStringLiteral("includeAi"), m_includeAi);
+    payload.insert(QStringLiteral("articleVoice"), articleVoice());
     writePrivate(dataDir() + QStringLiteral("/session.json"), QJsonDocument(payload).toJson(QJsonDocument::Compact));
 }
 
@@ -479,12 +550,17 @@ void Backend::publishBar() {
         const int split = m_nowPlaying.indexOf(QStringLiteral(" — "));
         media.title = split < 0 ? m_nowPlaying : m_nowPlaying.left(split);
         media.detail = split < 0 ? QString() : m_nowPlaying.mid(split + 3);
-        media.kind = QStringLiteral("episode");
+        if (!m_articleAudioId.isEmpty()) {
+            media.id = m_articleAudioId;
+            media.kind = QStringLiteral("article");
+        } else {
+            media.kind = QStringLiteral("episode");
+        }
         media.playing = playing();
         media.position = positionLabel();
     }
     BarMedia reading;
-    if (m_page == QLatin1String("article") && !m_detailId.isEmpty()) {
+    if (m_page == QLatin1String("article") && !m_detailId.isEmpty() && m_detailId != m_articleAudioId) {
         const auto article =
             findById(m_doc.value(QStringLiteral("reads")).toObject().value(QStringLiteral("articles")).toArray(), m_detailId);
         reading.id = m_detailId;
@@ -596,6 +672,7 @@ bool Backend::handleBar(const QJsonObject &command) {
             m_detailId = id;
             m_page = QStringLiteral("article");
             rebuild();
+            probeArticleAudio(id, false);
         }
     } else if (!page.isEmpty()) {
         go(page);
@@ -725,6 +802,61 @@ QString Backend::episodePlace(const QJsonObject &episode) const {
     return {};
 }
 
+QString Backend::videoPlace(const QJsonObject &video) const {
+    const QString id = video.value(QStringLiteral("id")).toString();
+    const qint64 savedDuration = qint64(video.value(QStringLiteral("durationMs")).toDouble());
+    for (const auto &value : m_doc.value(QStringLiteral("videos")).toObject().value(QStringLiteral("progress")).toArray()) {
+        const auto row = value.toObject();
+        if (row.value(QStringLiteral("videoId")).toString() != id)
+            continue;
+        const qint64 duration = qint64(row.value(QStringLiteral("durationMs")).toDouble(double(savedDuration)));
+        const qint64 pos = qint64(row.value(QStringLiteral("positionMs")).toDouble());
+        if (pos > 0 && duration > 0)
+            return placeLabel(pos, duration);
+    }
+    return savedDuration > 0 ? clockText(savedDuration) : QString();
+}
+
+QVariantList Backend::videoQualities() const {
+    QVariantList list;
+    for (const auto &q : m_resolvedVideo.qualities) {
+        list.append(QVariantMap{{QStringLiteral("label"), q.label}, {QStringLiteral("height"), q.height}});
+    }
+    return list;
+}
+
+QVariantList Backend::videoChapters() const {
+    QVariantList list;
+    for (const auto &ch : m_resolvedVideo.chapters) {
+        list.append(QVariantMap{{QStringLiteral("title"), ch.title},
+                                {QStringLiteral("startMs"), double(ch.startMs)},
+                                {QStringLiteral("timeLabel"), clockText(ch.startMs)}});
+    }
+    return list;
+}
+
+QString Backend::articleVoice() const {
+    const QString docVoice = m_doc.value(QStringLiteral("reads")).toObject().value(QStringLiteral("voice")).toString();
+    if (!docVoice.isEmpty())
+        return normalizeArticleVoice(docVoice);
+    return normalizeArticleVoice(m_articleVoice);
+}
+
+void Backend::toggleNotePreview() {
+    setNotePreview(!m_notePreview);
+}
+
+void Backend::setNotePreview(bool on) {
+    if (m_notePreview == on)
+        return;
+    if (on) {
+        flushNoteSave();
+        setComposing(false);
+    }
+    m_notePreview = on;
+    emit changed();
+}
+
 QString Backend::title() const {
     const QString page = m_page;
     if (page == QLatin1String("home"))
@@ -784,8 +916,11 @@ QString Backend::commandHint() const {
         return tr("Ask");
     if (m_prompt == QLatin1String("/"))
         return tr("Command");
-    if (m_prompt == QLatin1String(">"))
+    if (m_prompt == QLatin1String(">")) {
+        if (m_page == QLatin1String("videos"))
+            return tr("Search YouTube or paste URL");
         return tr("Search");
+    }
     return {};
 }
 
@@ -815,7 +950,8 @@ QStringList Backend::shortcutRows() const {
             tr("On a stock chart, 1–6 switch range and Left/Right scrub points"),
             tr("Drag a row on Tasks, Notes, or Stocks to reorder it. The circle completes or restores a task. A click renames a task or opens the row"),
             tr("The × on a note or a podcast holds the row, then removes it. Press it again to keep the row"),
-            tr("Ctrl+P prints the open note, with headings, lists, and emphasis")};
+            tr("Ctrl+P prints the open note, with headings, lists, and emphasis"),
+            tr("Ctrl+E toggles Markdown preview on the open note")};
 }
 
 bool Backend::Place::operator==(const Place &other) const {
@@ -892,6 +1028,9 @@ void Backend::travel(int delta) {
     stopStockSearch();
     m_showPodcastHits = place.podcastHits;
     m_podcastHits = place.podcastHits ? place.hits : QVariantList{};
+    m_showVideoHits = false;
+    m_videoHits.clear();
+    m_notePreview = false;
     m_page = place.page;
     m_selected = 0;
     m_detailId = place.detailId;
@@ -911,6 +1050,8 @@ void Backend::travel(int delta) {
             m_stockRange = place.stockRange;
         beginStockLoad();
     }
+    if (place.page == QLatin1String("article") && !m_detailId.isEmpty())
+        probeArticleAudio(m_detailId, false);
 }
 
 void Backend::dropNoteHistory(const QString &id) {
@@ -1042,6 +1183,12 @@ void Backend::navigateUp() {
         go(QStringLiteral("podcasts"));
         return;
     }
+    if (m_page == QLatin1String("videos") && m_showVideoHits) {
+        m_showVideoHits = false;
+        m_videoHits.clear();
+        rebuild();
+        return;
+    }
     if (m_page == QLatin1String("video")) {
         go(QStringLiteral("videos"));
         return;
@@ -1057,6 +1204,9 @@ void Backend::go(const QString &page) {
     stopStockSearch();
     m_showPodcastHits = false;
     m_podcastHits.clear();
+    m_showVideoHits = false;
+    m_videoHits.clear();
+    m_notePreview = false;
     m_page = page;
     m_selected = 0;
     m_editingHabitId.clear();
@@ -1429,11 +1579,13 @@ void Backend::rebuild() {
     } else if (m_page == QLatin1String("article")) {
         const auto article = findById(m_doc.value(QStringLiteral("reads")).toObject().value(QStringLiteral("articles")).toArray(), m_detailId);
         m_detail = article.value(QStringLiteral("text")).toString();
+    } else if (m_page == QLatin1String("videos") && m_showVideoHits) {
+        m_rows = m_videoHits;
     } else if (m_page == QLatin1String("videos")) {
         for (const auto &value : m_doc.value(QStringLiteral("videos")).toObject().value(QStringLiteral("videos")).toArray()) {
             const auto video = value.toObject();
             add(row(video.value(QStringLiteral("id")).toString(), video.value(QStringLiteral("title")).toString(),
-                    video.value(QStringLiteral("author")).toString(), {}, QStringLiteral("video")));
+                    video.value(QStringLiteral("author")).toString(), videoPlace(video), QStringLiteral("video")));
         }
     } else if (m_page == QLatin1String("chat")) {
         const auto chats = m_doc.value(QStringLiteral("chats")).toArray();
@@ -1469,8 +1621,10 @@ void Backend::rebuild() {
     emit rowsChanged();
     emit changed();
     const bool nextVideoVisible = videoVisible();
-    if (nextVideoVisible != m_lastVideoVisible) {
+    const bool nextVideoFloating = videoFloatingActive();
+    if (nextVideoVisible != m_lastVideoVisible || nextVideoFloating != m_lastVideoFloating) {
         m_lastVideoVisible = nextVideoVisible;
+        m_lastVideoFloating = nextVideoFloating;
         emit playbackChanged();
     }
     scheduleBar();

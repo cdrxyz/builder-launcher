@@ -8,13 +8,18 @@
 #include <QAudioOutput>
 #include <QMediaPlayer>
 #include <QObject>
+#include <QPointer>
+#include <QProcess>
 #include <QSet>
 #include <QTimer>
 #include <QVariantList>
+#include <QVideoSink>
 #include <QVector>
 
 #include "http.h"
 #include "library.h"
+#include "s3.h"
+#include "video_extractor.h"
 
 class BuilderLauncherTests;
 
@@ -43,6 +48,23 @@ class Backend : public QObject {
     Q_PROPERTY(bool playbackSeekable READ playbackSeekable NOTIFY playbackChanged)
     Q_PROPERTY(double playbackRate READ playbackRate NOTIFY playbackChanged)
     Q_PROPERTY(bool videoVisible READ videoVisible NOTIFY playbackChanged)
+    Q_PROPERTY(QVariantList videoQualities READ videoQualities NOTIFY playbackChanged)
+    Q_PROPERTY(QString videoQuality READ videoQuality NOTIFY playbackChanged)
+    Q_PROPERTY(bool videoAudioOnly READ videoAudioOnly NOTIFY playbackChanged)
+    Q_PROPERTY(bool videoPoppedOut READ videoPoppedOut NOTIFY playbackChanged)
+    Q_PROPERTY(bool videoFloatingActive READ videoFloatingActive NOTIFY playbackChanged)
+    Q_PROPERTY(QVariantList videoChapters READ videoChapters NOTIFY playbackChanged)
+    Q_PROPERTY(QString articleAudioStatus READ articleAudioStatus NOTIFY playbackChanged)
+    Q_PROPERTY(QString articleAudioError READ articleAudioError NOTIFY playbackChanged)
+    Q_PROPERTY(QString articleVoice READ articleVoice NOTIFY changed)
+    Q_PROPERTY(QStringList articleVoices READ articleVoices CONSTANT)
+    Q_PROPERTY(bool articlePlaying READ articlePlaying NOTIFY playbackChanged)
+    Q_PROPERTY(bool notePreview READ notePreview NOTIFY changed)
+    Q_PROPERTY(QString s3Endpoint READ s3Endpoint NOTIFY changed)
+    Q_PROPERTY(QString s3Bucket READ s3Bucket NOTIFY changed)
+    Q_PROPERTY(QString s3AccessKey READ s3AccessKey NOTIFY changed)
+    Q_PROPERTY(QString s3SecretKey READ s3SecretKey NOTIFY changed)
+    Q_PROPERTY(QString s3EncryptionKey READ s3EncryptionKey NOTIFY changed)
     Q_PROPERTY(QString showEpisodeOrder READ showEpisodeOrder NOTIFY changed)
     Q_PROPERTY(QVariantList menu READ menu NOTIFY rowsChanged)
     Q_PROPERTY(bool menuOpen READ menuOpen NOTIFY rowsChanged)
@@ -102,7 +124,31 @@ public:
     double playbackPosition() const;
     bool playbackSeekable() const { return m_player.duration() > 0; }
     double playbackRate() const { return m_playbackRate; }
-    bool videoVisible() const { return m_page == QLatin1String("video") && m_videoHasPicture; }
+    bool videoVisible() const {
+        return m_page == QLatin1String("video") && m_videoHasPicture && !m_videoAudioOnly && !m_videoPoppedOut;
+    }
+    QVariantList videoQualities() const;
+    QString videoQuality() const { return m_videoQuality; }
+    bool videoAudioOnly() const { return m_videoAudioOnly; }
+    bool videoPoppedOut() const { return m_videoPoppedOut; }
+    bool videoFloatingActive() const {
+        return !m_videoId.isEmpty() && m_videoHasPicture && !m_videoAudioOnly && m_page != QLatin1String("video") &&
+               !m_videoPoppedOut;
+    }
+    QVariantList videoChapters() const;
+    QString articleAudioStatus() const { return m_articleAudioStatus; }
+    QString articleAudioError() const { return m_articleAudioError; }
+    QString articleVoice() const;
+    QStringList articleVoices() const { return articleVoiceIds(); }
+    bool articlePlaying() const {
+        return !m_articleAudioId.isEmpty() && m_articleAudioId == m_detailId && playing();
+    }
+    bool notePreview() const { return m_notePreview; }
+    QString s3Endpoint() const { return m_s3.endpoint; }
+    QString s3Bucket() const { return m_s3.bucket; }
+    QString s3AccessKey() const { return m_s3.accessKey; }
+    QString s3SecretKey() const { return m_s3.secretKey; }
+    QString s3EncryptionKey() const { return m_s3.encryptionKey; }
     QString showEpisodeOrder() const;
     QVariantList menu() const { return m_menu; }
     bool menuOpen() const { return m_prompt == QLatin1String("/"); }
@@ -178,6 +224,22 @@ public:
     Q_INVOKABLE void seekPlayback(double fraction);
     Q_INVOKABLE void skipPlayback(int deltaMs);
     Q_INVOKABLE void setPlaybackRate(double rate);
+    Q_INVOKABLE void seekToMs(qint64 ms);
+    Q_INVOKABLE void selectVideoQuality(const QString &label);
+    Q_INVOKABLE void toggleVideoAudioOnly();
+    Q_INVOKABLE void popOutVideo();
+    Q_INVOKABLE void dockVideo();
+    Q_INVOKABLE void closeFloatingVideo();
+    Q_INVOKABLE void playArticleAudio();
+    Q_INVOKABLE void prepareArticleAudio();
+    Q_INVOKABLE void retryArticleAudio();
+    Q_INVOKABLE void setArticleVoice(const QString &voice);
+    Q_INVOKABLE void toggleNotePreview();
+    Q_INVOKABLE void setNotePreview(bool on);
+    Q_INVOKABLE void saveS3Config(const QString &endpoint, const QString &bucket, const QString &accessKey,
+                                  const QString &secretKey, const QString &encryptionKey);
+    Q_INVOKABLE void s3Pull();
+    Q_INVOKABLE void s3Push();
     Q_INVOKABLE void toggleShowEpisodeOrder();
     Q_INVOKABLE void setVideoSink(QObject *sink);
     Q_INVOKABLE void dismissAlert();
@@ -259,6 +321,7 @@ private:
     QString placeLabel(qint64 positionMs, qint64 durationMs) const;
     QString articlePlace(const QJsonObject &article) const;
     QString episodePlace(const QJsonObject &episode) const;
+    QString videoPlace(const QJsonObject &video) const;
     void mutate(const QJsonObject &next, const QString &hold = {});
     void remember();
     void saveVault();
@@ -271,6 +334,8 @@ private:
     void syncInBackground();
     void api(const QString &method, const QString &path, const QJsonObject &body, bool refresh,
              const std::function<void(QJsonObject, QString)> &done);
+    void apiBytes(const QString &method, const QString &path, const QJsonObject &body, const QByteArray &accept,
+                  bool refresh, const std::function<void(QByteArray, QString)> &done);
     void refreshAuth(std::function<void(const QString &)> done);
     void afterAuth(const QJsonObject &body);
     void pull(bool quiet);
@@ -306,7 +371,24 @@ private:
     void searchPodcast(const QString &query);
     void saveArticle(const QString &url);
     void saveVideo(const QString &url);
+    void saveVideoWithMeta(const QString &url, const QString &title, const QString &author, qint64 durationMs);
     void resolveVideo(const QString &id);
+    void resolveVideoInnerTube(const QString &id, const QString &youtubeId, int gen);
+    void resolveVideoWorker(const QString &id, const QString &youtubeId, int gen);
+    void applyResolvedVideo(const QString &id, const ResolvedVideo &resolved);
+    void startVideoPlayback(qint64 resumeMs, bool openVideoPage);
+    void syncSplitVideo();
+    void stopVideoPlayer();
+    void searchVideos(const QString &query);
+    void searchVideosInnerTube(const QString &query, int gen);
+    void searchVideosWorker(const QString &query, int gen);
+    bool useLocalVideoExtraction() const;
+    void probeArticleAudio(const QString &articleId, bool autoPrepare);
+    void requestNextArticlePiece(const QString &articleId, const QString &voice, const QString &hash, int gen);
+    void downloadAndPlayArticlePiece(const QString &articleId, const QString &voice, const QString &hash,
+                                     int pieceIndex, qint64 seekIntoPieceMs, int gen);
+    void onArticlePieceEnded();
+    QString xaiFallbackBearer() const;
     void ask(const QString &question);
     void refreshWeather(bool quiet = false);
     void refreshQuotes();
@@ -397,9 +479,43 @@ private:
     QString m_editingHabitId;
     QAudioOutput m_audio;
     QMediaPlayer m_player;
+    QMediaPlayer m_videoPlayer;
+    QPointer<QVideoSink> m_activeVideoSink;
+    QTimer m_videoSyncTimer;
     double m_playbackRate = 1.0;
     bool m_videoHasPicture = false;
     bool m_lastVideoVisible = false;
+    bool m_lastVideoFloating = false;
+    bool m_splitVideo = false;
+    bool m_videoAudioOnly = false;
+    bool m_videoPoppedOut = false;
+    QString m_videoId;
+    QString m_videoQuality;
+    ResolvedVideo m_resolvedVideo;
+    QVariantList m_videoHits;
+    bool m_showVideoHits = false;
+    int m_videoResolveGen = 0;
+    int m_videoSearchGen = 0;
+    QProcess *m_ytDlpResolveProc = nullptr;
+    QProcess *m_ytDlpSearchProc = nullptr;
+    bool m_localVideoExtract = true;
+    QString m_innerTubeBase = QStringLiteral("https://www.youtube.com");
+    QString m_articleAudioStatus;
+    QString m_articleAudioError;
+    QString m_articleVoice = QStringLiteral("leo");
+    QString m_articleAudioId;
+    QString m_articleAudioHash;
+    QString m_articleAudioVoice;
+    QStringList m_articlePieceTexts;
+    QVector<qint64> m_articlePieceStartsMs;
+    QVector<qint64> m_articlePieceDurationsMs;
+    QSet<int> m_articleReadyPieces;
+    int m_articlePieceIndex = 0;
+    int m_articleAudioGen = 0;
+    bool m_articleAutoPlay = false;
+    qint64 m_articlePendingSeekMs = 0;
+    bool m_notePreview = false;
+    S3Config m_s3;
     QJsonObject m_forecast;
     QJsonObject m_airQuality;
     QHash<QString, Quote> m_quotes;

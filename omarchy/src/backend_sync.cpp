@@ -1,7 +1,9 @@
 #include "backend.h"
 
+#include "crypto.h"
 #include "library.h"
 #include "merge.h"
+#include "s3.h"
 
 #include <QCoreApplication>
 #include <QDate>
@@ -144,6 +146,31 @@ void Backend::api(const QString &method, const QString &path, const QJsonObject 
                            return;
                        }
                        done(objectOf(bytes), {});
+                   });
+}
+
+void Backend::apiBytes(const QString &method, const QString &path, const QJsonObject &body, const QByteArray &accept,
+                       bool refresh, const std::function<void(QByteArray, QString)> &done) {
+    const QByteArray payload = body.isEmpty() && method == QLatin1String("GET") ? QByteArray() : QJsonDocument(body).toJson(QJsonDocument::Compact);
+    m_http.request(method, QUrl(m_api + path), method == QLatin1String("GET") ? QByteArray() : payload, m_token, accept,
+                   30000, nullptr,
+                   [this, method, path, body, accept, refresh, done](int status, const QString &, const QByteArray &bytes,
+                                                                     const QString &transport) {
+                       if (status == 401 && refresh && !m_refresh.isEmpty()) {
+                           refreshAuth([this, method, path, body, accept, done](const QString &refreshError) {
+                               if (!refreshError.isEmpty()) {
+                                   done({}, refreshError);
+                                   return;
+                               }
+                               apiBytes(method, path, body, accept, false, done);
+                           });
+                           return;
+                       }
+                       if (status < 200 || status >= 300) {
+                           done({}, failure(bytes, status, transport));
+                           return;
+                       }
+                       done(bytes, {});
                    });
 }
 
@@ -309,6 +336,133 @@ void Backend::exportBackup() {
     const QStringList files = dialog.selectedFiles();
     if (!files.isEmpty())
         exportBackupToPath(files.first());
+}
+
+void Backend::saveS3Config(const QString &endpoint, const QString &bucket, const QString &accessKey,
+                           const QString &secretKey, const QString &encryptionKey) {
+    m_s3.endpoint = endpoint.trimmed();
+    m_s3.bucket = bucket.trimmed();
+    m_s3.accessKey = accessKey.trimmed();
+    m_s3.secretKey = secretKey.trimmed();
+    m_s3.encryptionKey = encryptionKey;
+    if (!::saveS3Config(deskDataDir() + QStringLiteral("/s3.json"), m_s3)) {
+        setStatus(tr("Could not save S3 settings."));
+        return;
+    }
+    setStatus(tr("S3 settings saved."));
+    emit changed();
+}
+
+void Backend::s3Push() {
+    if (m_syncing)
+        return;
+    flushNoteSave();
+    if (!signedIn()) {
+        setStatus(tr("Sign in to sync."));
+        return;
+    }
+    if (!m_s3.ready()) {
+        setStatus(tr("Fill in all S3 fields and the encryption key."));
+        return;
+    }
+    QJsonObject outgoing = slimDoc(m_doc);
+    if (!m_includeAi) {
+        auto settings = outgoing.value(QStringLiteral("settings")).toObject();
+        if (!settings.isEmpty()) {
+            settings.remove(QStringLiteral("apiKey"));
+            settings.remove(QStringLiteral("oauthAccess"));
+            settings.remove(QStringLiteral("oauthRefresh"));
+            settings.remove(QStringLiteral("oauthAccount"));
+            settings.remove(QStringLiteral("oauthExpiresAtEpochMs"));
+            outgoing.insert(QStringLiteral("settings"), settings);
+        }
+    }
+    const QByteArray plain = QJsonDocument(outgoing).toJson(QJsonDocument::Compact);
+    QString cryptoErr;
+    const QByteArray encrypted = encryptBackup(plain, m_s3.encryptionKey, &cryptoErr);
+    if (encrypted.isEmpty()) {
+        setStatus(cryptoErr.isEmpty() ? tr("Encryption failed.") : cryptoErr);
+        return;
+    }
+    const int auth = m_authGen;
+    m_syncing = true;
+    m_quietSync = false;
+    setStatus(tr("Uploading S3 backup…"));
+    emit changed();
+    api(QStringLiteral("POST"), QStringLiteral("/api/s3/put"), s3PutPayload(m_s3, encrypted), true,
+        [this, auth](QJsonObject, QString error) {
+            m_syncing = false;
+            if (auth != m_authGen) {
+                emit changed();
+                return;
+            }
+            if (!error.isEmpty()) {
+                setStatus(error);
+                emit changed();
+                return;
+            }
+            setStatus(tr("S3 backup uploaded."));
+            emit changed();
+        });
+}
+
+void Backend::s3Pull() {
+    if (m_syncing)
+        return;
+    flushNoteSave();
+    if (!signedIn()) {
+        setStatus(tr("Sign in to sync."));
+        return;
+    }
+    if (!m_s3.ready()) {
+        setStatus(tr("Fill in all S3 fields and the encryption key."));
+        return;
+    }
+    const int auth = m_authGen;
+    const QString key = m_s3.encryptionKey;
+    m_syncing = true;
+    m_quietSync = false;
+    setStatus(tr("Downloading S3 backup…"));
+    emit changed();
+    apiBytes(QStringLiteral("POST"), QStringLiteral("/api/s3/get"), s3GetPayload(m_s3),
+             QByteArrayLiteral("application/octet-stream, application/json"), true,
+             [this, auth, key](QByteArray blob, QString error) {
+                 m_syncing = false;
+                 if (auth != m_authGen) {
+                     emit changed();
+                     return;
+                 }
+                 if (!error.isEmpty()) {
+                     setStatus(error);
+                     emit changed();
+                     return;
+                 }
+                 QString cryptoErr;
+                 const QByteArray plain = decryptBackup(blob, key, &cryptoErr);
+                 if (!cryptoErr.isEmpty()) {
+                     setStatus(cryptoErr);
+                     emit changed();
+                     return;
+                 }
+                 QJsonParseError parseErr;
+                 const auto parsed = QJsonDocument::fromJson(plain, &parseErr);
+                 if (parseErr.error != QJsonParseError::NoError || !parsed.isObject()) {
+                     setStatus(tr("Decrypted backup is not valid JSON."));
+                     emit changed();
+                     return;
+                 }
+                 const auto local = m_doc;
+                 auto merged = restoreLocalMedia(mergeDocs(local, parsed.object()), local);
+                 copyLocalShowChecks(merged, local);
+                 m_doc = merged;
+                 ++m_editGen;
+                 m_dirty = true;
+                 saveVault();
+                 setStatus(tr("S3 backup restored."));
+                 rebuild();
+                 scheduleSync({});
+                 hydrate();
+             });
 }
 
 void Backend::pull() { pull(false); }
@@ -541,7 +695,8 @@ void Backend::openSelection() {
     const QString kind = rows.at(m_selected).toMap().value(QStringLiteral("kind")).toString();
     if (kind == QLatin1String("slash") || kind == QLatin1String("note") || kind == QLatin1String("show") ||
         kind == QLatin1String("episode") || kind == QLatin1String("article") || kind == QLatin1String("video") ||
-        kind == QLatin1String("hit") || kind == QLatin1String("link") || kind == QLatin1String("stock"))
+        kind == QLatin1String("video-hit") || kind == QLatin1String("hit") || kind == QLatin1String("link") ||
+        kind == QLatin1String("stock"))
         activateSelection();
 }
 
@@ -691,6 +846,7 @@ void Backend::submit() {
                     m_page = QStringLiteral("article");
                     clearDraft();
                     rebuild();
+                    probeArticleAudio(m_detailId, false);
                 } else {
                     setStatus(tr("No article %1.").arg(text));
                 }
@@ -705,11 +861,12 @@ void Backend::submit() {
             return;
         }
         if (m_page == QLatin1String("videos")) {
-            if (youtubeIdOf(text).isEmpty()) {
-                setStatus(tr("Paste a YouTube URL."));
+            if (!youtubeIdOf(text).isEmpty()) {
+                saveVideo(text);
+                clearDraft();
                 return;
             }
-            saveVideo(text);
+            searchVideos(text);
             clearDraft();
             return;
         }
@@ -1074,10 +1231,20 @@ void Backend::activateSelection() {
         m_detailId = id;
         m_page = QStringLiteral("article");
         rebuild();
+        probeArticleAudio(id, false);
         return;
     }
     if (kind == QLatin1String("video")) {
         resolveVideo(id);
+        return;
+    }
+    if (kind == QLatin1String("video-hit")) {
+        const auto map = rows.at(m_selected).toMap();
+        m_showVideoHits = false;
+        m_videoHits.clear();
+        saveVideoWithMeta(map.value(QStringLiteral("url")).toString(), map.value(QStringLiteral("title")).toString(),
+                          map.value(QStringLiteral("subtitle")).toString(),
+                          qint64(map.value(QStringLiteral("durationMs")).toDouble()));
         return;
     }
     if (kind == QLatin1String("hit")) {
@@ -1159,10 +1326,29 @@ void Backend::saveReadingProgress(double fraction) {
 }
 
 void Backend::playPause() {
-    if (m_player.playbackState() == QMediaPlayer::PlayingState)
+    if (m_player.playbackState() == QMediaPlayer::PlayingState) {
         m_player.pause();
-    else
+        if (m_splitVideo)
+            m_videoPlayer.pause();
+    } else {
         m_player.play();
+        if (m_splitVideo)
+            m_videoPlayer.play();
+    }
+}
+
+void Backend::seekToMs(qint64 ms) {
+    if (m_nowPlaying.isEmpty())
+        return;
+    qint64 target = qMax<qint64>(0, ms);
+    const qint64 dur = m_player.duration();
+    if (dur > 0 && target > dur)
+        target = dur;
+    m_player.setPosition(target);
+    if (m_splitVideo)
+        m_videoPlayer.setPosition(target);
+    checkpointPlayback(true, false);
+    emit playbackChanged();
 }
 
 void Backend::seekPlayback(double fraction) {
@@ -1170,21 +1356,13 @@ void Backend::seekPlayback(double fraction) {
     if (dur <= 0)
         return;
     const qint64 target = qRound64(std::clamp(fraction, 0.0, 1.0) * double(dur));
-    m_player.setPosition(target);
-    emit playbackChanged();
+    seekToMs(target);
 }
 
 void Backend::skipPlayback(int deltaMs) {
     if (m_nowPlaying.isEmpty())
         return;
-    qint64 next = m_player.position() + deltaMs;
-    if (next < 0)
-        next = 0;
-    const qint64 dur = m_player.duration();
-    if (dur > 0 && next > dur)
-        next = dur;
-    m_player.setPosition(next);
-    emit playbackChanged();
+    seekToMs(m_player.position() + deltaMs);
 }
 
 void Backend::setPlaybackRate(double rate) {
@@ -1193,7 +1371,108 @@ void Backend::setPlaybackRate(double rate) {
         return;
     m_playbackRate = clamped;
     m_player.setPlaybackRate(m_playbackRate);
+    if (m_splitVideo)
+        m_videoPlayer.setPlaybackRate(m_playbackRate);
     emit playbackChanged();
+}
+
+void Backend::stopVideoPlayer() {
+    m_videoSyncTimer.stop();
+    m_splitVideo = false;
+    m_videoPlayer.stop();
+    m_videoPlayer.setVideoSink(nullptr);
+    m_videoPlayer.setSource(QUrl());
+}
+
+void Backend::syncSplitVideo() {
+    if (!m_splitVideo) {
+        m_videoSyncTimer.stop();
+        return;
+    }
+    if (m_player.playbackState() != QMediaPlayer::PlayingState)
+        return;
+    if (m_videoPlayer.playbackState() != QMediaPlayer::PlayingState)
+        m_videoPlayer.play();
+    const qint64 audioPos = m_player.position();
+    const qint64 videoPos = m_videoPlayer.position();
+    if (qAbs(videoPos - audioPos) > 350)
+        m_videoPlayer.setPosition(audioPos);
+}
+
+void Backend::selectVideoQuality(const QString &label) {
+    if (m_videoId.isEmpty() || m_resolvedVideo.qualities.isEmpty())
+        return;
+    for (const auto &q : m_resolvedVideo.qualities) {
+        if (q.label.compare(label.trimmed(), Qt::CaseInsensitive) != 0)
+            continue;
+        const qint64 currentPos = qMax<qint64>(0, m_player.position());
+        m_resolvedVideo.videoUrl = q.videoUrl;
+        m_resolvedVideo.videoType = q.videoType;
+        m_resolvedVideo.muxed = q.muxed;
+        if (!q.audioUrl.isEmpty()) {
+            m_resolvedVideo.audioUrl = q.audioUrl;
+            m_resolvedVideo.audioType = q.audioType;
+        }
+        m_videoQuality = q.label;
+        m_videoAudioOnly = false;
+        startVideoPlayback(currentPos, m_page == QLatin1String("video"));
+        return;
+    }
+}
+
+void Backend::toggleVideoAudioOnly() {
+    if (m_videoId.isEmpty())
+        return;
+    const qint64 currentPos = qMax<qint64>(0, m_player.position());
+    m_videoAudioOnly = !m_videoAudioOnly;
+    if (m_videoAudioOnly)
+        m_videoPoppedOut = false;
+    startVideoPlayback(currentPos, false);
+}
+
+void Backend::popOutVideo() {
+    if (m_videoId.isEmpty() || !m_videoHasPicture || m_videoAudioOnly)
+        return;
+    if (m_videoPoppedOut)
+        return;
+    m_videoPoppedOut = true;
+    m_lastVideoVisible = videoVisible();
+    m_lastVideoFloating = videoFloatingActive();
+    emit playbackChanged();
+}
+
+void Backend::dockVideo() {
+    const bool wasPopped = m_videoPoppedOut;
+    m_videoPoppedOut = false;
+    if (!m_videoId.isEmpty() && m_page != QLatin1String("video")) {
+        m_detailId = m_videoId;
+        m_page = QStringLiteral("video");
+        rebuild();
+    }
+    m_lastVideoVisible = videoVisible();
+    m_lastVideoFloating = videoFloatingActive();
+    if (wasPopped || !m_videoId.isEmpty())
+        emit playbackChanged();
+}
+
+void Backend::closeFloatingVideo() {
+    if (!m_videoId.isEmpty())
+        checkpointPlayback(true, false);
+    stopVideoPlayer();
+    m_player.stop();
+    m_player.setVideoSink(nullptr);
+    m_player.setSource(QUrl());
+    m_videoId.clear();
+    m_videoQuality.clear();
+    m_resolvedVideo = {};
+    m_videoHasPicture = false;
+    m_videoAudioOnly = false;
+    m_videoPoppedOut = false;
+    m_nowPlaying.clear();
+    m_lastVideoVisible = videoVisible();
+    m_lastVideoFloating = videoFloatingActive();
+    emit playbackChanged();
+    scheduleBar();
 }
 
 void Backend::toggleShowEpisodeOrder() {
@@ -1221,20 +1500,31 @@ void Backend::toggleShowEpisodeOrder() {
 
 void Backend::playUrl(const QString &url, const QString &title, const QString &show, const QString &episodeId, bool hasVideo) {
     if (url.isEmpty()) {
+        stopVideoPlayer();
         m_videoHasPicture = false;
         m_lastVideoVisible = videoVisible();
+        m_lastVideoFloating = videoFloatingActive();
         emit playbackChanged();
         setStatus(tr("Nothing to play."));
         return;
     }
-    if (!m_episodeId.isEmpty())
+    if (!m_episodeId.isEmpty() || !m_videoId.isEmpty() || !m_articleAudioId.isEmpty())
         checkpointPlayback(true, false);
+    stopVideoPlayer();
     m_episodeId = episodeId;
+    m_videoId.clear();
+    m_videoQuality.clear();
+    m_resolvedVideo = {};
+    m_videoAudioOnly = false;
+    m_videoPoppedOut = false;
+    m_articleAudioId.clear();
     m_resumeMs = episodeId.isEmpty() ? 0 : savedResumeMs(m_doc, episodeId);
     m_playSavedAt = 0;
     m_playSavedPos = 0;
     m_videoHasPicture = hasVideo;
     m_lastVideoVisible = videoVisible();
+    m_lastVideoFloating = videoFloatingActive();
+    m_player.setVideoSink(hasVideo ? m_activeVideoSink : nullptr);
     m_player.setSource(QUrl(url));
     m_player.setPlaybackRate(m_playbackRate);
     m_player.play();
@@ -1245,32 +1535,89 @@ void Backend::playUrl(const QString &url, const QString &title, const QString &s
 }
 
 void Backend::checkpointPlayback(bool force, bool ended) {
-    if (m_episodeId.isEmpty())
+    if (!m_episodeId.isEmpty()) {
+        // The player reports 0 until the saved place is applied. Writing that
+        // would wipe the place the next play is about to seek to.
+        if (m_resumeMs > 0 && !ended)
+            return;
+        const qint64 pos = qMax<qint64>(0, m_player.position());
+        qint64 dur = m_player.duration();
+        if (dur < 0)
+            dur = 0;
+        const qint64 now = QDateTime::currentMSecsSinceEpoch();
+        if (!playbackDue(m_playSavedAt, now, m_playSavedPos, pos, force))
+            return;
+        m_playSavedAt = now;
+        m_playSavedPos = pos;
+        // A moving playhead is not an edit Ctrl+Z should undo.
+        m_doc = saveEpisodeProgress(m_doc, m_episodeId, pos, dur, now, ended);
+        // The counter still moves so a push that started earlier cannot write this tick away.
+        ++m_editGen;
+        m_dirty = true;
+        saveVault();
+        scheduleSync({});
+        if (m_page == QLatin1String("show"))
+            rebuild();
+        else
+            emit changed();
         return;
-    // The player reports 0 until the saved place is applied. Writing that
-    // would wipe the place the next play is about to seek to.
-    if (m_resumeMs > 0 && !ended)
+    }
+    if (!m_videoId.isEmpty()) {
+        if (m_resumeMs > 0 && !ended)
+            return;
+        const qint64 pos = qMax<qint64>(0, m_player.position());
+        qint64 dur = m_player.duration();
+        if (dur <= 0)
+            dur = m_resolvedVideo.durationMs;
+        if (dur < 0)
+            dur = 0;
+        const qint64 now = QDateTime::currentMSecsSinceEpoch();
+        if (!force && m_playSavedAt > 0 && (now - m_playSavedAt) < 5000)
+            return;
+        if (!force && qAbs(pos - m_playSavedPos) < 1000 && !ended)
+            return;
+        m_playSavedAt = now;
+        m_playSavedPos = pos;
+        const qint64 savePos = (ended && dur > 0) ? dur : pos;
+        m_doc = saveVideoProgress(m_doc, m_videoId, savePos, dur, now);
+        ++m_editGen;
+        m_dirty = true;
+        saveVault();
+        scheduleSync({});
+        if (m_page == QLatin1String("videos"))
+            rebuild();
+        else
+            emit changed();
         return;
-    const qint64 pos = qMax<qint64>(0, m_player.position());
-    qint64 dur = m_player.duration();
-    if (dur < 0)
-        dur = 0;
-    const qint64 now = QDateTime::currentMSecsSinceEpoch();
-    if (!playbackDue(m_playSavedAt, now, m_playSavedPos, pos, force))
-        return;
-    m_playSavedAt = now;
-    m_playSavedPos = pos;
-    // A moving playhead is not an edit Ctrl+Z should undo.
-    m_doc = saveEpisodeProgress(m_doc, m_episodeId, pos, dur, now, ended);
-    // The counter still moves so a push that started earlier cannot write this tick away.
-    ++m_editGen;
-    m_dirty = true;
-    saveVault();
-    scheduleSync({});
-    if (m_page == QLatin1String("show"))
-        rebuild();
-    else
+    }
+    if (!m_articleAudioId.isEmpty()) {
+        if (m_resumeMs > 0 && !ended)
+            return;
+        if (m_articlePieceIndex < 0 || m_articlePieceIndex >= m_articlePieceStartsMs.size())
+            return;
+        const qint64 pos = qMax<qint64>(0, m_player.position());
+        const qint64 audioDur = m_player.duration();
+        const qint64 pieceStart = m_articlePieceStartsMs.at(m_articlePieceIndex);
+        const qint64 pieceTextDur = m_articlePieceDurationsMs.at(m_articlePieceIndex);
+        qint64 mappedInto = pos;
+        if (audioDur > 0 && pieceTextDur > 0)
+            mappedInto = qMin(pieceTextDur, qRound64((double(pieceTextDur) * double(pos)) / double(audioDur)));
+        const qint64 mappedMs = ended ? (pieceStart + pieceTextDur) : (pieceStart + mappedInto);
+        const qint64 now = QDateTime::currentMSecsSinceEpoch();
+        if (!force && m_playSavedAt > 0 && (now - m_playSavedAt) < 5000)
+            return;
+        if (!force && qAbs(mappedMs - m_playSavedPos) < 1000 && !ended)
+            return;
+        m_playSavedAt = now;
+        m_playSavedPos = mappedMs;
+        m_doc = saveArticleProgress(m_doc, m_articleAudioId, mappedMs, now);
+        ++m_editGen;
+        m_dirty = true;
+        saveVault();
+        scheduleSync({});
+        scheduleBar();
         emit changed();
+    }
 }
 
 void Backend::playAlarmChime() {

@@ -16,10 +16,13 @@
 #include <QtTest>
 
 #include "backend.h"
+#include "crypto.h"
 #include "library.h"
 #include "merge.h"
+#include "s3.h"
 #include "theme.h"
 #include "translator.h"
+#include "video_extractor.h"
 
 namespace {
 
@@ -207,6 +210,11 @@ private slots:
     void clockAlarmsWordBoundariesTimersZonesAndNonBlocking();
     void habits14DayGraphBackupExportAndNavigateUp();
     void liveLanguageSwitchUpdatesBackendStrings();
+    void videoExtractorYtDlpAndInnerTubeParsing();
+    void videoFloatingPopOutQualityChaptersAndProgress();
+    void articleSpeechHashTtsDownloadPlaybackAndVoice();
+    void backupCryptoAndS3PushPullMerge();
+    void noteMarkdownPreviewToggle();
 
 private:
     static void finishRemovals(Backend &backend) {
@@ -2402,16 +2410,19 @@ void BuilderLauncherTests::videoResolveMuxedAndAudioFallback() {
     QVERIFY(!backend.videoVisible());
     QVERIFY(playbackSpy.count() > beforeLeave);
 
-    // 2. Non-muxed adaptive stream must NOT play videoUrl; falls back to audioUrl with clear status.
+    // 2. Non-muxed adaptive stream runs dual synced HD players (m_player audio + m_videoPlayer video).
     returnMuxed = false;
     omitVideoUrl = false;
     backend.resolveVideo(vidId);
     QTRY_COMPARE(backend.m_player.source(),
                  QUrl(server.url() + QStringLiteral("/api/videos/stream?kind=audio&id=dQw4w9WgXcQ&src=a")));
-    QVERIFY(!backend.videoVisible());
-    QCOMPARE(backend.status(), QStringLiteral("Audio only."));
+    QCOMPARE(backend.m_videoPlayer.source(),
+             QUrl(server.url() + QStringLiteral("/api/videos/stream?kind=video&id=dQw4w9WgXcQ&src=v")));
+    QVERIFY(backend.m_splitVideo);
+    QVERIFY(backend.videoVisible());
+    QCOMPARE(backend.status(), QStringLiteral("Playing."));
 
-    // 3. muxed=true with empty videoUrl also falls back to audioUrl.
+    // 3. muxed=true with empty videoUrl falls back to audioUrl.
     returnMuxed = true;
     omitVideoUrl = true;
     backend.m_player.stop();
@@ -2419,6 +2430,7 @@ void BuilderLauncherTests::videoResolveMuxedAndAudioFallback() {
     backend.resolveVideo(vidId);
     QTRY_COMPARE(backend.m_player.source(),
                  QUrl(server.url() + QStringLiteral("/api/videos/stream?kind=audio&id=dQw4w9WgXcQ&src=a")));
+    QVERIFY(!backend.m_splitVideo);
     QVERIFY(!backend.videoVisible());
     QCOMPARE(backend.status(), QStringLiteral("Audio only."));
 }
@@ -3022,6 +3034,455 @@ void BuilderLauncherTests::liveLanguageSwitchUpdatesBackendStrings() {
 
     QCoreApplication::removeTranslator(&translator);
     QLocale::setDefault(originalLocale);
+}
+
+void BuilderLauncherTests::videoExtractorYtDlpAndInnerTubeParsing() {
+    // 1. yt-dlp single JSON with split adaptive HD (1080p AV1 + 1080p H.264 + 720p H.264),
+    // muxed 360p, m4a audio, and explicit chapters.
+    const QByteArray ytdlpJson = R"({
+        "id": "dQw4w9WgXcQ",
+        "title": "Shop Joinery",
+        "uploader": "Cedar Works",
+        "duration": 620,
+        "description": "Intro and joinery notes",
+        "thumbnail": "https://i.ytimg.com/vi/dQw4w9WgXcQ/hqdefault.jpg",
+        "chapters": [
+            {"title": "Setup", "start_time": 0},
+            {"title": "Cutting Tenons", "start_time": 125.5}
+        ],
+        "formats": [
+            {"ext": "m4a", "vcodec": "none", "acodec": "mp4a.40.2", "abr": 128, "protocol": "https", "url": "https://cdn.example/audio128.m4a"},
+            {"ext": "webm", "vcodec": "none", "acodec": "opus", "abr": 160, "protocol": "https", "url": "https://cdn.example/audio160.webm"},
+            {"ext": "mp4", "vcodec": "av01.0.08M.08", "acodec": "none", "height": 1080, "vbr": 2500, "protocol": "https", "url": "https://cdn.example/1080-av1.mp4"},
+            {"ext": "mp4", "vcodec": "avc1.640028", "acodec": "none", "height": 1080, "vbr": 2000, "protocol": "https", "url": "https://cdn.example/1080-h264.mp4"},
+            {"ext": "mp4", "vcodec": "avc1.4d401f", "acodec": "none", "height": 720, "vbr": 1200, "protocol": "https", "url": "https://cdn.example/720-h264.mp4"},
+            {"ext": "mp4", "vcodec": "avc1.42001E", "acodec": "mp4a.40.2", "height": 360, "tbr": 600, "protocol": "https", "url": "https://cdn.example/360-muxed.mp4"}
+        ]
+    })";
+    const ResolvedVideo info = VideoExtractor::parseYtDlpInfo(ytdlpJson);
+    QVERIFY(info.ok);
+    QCOMPARE(info.id, QStringLiteral("dQw4w9WgXcQ"));
+    QCOMPARE(info.title, QStringLiteral("Shop Joinery"));
+    QCOMPARE(info.author, QStringLiteral("Cedar Works"));
+    QCOMPARE(info.durationMs, 620000);
+    QCOMPARE(info.chapters.size(), 2);
+    QCOMPARE(info.chapters.at(1).title, QStringLiteral("Cutting Tenons"));
+    QCOMPARE(info.chapters.at(1).startMs, 125500);
+    QCOMPARE(info.qualities.size(), 3);
+    QCOMPARE(info.qualities.at(0).label, QStringLiteral("1080p"));
+    QCOMPARE(info.qualities.at(0).videoUrl, QStringLiteral("https://cdn.example/1080-h264.mp4"));
+    QCOMPARE(info.qualities.at(0).audioUrl, QStringLiteral("https://cdn.example/audio128.m4a"));
+    QVERIFY(!info.qualities.at(0).muxed);
+    QCOMPARE(info.qualities.at(1).label, QStringLiteral("720p"));
+    QCOMPARE(info.qualities.at(2).label, QStringLiteral("360p"));
+    QVERIFY(info.qualities.at(2).muxed);
+    QCOMPARE(info.videoUrl, QStringLiteral("https://cdn.example/1080-h264.mp4"));
+    QCOMPARE(info.audioUrl, QStringLiteral("https://cdn.example/audio128.m4a"));
+    QVERIFY(!info.muxed);
+
+    // 2. yt-dlp flat-playlist search parsing.
+    const QByteArray searchJson = R"({
+        "entries": [
+            {"id": "dQw4w9WgXcQ", "title": "Joinery Basics", "uploader": "Shop", "duration": 185},
+            {"id": "dQw4w9WgXcQ", "title": "Duplicate", "uploader": "Shop", "duration": 185},
+            {"id": "abcDEF12345", "title": "Hand Planes", "channel": "Bench", "duration": 3665}
+        ]
+    })";
+    const auto ytHits = VideoExtractor::parseYtDlpSearch(searchJson);
+    QCOMPARE(ytHits.size(), 2);
+    QCOMPARE(ytHits.at(0).url, QStringLiteral("https://www.youtube.com/watch?v=dQw4w9WgXcQ"));
+    QCOMPARE(ytHits.at(0).durationMs, 185000);
+    QCOMPARE(ytHits.at(1).author, QStringLiteral("Bench"));
+    QCOMPARE(VideoExtractor::formatDurationClock(ytHits.at(1).durationMs), QStringLiteral("1:01:05"));
+
+    // 3. Direct InnerTube attempts + player parsing + description chapters.
+    const auto attempts = VideoExtractor::innerTubePlayerAttempts(QStringLiteral("dQw4w9WgXcQ"));
+    QCOMPARE(attempts.size(), 3);
+    QCOMPARE(attempts.at(0).client, QStringLiteral("ANDROID_VR"));
+    QCOMPARE(attempts.at(1).client, QStringLiteral("ANDROID"));
+    QCOMPARE(attempts.at(2).client, QStringLiteral("IOS"));
+
+    const QByteArray innerTubeJson = R"({
+        "playabilityStatus": {"status": "OK"},
+        "videoDetails": {
+            "videoId": "dQw4w9WgXcQ",
+            "title": "InnerTube HD",
+            "author": "Workshop",
+            "lengthSeconds": "300",
+            "shortDescription": "0:00 Intro\n02:15 Glue-up"
+        },
+        "streamingData": {
+            "formats": [
+                {"url": "https://rr1.googlevideo.com/360", "mimeType": "video/mp4; codecs=\"avc1.42001E, mp4a.40.2\"", "height": 360, "bitrate": 500000}
+            ],
+            "adaptiveFormats": [
+                {"url": "https://rr1.googlevideo.com/1080", "mimeType": "video/mp4; codecs=\"avc1.640028\"", "height": 1080, "bitrate": 2400000},
+                {"url": "https://rr1.googlevideo.com/audio", "mimeType": "audio/mp4; codecs=\"mp4a.40.2\"", "bitrate": 128000}
+            ]
+        }
+    })";
+    const ResolvedVideo itRes = VideoExtractor::parseInnerTubePlayer(innerTubeJson);
+    QVERIFY(itRes.ok);
+    QCOMPARE(itRes.title, QStringLiteral("InnerTube HD"));
+    QCOMPARE(itRes.chapters.size(), 2);
+    QCOMPARE(itRes.chapters.at(1).title, QStringLiteral("Glue-up"));
+    QCOMPARE(itRes.chapters.at(1).startMs, 135000);
+    QCOMPARE(itRes.qualities.size(), 2);
+    QCOMPARE(itRes.qualities.at(0).label, QStringLiteral("1080p"));
+    QVERIFY(!itRes.qualities.at(0).muxed);
+    QCOMPARE(itRes.qualities.at(1).label, QStringLiteral("360p"));
+    QVERIFY(itRes.qualities.at(1).muxed);
+
+    // 4. InnerTube search parsing skips ads and shorts shelves.
+    const QByteArray itSearchJson = R"({
+        "contents": {
+            "adSlotRenderer": {"videoRenderer": {"videoId": "ADVIDEO1234", "title": {"simpleText": "Buy Now"}}},
+            "itemSectionRenderer": {
+                "contents": [
+                    {"videoRenderer": {
+                        "videoId": "dQw4w9WgXcQ",
+                        "title": {"runs": [{"text": "Cedar Box"}]},
+                        "ownerText": {"simpleText": "Maker"},
+                        "lengthText": {"simpleText": "4:20"}
+                    }},
+                    {"videoRenderer": {
+                        "videoId": "SPONSORED11",
+                        "isAd": true,
+                        "title": {"simpleText": "Ad Video"}
+                    }}
+                ]
+            }
+        }
+    })";
+    const auto itHits = VideoExtractor::parseInnerTubeSearch(itSearchJson);
+    QCOMPARE(itHits.size(), 1);
+    QCOMPARE(itHits.at(0).id, QStringLiteral("dQw4w9WgXcQ"));
+    QCOMPARE(itHits.at(0).title, QStringLiteral("Cedar Box"));
+    QCOMPARE(itHits.at(0).durationMs, 260000);
+}
+
+void BuilderLauncherTests::videoFloatingPopOutQualityChaptersAndProgress() {
+    QStandardPaths::setTestModeEnabled(true);
+    MockHttpServer server;
+    QVERIFY(server.listen());
+
+    const auto minimalWav = []() {
+        QByteArray wav;
+        const quint32 dataSize = 1600;
+        const quint32 chunkSize = 36 + dataSize;
+        auto put32 = [&](quint32 v) {
+            wav.append(char(v & 0xff));
+            wav.append(char((v >> 8) & 0xff));
+            wav.append(char((v >> 16) & 0xff));
+            wav.append(char((v >> 24) & 0xff));
+        };
+        auto put16 = [&](quint16 v) {
+            wav.append(char(v & 0xff));
+            wav.append(char((v >> 8) & 0xff));
+        };
+        wav.append("RIFF");
+        put32(chunkSize);
+        wav.append("WAVEfmt ");
+        put32(16);
+        put16(1);
+        put16(1);
+        put32(8000);
+        put32(16000);
+        put16(2);
+        put16(16);
+        wav.append("data");
+        put32(dataSize);
+        wav.append(QByteArray(int(dataSize), '\0'));
+        return wav;
+    };
+
+    server.handler = [&](const MockHttpRequest &req) {
+        MockHttpResponse res;
+        if (req.path.startsWith(QLatin1String("/api/videos/search"))) {
+            res.body = R"({"results":[{"id":"dQw4w9WgXcQ","url":"https://www.youtube.com/watch?v=dQw4w9WgXcQ","title":"Cedar Bench","author":"Shop","durationMs":120000}]})";
+        } else if (req.path.startsWith(QLatin1String("/api/videos/resolve"))) {
+            res.body = R"({
+                "ok": true,
+                "id": "dQw4w9WgXcQ",
+                "title": "Cedar Bench",
+                "author": "Shop",
+                "durationMs": 120000,
+                "muxed": false,
+                "videoUrl": "/api/videos/stream?kind=video&id=dQw4w9WgXcQ&src=1080",
+                "audioUrl": "/api/videos/stream?kind=audio&id=dQw4w9WgXcQ&src=a",
+                "chapters": [{"title": "Intro", "startMs": 0}, {"title": "Assembly", "startMs": 45000}],
+                "qualities": [
+                    {"label": "1080p", "height": 1080, "videoUrl": "/api/videos/stream?kind=video&id=dQw4w9WgXcQ&src=1080", "audioUrl": "/api/videos/stream?kind=audio&id=dQw4w9WgXcQ&src=a", "muxed": false, "videoType": "video/mp4", "audioType": "audio/mp4"},
+                    {"label": "360p", "height": 360, "videoUrl": "/api/videos/stream?kind=video&id=dQw4w9WgXcQ&src=360", "audioUrl": "/api/videos/stream?kind=video&id=dQw4w9WgXcQ&src=360", "muxed": true, "videoType": "video/mp4", "audioType": "video/mp4"}
+                ]
+            })";
+        } else if (req.path.startsWith(QLatin1String("/api/videos/stream"))) {
+            res.contentType = QByteArrayLiteral("audio/wav");
+            res.body = minimalWav();
+        }
+        return res;
+    };
+
+    Backend backend;
+    backend.loadDemo();
+    backend.m_api = server.url();
+    backend.m_token = QStringLiteral("tok");
+    backend.go(QStringLiteral("videos"));
+
+    // 1. Typing a non-URL query on videos searches YouTube and shows hits.
+    backend.setDraft(QStringLiteral("cedar bench"));
+    backend.submit();
+    QTRY_COMPARE(backend.rows().size(), 1);
+    QCOMPARE(backend.rows().first().toMap().value(QStringLiteral("kind")).toString(), QStringLiteral("video-hit"));
+
+    // 2. Activating the hit saves and resolves into dual HD playback with qualities & chapters.
+    backend.activateSelection();
+    QTRY_COMPARE(backend.page(), QStringLiteral("video"));
+    QVERIFY(backend.videoVisible());
+    QVERIFY(!backend.videoFloatingActive());
+    QVERIFY(backend.m_splitVideo);
+    QCOMPARE(backend.videoQuality(), QStringLiteral("1080p"));
+    QCOMPARE(backend.videoQualities().size(), 2);
+    QCOMPARE(backend.videoChapters().size(), 2);
+
+    // 3. Switching to muxed 360p switches from split dual-player to single muxed player.
+    backend.selectVideoQuality(QStringLiteral("360p"));
+    QCOMPARE(backend.videoQuality(), QStringLiteral("360p"));
+    QVERIFY(!backend.m_splitVideo);
+    QCOMPARE(backend.m_player.source(),
+             QUrl(server.url() + QStringLiteral("/api/videos/stream?kind=video&id=dQw4w9WgXcQ&src=360")));
+
+    // 4. Navigating away activates floating in-app mini-player.
+    backend.go(QStringLiteral("tasks"));
+    QVERIFY(!backend.videoVisible());
+    QVERIFY(backend.videoFloatingActive());
+
+    // 5. Pop-out hides mini-player and activates always-on-top VideoPopup window state.
+    backend.popOutVideo();
+    QVERIFY(backend.videoPoppedOut());
+    QVERIFY(!backend.videoFloatingActive());
+    QVERIFY(!backend.videoVisible());
+
+    // 6. Docking brings user back to video page inline.
+    backend.dockVideo();
+    QVERIFY(!backend.videoPoppedOut());
+    QCOMPARE(backend.page(), QStringLiteral("video"));
+    QVERIFY(backend.videoVisible());
+
+    // 7. Audio-only toggle disables picture and stays playing audio.
+    backend.toggleVideoAudioOnly();
+    QVERIFY(backend.videoAudioOnly());
+    QVERIFY(!backend.videoVisible());
+    backend.toggleVideoAudioOnly();
+    QVERIFY(!backend.videoAudioOnly());
+    QVERIFY(backend.videoVisible());
+
+    // 8. Video progress saves & resumes via videos.progress.
+    const QString vidId = savedVideoId(QStringLiteral("https://www.youtube.com/watch?v=dQw4w9WgXcQ"));
+    backend.m_doc = saveVideoProgress(backend.m_doc, vidId, 42000, 120000, 5000);
+    QCOMPARE(videoResumeMs(backend.m_doc, vidId), 42000);
+    backend.closeFloatingVideo();
+    QVERIFY(!backend.videoVisible());
+    QVERIFY(!backend.videoFloatingActive());
+    QVERIFY(backend.nowPlaying().isEmpty());
+}
+
+void BuilderLauncherTests::articleSpeechHashTtsDownloadPlaybackAndVoice() {
+    // 1. Exact parity with website/public/web/article-audio.js speechHash().
+    QCOMPARE(speechHash(QStringLiteral("Hello world. Second sentence here!")), QStringLiteral("9770aedd20226a76"));
+    QCOMPARE(speechHash(QString()), QStringLiteral("eaa118b081a00518"));
+    QCOMPARE(speechHash(QStringLiteral("Æblegrød og blåbær — café")), QStringLiteral("c7e8e31d08af4783"));
+    QCOMPARE(normalizeArticleVoice(QStringLiteral("EVE")), QStringLiteral("eve"));
+    QCOMPARE(normalizeArticleVoice(QStringLiteral("unknown")), QStringLiteral("leo"));
+    QCOMPARE(storedPieces(QStringLiteral("Short article text.")).size(), 1);
+
+    QStandardPaths::setTestModeEnabled(true);
+    const QString dataDir = deskDataDir();
+    QVERIFY(!dataDir.contains(QStringLiteral("/cdr/builder-launcher")));
+    QDir(dataDir).removeRecursively();
+
+    MockHttpServer server;
+    QVERIFY(server.listen());
+
+    bool pieceGenerated = false;
+    int postCount = 0;
+    int downloadCount = 0;
+    server.handler = [&](const MockHttpRequest &req) {
+        MockHttpResponse res;
+        if (req.method == QLatin1String("GET") && req.path.startsWith(QLatin1String("/api/articles/audio")) &&
+            req.path.contains(QLatin1String("index="))) {
+            ++downloadCount;
+            res.contentType = QByteArrayLiteral("audio/mpeg");
+            res.body = QByteArrayLiteral("ID3-FAKE-MP3-PAYLOAD-FOR-TEST");
+        } else if (req.method == QLatin1String("GET") && req.path.startsWith(QLatin1String("/api/articles/audio"))) {
+            QJsonObject out;
+            out.insert(QStringLiteral("ready"), pieceGenerated ? QJsonArray{0} : QJsonArray{});
+            res.body = QJsonDocument(out).toJson(QJsonDocument::Compact);
+        } else if (req.method == QLatin1String("POST") && req.path == QLatin1String("/api/articles/audio")) {
+            ++postCount;
+            pieceGenerated = true;
+            res.body = R"({"ready":true,"total":1,"index":0})";
+        }
+        return res;
+    };
+
+    Backend backend;
+    backend.m_api = server.url();
+    backend.m_token = QStringLiteral("tok");
+    const QString artId = articleIdForUrl(QStringLiteral("https://example.com/post"));
+    const QString artText = QStringLiteral("Hello world. Second sentence here!");
+    QJsonObject article;
+    article.insert(QStringLiteral("id"), artId);
+    article.insert(QStringLiteral("url"), QStringLiteral("https://example.com/post"));
+    article.insert(QStringLiteral("title"), QStringLiteral("My Essay"));
+    article.insert(QStringLiteral("publication"), QStringLiteral("example.com"));
+    article.insert(QStringLiteral("text"), artText);
+    QJsonObject reads;
+    reads.insert(QStringLiteral("articles"), QJsonArray{article});
+    backend.m_doc.insert(QStringLiteral("reads"), reads);
+
+    // 2. Opening article probes GET -> triggers POST -> marks ready.
+    backend.m_detailId = artId;
+    backend.m_page = QStringLiteral("article");
+    backend.probeArticleAudio(artId, false);
+    QTRY_COMPARE(backend.articleAudioStatus(), QStringLiteral("ready"));
+    QCOMPARE(postCount, 1);
+
+    // 3. Playing downloads MP3 piece to cache and starts local playback.
+    backend.playArticleAudio();
+    QTRY_COMPARE(downloadCount, 1);
+    const QString expectedFile =
+        QStringLiteral("%1/article-audio/%2-leo-%3-0.mp3").arg(deskDataDir(), artId, speechHash(artText));
+    QTRY_VERIFY(QFile::exists(expectedFile));
+    QCOMPARE(backend.m_player.source(), QUrl::fromLocalFile(expectedFile));
+    QCOMPARE(backend.nowPlaying(), QStringLiteral("My Essay — example.com"));
+
+    // 4. Bar publishes active article audio as media with kind="article".
+    backend.publishBar();
+    QFile barFile(barStatusPath());
+    QVERIFY(barFile.open(QIODevice::ReadOnly));
+    const auto barObj = QJsonDocument::fromJson(barFile.readAll()).object();
+    QCOMPARE(barObj.value(QStringLiteral("media")).toObject().value(QStringLiteral("kind")).toString(),
+             QStringLiteral("article"));
+    QCOMPARE(barObj.value(QStringLiteral("media")).toObject().value(QStringLiteral("id")).toString(), artId);
+
+    // 5. Voice change persists in reads.voice.
+    backend.setArticleVoice(QStringLiteral("eve"));
+    QCOMPARE(backend.articleVoice(), QStringLiteral("eve"));
+    QCOMPARE(backend.m_doc.value(QStringLiteral("reads")).toObject().value(QStringLiteral("voice")).toString(),
+             QStringLiteral("eve"));
+}
+
+void BuilderLauncherTests::backupCryptoAndS3PushPullMerge() {
+    // 1. Cross-platform BLB1 AES-256-GCM + PBKDF2-HMAC-SHA256 vector parity with website/public/web/crypto.js!
+    const QByteArray salt = QByteArray::fromHex("000102030405060708090a0b0c0d0e0f");
+    const QByteArray iv = QByteArray::fromHex("101112131415161718191a1b");
+    const QByteArray plain = QByteArrayLiteral("{\"items\":[{\"id\":\"t1\",\"text\":\"Cedar joint\"}]}");
+    QString err;
+    const QByteArray deterministic =
+        encryptBackupDeterministic(plain, QStringLiteral("hunter2-secret"), salt, iv, &err);
+    QVERIFY(err.isEmpty());
+    QCOMPARE(deterministic.toHex(),
+             QByteArrayLiteral("424c4231000102030405060708090a0b0c0d0e0f101112131415161718191a1b4e3d4db7d2a32163a885532528748af6a9edc8d2f0569de88d8376cbf3895516ab5c9b9b7622ee81b5c6540e1b27516ead7e420080eeb53aff0004cb"));
+
+    // 2. Round-trip + wrong-key + bad-header errors.
+    const QByteArray roundTrip = encryptBackup(plain, QStringLiteral("passphrase-123"), &err);
+    QVERIFY(err.isEmpty());
+    QCOMPARE(decryptBackup(roundTrip, QStringLiteral("passphrase-123"), &err), plain);
+    QVERIFY(err.isEmpty());
+    QVERIFY(decryptBackup(roundTrip, QStringLiteral("wrong-key"), &err).isEmpty());
+    QCOMPARE(err, QStringLiteral("Wrong encryption key."));
+    QVERIFY(decryptBackup(QByteArrayLiteral("NOT_BLB1_DATA"), QStringLiteral("passphrase-123"), &err).isEmpty());
+    QCOMPARE(err, QStringLiteral("Not an encrypted Builder Launcher backup."));
+
+    // 3. S3 config saved locally with 0600 permissions, never in vault, and S3 Push -> S3 Pull merges!
+    QStandardPaths::setTestModeEnabled(true);
+    const QString dataDir = deskDataDir();
+    QVERIFY(!dataDir.contains(QStringLiteral("/cdr/builder-launcher")));
+    QDir(dataDir).removeRecursively();
+
+    MockHttpServer server;
+    QVERIFY(server.listen());
+    QByteArray storedS3Object;
+    server.handler = [&](const MockHttpRequest &req) {
+        MockHttpResponse res;
+        if (req.method == QLatin1String("POST") && req.path == QLatin1String("/api/s3/put")) {
+            const auto obj = QJsonDocument::fromJson(req.body).object();
+            storedS3Object = QByteArray::fromBase64(obj.value(QStringLiteral("bodyB64")).toString().toLatin1());
+            res.body = R"({"ok":true})";
+        } else if (req.method == QLatin1String("POST") && req.path == QLatin1String("/api/s3/get")) {
+            res.contentType = QByteArrayLiteral("application/octet-stream");
+            res.body = storedS3Object;
+        }
+        return res;
+    };
+
+    Backend pusher;
+    pusher.m_api = server.url();
+    pusher.m_token = QStringLiteral("tok");
+    pusher.m_includeAi = false;
+    pusher.m_doc = addTask(emptyDoc(1000), QStringLiteral("Encrypt to S3"), 2000);
+    auto settings = pusher.m_doc.value(QStringLiteral("settings")).toObject();
+    settings.insert(QStringLiteral("apiKey"), QStringLiteral("do-not-upload"));
+    pusher.m_doc.insert(QStringLiteral("settings"), settings);
+    pusher.saveS3Config(QStringLiteral("https://s3.us-east-1.amazonaws.com"), QStringLiteral("my-bucket"),
+                        QStringLiteral("AKIA123"), QStringLiteral("SECRET456"), QStringLiteral("enc-pass-99"));
+
+    // Verify 0600 permissions and non-vault storage.
+    const QFileInfo s3Info(deskDataDir() + QStringLiteral("/s3.json"));
+    QVERIFY(s3Info.exists());
+    QVERIFY(!(s3Info.permissions() & (QFileDevice::ReadGroup | QFileDevice::WriteGroup | QFileDevice::ReadOther | QFileDevice::WriteOther)));
+    QVERIFY(!pusher.m_doc.contains(QStringLiteral("s3")));
+
+    pusher.s3Push();
+    QTRY_COMPARE(pusher.status(), QStringLiteral("S3 backup uploaded."));
+    QVERIFY(storedS3Object.startsWith("BLB1"));
+
+    // Decrypting directly verifies AI credentials were stripped when includeAi is false.
+    const QByteArray uploadedPlain = decryptBackup(storedS3Object, QStringLiteral("enc-pass-99"), &err);
+    QVERIFY(err.isEmpty());
+    const auto uploadedDoc = QJsonDocument::fromJson(uploadedPlain).object();
+    QVERIFY(!uploadedDoc.value(QStringLiteral("settings")).toObject().contains(QStringLiteral("apiKey")));
+
+    // Second desk pulls from S3, decrypts, and merges with its own local task.
+    Backend puller;
+    puller.m_api = server.url();
+    puller.m_token = QStringLiteral("tok");
+    puller.m_doc = addTask(emptyDoc(1000), QStringLiteral("Local desk task"), 3000);
+    puller.s3Pull();
+    QTRY_COMPARE(puller.status(), QStringLiteral("S3 backup restored."));
+    const auto open = openTodos(puller.m_doc);
+    QCOMPARE(open.size(), 2);
+}
+
+void BuilderLauncherTests::noteMarkdownPreviewToggle() {
+    QStandardPaths::setTestModeEnabled(true);
+    const QString dataDir = deskDataDir();
+    QVERIFY(!dataDir.contains(QStringLiteral("/cdr/builder-launcher")));
+    QDir(dataDir).removeRecursively();
+
+    Backend backend;
+    backend.m_token.clear();
+    backend.m_doc = addNote(emptyDoc(1000), QStringLiteral("# Heading\n- **Bold** item"), 2000);
+    const QString noteId = notesOf(backend.m_doc).first().value(QStringLiteral("id")).toString();
+    backend.m_detailId = noteId;
+    backend.m_page = QStringLiteral("note");
+    backend.rebuild();
+
+    QVERIFY(!backend.notePreview());
+    backend.setComposing(true);
+    backend.toggleNotePreview();
+    QVERIFY(backend.notePreview());
+    QVERIFY(!backend.m_composing);
+
+    backend.toggleNotePreview();
+    QVERIFY(!backend.notePreview());
+
+    // Navigating away resets notePreview back to edit mode.
+    backend.setNotePreview(true);
+    QVERIFY(backend.notePreview());
+    backend.go(QStringLiteral("notes"));
+    QVERIFY(!backend.notePreview());
 }
 
 QTEST_MAIN(BuilderLauncherTests)

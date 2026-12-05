@@ -20,7 +20,8 @@ public:
     void request(const QString &method, const QUrl &url, const QByteArray &body, const QString &token, Done done,
                  int timeoutMs = 20000);
     void request(const QString &method, const QUrl &url, const QByteArray &body, const QString &token,
-                 const QByteArray &accept, int timeoutMs, Chunk onChunk, StreamDone done);
+                 const QByteArray &accept, int timeoutMs, Chunk onChunk, StreamDone done,
+                 const QString &userAgent = {});
 
 private:
     QNetworkAccessManager m_network;

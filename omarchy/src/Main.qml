@@ -33,6 +33,7 @@ ApplicationWindow {
     }
 
     Component.onCompleted: {
+        win.syncVideoSink()
         if (!startHidden)
             win.show()
     }
@@ -70,6 +71,12 @@ ApplicationWindow {
         context: Qt.ApplicationShortcut
         enabled: backend.page === "note"
         onActivated: backend.printOpenNote()
+    }
+    Shortcut {
+        sequence: "Ctrl+E"
+        context: Qt.ApplicationShortcut
+        enabled: backend.page === "note"
+        onActivated: backend.toggleNotePreview()
     }
     // Omarchy delivers Cmd+[ and Cmd+] as Alt+Left and Alt+Right. That is
     // StandardKey.Back and Forward here, along with the Back and Forward keys.
@@ -270,6 +277,199 @@ ApplicationWindow {
                         color: showOrderButton.down ? "#2a2a30" : (showOrderButton.hovered ? "#1c1c22" : "transparent")
                         radius: Math.min(4, theme.radius)
                     }
+                }
+                RowLayout {
+                    visible: backend.page === "article"
+                    spacing: 4
+                    Layout.alignment: Qt.AlignVCenter
+                    AbstractButton {
+                        id: listenArticleButton
+                        hoverEnabled: true
+                        onClicked: backend.playArticleAudio()
+                        Layout.preferredWidth: listenArticleLabel.implicitWidth + 16
+                        Layout.preferredHeight: 32
+                        Accessible.name: backend.articlePlaying ? qsTr("Pause") : qsTr("Listen")
+                        contentItem: Text {
+                            id: listenArticleLabel
+                            text: backend.articlePlaying
+                                  ? qsTr("Pause")
+                                  : backend.articleAudioStatus === "preparing"
+                                    ? qsTr("Preparing…")
+                                    : qsTr("Listen")
+                            color: backend.articlePlaying || backend.articleAudioStatus === "ready" ? theme.accent : "#d7d7de"
+                            font.pixelSize: 13
+                            horizontalAlignment: Text.AlignHCenter
+                            verticalAlignment: Text.AlignVCenter
+                        }
+                        background: Rectangle {
+                            color: listenArticleButton.down ? "#2a2a30" : (listenArticleButton.hovered ? "#1c1c22" : "transparent")
+                            radius: Math.min(4, theme.radius)
+                        }
+                    }
+                    AbstractButton {
+                        id: retryArticleButton
+                        visible: backend.articleAudioStatus === "failed"
+                        hoverEnabled: true
+                        onClicked: backend.retryArticleAudio()
+                        Layout.preferredWidth: retryArticleLabel.implicitWidth + 16
+                        Layout.preferredHeight: 32
+                        Accessible.name: qsTr("Retry")
+                        contentItem: Text {
+                            id: retryArticleLabel
+                            text: qsTr("Retry")
+                            color: "#FF5F57"
+                            font.pixelSize: 13
+                            horizontalAlignment: Text.AlignHCenter
+                            verticalAlignment: Text.AlignVCenter
+                        }
+                        background: Rectangle {
+                            color: retryArticleButton.down ? "#2a2a30" : (retryArticleButton.hovered ? "#1c1c22" : "transparent")
+                            radius: Math.min(4, theme.radius)
+                        }
+                    }
+                    AbstractButton {
+                        id: voiceButton
+                        hoverEnabled: true
+                        onClicked: voiceMenu.open()
+                        Layout.preferredWidth: voiceLabel.implicitWidth + 16
+                        Layout.preferredHeight: 32
+                        Accessible.name: qsTr("Voice")
+                        contentItem: Text {
+                            id: voiceLabel
+                            text: backend.articleVoice.length > 0
+                                  ? backend.articleVoice.charAt(0).toUpperCase() + backend.articleVoice.slice(1)
+                                  : "Leo"
+                            color: "#d7d7de"
+                            font.pixelSize: 13
+                            horizontalAlignment: Text.AlignHCenter
+                            verticalAlignment: Text.AlignVCenter
+                        }
+                        background: Rectangle {
+                            color: voiceButton.down ? "#2a2a30" : (voiceButton.hovered ? "#1c1c22" : "transparent")
+                            radius: Math.min(4, theme.radius)
+                        }
+                        ToolTip.visible: voiceButton.hovered
+                        ToolTip.text: qsTr("Article voice")
+                        ToolTip.delay: 500
+                        Menu {
+                            id: voiceMenu
+                            y: voiceButton.height
+                            Repeater {
+                                model: backend.articleVoices
+                                MenuItem {
+                                    required property string modelData
+                                    text: modelData.charAt(0).toUpperCase() + modelData.slice(1)
+                                    highlighted: backend.articleVoice === modelData
+                                    onTriggered: backend.setArticleVoice(modelData)
+                                }
+                            }
+                        }
+                    }
+                }
+                RowLayout {
+                    visible: backend.page === "video"
+                    spacing: 4
+                    Layout.alignment: Qt.AlignVCenter
+                    AbstractButton {
+                        id: qualityButton
+                        visible: backend.videoQualities.length > 0
+                        hoverEnabled: true
+                        onClicked: qualityMenu.open()
+                        Layout.preferredWidth: qualityLabel.implicitWidth + 16
+                        Layout.preferredHeight: 32
+                        Accessible.name: qsTr("Video quality")
+                        contentItem: Text {
+                            id: qualityLabel
+                            text: backend.videoQuality.length > 0 ? backend.videoQuality : qsTr("Quality")
+                            color: theme.accent
+                            font.pixelSize: 13
+                            horizontalAlignment: Text.AlignHCenter
+                            verticalAlignment: Text.AlignVCenter
+                        }
+                        background: Rectangle {
+                            color: qualityButton.down ? "#2a2a30" : (qualityButton.hovered ? "#1c1c22" : "transparent")
+                            radius: Math.min(4, theme.radius)
+                        }
+                        Menu {
+                            id: qualityMenu
+                            y: qualityButton.height
+                            Repeater {
+                                model: backend.videoQualities
+                                MenuItem {
+                                    required property var modelData
+                                    text: modelData.label
+                                    highlighted: backend.videoQuality === modelData.label
+                                    onTriggered: backend.selectVideoQuality(modelData.label)
+                                }
+                            }
+                        }
+                    }
+                    AbstractButton {
+                        id: videoAudioToggle
+                        hoverEnabled: true
+                        onClicked: backend.toggleVideoAudioOnly()
+                        Layout.preferredWidth: videoAudioToggleLabel.implicitWidth + 16
+                        Layout.preferredHeight: 32
+                        Accessible.name: backend.videoAudioOnly ? qsTr("Show video") : qsTr("Audio only")
+                        contentItem: Text {
+                            id: videoAudioToggleLabel
+                            text: backend.videoAudioOnly ? qsTr("Video") : qsTr("Audio only")
+                            color: "#d7d7de"
+                            font.pixelSize: 13
+                            horizontalAlignment: Text.AlignHCenter
+                            verticalAlignment: Text.AlignVCenter
+                        }
+                        background: Rectangle {
+                            color: videoAudioToggle.down ? "#2a2a30" : (videoAudioToggle.hovered ? "#1c1c22" : "transparent")
+                            radius: Math.min(4, theme.radius)
+                        }
+                    }
+                    AbstractButton {
+                        id: popOutButton
+                        visible: !backend.videoAudioOnly
+                        hoverEnabled: true
+                        onClicked: backend.videoPoppedOut ? backend.dockVideo() : backend.popOutVideo()
+                        Layout.preferredWidth: popOutLabel.implicitWidth + 16
+                        Layout.preferredHeight: 32
+                        Accessible.name: backend.videoPoppedOut ? qsTr("Dock video") : qsTr("Pop out video")
+                        contentItem: Text {
+                            id: popOutLabel
+                            text: backend.videoPoppedOut ? qsTr("Dock") : qsTr("Pop out")
+                            color: "#d7d7de"
+                            font.pixelSize: 13
+                            horizontalAlignment: Text.AlignHCenter
+                            verticalAlignment: Text.AlignVCenter
+                        }
+                        background: Rectangle {
+                            color: popOutButton.down ? "#2a2a30" : (popOutButton.hovered ? "#1c1c22" : "transparent")
+                            radius: Math.min(4, theme.radius)
+                        }
+                    }
+                }
+                AbstractButton {
+                    id: previewNoteButton
+                    visible: backend.page === "note"
+                    hoverEnabled: true
+                    onClicked: backend.toggleNotePreview()
+                    Layout.preferredWidth: previewNoteLabel.implicitWidth + 16
+                    Layout.preferredHeight: 32
+                    Layout.alignment: Qt.AlignVCenter
+                    Accessible.name: backend.notePreview ? qsTr("Edit note") : qsTr("Preview note")
+                    contentItem: Text {
+                        id: previewNoteLabel
+                        text: backend.notePreview ? qsTr("Edit") : qsTr("Preview")
+                        color: backend.notePreview ? theme.accent : "#d7d7de"
+                        font.pixelSize: 13
+                        horizontalAlignment: Text.AlignHCenter
+                        verticalAlignment: Text.AlignVCenter
+                    }
+                    background: Rectangle {
+                        color: previewNoteButton.down ? "#2a2a30" : (previewNoteButton.hovered ? "#1c1c22" : "transparent")
+                        radius: Math.min(4, theme.radius)
+                    }
+                    ToolTip.visible: previewNoteButton.hovered
+                    ToolTip.text: backend.notePreview ? qsTr("Edit note") : qsTr("Preview Markdown")
+                    ToolTip.delay: 500
                 }
                 AbstractButton {
                     id: printNoteButton
@@ -902,9 +1102,11 @@ ApplicationWindow {
                 SettingsForm { }
                 DetailPane { id: editor }
                 StockPane { }
-                Item {
+                ColumnLayout {
+                    spacing: 8
                     Rectangle {
-                        anchors.fill: parent
+                        Layout.fillWidth: true
+                        Layout.fillHeight: true
                         radius: win.pad
                         color: "#000000"
                         clip: true
@@ -913,21 +1115,62 @@ ApplicationWindow {
                             anchors.fill: parent
                             visible: backend.videoVisible
                             fillMode: VideoOutput.PreserveAspectFit
-                            Component.onCompleted: backend.setVideoSink(videoOutput.videoSink)
-                            Component.onDestruction: backend.setVideoSink(null)
                         }
-                        Label {
+                        Column {
                             anchors.centerIn: parent
                             width: parent.width - 32
+                            spacing: 10
                             visible: !backend.videoVisible
-                            text: backend.nowPlaying.length > 0 ? backend.nowPlaying : qsTr("Audio only")
-                            color: "#9a9aa3"
-                            wrapMode: Text.WordWrap
-                            horizontalAlignment: Text.AlignHCenter
+                            Label {
+                                width: parent.width
+                                text: backend.videoPoppedOut
+                                      ? qsTr("Playing in pop-out window")
+                                      : (backend.nowPlaying.length > 0 ? backend.nowPlaying : qsTr("Audio only"))
+                                color: "#9a9aa3"
+                                wrapMode: Text.WordWrap
+                                horizontalAlignment: Text.AlignHCenter
+                            }
+                            Button {
+                                visible: backend.videoPoppedOut
+                                anchors.horizontalCenter: parent.horizontalCenter
+                                text: qsTr("Dock")
+                                Material.accent: theme.accent
+                                onClicked: backend.dockVideo()
+                            }
                         }
                         MouseArea {
                             anchors.fill: parent
+                            enabled: !backend.videoPoppedOut
                             onClicked: backend.playPause()
+                        }
+                    }
+                    ListView {
+                        visible: backend.videoChapters.length > 0
+                        Layout.fillWidth: true
+                        Layout.preferredHeight: 34
+                        orientation: ListView.Horizontal
+                        spacing: 6
+                        clip: true
+                        model: backend.videoChapters
+                        delegate: AbstractButton {
+                            id: chapterChip
+                            required property var modelData
+                            hoverEnabled: true
+                            height: 30
+                            width: chapterLabel.implicitWidth + 16
+                            onClicked: backend.seekToMs(modelData.startMs)
+                            contentItem: Text {
+                                id: chapterLabel
+                                text: chapterChip.modelData.timeLabel + "  " + chapterChip.modelData.title
+                                color: "#d7d7de"
+                                font.pixelSize: 12
+                                horizontalAlignment: Text.AlignHCenter
+                                verticalAlignment: Text.AlignVCenter
+                            }
+                            background: Rectangle {
+                                color: chapterChip.down ? "#2a2a30" : (chapterChip.hovered ? "#222228" : "#16161a")
+                                radius: Math.min(4, theme.radius)
+                            }
                         }
                     }
                 }
@@ -1260,6 +1503,149 @@ ApplicationWindow {
             }
         }
 
+        // In-app draggable floating mini-player while navigated away from the video page.
+        Rectangle {
+            id: floatingMiniPlayer
+            visible: backend.videoFloatingActive
+            z: 5
+            width: 240
+            height: 135
+            radius: win.pad
+            color: "#000000"
+            border.color: theme.accent
+            border.width: 1
+            clip: true
+            property bool positioned: false
+            function resetPosition() {
+                x = Math.max(18, parent.width - width - 24)
+                y = Math.max(56, parent.height - height - 156)
+                positioned = true
+            }
+            onVisibleChanged: {
+                if (visible && !positioned)
+                    resetPosition()
+            }
+            onXChanged: {
+                const clamped = Math.max(8, Math.min(parent.width - width - 8, x))
+                if (x !== clamped)
+                    x = clamped
+            }
+            onYChanged: {
+                const clamped = Math.max(8, Math.min(parent.height - height - 8, y))
+                if (y !== clamped)
+                    y = clamped
+            }
+            HoverHandler {
+                id: miniHover
+            }
+            VideoOutput {
+                id: miniVideoOutput
+                anchors.fill: parent
+                fillMode: VideoOutput.PreserveAspectFit
+            }
+            DragHandler {
+                id: miniDrag
+                target: floatingMiniPlayer
+                xAxis.minimum: 8
+                xAxis.maximum: Math.max(8, floatingMiniPlayer.parent.width - floatingMiniPlayer.width - 8)
+                yAxis.minimum: 8
+                yAxis.maximum: Math.max(8, floatingMiniPlayer.parent.height - floatingMiniPlayer.height - 8)
+            }
+            Rectangle {
+                visible: miniHover.hovered || !backend.playing
+                anchors.left: parent.left
+                anchors.right: parent.right
+                anchors.bottom: parent.bottom
+                height: 30
+                color: "#cc0e0e10"
+                RowLayout {
+                    anchors.fill: parent
+                    anchors.leftMargin: 6
+                    anchors.rightMargin: 4
+                    spacing: 2
+                    AbstractButton {
+                        id: miniPlayBtn
+                        hoverEnabled: true
+                        onClicked: backend.playPause()
+                        Layout.preferredWidth: 26
+                        Layout.preferredHeight: 24
+                        Accessible.name: backend.playing ? qsTr("Pause") : qsTr("Play")
+                        contentItem: Text {
+                            text: backend.playing ? "❚❚" : "▶"
+                            color: theme.accent
+                            font.pixelSize: 12
+                            horizontalAlignment: Text.AlignHCenter
+                            verticalAlignment: Text.AlignVCenter
+                        }
+                        background: Rectangle {
+                            color: miniPlayBtn.down ? "#33333c" : (miniPlayBtn.hovered ? "#24242b" : "transparent")
+                            radius: 4
+                        }
+                    }
+                    Item { Layout.fillWidth: true }
+                    AbstractButton {
+                        id: miniExpandBtn
+                        hoverEnabled: true
+                        onClicked: backend.dockVideo()
+                        Layout.preferredWidth: miniExpandLabel.implicitWidth + 10
+                        Layout.preferredHeight: 24
+                        Accessible.name: qsTr("Expand video")
+                        contentItem: Text {
+                            id: miniExpandLabel
+                            text: qsTr("Expand")
+                            color: "#f4f4f5"
+                            font.pixelSize: 11
+                            horizontalAlignment: Text.AlignHCenter
+                            verticalAlignment: Text.AlignVCenter
+                        }
+                        background: Rectangle {
+                            color: miniExpandBtn.down ? "#33333c" : (miniExpandBtn.hovered ? "#24242b" : "transparent")
+                            radius: 4
+                        }
+                    }
+                    AbstractButton {
+                        id: miniPopBtn
+                        hoverEnabled: true
+                        onClicked: backend.popOutVideo()
+                        Layout.preferredWidth: miniPopLabel.implicitWidth + 10
+                        Layout.preferredHeight: 24
+                        Accessible.name: qsTr("Pop out video")
+                        contentItem: Text {
+                            id: miniPopLabel
+                            text: qsTr("Pop out")
+                            color: "#f4f4f5"
+                            font.pixelSize: 11
+                            horizontalAlignment: Text.AlignHCenter
+                            verticalAlignment: Text.AlignVCenter
+                        }
+                        background: Rectangle {
+                            color: miniPopBtn.down ? "#33333c" : (miniPopBtn.hovered ? "#24242b" : "transparent")
+                            radius: 4
+                        }
+                    }
+                    AbstractButton {
+                        id: miniCloseBtn
+                        hoverEnabled: true
+                        onClicked: backend.closeFloatingVideo()
+                        Layout.preferredWidth: 24
+                        Layout.preferredHeight: 24
+                        Accessible.name: qsTr("Close video")
+                        contentItem: Text {
+                            text: "×"
+                            color: "#d7d7de"
+                            font.pixelSize: 15
+                            horizontalAlignment: Text.AlignHCenter
+                            verticalAlignment: Text.AlignVCenter
+                        }
+                        background: Rectangle {
+                            color: miniCloseBtn.down ? "#33333c" : (miniCloseBtn.hovered ? "#24242b" : "transparent")
+                            radius: 4
+                        }
+                    }
+                }
+            }
+        }
+
         // Side buttons only. Left clicks and the wheel still reach the page.
         MouseArea {
             anchors.fill: parent
@@ -1276,6 +1662,26 @@ ApplicationWindow {
             }
         }
     }
+
+    VideoPopup {
+        id: videoPopup
+    }
+
+    function syncVideoSink() {
+        if (backend.videoPoppedOut)
+            backend.setVideoSink(videoPopup.videoSink)
+        else if (backend.videoFloatingActive)
+            backend.setVideoSink(miniVideoOutput.videoSink)
+        else
+            backend.setVideoSink(videoOutput.videoSink)
+    }
+
+    Connections {
+        target: backend
+        function onPlaybackChanged() { win.syncVideoSink() }
+    }
+
+    Component.onDestruction: backend.setVideoSink(null)
 
     Dialog {
         id: quitDialog

@@ -453,16 +453,36 @@ WidgetButton {
                         }
                     }
 
-                    Plain {
+                    MouseArea {
                         width: parent.width
-                        text: root.plain(root.status.media ? root.status.media.title : "")
-                    }
-                    Plain {
-                        width: parent.width
-                        color: root.dim
-                        font.pixelSize: Style.font.caption
-                        text: root.plain((root.status.media && root.status.media.detail ? root.status.media.detail : "") + (root.status.media && root.status.media.position ? "  " + root.status.media.position : ""))
-                        visible: text.length > 0
+                        height: mediaTextCol.implicitHeight
+                        hoverEnabled: root.status.media && root.status.media.kind === "article"
+                        cursorShape: hoverEnabled ? Qt.PointingHandCursor : Qt.ArrowCursor
+                        onClicked: {
+                            if (root.status.media && root.status.media.kind === "article") {
+                                var id = root.status.media.id ? String(root.status.media.id) : ""
+                                if (id)
+                                    root.openPage("article", id)
+                                else
+                                    root.openPage("articles")
+                            }
+                        }
+                        Column {
+                            id: mediaTextCol
+                            width: parent.width
+                            spacing: Style.space(2)
+                            Plain {
+                                width: parent.width
+                                text: root.plain(root.status.media ? root.status.media.title : "")
+                            }
+                            Plain {
+                                width: parent.width
+                                color: root.dim
+                                font.pixelSize: Style.font.caption
+                                text: root.plain((root.status.media && root.status.media.detail ? root.status.media.detail : "") + (root.status.media && root.status.media.position ? "  " + root.status.media.position : ""))
+                                visible: text.length > 0
+                            }
+                        }
                     }
                 }
 
