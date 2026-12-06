@@ -1,0 +1,1036 @@
+import AVFoundation
+import AVKit
+import BuilderCore
+import Foundation
+import MediaPlayer
+import UIKit
+
+enum ActiveMediaKind: Equatable {
+    case none
+    case video
+    case article
+    case podcast
+}
+
+@MainActor
+final class MediaManager: NSObject, ObservableObject {
+    // Shared playback state
+    @Published var kind: ActiveMediaKind = .none
+    @Published var title: String = ""
+    @Published var subtitle: String = ""
+    @Published var artworkUrl: String = ""
+    @Published var isPlaying: Bool = false
+    @Published var isLoading: Bool = false
+    @Published var errorMessage: String = ""
+    @Published var positionMs: Int64 = 0
+    @Published var durationMs: Int64 = 0
+    @Published var playbackRate: Float = 1.0
+
+    // Video state
+    @Published var activeVideoId: String = ""
+    @Published var activeYouTubeId: String = ""
+    @Published var resolvedVideo: ResolvedVideo?
+    @Published var selectedQualityLabel: String = "Auto"
+    @Published var audioOnlyVideo: Bool = false
+    @Published var isPlayingOfflineVideo: Bool = false
+    @Published var isDownloadingVideo: Bool = false
+    @Published var captionsEnabled: Bool = true
+    @Published var selectedCaptionIndex: Int = -1
+    @Published var captionCues: [CaptionCue] = []
+    @Published var activeCaptionText: String = ""
+    @Published var sponsorSegments: [SponsorSegment] = []
+    @Published var sponsorBlockEnabled: Bool = true
+    @Published var skipNotice: String = ""
+
+    // Article TTS state
+    @Published var activeArticleId: String = ""
+    @Published var activeArticleVoice: String = ArticleAudioCore.defaultVoice
+    @Published var articleStatusText: String = ""
+    @Published var articlePieceIndex: Int = 0
+    @Published var articlePieceCount: Int = 0
+    @Published var isGeneratingArticleAudio: Bool = false
+
+    // Podcast state
+    @Published var activeEpisodeId: String = ""
+    @Published var activeShowFeedUrl: String = ""
+
+    let videoPlayer: AVPlayer = AVPlayer()
+    let pipBridge: PiPControllerBridge = PiPControllerBridge()
+
+    private let splitAudioPlayer: AVPlayer = AVPlayer()
+    private let audioPlayer: AVPlayer = AVPlayer()
+    private var usingSplitAudio: Bool = false
+    private var timeObserverToken: Any?
+    private var observedPlayer: AVPlayer?
+    private var endObserver: NSObjectProtocol?
+    private var interruptionObserver: NSObjectProtocol?
+    private var routeChangeObserver: NSObjectProtocol?
+    private var lastCheckpointMs: Int64 = 0
+    private var lastSkippedSegmentEndMs: Int64 = -1
+    private var skipNoticeTask: Task<Void, Never>?
+    private var articleRows: [StoredSpeechRow] = []
+    private var articleText: String = ""
+    private var articleHash: String = ""
+    private var articleBearer: String = ""
+    private var articleTask: Task<Void, Never>?
+    private var artworkImage: UIImage?
+    private var loadedArtworkUrl: String = ""
+    private var wasPlayingBeforeInterruption: Bool = false
+
+    weak var apiClient: ApiClient?
+    var onVideoProgress: ((String, Int64, Int64) -> Void)?
+    var onArticleProgress: ((String, Int64, Int64, String) -> Void)?
+    var onPodcastProgress: ((String, Int64, Int64) -> Void)?
+    var onRestoreVideoUI: ((String) -> Void)?
+
+    override init() {
+        super.init()
+        videoPlayer.automaticallyWaitsToMinimizeStalling = true
+        splitAudioPlayer.automaticallyWaitsToMinimizeStalling = true
+        audioPlayer.automaticallyWaitsToMinimizeStalling = true
+
+        setupAudioSessionObservers()
+        setupRemoteCommands()
+
+        pipBridge.onPiPWillStart = { [weak self] in
+            self?.ensureMuxedStreamForPiP()
+        }
+        pipBridge.onRestoreUserInterface = { [weak self] in
+            guard let self, !self.activeVideoId.isEmpty else { return }
+            self.onRestoreVideoUI?(self.activeVideoId)
+        }
+    }
+
+    var currentPlayer: AVPlayer {
+        kind == .video ? videoPlayer : audioPlayer
+    }
+
+    func isVideoMiniPlayerVisible(currentRoute: Route) -> Bool {
+        guard kind == .video, !activeVideoId.isEmpty else { return false }
+        if case .videoDetail(let id) = currentRoute, id == activeVideoId {
+            return false
+        }
+        return true
+    }
+
+    // MARK: - Audio Session & Lock Screen
+
+    private func activateAudioSession() {
+        let session = AVAudioSession.sharedInstance()
+        do {
+            try session.setCategory(.playback, mode: .default, options: [])
+            try session.setActive(true)
+        } catch {
+            // Best-effort on simulator or restricted audio states.
+        }
+    }
+
+    private func setupAudioSessionObservers() {
+        interruptionObserver = NotificationCenter.default.addObserver(
+            forName: AVAudioSession.interruptionNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] note in
+            let typeRaw = note.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt
+            let optsRaw = note.userInfo?[AVAudioSessionInterruptionOptionKey] as? UInt
+            Task { @MainActor [weak self] in
+                guard let self, let typeRaw, let type = AVAudioSession.InterruptionType(rawValue: typeRaw) else { return }
+                switch type {
+                case .began:
+                    self.wasPlayingBeforeInterruption = self.isPlaying
+                    self.pause()
+                case .ended:
+                    if let optsRaw,
+                       AVAudioSession.InterruptionOptions(rawValue: optsRaw).contains(.shouldResume),
+                       self.wasPlayingBeforeInterruption
+                    {
+                        self.play()
+                    }
+                    self.wasPlayingBeforeInterruption = false
+                @unknown default:
+                    break
+                }
+            }
+        }
+
+        routeChangeObserver = NotificationCenter.default.addObserver(
+            forName: AVAudioSession.routeChangeNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] note in
+            let reasonRaw = note.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt
+            Task { @MainActor [weak self] in
+                guard let self, let reasonRaw,
+                      let reason = AVAudioSession.RouteChangeReason(rawValue: reasonRaw)
+                else { return }
+                if reason == .oldDeviceUnavailable && self.isPlaying {
+                    self.pause()
+                }
+            }
+        }
+    }
+
+    private func setupRemoteCommands() {
+        let cc = MPRemoteCommandCenter.shared()
+
+        cc.playCommand.isEnabled = true
+        cc.playCommand.addTarget { [weak self] _ in
+            Task { @MainActor [weak self] in self?.play() }
+            return .success
+        }
+
+        cc.pauseCommand.isEnabled = true
+        cc.pauseCommand.addTarget { [weak self] _ in
+            Task { @MainActor [weak self] in self?.pause() }
+            return .success
+        }
+
+        cc.togglePlayPauseCommand.isEnabled = true
+        cc.togglePlayPauseCommand.addTarget { [weak self] _ in
+            Task { @MainActor [weak self] in self?.togglePlayPause() }
+            return .success
+        }
+
+        cc.skipBackwardCommand.isEnabled = true
+        cc.skipBackwardCommand.preferredIntervals = [NSNumber(value: 15)]
+        cc.skipBackwardCommand.addTarget { [weak self] _ in
+            Task { @MainActor [weak self] in self?.skip(byMs: -15_000) }
+            return .success
+        }
+
+        cc.skipForwardCommand.isEnabled = true
+        cc.skipForwardCommand.preferredIntervals = [NSNumber(value: 15)]
+        cc.skipForwardCommand.addTarget { [weak self] _ in
+            Task { @MainActor [weak self] in self?.skip(byMs: 15_000) }
+            return .success
+        }
+
+        cc.changePlaybackPositionCommand.isEnabled = true
+        cc.changePlaybackPositionCommand.addTarget { [weak self] event in
+            guard let posEvent = event as? MPChangePlaybackPositionCommandEvent else {
+                return .commandFailed
+            }
+            let targetMs = Int64((posEvent.positionTime * 1000.0).rounded())
+            Task { @MainActor [weak self] in
+                self?.seek(toMs: targetMs)
+            }
+            return .success
+        }
+    }
+
+    private func updateNowPlayingInfo() {
+        guard kind != .none else {
+            MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
+            return
+        }
+        var info: [String: Any] = [
+            MPMediaItemPropertyTitle: title.isEmpty ? "Builder" : title,
+            MPMediaItemPropertyArtist: subtitle,
+            MPNowPlayingInfoPropertyElapsedPlaybackTime: Double(positionMs) / 1000.0,
+            MPNowPlayingInfoPropertyPlaybackRate: isPlaying ? Double(playbackRate) : 0.0,
+            MPNowPlayingInfoPropertyDefaultPlaybackRate: Double(playbackRate),
+        ]
+        if durationMs > 0 {
+            info[MPMediaItemPropertyPlaybackDuration] = Double(durationMs) / 1000.0
+        }
+        if let artworkImage {
+            let img = artworkImage
+            info[MPMediaItemPropertyArtwork] = MPMediaItemArtwork(boundsSize: img.size) { _ in img }
+        }
+        MPNowPlayingInfoCenter.default().nowPlayingInfo = info
+    }
+
+    private func loadArtworkIfNeeded(_ urlStr: String) {
+        let trimmed = urlStr.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, trimmed != loadedArtworkUrl, let url = URL(string: trimmed) else {
+            return
+        }
+        loadedArtworkUrl = trimmed
+        Task { [weak self] in
+            guard let (data, _) = try? await URLSession.shared.data(from: url),
+                  let image = UIImage(data: data)
+            else { return }
+            await MainActor.run { [weak self] in
+                guard let self, self.loadedArtworkUrl == trimmed else { return }
+                self.artworkImage = image
+                self.updateNowPlayingInfo()
+            }
+        }
+    }
+
+    // MARK: - Transport Controls
+
+    func play() {
+        guard kind != .none else { return }
+        activateAudioSession()
+        if kind == .video {
+            videoPlayer.playImmediately(atRate: playbackRate)
+            if usingSplitAudio {
+                syncSplitAudio(force: true)
+                splitAudioPlayer.playImmediately(atRate: playbackRate)
+            }
+        } else {
+            audioPlayer.playImmediately(atRate: playbackRate)
+        }
+        isPlaying = true
+        updateNowPlayingInfo()
+    }
+
+    func pause() {
+        if kind == .video {
+            videoPlayer.pause()
+            if usingSplitAudio {
+                splitAudioPlayer.pause()
+            }
+        } else {
+            audioPlayer.pause()
+        }
+        isPlaying = false
+        checkpointCurrentProgress(force: true)
+        updateNowPlayingInfo()
+    }
+
+    func togglePlayPause() {
+        if isPlaying {
+            pause()
+        } else {
+            play()
+        }
+    }
+
+    func setPlaybackRate(_ rate: Float) {
+        let clamped = max(0.75, min(2.0, rate))
+        playbackRate = clamped
+        if isPlaying {
+            if kind == .video {
+                videoPlayer.rate = clamped
+                if usingSplitAudio { splitAudioPlayer.rate = clamped }
+            } else {
+                audioPlayer.rate = clamped
+            }
+        }
+        updateNowPlayingInfo()
+    }
+
+    func skip(byMs deltaMs: Int64) {
+        let target = max(0, min(durationMs > 0 ? durationMs : Int64.max, positionMs + deltaMs))
+        seek(toMs: target)
+    }
+
+    func seek(toMs targetMs: Int64) {
+        let clamped = max(0, targetMs)
+        if kind == .article && !articleRows.isEmpty {
+            seekArticle(toGlobalMs: clamped)
+            return
+        }
+        let cmTime = CMTime(value: clamped, timescale: 1000)
+        if clamped < lastSkippedSegmentEndMs {
+            lastSkippedSegmentEndMs = -1
+        }
+        positionMs = clamped
+        if kind == .video {
+            videoPlayer.seek(to: cmTime, toleranceBefore: .zero, toleranceAfter: .zero)
+            if usingSplitAudio {
+                splitAudioPlayer.seek(to: cmTime, toleranceBefore: .zero, toleranceAfter: .zero)
+            }
+            activeCaptionText = captionsEnabled ? VideoCaptions.activeCaption(in: captionCues, atMs: clamped) : ""
+        } else {
+            audioPlayer.seek(to: cmTime, toleranceBefore: .zero, toleranceAfter: .zero)
+        }
+        updateNowPlayingInfo()
+        checkpointCurrentProgress(force: true)
+    }
+
+    func stopAll() {
+        articleTask?.cancel()
+        articleTask = nil
+        checkpointCurrentProgress(force: true)
+        removeObservers()
+        if pipBridge.isPiPActive {
+            pipBridge.stopPiP()
+        }
+        videoPlayer.pause()
+        videoPlayer.replaceCurrentItem(with: nil)
+        splitAudioPlayer.pause()
+        splitAudioPlayer.replaceCurrentItem(with: nil)
+        audioPlayer.pause()
+        audioPlayer.replaceCurrentItem(with: nil)
+        usingSplitAudio = false
+        kind = .none
+        isPlaying = false
+        isLoading = false
+        positionMs = 0
+        durationMs = 0
+        activeCaptionText = ""
+        skipNotice = ""
+        activeVideoId = ""
+        activeYouTubeId = ""
+        activeArticleId = ""
+        activeEpisodeId = ""
+        updateNowPlayingInfo()
+    }
+
+    // MARK: - Video Playback
+
+    func offlineVideoURL(youtubeId: String) -> URL {
+        let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+        return docs.appendingPathComponent("videos", isDirectory: true)
+            .appendingPathComponent("\(youtubeId).mp4")
+    }
+
+    func hasOfflineVideo(youtubeId: String) -> Bool {
+        let id = VideoCore.youtubeId(youtubeId)
+        guard !id.isEmpty else { return false }
+        return FileManager.default.fileExists(atPath: offlineVideoURL(youtubeId: id).path)
+    }
+
+    func loadVideo(
+        savedId: String,
+        youtubeId: String,
+        fallbackTitle: String,
+        fallbackAuthor: String,
+        startMs: Int64,
+        resolver: String,
+        sponsorBlock: Bool,
+        captionsDefault: Bool
+    ) async {
+        articleTask?.cancel()
+        audioPlayer.pause()
+        audioPlayer.replaceCurrentItem(with: nil)
+
+        kind = .video
+        activeVideoId = savedId
+        activeYouTubeId = youtubeId
+        title = fallbackTitle
+        subtitle = fallbackAuthor
+        artworkUrl = "https://i.ytimg.com/vi/\(youtubeId)/hqdefault.jpg"
+        loadArtworkIfNeeded(artworkUrl)
+        errorMessage = ""
+        isLoading = true
+        sponsorBlockEnabled = sponsorBlock
+        captionsEnabled = captionsDefault
+        captionCues = []
+        activeCaptionText = ""
+        sponsorSegments = []
+        lastSkippedSegmentEndMs = -1
+        lastCheckpointMs = 0
+
+        let localUrl = offlineVideoURL(youtubeId: youtubeId)
+        if FileManager.default.fileExists(atPath: localUrl.path) {
+            isPlayingOfflineVideo = true
+            isLoading = false
+            selectedQualityLabel = "Offline"
+            audioOnlyVideo = false
+            startVideoStream(videoUrl: localUrl, audioUrl: nil, startMs: startMs)
+            // Still fetch metadata/chapters/sponsorblock best-effort in background if online
+            Task { [weak self] in
+                guard let self, let api = self.apiClient else { return }
+                if sponsorBlock {
+                    let segs = await api.fetchSponsorBlock(videoId: youtubeId)
+                    if self.activeYouTubeId == youtubeId {
+                        self.sponsorSegments = segs
+                    }
+                }
+            }
+            return
+        }
+
+        isPlayingOfflineVideo = false
+        guard let api = apiClient else {
+            isLoading = false
+            errorMessage = "Network client unavailable."
+            return
+        }
+
+        do {
+            let resolved = try await api.resolveVideo(id: youtubeId, resolver: resolver)
+            guard activeYouTubeId == youtubeId else { return }
+            resolvedVideo = resolved
+            title = resolved.title
+            subtitle = resolved.author
+            if !resolved.thumbnailUrl.isEmpty {
+                artworkUrl = resolved.thumbnailUrl
+                loadArtworkIfNeeded(resolved.thumbnailUrl)
+            }
+            if resolved.durationMs > 0 {
+                durationMs = resolved.durationMs
+            }
+
+            selectedQualityLabel = "Auto"
+            applySelectedVideoQuality(startMs: startMs)
+            isLoading = false
+
+            // Load SponsorBlock + captions asynchronously
+            if sponsorBlock {
+                Task { [weak self] in
+                    guard let self, let api = self.apiClient else { return }
+                    let segs = await api.fetchSponsorBlock(videoId: youtubeId)
+                    if self.activeYouTubeId == youtubeId {
+                        self.sponsorSegments = segs
+                    }
+                }
+            }
+            if !resolved.captionTracks.isEmpty {
+                let preferredIdx = resolved.captionTracks.firstIndex(where: { $0.languageCode.lowercased().hasPrefix("en") && !$0.isAuto })
+                    ?? resolved.captionTracks.firstIndex(where: { $0.languageCode.lowercased().hasPrefix("en") })
+                    ?? 0
+                selectedCaptionIndex = preferredIdx
+                if captionsEnabled {
+                    await loadCaptionTrack(at: preferredIdx, resolver: resolver)
+                }
+            } else {
+                selectedCaptionIndex = -1
+            }
+        } catch {
+            isLoading = false
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    func selectVideoQuality(_ label: String) {
+        guard kind == .video else { return }
+        let currentPos = positionMs
+        if label == "Audio only" {
+            audioOnlyVideo = true
+            selectedQualityLabel = "Audio only"
+        } else {
+            audioOnlyVideo = false
+            selectedQualityLabel = label
+        }
+        applySelectedVideoQuality(startMs: currentPos)
+    }
+
+    func toggleAudioOnlyVideo() {
+        if audioOnlyVideo {
+            selectVideoQuality("Auto")
+        } else {
+            selectVideoQuality("Audio only")
+        }
+    }
+
+    func toggleCaptions(resolver: String) {
+        captionsEnabled.toggle()
+        if !captionsEnabled {
+            activeCaptionText = ""
+            return
+        }
+        if captionCues.isEmpty, selectedCaptionIndex >= 0 {
+            Task {
+                await loadCaptionTrack(at: selectedCaptionIndex, resolver: resolver)
+            }
+        } else {
+            activeCaptionText = VideoCaptions.activeCaption(in: captionCues, atMs: positionMs)
+        }
+    }
+
+    func selectCaptionTrack(index: Int, resolver: String) {
+        selectedCaptionIndex = index
+        captionsEnabled = index >= 0
+        if index < 0 {
+            captionCues = []
+            activeCaptionText = ""
+            return
+        }
+        Task {
+            await loadCaptionTrack(at: index, resolver: resolver)
+        }
+    }
+
+    private func loadCaptionTrack(at index: Int, resolver: String) async {
+        guard let resolved = resolvedVideo, index >= 0, index < resolved.captionTracks.count, let api = apiClient else {
+            return
+        }
+        let track = resolved.captionTracks[index]
+        let cues = await api.fetchCaptions(trackUrl: track.url, resolver: resolver)
+        if activeYouTubeId == resolved.id {
+            captionCues = cues
+            activeCaptionText = captionsEnabled ? VideoCaptions.activeCaption(in: cues, atMs: positionMs) : ""
+        }
+    }
+
+    private func applySelectedVideoQuality(startMs: Int64) {
+        guard let resolved = resolvedVideo else { return }
+        if audioOnlyVideo {
+            let aStr = !resolved.audioUrl.isEmpty ? resolved.audioUrl : resolved.videoUrl
+            guard let url = URL(string: aStr) else {
+                errorMessage = "No audio stream available."
+                return
+            }
+            startVideoStream(videoUrl: url, audioUrl: nil, startMs: startMs)
+            return
+        }
+
+        let chosenQuality: VideoQuality?
+        if selectedQualityLabel == "Auto" {
+            // Prefer muxed MP4 <= 720p for smooth iOS PiP + instant seeking, or highest <= 1080p
+            chosenQuality = resolved.qualities.first(where: { $0.muxed && $0.height >= 360 })
+                ?? resolved.qualities.first(where: { $0.height <= 1080 })
+                ?? resolved.qualities.first
+        } else {
+            chosenQuality = resolved.qualities.first(where: { $0.label == selectedQualityLabel })
+                ?? resolved.qualities.first
+        }
+
+        let vStr = chosenQuality?.videoUrl ?? resolved.videoUrl
+        let isMuxed = chosenQuality?.muxed ?? resolved.muxed
+        let aStr = isMuxed ? "" : (chosenQuality?.audioUrl ?? resolved.audioUrl)
+
+        guard let vUrl = URL(string: vStr) else {
+            if let fallbackAudio = URL(string: resolved.audioUrl) {
+                startVideoStream(videoUrl: fallbackAudio, audioUrl: nil, startMs: startMs)
+            } else {
+                errorMessage = "No playable stream URL."
+            }
+            return
+        }
+        let aUrl = aStr.isEmpty ? nil : URL(string: aStr)
+        startVideoStream(videoUrl: vUrl, audioUrl: aUrl, startMs: startMs)
+    }
+
+    /// When entering system-wide iOS Picture-in-Picture, promote to best muxed MP4 if currently
+    /// playing split video+audio so audio never drifts or drops in system PiP.
+    private func ensureMuxedStreamForPiP() {
+        guard kind == .video, usingSplitAudio, let resolved = resolvedVideo else { return }
+        guard let muxed = resolved.qualities.first(where: { $0.muxed && !$0.videoUrl.isEmpty }),
+              let url = URL(string: muxed.videoUrl)
+        else { return }
+        let currentPos = positionMs
+        selectedQualityLabel = muxed.label
+        startVideoStream(videoUrl: url, audioUrl: nil, startMs: currentPos)
+    }
+
+    private func startVideoStream(videoUrl: URL, audioUrl: URL?, startMs: Int64) {
+        removeObservers()
+        activateAudioSession()
+
+        let videoItem = makePlayerItem(url: videoUrl)
+        videoPlayer.replaceCurrentItem(with: videoItem)
+
+        if let audioUrl, audioUrl != videoUrl {
+            usingSplitAudio = true
+            let audioItem = makePlayerItem(url: audioUrl)
+            splitAudioPlayer.replaceCurrentItem(with: audioItem)
+            videoPlayer.isMuted = true
+        } else {
+            usingSplitAudio = false
+            splitAudioPlayer.pause()
+            splitAudioPlayer.replaceCurrentItem(with: nil)
+            videoPlayer.isMuted = false
+        }
+
+        attachTimeObserver(to: videoPlayer)
+        attachEndObserver(to: videoItem)
+
+        if startMs > 1000 {
+            let cm = CMTime(value: startMs, timescale: 1000)
+            videoPlayer.seek(to: cm, toleranceBefore: .zero, toleranceAfter: .zero)
+            if usingSplitAudio {
+                splitAudioPlayer.seek(to: cm, toleranceBefore: .zero, toleranceAfter: .zero)
+            }
+            positionMs = startMs
+        } else {
+            positionMs = 0
+        }
+
+        videoPlayer.playImmediately(atRate: playbackRate)
+        if usingSplitAudio {
+            splitAudioPlayer.playImmediately(atRate: playbackRate)
+        }
+        isPlaying = true
+        updateNowPlayingInfo()
+    }
+
+    func downloadOfflineVideo() async -> Bool {
+        guard let api = apiClient, !activeYouTubeId.isEmpty else { return false }
+        guard let resolved = resolvedVideo else { return false }
+        let muxedStr = resolved.qualities.first(where: { $0.muxed && !$0.videoUrl.isEmpty })?.videoUrl
+            ?? (!resolved.videoUrl.isEmpty ? resolved.videoUrl : resolved.audioUrl)
+        guard let remoteUrl = URL(string: muxedStr) else { return false }
+
+        isDownloadingVideo = true
+        defer { isDownloadingVideo = false }
+        do {
+            let dest = offlineVideoURL(youtubeId: activeYouTubeId)
+            try await api.downloadFile(from: remoteUrl, to: dest)
+            isPlayingOfflineVideo = true
+            return true
+        } catch {
+            errorMessage = "Download failed: \(error.localizedDescription)"
+            return false
+        }
+    }
+
+    func removeOfflineVideo(youtubeId: String) {
+        let dest = offlineVideoURL(youtubeId: youtubeId)
+        try? FileManager.default.removeItem(atPath: dest.path)
+        if activeYouTubeId == youtubeId {
+            isPlayingOfflineVideo = false
+        }
+    }
+
+    // MARK: - Article TTS Playback
+
+    func startArticleAudio(
+        articleId: String,
+        title: String,
+        publication: String,
+        text: String,
+        voice: String,
+        startMs: Int64,
+        bearer: String
+    ) {
+        articleTask?.cancel()
+        videoPlayer.pause()
+        splitAudioPlayer.pause()
+        if pipBridge.isPiPActive { pipBridge.stopPiP() }
+
+        kind = .article
+        activeArticleId = articleId
+        activeArticleVoice = ArticleAudioCore.normalizeArticleVoice(voice)
+        self.title = title
+        self.subtitle = publication.isEmpty ? "Article" : publication
+        artworkUrl = ""
+        artworkImage = nil
+        loadedArtworkUrl = ""
+        errorMessage = ""
+        articleText = text
+        articleHash = ArticleAudioCore.speechHash(text)
+        articleBearer = bearer
+        articleRows = ArticleAudioCore.storedRows(text)
+        articlePieceCount = articleRows.count
+        durationMs = articleRows.last?.endMs ?? ArticleAudioCore.speechDurationMs(text)
+        lastCheckpointMs = 0
+
+        guard !articleRows.isEmpty else {
+            errorMessage = "Nothing to speak."
+            return
+        }
+
+        let startPieceIdx = articleRows.lastIndex(where: { startMs >= $0.startMs }) ?? 0
+        let localOffset = max(0, startMs - articleRows[startPieceIdx].startMs)
+        articlePieceIndex = startPieceIdx
+
+        articleTask = Task { [weak self] in
+            await self?.prepareAndPlayArticlePiece(index: startPieceIdx, offsetMs: localOffset)
+        }
+    }
+
+    func retryArticleAudio() {
+        guard kind == .article, !activeArticleId.isEmpty, !articleText.isEmpty else { return }
+        startArticleAudio(
+            articleId: activeArticleId,
+            title: title,
+            publication: subtitle,
+            text: articleText,
+            voice: activeArticleVoice,
+            startMs: positionMs,
+            bearer: articleBearer
+        )
+    }
+
+    func switchArticleVoice(_ newVoice: String) {
+        let normalized = ArticleAudioCore.normalizeArticleVoice(newVoice)
+        activeArticleVoice = normalized
+        if kind == .article && !activeArticleId.isEmpty && !articleText.isEmpty {
+            startArticleAudio(
+                articleId: activeArticleId,
+                title: title,
+                publication: subtitle,
+                text: articleText,
+                voice: normalized,
+                startMs: positionMs,
+                bearer: articleBearer
+            )
+        }
+    }
+
+    private func seekArticle(toGlobalMs targetMs: Int64) {
+        guard !articleRows.isEmpty else { return }
+        let idx = articleRows.lastIndex(where: { targetMs >= $0.startMs }) ?? 0
+        let localOffset = max(0, targetMs - articleRows[idx].startMs)
+        positionMs = targetMs
+        if idx == articlePieceIndex && audioPlayer.currentItem != nil {
+            audioPlayer.seek(to: CMTime(value: localOffset, timescale: 1000))
+            updateNowPlayingInfo()
+        } else {
+            articleTask?.cancel()
+            articlePieceIndex = idx
+            articleTask = Task { [weak self] in
+                await self?.prepareAndPlayArticlePiece(index: idx, offsetMs: localOffset)
+            }
+        }
+    }
+
+    private func articleAudioCacheUrl(articleId: String, voice: String, hash: String, index: Int) -> URL {
+        let caches = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
+        return caches.appendingPathComponent("article-audio", isDirectory: true)
+            .appendingPathComponent("\(articleId)-\(voice)-\(hash)-\(index).mp3")
+    }
+
+    private func prepareAndPlayArticlePiece(index: Int, offsetMs: Int64) async {
+        guard index >= 0, index < articleRows.count, let api = apiClient else { return }
+        isLoading = true
+        errorMessage = ""
+        articlePieceIndex = index
+
+        let cacheUrl = articleAudioCacheUrl(
+            articleId: activeArticleId,
+            voice: activeArticleVoice,
+            hash: articleHash,
+            index: index
+        )
+
+        if !FileManager.default.fileExists(atPath: cacheUrl.path) {
+            do {
+                articleStatusText = "Checking audio (\(index + 1)/\(articleRows.count))…"
+                let ready = try await api.probeArticleAudio(
+                    articleId: activeArticleId,
+                    hash: articleHash,
+                    voice: activeArticleVoice
+                )
+                if Task.isCancelled { return }
+                if !ready.contains(index) {
+                    isGeneratingArticleAudio = true
+                    articleStatusText = "Generating speech (\(index + 1)/\(articleRows.count))…"
+                    _ = try await api.generateArticleAudio(
+                        articleId: activeArticleId,
+                        text: articleText,
+                        voice: activeArticleVoice,
+                        index: index,
+                        bearer: articleBearer
+                    )
+                    isGeneratingArticleAudio = false
+                }
+                if Task.isCancelled { return }
+                articleStatusText = "Downloading audio…"
+                let mp3 = try await api.downloadArticleAudioPiece(
+                    articleId: activeArticleId,
+                    hash: articleHash,
+                    voice: activeArticleVoice,
+                    index: index
+                )
+                if Task.isCancelled { return }
+                try FileManager.default.createDirectory(
+                    at: cacheUrl.deletingLastPathComponent(),
+                    withIntermediateDirectories: true
+                )
+                try mp3.write(to: cacheUrl, options: .atomic)
+            } catch {
+                isGeneratingArticleAudio = false
+                isLoading = false
+                articleStatusText = ""
+                errorMessage = error.localizedDescription
+                return
+            }
+        }
+
+        if Task.isCancelled { return }
+        isLoading = false
+        articleStatusText = "Playing \(index + 1)/\(articleRows.count)"
+        startAudioFileOrUrl(url: cacheUrl, startMs: offsetMs)
+    }
+
+    // MARK: - Podcast Playback
+
+    func playPodcastEpisode(_ episode: PodcastEpisodeItem, startMs: Int64) {
+        articleTask?.cancel()
+        videoPlayer.pause()
+        splitAudioPlayer.pause()
+        if pipBridge.isPiPActive { pipBridge.stopPiP() }
+
+        guard let url = URL(string: episode.audioUrl) else {
+            errorMessage = "Invalid episode audio URL."
+            return
+        }
+
+        kind = .podcast
+        activeEpisodeId = episode.id
+        activeShowFeedUrl = episode.showFeedUrl
+        title = episode.title
+        subtitle = episode.showTitle
+        artworkUrl = episode.artworkUrl
+        loadArtworkIfNeeded(episode.artworkUrl)
+        errorMessage = ""
+        isLoading = false
+        durationMs = Int64(episode.durationSec) * 1000
+        lastCheckpointMs = 0
+
+        startAudioFileOrUrl(url: url, startMs: startMs)
+    }
+
+    private func startAudioFileOrUrl(url: URL, startMs: Int64) {
+        removeObservers()
+        activateAudioSession()
+
+        let item = makePlayerItem(url: url)
+        audioPlayer.replaceCurrentItem(with: item)
+        attachTimeObserver(to: audioPlayer)
+        attachEndObserver(to: item)
+
+        if startMs > 500 {
+            audioPlayer.seek(to: CMTime(value: startMs, timescale: 1000))
+        }
+        audioPlayer.playImmediately(atRate: playbackRate)
+        isPlaying = true
+        updateNowPlayingInfo()
+    }
+
+    // MARK: - Observers & Tick Loop
+
+    private func makePlayerItem(url: URL) -> AVPlayerItem {
+        if url.isFileURL {
+            return AVPlayerItem(url: url)
+        }
+        let headers: [String: String] = [
+            "User-Agent": VideoCore.androidVrUserAgent,
+        ]
+        let asset = AVURLAsset(url: url, options: ["AVURLAssetHTTPHeaderFieldsKey": headers])
+        return AVPlayerItem(asset: asset)
+    }
+
+    private func attachTimeObserver(to player: AVPlayer) {
+        observedPlayer = player
+        let interval = CMTime(seconds: 0.5, preferredTimescale: 600)
+        timeObserverToken = player.addPeriodicTimeObserver(forInterval: interval, queue: .main) { [weak self] cmTime in
+            let sec = CMTimeGetSeconds(cmTime)
+            Task { @MainActor [weak self] in
+                self?.handlePeriodicTick(currentSeconds: sec)
+            }
+        }
+    }
+
+    private func attachEndObserver(to item: AVPlayerItem) {
+        endObserver = NotificationCenter.default.addObserver(
+            forName: .AVPlayerItemDidPlayToEndTime,
+            object: item,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                self?.handlePlaybackEnded()
+            }
+        }
+    }
+
+    private func removeObservers() {
+        if let token = timeObserverToken, let player = observedPlayer {
+            player.removeTimeObserver(token)
+        }
+        timeObserverToken = nil
+        observedPlayer = nil
+        if let endObserver {
+            NotificationCenter.default.removeObserver(endObserver)
+            self.endObserver = nil
+        }
+    }
+
+    private func handlePeriodicTick(currentSeconds: Double) {
+        guard currentSeconds.isFinite, currentSeconds >= 0 else { return }
+        let localMs = Int64((currentSeconds * 1000.0).rounded())
+
+        if kind == .article && articlePieceIndex < articleRows.count {
+            let pieceStart = articleRows[articlePieceIndex].startMs
+            positionMs = pieceStart + localMs
+        } else {
+            positionMs = localMs
+            if let itemDur = currentPlayer.currentItem?.duration {
+                let dSec = CMTimeGetSeconds(itemDur)
+                if dSec.isFinite && dSec > 0 {
+                    durationMs = Int64((dSec * 1000.0).rounded())
+                }
+            }
+        }
+
+        if kind == .video {
+            if usingSplitAudio && isPlaying {
+                syncSplitAudio(force: false)
+            }
+            if captionsEnabled && !captionCues.isEmpty {
+                let caption = VideoCaptions.activeCaption(in: captionCues, atMs: positionMs)
+                if caption != activeCaptionText {
+                    activeCaptionText = caption
+                }
+            }
+            if sponsorBlockEnabled && !sponsorSegments.isEmpty && isPlaying {
+                checkSponsorBlockSkip(at: positionMs)
+            }
+        }
+
+        updateNowPlayingInfo()
+        checkpointCurrentProgress(force: false)
+    }
+
+    private func syncSplitAudio(force: Bool) {
+        guard usingSplitAudio else { return }
+        let vSec = CMTimeGetSeconds(videoPlayer.currentTime())
+        let aSec = CMTimeGetSeconds(splitAudioPlayer.currentTime())
+        guard vSec.isFinite else { return }
+        if force || !aSec.isFinite || abs(vSec - aSec) > 0.28 {
+            splitAudioPlayer.seek(to: CMTime(seconds: vSec, preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero)
+        }
+    }
+
+    private func checkSponsorBlockSkip(at posMs: Int64) {
+        for seg in sponsorSegments {
+            if posMs >= seg.startMs && posMs < seg.endMs - 300 {
+                if lastSkippedSegmentEndMs == seg.endMs {
+                    return
+                }
+                lastSkippedSegmentEndMs = seg.endMs
+                seek(toMs: seg.endMs)
+                showSkipNotice("Skipped \(seg.category)")
+                return
+            }
+        }
+    }
+
+    private func showSkipNotice(_ text: String) {
+        skipNotice = text
+        skipNoticeTask?.cancel()
+        skipNoticeTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 2_500_000_000)
+            guard !Task.isCancelled else { return }
+            self?.skipNotice = ""
+        }
+    }
+
+    private func handlePlaybackEnded() {
+        if kind == .article {
+            let nextIdx = articlePieceIndex + 1
+            if nextIdx < articleRows.count {
+                articlePieceIndex = nextIdx
+                articleTask = Task { [weak self] in
+                    await self?.prepareAndPlayArticlePiece(index: nextIdx, offsetMs: 0)
+                }
+                return
+            }
+        }
+        isPlaying = false
+        checkpointCurrentProgress(force: true)
+        updateNowPlayingInfo()
+    }
+
+    private func checkpointCurrentProgress(force: Bool) {
+        let nowMs = VaultMerge.currentEpochMs()
+        if !force && (nowMs - lastCheckpointMs) < 5_000 {
+            return
+        }
+        lastCheckpointMs = nowMs
+
+        switch kind {
+        case .video:
+            if !activeVideoId.isEmpty {
+                onVideoProgress?(activeVideoId, positionMs, durationMs)
+            }
+        case .article:
+            if !activeArticleId.isEmpty {
+                onArticleProgress?(activeArticleId, positionMs, durationMs, activeArticleVoice)
+            }
+        case .podcast:
+            if !activeEpisodeId.isEmpty {
+                onPodcastProgress?(activeEpisodeId, positionMs, durationMs)
+            }
+        case .none:
+            break
+        }
+    }
+}

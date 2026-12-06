@@ -34,6 +34,7 @@ export default defineConfig({
 					items: [
 						{ label: 'Install', slug: 'start/install' },
 						{ label: 'Omarchy', slug: 'start/omarchy' },
+						{ label: 'iOS', slug: 'start/ios' },
 						{ label: 'First run', slug: 'start/first-run' },
 					],
 				},
