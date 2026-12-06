@@ -1396,8 +1396,10 @@ test('a saved article restores the reading place and uploads it like a podcast',
 	assert.match(js, /pagehide/);
 	assert.match(js, /dataset\.start/);
 	const service = await readFile(new URL('../../app/src/main/java/xyz/cdr/builderlauncher/read/ArticlePlaybackService.kt', import.meta.url), 'utf8');
-	assert.match(service, /AccountSync\.pulse\(\)/);
-	assert.match(service, /shouldUploadPlayback/);
+	const mediaSession = await readFile(new URL('../../app/src/main/java/xyz/cdr/builderlauncher/media/BuilderMediaSessionService.kt', import.meta.url), 'utf8');
+	assert.match(service, /BuilderMediaSessionService/);
+	assert.match(`${service}\n${mediaSession}`, /AccountSync\.pulse\(\)/);
+	assert.match(`${service}\n${mediaSession}`, /shouldUploadPlayback/);
 });
 
 test('service worker caches every imported web module and handles offline navigation', async () => {
