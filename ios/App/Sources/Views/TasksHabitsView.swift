@@ -1,0 +1,286 @@
+import BuilderCore
+import SwiftUI
+
+struct TasksView: View {
+    @ObservedObject var store: AppStore
+    @Environment(\.builderTheme) private var theme
+
+    @State private var newTaskText = ""
+    @State private var showCompleted = false
+    @State private var editingId: String?
+    @State private var editingText = ""
+
+    var body: some View {
+        VStack(spacing: 0) {
+            addTaskBar
+            List {
+                Section {
+                    if store.openTasks.isEmpty {
+                        Text("All caught up.")
+                            .font(theme.font(14))
+                            .foregroundStyle(theme.muted)
+                            .listRowBackground(theme.bg)
+                    } else {
+                        ForEach(store.openTasks, id: \.self) { task in
+                            taskRow(task, isDone: false)
+                        }
+                    }
+                }
+
+                if !store.doneTasks.isEmpty {
+                    Section {
+                        Button {
+                            showCompleted.toggle()
+                        } label: {
+                            HStack {
+                                Text("Completed (\(store.doneTasks.count))")
+                                    .font(theme.font(13, weight: .semibold))
+                                    .foregroundStyle(theme.muted)
+                                Spacer()
+                                Image(systemName: showCompleted ? "chevron.up" : "chevron.down")
+                                    .font(.caption)
+                                    .foregroundStyle(theme.muted)
+                            }
+                        }
+                        .listRowBackground(theme.bg)
+
+                        if showCompleted {
+                            ForEach(store.doneTasks, id: \.self) { task in
+                                taskRow(task, isDone: true)
+                            }
+                        }
+                    }
+                }
+            }
+            .listStyle(.plain)
+            .scrollContentBackground(.hidden)
+        }
+        .sheet(isPresented: Binding(
+            get: { editingId != nil },
+            set: { if !$0 { editingId = nil } }
+        )) {
+            editTaskSheet
+                .presentationDetents([.height(220)])
+                .environment(\.builderTheme, theme)
+        }
+    }
+
+    private var addTaskBar: some View {
+        HStack(spacing: 10) {
+            TextField("New task…", text: $newTaskText)
+                .textFieldStyle(.plain)
+                .font(theme.font(15))
+                .foregroundStyle(theme.fg)
+                .onSubmit(submitNewTask)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 10)
+                .background(theme.surface, in: RoundedRectangle(cornerRadius: 10))
+                .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(theme.line, lineWidth: 1))
+
+            Button("Add", action: submitNewTask)
+                .font(theme.font(14, weight: .semibold))
+                .foregroundStyle(theme.bg)
+                .padding(.horizontal, 14)
+                .padding(.vertical, 10)
+                .background(theme.accent, in: RoundedRectangle(cornerRadius: 10))
+        }
+        .padding(14)
+    }
+
+    private func taskRow(_ task: [String: JsonValue], isDone: Bool) -> some View {
+        let id = task["id"]?.stringValue ?? ""
+        let text = task["text"]?.stringValue ?? ""
+        return HStack(spacing: 12) {
+            Button {
+                store.toggleTask(id: id)
+            } label: {
+                Image(systemName: isDone ? "checkmark.circle.fill" : "circle")
+                    .font(.system(size: 20))
+                    .foregroundStyle(isDone ? theme.up : theme.accent)
+            }
+            .buttonStyle(.plain)
+
+            Button {
+                editingId = id
+                editingText = text
+            } label: {
+                Text(text)
+                    .font(theme.font(15))
+                    .foregroundStyle(isDone ? theme.muted : theme.fg)
+                    .strikethrough(isDone)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .buttonStyle(.plain)
+        }
+        .padding(.vertical, 4)
+        .listRowBackground(theme.bg)
+        .swipeActions(edge: .trailing, allowsFullSwipe: true) {
+            Button(role: .destructive) {
+                store.deleteItem(id: id)
+            } label: {
+                Label("Delete", systemImage: "trash")
+            }
+        }
+    }
+
+    private var editTaskSheet: some View {
+        ZStack {
+            theme.bg.ignoresSafeArea()
+            VStack(alignment: .leading, spacing: 14) {
+                Text("Edit task")
+                    .font(theme.font(17, weight: .semibold))
+                    .foregroundStyle(theme.fg)
+                TextField("Task text", text: $editingText)
+                    .textFieldStyle(.plain)
+                    .font(theme.font(15))
+                    .foregroundStyle(theme.fg)
+                    .padding(12)
+                    .background(theme.surface, in: RoundedRectangle(cornerRadius: 10))
+                    .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(theme.line, lineWidth: 1))
+                HStack {
+                    Button("Cancel") { editingId = nil }
+                        .foregroundStyle(theme.muted)
+                    Spacer()
+                    Button("Save") {
+                        if let id = editingId {
+                            store.editTask(id: id, text: editingText)
+                        }
+                        editingId = nil
+                    }
+                    .font(theme.font(14, weight: .semibold))
+                    .foregroundStyle(theme.bg)
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 8)
+                    .background(theme.accent, in: RoundedRectangle(cornerRadius: 8))
+                }
+            }
+            .padding(20)
+        }
+    }
+
+    private func submitNewTask() {
+        let trimmed = newTaskText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        store.addTask(trimmed)
+        newTaskText = ""
+    }
+}
+
+struct HabitsView: View {
+    @ObservedObject var store: AppStore
+    @Environment(\.builderTheme) private var theme
+
+    @State private var phrase = ""
+
+    var body: some View {
+        VStack(spacing: 0) {
+            addHabitBar
+            ScrollView {
+                VStack(spacing: 12) {
+                    if store.habits.isEmpty {
+                        Text("Add a habit like \"Walk daily at 7am\" or \"Water every 2 hours\".")
+                            .font(theme.font(14))
+                            .foregroundStyle(theme.muted)
+                            .padding(.top, 24)
+                    } else {
+                        ForEach(Array(store.habits.enumerated()), id: \.offset) { _, habit in
+                            habitCard(habit)
+                        }
+                    }
+                }
+                .padding(.horizontal, 14)
+                .padding(.bottom, 24)
+            }
+        }
+    }
+
+    private var addHabitBar: some View {
+        HStack(spacing: 10) {
+            TextField("e.g. Meditate daily at 8am", text: $phrase)
+                .textFieldStyle(.plain)
+                .font(theme.font(14))
+                .foregroundStyle(theme.fg)
+                .onSubmit(submitHabit)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 10)
+                .background(theme.surface, in: RoundedRectangle(cornerRadius: 10))
+                .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(theme.line, lineWidth: 1))
+
+            Button("Add", action: submitHabit)
+                .font(theme.font(14, weight: .semibold))
+                .foregroundStyle(theme.bg)
+                .padding(.horizontal, 14)
+                .padding(.vertical, 10)
+                .background(theme.accent, in: RoundedRectangle(cornerRadius: 10))
+        }
+        .padding(14)
+    }
+
+    private func habitCard(_ habit: [String: JsonValue]) -> some View {
+        let id = habit["id"]?.stringValue ?? ""
+        let name = habit["name"]?.stringValue ?? "Habit"
+        let kind = habit["kind"]?.stringValue ?? "daily"
+        let every = habit["everyMinutes"]?.intValue ?? 0
+        let times = (habit["times"]?.arrayValue ?? []).compactMap { $0.intValue }
+        let draft = HabitDraft(name: name, kind: kind, everyMinutes: every, times: times.isEmpty ? [CommandCore.defaultHabitMinute] : times)
+        let schedule = CommandCore.formatHabitSchedule(draft)
+        let doneToday = store.isHabitDone(habitId: id, daysAgo: 0)
+
+        return VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 12) {
+                Button {
+                    store.toggleHabitToday(habitId: id)
+                } label: {
+                    Image(systemName: doneToday ? "checkmark.circle.fill" : "circle")
+                        .font(.system(size: 22))
+                        .foregroundStyle(doneToday ? theme.up : theme.accent)
+                }
+
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(name)
+                        .font(theme.font(15, weight: .semibold))
+                        .foregroundStyle(theme.fg)
+                    Text(schedule)
+                        .font(theme.mono(11))
+                        .foregroundStyle(theme.muted)
+                }
+
+                Spacer()
+
+                Button {
+                    store.scheduleHabitReminder(habit: habit)
+                } label: {
+                    Image(systemName: "bell")
+                        .font(.system(size: 14))
+                        .foregroundStyle(theme.muted)
+                }
+
+                Button {
+                    store.deleteHabit(id: id)
+                } label: {
+                    Image(systemName: "trash")
+                        .font(.system(size: 14))
+                        .foregroundStyle(theme.danger)
+                }
+            }
+
+            // 14-day progress strip (oldest -> today)
+            HStack(spacing: 5) {
+                ForEach(Array((0..<14).reversed()), id: \.self) { daysAgo in
+                    let done = store.isHabitDone(habitId: id, daysAgo: daysAgo)
+                    RoundedRectangle(cornerRadius: 3)
+                        .fill(done ? theme.up : theme.line)
+                        .frame(height: 10)
+                        .frame(maxWidth: .infinity)
+                }
+            }
+        }
+        .builderCard()
+    }
+
+    private func submitHabit() {
+        if store.addHabit(phrase: phrase) {
+            phrase = ""
+        }
+    }
+}
