@@ -1,0 +1,83 @@
+import Foundation
+import XCTest
+@testable import BuilderCore
+
+final class HermesAndCommandTests: XCTestCase {
+    func testHermesUrlNormalizationPortMappingAndLanDetection() {
+        XCTAssertEqual(HermesCore.hermesApiBaseFromWeb("http://192.168.1.50:9119/"), "http://192.168.1.50:8642")
+        XCTAssertEqual(HermesCore.hermesApiBaseFromWeb("http://hermes.local:8787"), "http://hermes.local:8642")
+        XCTAssertEqual(HermesCore.hermesApiBaseFromWeb("http://localhost:5173/"), "http://localhost:8642")
+        XCTAssertEqual(HermesCore.hermesApiBaseFromWeb("https://hermes.example.com"), "https://hermes.example.com")
+
+        XCTAssertEqual(
+            HermesCore.hermesWebUrlWithPrompt("http://192.168.1.50:9119", prompt: "hello world"),
+            "http://192.168.1.50:9119?q=hello%20world"
+        )
+        let longPrompt = String(repeating: "a", count: 2500)
+        let capped = HermesCore.hermesWebUrlWithPrompt("http://localhost:9119", prompt: longPrompt)
+        XCTAssertTrue(capped.hasSuffix(String(repeating: "a", count: 2000)))
+        XCTAssertFalse(capped.hasSuffix(String(repeating: "a", count: 2001)))
+
+        let resolvedFromApi = HermesCore.hermesResolvedUrls(webUrl: "", baseUrl: "http://10.0.0.5:8642/")
+        XCTAssertEqual(resolvedFromApi, HermesResolvedUrls(webUrl: "http://10.0.0.5:9119", apiBase: "http://10.0.0.5:8642"))
+
+        XCTAssertTrue(HermesCore.isLocalOrLanUrl("http://localhost:9119"))
+        XCTAssertTrue(HermesCore.isLocalOrLanUrl("http://127.0.0.1:8642"))
+        XCTAssertTrue(HermesCore.isLocalOrLanUrl("http://10.0.0.12:9119"))
+        XCTAssertTrue(HermesCore.isLocalOrLanUrl("http://192.168.1.50:9119"))
+        XCTAssertTrue(HermesCore.isLocalOrLanUrl("http://172.16.5.2:9119"))
+        XCTAssertTrue(HermesCore.isLocalOrLanUrl("http://172.31.0.1:9119"))
+        XCTAssertTrue(HermesCore.isLocalOrLanUrl("http://100.100.1.2:9119"))
+        XCTAssertTrue(HermesCore.isLocalOrLanUrl("http://hermes.local:9119"))
+        XCTAssertTrue(HermesCore.isLocalOrLanUrl("https://hermes.tail1234.ts.net"))
+        XCTAssertFalse(HermesCore.isLocalOrLanUrl("https://hermes.example.com"))
+        XCTAssertFalse(HermesCore.isLocalOrLanUrl("http://172.32.0.1:9119"))
+    }
+
+    func testHermesSseAndOpenAiReplyParsing() {
+        let sse = Data("event: token\ndata: {\"text\":\"WebUI \"}\n\nevent: token\ndata: {\"text\":\"Direct\"}\n\n".utf8)
+        XCTAssertEqual(HermesCore.parseHermesSseReply(sse), "WebUI Direct")
+
+        let sseErr = Data("event: error\ndata: {\"error\":\"Unauthorized\"}\n\n".utf8)
+        XCTAssertEqual(HermesCore.parseHermesSseReply(sseErr), "Unauthorized")
+
+        let openAi = Data("{\"choices\":[{\"message\":{\"content\":\"Direct LAN Hermes reply\"}}]}".utf8)
+        XCTAssertEqual(HermesCore.parseOpenAiChatReply(openAi), "Direct LAN Hermes reply")
+    }
+
+    func testCommandMathRoutingAndHabits() {
+        XCTAssertFalse(CommandCore.looksLikeMath("500"))
+        XCTAssertEqual(CommandCore.evaluateMath("2+2"), "4")
+        XCTAssertEqual(CommandCore.evaluateMath("(10 + 5) * 3 / 5"), "9")
+        XCTAssertEqual(CommandCore.evaluateMath("1000000000 * 1000"), "1000000000000")
+        XCTAssertEqual(CommandCore.evaluateMath("1 / 0"), "")
+
+        XCTAssertEqual(CommandCore.slashCommand("notes"), "notes")
+        XCTAssertEqual(CommandCore.slashCommand("no"), "notes")
+        XCTAssertEqual(CommandCore.slashCommand("pods"), "podcasts")
+        XCTAssertEqual(CommandCore.slashCommand("ai"), "chat")
+        XCTAssertEqual(CommandCore.slashCommand("s"), "")
+
+        XCTAssertEqual(CommandCore.classifyCommand("/no"), .route("notes"))
+        XCTAssertEqual(CommandCore.classifyCommand("?what time is it"), .ask("what time is it"))
+        XCTAssertEqual(CommandCore.classifyCommand("=6 * 7"), .math(expression: "6 * 7", result: "42"))
+        XCTAssertEqual(CommandCore.classifyCommand("12 * 12"), .math(expression: "12 * 12", result: "144"))
+        XCTAssertEqual(CommandCore.classifyCommand("Buy cedar"), .task("Buy cedar"))
+
+        let daily = CommandCore.parseHabit("stretch daily")
+        XCTAssertEqual(daily, HabitDraft(name: "stretch", kind: "daily", everyMinutes: 0, times: [480]))
+        XCTAssertEqual(daily.map(CommandCore.formatHabitSchedule), "daily")
+
+        let noon = CommandCore.parseHabit("daily at noon Vitamin D")
+        XCTAssertEqual(noon, HabitDraft(name: "Vitamin D", kind: "daily", everyMinutes: 0, times: [720]))
+        XCTAssertEqual(noon.map(CommandCore.formatHabitSchedule), "daily at 12pm")
+
+        let interval = CommandCore.parseHabit("water every 4 hours")
+        XCTAssertEqual(interval, HabitDraft(name: "water", kind: "interval", everyMinutes: 240, times: [480]))
+        XCTAssertEqual(interval.map(CommandCore.formatHabitSchedule), "every 4 hours")
+
+        let multi = CommandCore.parseHabit("meds 08:30 20:00")
+        XCTAssertEqual(multi, HabitDraft(name: "meds", kind: "times", everyMinutes: 0, times: [510, 1200]))
+        XCTAssertEqual(multi.map(CommandCore.formatHabitSchedule), "8:30am and 8pm")
+    }
+}

@@ -1,0 +1,77 @@
+name: iOS
+
+on:
+  pull_request:
+    paths:
+      - "ios/**"
+      - "omarchy/tests/fixtures/merge.json"
+      - ".github/workflows/ios.yml"
+  push:
+    branches: [master]
+    paths:
+      - "ios/**"
+      - "omarchy/tests/fixtures/merge.json"
+      - ".github/workflows/ios.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-and-test:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Run BuilderCore SwiftPM unit tests
+        working-directory: ios/Core
+        run: swift test
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      - name: Generate Xcode project
+        working-directory: ios
+        run: xcodegen generate
+
+      - name: Build unsigned arm64 iOS Release app
+        run: |
+          xcodebuild -project ios/BuilderLauncher.xcodeproj \
+            -scheme BuilderLauncher \
+            -configuration Release \
+            -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath ios/build \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
+            clean build
+
+      - name: Package unsigned Feather IPA
+        run: |
+          mkdir -p ios/dist/Payload
+          cp -R ios/build/Build/Products/Release-iphoneos/BuilderLauncher.app ios/dist/Payload/
+          (cd ios/dist && zip -qry BuilderLauncher-unsigned.ipa Payload)
+          rm -rf ios/dist/Payload
+          ls -lh ios/dist/BuilderLauncher-unsigned.ipa
+
+      - name: Upload unsigned IPA artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: BuilderLauncher-unsigned-ipa
+          path: ios/dist/BuilderLauncher-unsigned.ipa
+          retention-days: 30
+
+      - name: Publish latest Feather IPA prerelease
+        if: github.event_name == 'push' && github.ref == 'refs/heads/master'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          if gh release view ios-latest >/dev/null 2>&1; then
+            gh release upload ios-latest ios/dist/BuilderLauncher-unsigned.ipa --clobber
+            gh release edit ios-latest --target "$GITHUB_SHA" --notes "Latest unsigned iOS build from commit ${GITHUB_SHA::7} for Feather sideloading."
+          else
+            gh release create ios-latest ios/dist/BuilderLauncher-unsigned.ipa \
+              --prerelease \
+              --target "$GITHUB_SHA" \
+              --title "iOS Latest (Unsigned Feather IPA)" \
+              --notes "Latest unsigned iOS build from commit ${GITHUB_SHA::7} for Feather sideloading."
+          fi

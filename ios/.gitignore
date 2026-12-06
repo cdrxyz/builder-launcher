@@ -1,0 +1,8 @@
+BuilderLauncher.xcodeproj/
+build/
+dist/
+Core/.build/
+Core/.swiftpm/
+DerivedData/
+*.ipa
+.DS_Store
