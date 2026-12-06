@@ -1024,7 +1024,7 @@ public enum VaultMerge {
                 order.append(id)
             }
         }
-        return order.compactMap { map[$0].map { .object($0) } }
+        return objectsInOrder(order, from: map)
     }
 
     private static func mergeEpisode(_ x: [String: JsonValue]?, _ y: [String: JsonValue]?) -> [String: JsonValue] {
@@ -1223,8 +1223,8 @@ public enum VaultMerge {
         }
 
         var out: [String: JsonValue] = [
-            "articles": .array(articleOrder.compactMap { articles[$0].map { .object($0) } }),
-            "progress": .array(progressOrder.compactMap { progress[$0].map { .object($0) } }),
+            "articles": .array(objectsInOrder(articleOrder, from: articles)),
+            "progress": .array(objectsInOrder(progressOrder, from: progress)),
             "deletedIds": .array(deletedIds.map { .string($0) }),
             "deletedAt": .object(deletedAt),
         ]
@@ -1459,11 +1459,11 @@ public enum VaultMerge {
         deletedChannelIds.sort()
 
         return [
-            "videos": .array(order.compactMap { videos[$0].map { .object($0) } }),
-            "progress": .array(progressOrder.compactMap { progress[$0].map { .object($0) } }),
+            "videos": .array(objectsInOrder(order, from: videos)),
+            "progress": .array(objectsInOrder(progressOrder, from: progress)),
             "deletedIds": .array(deletedIds.map { .string($0) }),
             "deletedAt": .object(deletedAt),
-            "channels": .array(chOrder.compactMap { channels[$0].map { .object($0) } }),
+            "channels": .array(objectsInOrder(chOrder, from: channels)),
             "deletedChannelIds": .array(deletedChannelIds.map { .string($0) }),
             "deletedChannelsAt": .object(deletedChannelsAt),
         ]
@@ -1519,8 +1519,15 @@ public enum VaultMerge {
                 pins.append(pkg)
             }
         }
-        let changes = changeOrder.compactMap { latest[$0].map { .object($0) } }
+        let changes = objectsInOrder(changeOrder, from: latest)
         return PinMerge(pins: pins, pinChanges: changes)
+    }
+
+    private static func objectsInOrder(_ order: [String], from map: [String: [String: JsonValue]]) -> [JsonValue] {
+        order.compactMap { key in
+            guard let obj = map[key] else { return nil }
+            return JsonValue.object(obj)
+        }
     }
 
     private static func uniqueValues(_ list: [JsonValue]) -> [JsonValue] {
@@ -1607,7 +1614,7 @@ public enum VaultMerge {
                 map[id] = item
             }
         }
-        return order.compactMap { map[$0].map { .object($0) } }
+        return objectsInOrder(order, from: map)
     }
 
     private static func mergeMarkList(_ a: [JsonValue], _ b: [JsonValue]) -> [JsonValue] {
@@ -1623,7 +1630,7 @@ public enum VaultMerge {
                 map[id] = item
             }
         }
-        return order.compactMap { map[$0].map { .object($0) } }
+        return objectsInOrder(order, from: map)
     }
 
     private static func isStampKey(_ key: String) -> Bool {
