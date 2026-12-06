@@ -1,0 +1,41 @@
+name: BuilderLauncher
+options:
+  bundleIdPrefix: xyz.cdr.builderlauncher
+  deploymentTarget:
+    iOS: "17.0"
+  xcodeVersion: "15.4"
+
+packages:
+  BuilderCore:
+    path: Core
+
+targets:
+  BuilderLauncher:
+    type: application
+    platform: iOS
+    deploymentTarget: "17.0"
+    sources:
+      - path: App/Sources
+      - path: App/Assets.xcassets
+    dependencies:
+      - package: BuilderCore
+    settings:
+      base:
+        PRODUCT_NAME: BuilderLauncher
+        PRODUCT_BUNDLE_IDENTIFIER: xyz.cdr.builderlauncher.ios
+        MARKETING_VERSION: "0.1.0"
+        CURRENT_PROJECT_VERSION: "1"
+        SWIFT_VERSION: "5.0"
+        SUPPORTED_PLATFORMS: "iphoneos iphonesimulator"
+        TARGETED_DEVICE_FAMILY: "1,2"
+        INFOPLIST_FILE: App/Info.plist
+        GENERATE_INFOPLIST_FILE: NO
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
+        ENABLE_USER_SCRIPT_SANDBOXING: YES
+
+schemes:
+  BuilderLauncher:
+    build:
+      targets:
+        BuilderLauncher: all
