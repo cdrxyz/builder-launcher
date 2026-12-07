@@ -4,16 +4,18 @@ import { SpeechHttpError, xaiSpeechBytes } from './ai.ts';
 import { XAI_OAUTH, parseRefresh, voiceId } from '../../website/public/web/ai.js';
 import { audioByteRange, audioContentRange, audioIsFullRead, acceptSpeechScript, speechBearer, speechHash, storedPieces, stripSpeechNoise } from '../../website/public/web/article-audio.js';
 
-export type AudioEnv = { DB: D1Database; VAULT?: R2Bucket; XAI_API_KEY?: string; XAI_REFRESH_TOKEN?: string };
+export type SpeechEnv = { VAULT?: R2Bucket; XAI_API_KEY?: string; XAI_REFRESH_TOKEN?: string };
+export type AudioEnv = SpeechEnv & { DB: D1Database };
 
 const ARTICLE_ID = /^r[0-9a-f]{16}$/;
 const HASH = /^[0-9a-f]{16}$/;
 const SPEECH_UA = 'BuilderLauncher/0.1 (+https://cdr.xyz)';
 
 const OAUTH_KEY = 'speech-oauth/token.json';
+const ACCESS_REFRESH_MARGIN_MS = 30 * 60 * 1000;
 let inflightSpeechRefresh: Promise<string> | null = null;
 
-async function refreshViaSingleFlight(env: AudioEnv, refresh: string): Promise<string> {
+async function refreshViaSingleFlight(env: SpeechEnv, refresh: string): Promise<string> {
 	if (!refresh) return '';
 	if (!inflightSpeechRefresh) {
 		inflightSpeechRefresh = refreshSpeechOauth(env, refresh).finally(() => {
@@ -23,23 +25,34 @@ async function refreshViaSingleFlight(env: AudioEnv, refresh: string): Promise<s
 	return inflightSpeechRefresh;
 }
 
-export async function speechAccess(env: AudioEnv, opts: { forceRefresh?: boolean } = {}): Promise<string> {
+export async function speechAccess(env: SpeechEnv, opts: { forceRefresh?: boolean } = {}): Promise<string> {
 	const stored = await readSpeechOauth(env.VAULT);
-	if (!opts.forceRefresh && stored && stored.expiresAtEpochMs > Date.now() + 60_000 && stored.accessToken) {
-		return stored.accessToken;
+	const usable =
+		stored && stored.accessToken && stored.expiresAtEpochMs > Date.now() + 60_000 ? stored : null;
+	if (!opts.forceRefresh && usable && usable.expiresAtEpochMs > Date.now() + ACCESS_REFRESH_MARGIN_MS) {
+		return usable.accessToken;
 	}
 	const storedRefresh = String(stored?.refreshToken || '').trim();
 	const envRefresh = String(env.XAI_REFRESH_TOKEN || '').trim();
+	const seenRefresh = new Set<string>();
 	for (const candidate of [storedRefresh, envRefresh]) {
-		if (!candidate) continue;
-		if (candidate === envRefresh && envRefresh === storedRefresh) continue;
+		if (!candidate || seenRefresh.has(candidate)) continue;
+		seenRefresh.add(candidate);
 		const token = await refreshViaSingleFlight(env, candidate);
 		if (token) return token;
 	}
+	// A proactive refresh can fail while the cached access token is still valid.
+	if (!opts.forceRefresh && usable) return usable.accessToken;
 	return String(env.XAI_API_KEY || '').trim();
 }
 
-async function refreshSpeechOauth(env: AudioEnv, refresh: string): Promise<string> {
+export async function refreshSpeechSession(env: SpeechEnv): Promise<boolean> {
+	await speechAccess(env, { forceRefresh: true });
+	const stored = await readSpeechOauth(env.VAULT);
+	return Boolean(stored?.accessToken && stored.expiresAtEpochMs > Date.now() + 60_000);
+}
+
+async function refreshSpeechOauth(env: SpeechEnv, refresh: string): Promise<string> {
 	const form = new URLSearchParams({
 		grant_type: 'refresh_token',
 		refresh_token: refresh,
@@ -56,8 +69,9 @@ async function refreshSpeechOauth(env: AudioEnv, refresh: string): Promise<strin
 			body: form,
 			signal: AbortSignal.timeout(20_000),
 		});
+		const raw = await res.text();
 		if (res.ok) {
-			const tokens = parseRefresh(await res.text(), Date.now(), refresh) as {
+			const tokens = parseRefresh(raw, Date.now(), refresh) as {
 				accessToken?: string;
 				refreshToken?: string;
 				expiresAtEpochMs?: number;
@@ -70,8 +84,11 @@ async function refreshSpeechOauth(env: AudioEnv, refresh: string): Promise<strin
 				});
 				return tokens.accessToken;
 			}
+		} else {
+			console.log(`speech OAuth refresh failed: HTTP ${res.status}`);
 		}
-	} catch {
+	} catch (err) {
+		console.log('speech OAuth refresh threw', err instanceof Error ? err.message : String(err));
 		// Fall back to API key.
 	}
 	return '';

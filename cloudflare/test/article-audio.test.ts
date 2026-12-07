@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { SpeechHttpError, speechErrorDetail, xaiSpeechBytes } from '../src/ai.ts';
-import { speechAccess, synthesizeWithFallback } from '../src/article-audio.ts';
+import { refreshSpeechSession, speechAccess, synthesizeWithFallback } from '../src/article-audio.ts';
 
 function fakeVault(initial: Record<string, string> = {}) {
 	const store = new Map<string, Uint8Array>();
@@ -365,6 +365,107 @@ test('synthesizeWithFallback does not retry a non-auth 400', async () => {
 			},
 		);
 		assert.deepEqual(ttsAuths, ['Bearer cached-oauth']);
+	} finally {
+		globalThis.fetch = origFetch;
+	}
+});
+
+test('speechAccess tries a refresh token even when R2 and env match', async () => {
+	const origFetch = globalThis.fetch;
+	let refreshCalls = 0;
+	globalThis.fetch = (async () => {
+		refreshCalls += 1;
+		return new Response(
+			JSON.stringify({ access_token: 'deduped-access', refresh_token: 'deduped-refresh', expires_in: 21600 }),
+			{ status: 200, headers: { 'content-type': 'application/json' } },
+		);
+	}) as typeof fetch;
+	try {
+		const vault = fakeVault({
+			'speech-oauth/token.json': JSON.stringify({
+				accessToken: 'expired',
+				refreshToken: 'same-refresh',
+				expiresAtEpochMs: Date.now() - 60_000,
+			}),
+		});
+		const token = await speechAccess({ VAULT: vault, XAI_REFRESH_TOKEN: 'same-refresh' });
+		assert.equal(token, 'deduped-access');
+		assert.equal(refreshCalls, 1);
+	} finally {
+		globalThis.fetch = origFetch;
+	}
+});
+
+test('speechAccess refreshes a token inside the proactive margin', async () => {
+	const origFetch = globalThis.fetch;
+	let refreshCalls = 0;
+	globalThis.fetch = (async () => {
+		refreshCalls += 1;
+		return new Response(
+			JSON.stringify({ access_token: 'fresh-access', refresh_token: 'fresh-refresh', expires_in: 21600 }),
+			{ status: 200, headers: { 'content-type': 'application/json' } },
+		);
+	}) as typeof fetch;
+	try {
+		const vault = fakeVault({
+			'speech-oauth/token.json': JSON.stringify({
+				accessToken: 'nearly-expired',
+				refreshToken: 'refresh',
+				expiresAtEpochMs: Date.now() + 5 * 60_000,
+			}),
+		});
+		const token = await speechAccess({ VAULT: vault });
+		assert.equal(token, 'fresh-access');
+		assert.equal(refreshCalls, 1);
+		const stored = JSON.parse(new TextDecoder().decode(vault.store.get('speech-oauth/token.json')));
+		assert.equal(stored.accessToken, 'fresh-access');
+		assert.equal(stored.refreshToken, 'fresh-refresh');
+	} finally {
+		globalThis.fetch = origFetch;
+	}
+});
+
+test('speechAccess falls back to a still-valid access token when proactive refresh fails', async () => {
+	const origFetch = globalThis.fetch;
+	globalThis.fetch = (async () => new Response(JSON.stringify({ error: 'invalid_grant' }), { status: 400 })) as typeof fetch;
+	try {
+		const vault = fakeVault({
+			'speech-oauth/token.json': JSON.stringify({
+				accessToken: 'still-valid',
+				refreshToken: 'dead-refresh',
+				expiresAtEpochMs: Date.now() + 5 * 60_000,
+			}),
+		});
+		assert.equal(await speechAccess({ VAULT: vault }), 'still-valid');
+	} finally {
+		globalThis.fetch = origFetch;
+	}
+});
+
+test('refreshSpeechSession stores a fresh OAuth pair for the cron', async () => {
+	const origFetch = globalThis.fetch;
+	let refreshCalls = 0;
+	globalThis.fetch = (async () => {
+		refreshCalls += 1;
+		return new Response(
+			JSON.stringify({ access_token: 'cron-access', refresh_token: 'cron-refresh', expires_in: 21600 }),
+			{ status: 200, headers: { 'content-type': 'application/json' } },
+		);
+	}) as typeof fetch;
+	try {
+		const vault = fakeVault({
+			'speech-oauth/token.json': JSON.stringify({
+				accessToken: 'expired',
+				refreshToken: 'old-refresh',
+				expiresAtEpochMs: Date.now() - 60_000,
+			}),
+		});
+		assert.equal(await refreshSpeechSession({ VAULT: vault }), true);
+		assert.equal(refreshCalls, 1);
+		const stored = JSON.parse(new TextDecoder().decode(vault.store.get('speech-oauth/token.json')));
+		assert.equal(stored.accessToken, 'cron-access');
+		assert.equal(stored.refreshToken, 'cron-refresh');
+		assert.ok(stored.expiresAtEpochMs > Date.now() + 60_000);
 	} finally {
 		globalThis.fetch = origFetch;
 	}
