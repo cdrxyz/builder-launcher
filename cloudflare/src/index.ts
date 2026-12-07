@@ -21,7 +21,7 @@ import { FEED_CACHE_CONTROL } from '../../website/public/web/media.js';
 import { fyydToItunes } from './podcasts.ts';
 import { extractArticle, fetchUrl, nextFetchUrl } from '../../website/public/web/reads.js';
 import { handleAi } from './ai.ts';
-import { handleArticleAudio } from './article-audio.ts';
+import { handleArticleAudio, refreshSpeechSession } from './article-audio.ts';
 import { handleVideos } from './videos.ts';
 import { handleVault } from './vault.ts';
 
@@ -59,6 +59,15 @@ export default {
 		if (asset.status !== 404) return withPwaHeaders(asset);
 		const index = await env.ASSETS.fetch(new Request(new URL('/index.html', request.url)));
 		return withPwaHeaders(index);
+	},
+	async scheduled(_controller: ScheduledController, env: Env, ctx: ExecutionContext): Promise<void> {
+		ctx.waitUntil(
+			refreshSpeechSession({
+				VAULT: env.VAULT,
+				XAI_API_KEY: env.XAI_API_KEY,
+				XAI_REFRESH_TOKEN: env.XAI_REFRESH_TOKEN,
+			}),
+		);
 	},
 };
 
