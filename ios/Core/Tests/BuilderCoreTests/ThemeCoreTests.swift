@@ -22,8 +22,8 @@ final class ThemeCoreTests: XCTestCase {
 
         XCTAssertEqual(BuilderUiTheme.cyberpunk.defaultAccentHex(tone: .dark), "#00FF41")
         XCTAssertEqual(BuilderUiTheme.cyberpunk.defaultAccentHex(tone: .light), "#008C28")
-        XCTAssertEqual(BuilderUiTheme.plain.defaultAccentHex(tone: .dark), "#F5F5F5")
-        XCTAssertEqual(BuilderUiTheme.plain.defaultAccentHex(tone: .light), "#111111")
+        XCTAssertEqual(BuilderUiTheme.plain.defaultAccentHex(tone: .dark), "#F05232")
+        XCTAssertEqual(BuilderUiTheme.plain.defaultAccentHex(tone: .light), "#E04828")
         XCTAssertEqual(BuilderUiTheme.material.defaultAccentHex(tone: .light), "#6750A4")
         XCTAssertEqual(BuilderUiTheme.material.defaultAccentHex(tone: .dark), "#D0BCFF")
         XCTAssertEqual(BuilderUiTheme.ios.defaultAccentHex(tone: .light), "#007AFF")

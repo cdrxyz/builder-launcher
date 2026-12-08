@@ -93,26 +93,26 @@ object ThemeCatalog {
         light = true,
     )
 
-    // Minimal OS (Minimal Phone 2): stark OLED black / e-ink white, calm hairlines, monochrome focus.
+    // Minimal OS (Minimal Phone 2): pure OLED black / warm e-ink paper, 1dp outlined 12dp cards, vermilion coral accent.
     val Plain = ThemeTokens(
         ink = Color(0xFF000000),
-        paper = Color(0xFFF7F7F7),
-        dim = Color(0xFF8A8A8A),
-        prompt = Color(0xFFF5F5F5),
-        onAccent = Color(0xFF000000),
-        line = Color(0xFF262626),
-        gain = Color(0xFF72B07E),
-        loss = Color(0xFFC9706B),
-        field = Color(0xFF0E0E0E),
-        card = Color(0xFF090909),
+        paper = Color(0xFFF5F5F5),
+        dim = Color(0xFF888888),
+        prompt = Color(0xFFF05232),
+        onAccent = Color(0xFFFFFFFF),
+        line = Color(0xFF2E2E2E),
+        gain = Color(0xFF4CAF6A),
+        loss = Color(0xFFF05232),
+        field = Color(0xFF0A0A0A),
+        card = Color(0xFF050505),
         secondaryContainer = Color(0xFF1A1A1A),
-        onSecondaryContainer = Color(0xFFF7F7F7),
+        onSecondaryContainer = Color(0xFFF5F5F5),
         font = FontFamily.SansSerif,
         light = false,
-        radius = 14.dp,
-        searchRadius = 26.dp,
-        chartRadius = 2.dp,
-        listGap = 0.dp,
+        radius = 12.dp,
+        searchRadius = 18.dp,
+        chartRadius = 3.dp,
+        listGap = 8.dp,
         chrome = ThemeChrome.PLAIN,
     )
 
@@ -120,12 +120,12 @@ object ThemeCatalog {
         ink = Color(0xFFFAF9F6),
         paper = Color(0xFF111111),
         dim = Color(0xFF636360),
-        prompt = Color(0xFF111111),
-        onAccent = Color(0xFFFAF9F6),
-        line = Color(0xFFDAD9D4),
-        gain = Color(0xFF2E6B3E),
-        loss = Color(0xFFA63E3A),
-        field = Color(0xFFF0EFEA),
+        prompt = Color(0xFFE04828),
+        onAccent = Color(0xFFFFFFFF),
+        line = Color(0xFFD6D5CF),
+        gain = Color(0xFF2E7D45),
+        loss = Color(0xFFE04828),
+        field = Color(0xFFF2F1EC),
         card = Color(0xFFFFFFFF),
         secondaryContainer = Color(0xFFEBEAE4),
         onSecondaryContainer = Color(0xFF111111),
@@ -439,7 +439,7 @@ fun Modifier.commandBarChrome(): Modifier {
         ThemeChrome.PLAIN -> this
             .clip(pill)
             .background(tokens.field)
-            .border(1.dp, accent.copy(alpha = 0.55f), pill)
+            .border(1.dp, tokens.line, pill)
             .padding(horizontal = 16.dp, vertical = 4.dp)
         ThemeChrome.MATERIAL -> this
             .clip(pill)

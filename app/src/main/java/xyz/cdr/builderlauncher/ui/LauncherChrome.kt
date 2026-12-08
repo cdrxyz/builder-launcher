@@ -96,6 +96,7 @@ import xyz.cdr.builderlauncher.clock.ClockAlertKind
 import xyz.cdr.builderlauncher.clock.ClockSound
 import xyz.cdr.builderlauncher.clock.WorldClock
 import xyz.cdr.builderlauncher.backup.BackupFrequency
+import xyz.cdr.builderlauncher.stocks.HomeTickerLine
 import xyz.cdr.builderlauncher.stocks.StockPoint
 import xyz.cdr.builderlauncher.stocks.StockRange
 import xyz.cdr.builderlauncher.stocks.StockStatLine
@@ -111,6 +112,7 @@ import xyz.cdr.builderlauncher.weather.WeatherForecast
 import xyz.cdr.builderlauncher.weather.WeatherHour
 import xyz.cdr.builderlauncher.weather.WeatherKind
 import xyz.cdr.builderlauncher.weather.WeatherNow
+import xyz.cdr.builderlauncher.usage.ActivityDot
 import xyz.cdr.builderlauncher.usage.PinUsageMark
 import xyz.cdr.builderlauncher.usage.Usage
 import xyz.cdr.builderlauncher.usage.UsageSnapshot
@@ -122,6 +124,14 @@ import xyz.cdr.builderlauncher.ui.theme.Line
 import xyz.cdr.builderlauncher.ui.theme.Paper
 import xyz.cdr.builderlauncher.ui.theme.Accent
 import xyz.cdr.builderlauncher.ui.theme.LocalTokens
+import xyz.cdr.builderlauncher.ui.theme.MinimalActivityDots
+import xyz.cdr.builderlauncher.ui.theme.MinimalCard
+import xyz.cdr.builderlauncher.ui.theme.MinimalCountPill
+import xyz.cdr.builderlauncher.ui.theme.MinimalGlyph
+import xyz.cdr.builderlauncher.ui.theme.MinimalGlyphIcon
+import xyz.cdr.builderlauncher.ui.theme.MinimalQuickTiles
+import xyz.cdr.builderlauncher.ui.theme.MinimalSettingCard
+import xyz.cdr.builderlauncher.ui.theme.minimalPeekDate
 import xyz.cdr.builderlauncher.ui.theme.ThemeChrome
 import xyz.cdr.builderlauncher.ui.theme.ThemedBadge
 import xyz.cdr.builderlauncher.ui.theme.ThemedChip
@@ -214,6 +224,136 @@ fun HomeWeatherMark(
 }
 
 @Composable
+fun MinimalHomeHeader(
+    time: String,
+    date: String,
+    weather: String?,
+    weatherKind: WeatherKind? = null,
+    isDay: Boolean = true,
+    hour24: Int,
+    productiveShare: Int?,
+    hourlyDots: List<ActivityDot> = emptyList(),
+    event: String? = null,
+    tickerSymbol: String? = null,
+    tickerChange: String? = null,
+    tickerUp: Boolean = true,
+    podcastMark: HomePodcastMark = HomePodcastMark.HEADPHONES,
+    onOpenClock: () -> Unit = {},
+    onOpenWeather: () -> Unit = {},
+    onOpenUsage: () -> Unit = {},
+    onOpenEvent: () -> Unit = {},
+    onOpenTicker: () -> Unit = {},
+    onOpenPodcasts: () -> Unit = {},
+    onOpenHub: () -> Unit = {},
+) {
+    Column(Modifier.fillMaxWidth()) {
+        Row(
+            Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                time,
+                color = Dim,
+                style = MaterialTheme.typography.bodyMedium.copy(
+                    fontWeight = FontWeight.Medium,
+                    letterSpacing = 0.2.sp,
+                ),
+                modifier = Modifier
+                    .clickable(onClick = onOpenClock)
+                    .padding(vertical = 4.dp),
+            )
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                if (!tickerSymbol.isNullOrBlank()) {
+                    val changeText = tickerChange?.ifBlank { "—" } ?: "—"
+                    val unknown = changeText == "—"
+                    Text(
+                        "$tickerSymbol $changeText",
+                        color = if (unknown) Dim else if (tickerUp) Gain else Loss,
+                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 12.sp, letterSpacing = 0.sp),
+                        modifier = Modifier
+                            .semantics { contentDescription = "$tickerSymbol $changeText" }
+                            .clickable(onClick = onOpenTicker),
+                    )
+                }
+                HomePodcastMarkIcon(
+                    podcastMark,
+                    Modifier
+                        .size(18.dp)
+                        .clickable(onClick = onOpenPodcasts),
+                )
+                MessagesIcon(
+                    Modifier
+                        .size(18.dp)
+                        .clickable(onClick = onOpenHub),
+                )
+            }
+        }
+        Spacer(Modifier.height(14.dp))
+        Text(
+            minimalPeekDate(date),
+            color = Paper,
+            style = MaterialTheme.typography.headlineLarge.copy(
+                fontSize = 28.sp,
+                lineHeight = 33.sp,
+                fontWeight = FontWeight.Normal,
+                letterSpacing = (-0.5).sp,
+            ),
+            modifier = Modifier.clickable(onClick = onOpenClock),
+        )
+        if (!weather.isNullOrBlank()) {
+            Spacer(Modifier.height(8.dp))
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier
+                    .semantics { contentDescription = weather }
+                    .clickable(onClick = onOpenWeather),
+            ) {
+                val glyph = weatherKind ?: WeatherKind.ofCondition(weather)
+                if (glyph != null) {
+                    WeatherGlyph(kind = glyph, isDay = isDay, color = Accent, size = 18.dp)
+                    Spacer(Modifier.width(7.dp))
+                }
+                Text(
+                    weather.lowercase(),
+                    color = Dim,
+                    style = MaterialTheme.typography.bodyMedium.copy(fontSize = 15.sp),
+                )
+            }
+        }
+        Spacer(Modifier.height(16.dp))
+        MinimalActivityDots(
+            dots = Usage.activityDots(hour24, productiveShare, hourlyDots),
+            modifier = Modifier
+                .clickable(onClick = onOpenUsage)
+                .padding(vertical = 4.dp),
+        )
+        if (!event.isNullOrBlank()) {
+            Spacer(Modifier.height(14.dp))
+            MinimalCard(
+                modifier = Modifier
+                    .semantics { contentDescription = event }
+                    .clickable(onClick = onOpenEvent),
+            ) {
+                MinimalGlyphIcon(kind = MinimalGlyph.CALENDAR, color = Accent, size = 18.dp)
+                Spacer(Modifier.width(10.dp))
+                Text(
+                    event,
+                    color = Paper,
+                    style = MaterialTheme.typography.bodyMedium.copy(fontSize = 15.sp),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+            }
+        }
+    }
+}
+
+@Composable
 fun HomeChrome(
     time: String,
     date: String,
@@ -238,58 +378,74 @@ fun HomeChrome(
     productiveShare: Int? = 62,
 ) {
     val (hour, minute) = parseHomeClock(time)
+    val chrome = LocalTokens.current.chrome
     Column(
         modifier = Modifier
             .fillMaxSize()
             .background(Ink)
             .padding(horizontal = 20.dp, vertical = 12.dp),
     ) {
-        Box(Modifier.fillMaxWidth()) {
-            Row(
-                Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.Top,
-            ) {
-                Row(verticalAlignment = Alignment.Top) {
-                    HomePodcastMarkIcon(podcastMark, Modifier.padding(top = 10.dp, end = 4.dp, bottom = 6.dp))
-                    if (weather.isNotBlank()) {
-                        HomeWeatherMark(weather)
+        if (chrome == ThemeChrome.PLAIN) {
+            MinimalHomeHeader(
+                time = time,
+                date = date,
+                weather = weather.ifBlank { null },
+                hour24 = hour,
+                productiveShare = productiveShare,
+                event = event.ifBlank { null },
+                tickerSymbol = ticker,
+                tickerChange = tickerChange,
+                tickerUp = tickerUp,
+                podcastMark = podcastMark,
+            )
+        } else {
+            Box(Modifier.fillMaxWidth()) {
+                Row(
+                    Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.Top,
+                ) {
+                    Row(verticalAlignment = Alignment.Top) {
+                        HomePodcastMarkIcon(podcastMark, Modifier.padding(top = 10.dp, end = 4.dp, bottom = 6.dp))
+                        if (weather.isNotBlank()) {
+                            HomeWeatherMark(weather)
+                        }
+                    }
+                    Row(verticalAlignment = Alignment.Top) {
+                        HomeTickerMark(ticker, tickerChange, tickerUp)
+                        MessagesIcon(Modifier.padding(start = 12.dp, top = 6.dp, bottom = 6.dp))
                     }
                 }
-                Row(verticalAlignment = Alignment.Top) {
-                    HomeTickerMark(ticker, tickerChange, tickerUp)
-                    MessagesIcon(Modifier.padding(start = 12.dp, top = 6.dp, bottom = 6.dp))
-                }
-            }
-            Column(
-                Modifier.align(Alignment.TopCenter),
-                horizontalAlignment = Alignment.CenterHorizontally,
-            ) {
-                if (analog) {
-                    ClockFaceRow(
-                        analog = true,
-                        time = time,
-                        hour = hour,
-                        minute = minute,
-                        todosToday = todosToday,
-                        productiveShare = productiveShare,
-                    )
-                    Spacer(Modifier.height(16.dp))
-                    Text(time, color = Paper, style = MaterialTheme.typography.bodyMedium)
-                    Text(date, color = Dim, style = MaterialTheme.typography.bodyMedium)
-                } else {
-                    ClockFaceRow(
-                        analog = false,
-                        time = time,
-                        hour = hour,
-                        minute = minute,
-                        todosToday = todosToday,
-                        productiveShare = productiveShare,
-                    )
-                    Text(date, color = Dim, style = MaterialTheme.typography.bodyMedium)
-                }
-                if (event.isNotBlank()) {
-                    Text(event, color = Dim, style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Column(
+                    Modifier.align(Alignment.TopCenter),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
+                    if (analog) {
+                        ClockFaceRow(
+                            analog = true,
+                            time = time,
+                            hour = hour,
+                            minute = minute,
+                            todosToday = todosToday,
+                            productiveShare = productiveShare,
+                        )
+                        Spacer(Modifier.height(16.dp))
+                        Text(time, color = Paper, style = MaterialTheme.typography.bodyMedium)
+                        Text(date, color = Dim, style = MaterialTheme.typography.bodyMedium)
+                    } else {
+                        ClockFaceRow(
+                            analog = false,
+                            time = time,
+                            hour = hour,
+                            minute = minute,
+                            todosToday = todosToday,
+                            productiveShare = productiveShare,
+                        )
+                        Text(date, color = Dim, style = MaterialTheme.typography.bodyMedium)
+                    }
+                    if (event.isNotBlank()) {
+                        Text(event, color = Dim, style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
                 }
             }
         }
@@ -297,7 +453,6 @@ fun HomeChrome(
         val filteringApps = apps.isNotEmpty()
         if (!overlayMenus) {
             if (!filteringApps) {
-            val chrome = LocalTokens.current.chrome
             if (chrome == ThemeChrome.TUI) {
                 Spacer(Modifier.height(8.dp))
                 todos.take(HomeTodos.PREVIEW).forEach { text ->
@@ -310,6 +465,52 @@ fun HomeChrome(
                     caretColor = Dim,
                 )
                 Spacer(Modifier.height(8.dp))
+            } else if (chrome == ThemeChrome.PLAIN) {
+                Spacer(Modifier.height(8.dp))
+                val preview = todos.take(HomeTodos.PREVIEW)
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (preview.isNotEmpty()) {
+                        MinimalCard {
+                            MinimalGlyphIcon(kind = MinimalGlyph.CHECKLIST, color = Accent, size = 18.dp)
+                            Spacer(Modifier.width(10.dp))
+                            Text(
+                                preview.first(),
+                                color = Paper,
+                                style = MaterialTheme.typography.bodyMedium.copy(fontSize = 15.sp),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f),
+                            )
+                            Spacer(Modifier.width(8.dp))
+                            MinimalCountPill(todos.size)
+                        }
+                        preview.drop(1).forEach { text ->
+                            MinimalCard {
+                                Text(
+                                    text,
+                                    color = Paper,
+                                    style = MaterialTheme.typography.bodyMedium.copy(fontSize = 15.sp),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f),
+                                )
+                            }
+                        }
+                    } else {
+                        MinimalCard {
+                            MinimalGlyphIcon(kind = MinimalGlyph.CHECKLIST, color = Accent, size = 18.dp)
+                            Spacer(Modifier.width(10.dp))
+                            Text(
+                                "to do",
+                                color = Dim,
+                                style = MaterialTheme.typography.bodyMedium.copy(fontSize = 15.sp),
+                                modifier = Modifier.weight(1f),
+                            )
+                            MinimalCountPill(0)
+                        }
+                    }
+                }
+                Spacer(Modifier.height(10.dp))
             } else {
                 Spacer(Modifier.height(14.dp))
                 val preview = todos.take(HomeTodos.PREVIEW)
@@ -354,7 +555,11 @@ fun HomeChrome(
                 Spacer(Modifier.height(8.dp))
             }
             Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                if (apps.isEmpty() && input.isBlank() && (pins.isEmpty() || appIcons)) {
+                if (chrome == ThemeChrome.PLAIN && apps.isEmpty() && (pins.isEmpty() || appIcons)) {
+                    Spacer(Modifier.weight(1f))
+                    MinimalQuickTiles()
+                    Spacer(Modifier.height(4.dp))
+                } else if (apps.isEmpty() && input.isBlank() && (pins.isEmpty() || appIcons)) {
                     Text(hint, color = Dim)
                 } else {
                     if (!appIcons) {
@@ -1606,12 +1811,14 @@ fun SettingsChrome(
     ) {
         ScreenHeader(
             title = "settings",
-            leading = {},
+            leading = { if (chrome == ThemeChrome.PLAIN) ScreenBack("<") },
             trailing = {
-                Text(
-                    if (chrome == ThemeChrome.IOS) "Done" else "home",
-                    color = if (chrome == ThemeChrome.IOS) Accent else Dim,
-                )
+                if (chrome != ThemeChrome.PLAIN) {
+                    Text(
+                        if (chrome == ThemeChrome.IOS) "Done" else "home",
+                        color = if (chrome == ThemeChrome.IOS) Accent else Dim,
+                    )
+                }
             },
         )
         if (chrome == ThemeChrome.TUI) {
@@ -1714,6 +1921,77 @@ fun SettingsChrome(
                 color = Dim,
                 style = MaterialTheme.typography.bodyMedium,
             )
+        } else if (chrome == ThemeChrome.PLAIN) {
+            ThemedSectionLabel("style")
+            ThemedSettingsGroup {
+                MinimalSettingCard {
+                    Text("theme", color = Paper, style = MaterialTheme.typography.bodyLarge)
+                    Spacer(Modifier.height(8.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        UiTheme.entries.forEach { theme ->
+                            ThemedChip(label = theme.label, selected = settings.uiTheme == theme)
+                        }
+                    }
+                    Spacer(Modifier.height(6.dp))
+                    Text(settings.uiTheme.blurb, color = Dim, style = MaterialTheme.typography.bodyMedium)
+                }
+                MinimalSettingCard {
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        Text("tone", color = Paper, style = MaterialTheme.typography.bodyLarge, modifier = Modifier.weight(1f))
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            UiTone.entries.forEach { tone ->
+                                ThemedChip(label = tone.label, selected = settings.uiTone == tone)
+                            }
+                        }
+                    }
+                }
+                MinimalSettingCard {
+                    AccentPicker(hex = settings.accentHex)
+                    Field("Hex", settings.accentHex, AccentColor.DEFAULT_HEX)
+                }
+            }
+            ThemedSectionLabel("general")
+            ThemedSettingsGroup {
+                MinimalSettingCard {
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f)) {
+                            Text("ai providers", color = Paper, style = MaterialTheme.typography.bodyLarge)
+                            Text(AiPlatforms.of(settings.provider).label, color = Dim, style = MaterialTheme.typography.bodyMedium)
+                        }
+                        Text("›", color = Dim, style = MaterialTheme.typography.titleLarge)
+                    }
+                }
+                MinimalSettingCard {
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        Text("keyboard", color = Paper, style = MaterialTheme.typography.bodyLarge, modifier = Modifier.weight(1f))
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            KeyboardMode.entries.forEach { mode ->
+                                ThemedChip(label = mode.name.lowercase(), selected = settings.keyboardMode == mode)
+                            }
+                        }
+                    }
+                }
+                MinimalSettingCard {
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        Text("home apps", color = Paper, style = MaterialTheme.typography.bodyLarge, modifier = Modifier.weight(1f))
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            AppIcons.entries.forEach { style ->
+                                ThemedChip(label = style.name.lowercase(), selected = settings.appIcons == style)
+                            }
+                        }
+                    }
+                }
+                MinimalSettingCard {
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        Text("home tasks", color = Paper, style = MaterialTheme.typography.bodyLarge, modifier = Modifier.weight(1f))
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            HomeTodos.previewChoices().forEach { count ->
+                                ThemedChip(label = count.toString(), selected = settings.homeTodoCount == count)
+                            }
+                        }
+                    }
+                }
+            }
         } else {
             ThemedSectionLabel("appearance")
             ThemedSettingsGroup {

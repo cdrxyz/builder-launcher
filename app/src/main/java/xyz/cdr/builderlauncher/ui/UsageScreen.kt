@@ -36,6 +36,8 @@ import xyz.cdr.builderlauncher.ui.theme.Accent
 import xyz.cdr.builderlauncher.ui.theme.Dim
 import xyz.cdr.builderlauncher.ui.theme.LocalTokens
 import xyz.cdr.builderlauncher.ui.theme.Loss
+import xyz.cdr.builderlauncher.ui.theme.MinimalActivityDots
+import xyz.cdr.builderlauncher.ui.theme.MinimalSettingCard
 import xyz.cdr.builderlauncher.ui.theme.Paper
 import xyz.cdr.builderlauncher.ui.theme.ThemedList
 import xyz.cdr.builderlauncher.ui.theme.ThemedRow
@@ -44,6 +46,7 @@ import xyz.cdr.builderlauncher.ui.theme.ThemedSegmented
 import xyz.cdr.builderlauncher.ui.theme.ThemeChrome
 import xyz.cdr.builderlauncher.data.HomeTodos
 import xyz.cdr.builderlauncher.data.LocalItem
+import xyz.cdr.builderlauncher.usage.ActivityDot
 import xyz.cdr.builderlauncher.usage.Usage
 import xyz.cdr.builderlauncher.usage.UsageApp
 import xyz.cdr.builderlauncher.usage.UsageBar
@@ -56,6 +59,7 @@ fun UsageScreen(
     snapshot: UsageSnapshot,
     modifier: Modifier = Modifier,
     todos: List<LocalItem> = emptyList(),
+    todayDots: List<ActivityDot> = emptyList(),
     onBack: () -> Unit,
     onPeriod: (UsagePeriod) -> Unit,
     onGrant: () -> Unit,
@@ -92,6 +96,7 @@ fun UsageScreen(
             UsageBody(
                 snapshot = snapshot,
                 todos = todos,
+                todayDots = todayDots,
                 onPeriod = onPeriod,
                 onCycleApp = onCycleApp,
                 modifier = Modifier
@@ -107,6 +112,7 @@ fun UsageBody(
     snapshot: UsageSnapshot,
     modifier: Modifier = Modifier,
     todos: List<LocalItem> = emptyList(),
+    todayDots: List<ActivityDot> = emptyList(),
     onPeriod: (UsagePeriod) -> Unit = {},
     onCycleApp: (String) -> Unit = {},
     selectedIndex: Int? = null,
@@ -126,7 +132,30 @@ fun UsageBody(
             selected = UsagePeriod.entries.indexOf(snapshot.period).coerceAtLeast(0),
             onSelect = { onPeriod(UsagePeriod.entries[it]) },
         )
-        Spacer(Modifier.height(8.dp))
+        if (LocalTokens.current.chrome == ThemeChrome.PLAIN) {
+            Spacer(Modifier.height(12.dp))
+            MinimalSettingCard {
+                Row(
+                    Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text("TODAY · 24H", color = Dim, style = MaterialTheme.typography.labelSmall)
+                    Text("${snapshot.productiveShare}% focused", color = Paper, style = MaterialTheme.typography.labelSmall)
+                }
+                Spacer(Modifier.height(10.dp))
+                MinimalActivityDots(
+                    dots = Usage.activityDots(
+                        currentHour = 15,
+                        productiveShare = snapshot.productiveShare,
+                        hourlyDots = todayDots,
+                    ),
+                )
+            }
+            Spacer(Modifier.height(12.dp))
+        } else {
+            Spacer(Modifier.height(8.dp))
+        }
         Text(Usage.formatDuration(total), style = MaterialTheme.typography.headlineLarge, color = Paper)
         val subtitle = bar?.detail ?: Usage.vsLabel(snapshot.vsLastWeekMs)
         if (subtitle.isNotEmpty()) {
@@ -151,8 +180,9 @@ fun UsageBody(
             onSelect = { scrub = it },
         )
         Spacer(Modifier.height(if (LocalTokens.current.tui) 16.dp else 10.dp))
+        val productiveColor = if (LocalTokens.current.chrome == ThemeChrome.PLAIN) Paper else Accent
         ThemedList {
-            UsageShare(label = "productive", ms = productive, share = Usage.percent(productive, total), color = Accent, last = false)
+            UsageShare(label = "productive", ms = productive, share = Usage.percent(productive, total), color = productiveColor, last = false)
             UsageShare(label = "distracting", ms = distracting, share = Usage.percent(distracting, total), color = Loss, last = false)
             UsageShare(label = "other", ms = other, share = Usage.percent(other, total), color = Dim, last = true)
         }
@@ -363,7 +393,7 @@ fun UsageChart(
                 }
             }
             stack(bar.otherMs, dim)
-            stack(bar.productiveMs, accent)
+            stack(bar.productiveMs, if (chrome == ThemeChrome.PLAIN) paper else accent)
             stack(bar.distractingMs, loss)
             if (selectedIndex == index) {
                 drawLine(
@@ -389,7 +419,7 @@ fun UsageChart(
 
 @Composable
 private fun kindColor(kind: UsageKind): Color = when (kind) {
-    UsageKind.PRODUCTIVE -> Accent
+    UsageKind.PRODUCTIVE -> if (LocalTokens.current.chrome == ThemeChrome.PLAIN) Paper else Accent
     UsageKind.DISTRACTING -> Loss
     UsageKind.OTHER -> Dim
 }

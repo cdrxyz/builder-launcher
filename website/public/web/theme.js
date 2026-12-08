@@ -7,7 +7,7 @@ export const HOME_TODO_DEFAULT = 3;
 
 export const THEME_DESCRIPTIONS = {
 	CYBERPUNK: 'Terminal UI. Monospace, green on black.',
-	PLAIN: 'Minimal OS (Minimal Phone 2). Monochrome hairline lists and pill bar.',
+	PLAIN: 'Minimal OS (Minimal Phone 2). Peek widget, 24-dot activity bar, coral accent.',
 	MATERIAL: 'Android Material 3. Tonal cards, pill search, segmented buttons.',
 	IOS: 'Apple iOS. Large titles, inset grouped cards, segmented controls.',
 };
@@ -31,7 +31,7 @@ export function defaultToneForTheme(theme) {
 export function defaultAccentForTheme(theme, tone = defaultToneForTheme(theme)) {
 	const t = normalizeUiTheme(theme);
 	const light = normalizeUiTone(tone) === 'LIGHT';
-	if (t === 'PLAIN') return light ? '#111111' : '#F5F5F5';
+	if (t === 'PLAIN') return light ? '#E04828' : '#F05232';
 	if (t === 'MATERIAL') return light ? '#6750A4' : '#D0BCFF';
 	if (t === 'IOS') return light ? '#007AFF' : '#0A84FF';
 	return light ? '#008C28' : '#B7C9A8';
@@ -78,4 +78,11 @@ export function resolveThemeSettings(settings) {
 		clockFace: normalizeClockFace(s.clockFace),
 		homeTodoCount: clampHomeTodoCount(s.homeTodoCount),
 	};
+}
+
+export function dayActivityDots(currentHour = new Date().getHours()) {
+	const capped = Math.max(0, Math.min(23, Math.floor(Number(currentHour) || 0)));
+	return Array.from({ length: 24 }, (_, hour) => (
+		hour < capped ? 'done' : hour === capped ? 'accent' : 'idle'
+	));
 }

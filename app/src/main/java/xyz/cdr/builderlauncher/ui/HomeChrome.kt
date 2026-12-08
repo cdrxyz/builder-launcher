@@ -210,7 +210,14 @@ import xyz.cdr.builderlauncher.ui.theme.Paper
 import xyz.cdr.builderlauncher.ui.theme.Accent
 import xyz.cdr.builderlauncher.ui.theme.CommandBarRule
 import xyz.cdr.builderlauncher.ui.theme.LocalTokens
+import androidx.compose.foundation.layout.width
+import androidx.compose.ui.unit.sp
+import xyz.cdr.builderlauncher.ui.theme.MinimalCard
+import xyz.cdr.builderlauncher.ui.theme.MinimalCountPill
+import xyz.cdr.builderlauncher.ui.theme.MinimalGlyph
+import xyz.cdr.builderlauncher.ui.theme.MinimalGlyphIcon
 import xyz.cdr.builderlauncher.ui.theme.ThemeChrome
+import xyz.cdr.builderlauncher.usage.ActivityDot
 import xyz.cdr.builderlauncher.ui.theme.ThemedList
 import xyz.cdr.builderlauncher.ui.theme.ThemedRow
 import xyz.cdr.builderlauncher.ui.theme.commandBarChrome
@@ -242,6 +249,7 @@ internal fun ClockHeader(
     analog: Boolean,
     todosToday: Int,
     productiveShare: Int?,
+    hourlyDots: List<ActivityDot> = emptyList(),
     onOpenClock: () -> Unit,
     onOpenWeather: () -> Unit,
     onOpenHub: () -> Unit,
@@ -290,6 +298,36 @@ internal fun ClockHeader(
         }
     }
     val mark = Podcasts.homePodcastMark(playing, episodeLoaded, pausedForMs)
+    if (LocalTokens.current.chrome == ThemeChrome.PLAIN) {
+        MinimalHomeHeader(
+            time = time,
+            date = date,
+            weather = weather,
+            weatherKind = weatherKind,
+            isDay = isDay,
+            hour24 = cal.get(Calendar.HOUR_OF_DAY),
+            productiveShare = productiveShare,
+            hourlyDots = hourlyDots,
+            event = eventLine,
+            tickerSymbol = ticker?.symbol,
+            tickerChange = ticker?.change,
+            tickerUp = ticker?.up ?: true,
+            podcastMark = mark,
+            onOpenClock = onOpenClock,
+            onOpenWeather = onOpenWeather,
+            onOpenUsage = onOpenUsage,
+            onOpenEvent = onOpenEvent,
+            onOpenTicker = onOpenTicker,
+            onOpenPodcasts = {
+                when (mark) {
+                    HomePodcastMark.HEADPHONES -> onOpenPodcasts()
+                    HomePodcastMark.PLAY, HomePodcastMark.PAUSE -> onTogglePlayback()
+                }
+            },
+            onOpenHub = onOpenHub,
+        )
+        return
+    }
     Box(Modifier.fillMaxWidth().clipToBounds()) {
         Row(
             Modifier.fillMaxWidth(),
@@ -415,6 +453,7 @@ internal fun TodoPreview(
     onToggle: (String) -> Unit,
     onMore: () -> Unit,
     leavingIds: Set<String> = emptySet(),
+    openCount: Int = open.size,
 ) {
     val chrome = LocalTokens.current.chrome
     if (chrome == ThemeChrome.TUI) {
@@ -435,6 +474,60 @@ internal fun TodoPreview(
                 color = Dim,
                 caretColor = Dim,
             )
+        }
+    } else if (chrome == ThemeChrome.PLAIN) {
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            if (open.isNotEmpty()) {
+                val first = open.first()
+                MinimalCard {
+                    MinimalGlyphIcon(
+                        kind = MinimalGlyph.CHECKLIST,
+                        color = Accent,
+                        size = 18.dp,
+                        modifier = Modifier.clickable { onToggle(first.id) },
+                    )
+                    Spacer(Modifier.width(10.dp))
+                    Text(
+                        first.text,
+                        color = Paper,
+                        style = MaterialTheme.typography.bodyMedium.copy(fontSize = 15.sp),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier
+                            .weight(1f)
+                            .clickable { onToggle(first.id) },
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    MinimalCountPill(
+                        count = openCount.coerceAtLeast(open.size),
+                        modifier = Modifier.clickable { onMore() },
+                    )
+                }
+                open.drop(1).forEach { item ->
+                    MinimalCard(modifier = Modifier.clickable { onToggle(item.id) }) {
+                        Text(
+                            item.text,
+                            color = Paper,
+                            style = MaterialTheme.typography.bodyMedium.copy(fontSize = 15.sp),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
+                }
+            } else {
+                MinimalCard(modifier = Modifier.clickable { onMore() }) {
+                    MinimalGlyphIcon(kind = MinimalGlyph.CHECKLIST, color = Accent, size = 18.dp)
+                    Spacer(Modifier.width(10.dp))
+                    Text(
+                        "to do",
+                        color = Dim,
+                        style = MaterialTheme.typography.bodyMedium.copy(fontSize = 15.sp),
+                        modifier = Modifier.weight(1f),
+                    )
+                    MinimalCountPill(count = 0)
+                }
+            }
         }
     } else {
         ThemedList {

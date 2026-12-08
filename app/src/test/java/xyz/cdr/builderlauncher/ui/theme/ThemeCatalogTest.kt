@@ -13,9 +13,9 @@ class ThemeCatalogTest {
     fun plainUsesMinimalOsChrome() {
         assertEquals(ThemeChrome.PLAIN, ThemeCatalog.Plain.chrome)
         assertFalse(ThemeCatalog.Plain.tui)
-        assertEquals(14.dp, ThemeCatalog.Plain.radius)
-        assertEquals(26.dp, ThemeCatalog.Plain.searchRadius)
-        assertEquals(0.dp, ThemeCatalog.Plain.listGap)
+        assertEquals(12.dp, ThemeCatalog.Plain.radius)
+        assertEquals(18.dp, ThemeCatalog.Plain.searchRadius)
+        assertEquals(8.dp, ThemeCatalog.Plain.listGap)
         assertEquals(16.dp, ThemeCatalog.Material.radius)
         assertEquals(28.dp, ThemeCatalog.Material.searchRadius)
         assertEquals(8.dp, ThemeCatalog.Material.chartRadius)

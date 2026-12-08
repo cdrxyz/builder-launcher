@@ -1704,6 +1704,7 @@ test('theme, light tone, accent hex, clock face, and homeTodoCount settings work
 		normalizeUiTheme,
 		defaultToneForTheme,
 		defaultAccentForTheme,
+		dayActivityDots,
 		themeMetaColor,
 		normalizeAccentHex,
 		clampHomeTodoCount,
@@ -1724,7 +1725,13 @@ test('theme, light tone, accent hex, clock face, and homeTodoCount settings work
 	assert.equal(defaultToneForTheme('MATERIAL'), 'LIGHT');
 	assert.equal(defaultToneForTheme('IOS'), 'LIGHT');
 	assert.equal(defaultToneForTheme('PLAIN'), 'DARK');
-	assert.equal(defaultAccentForTheme('PLAIN', 'DARK'), '#F5F5F5');
+	assert.equal(defaultAccentForTheme('PLAIN', 'DARK'), '#F05232');
+	assert.equal(defaultAccentForTheme('PLAIN', 'LIGHT'), '#E04828');
+	const dots = dayActivityDots(15);
+	assert.equal(dots.length, 24);
+	assert.equal(dots[14], 'done');
+	assert.equal(dots[15], 'accent');
+	assert.equal(dots[16], 'idle');
 	assert.equal(defaultAccentForTheme('MATERIAL', 'LIGHT'), '#6750A4');
 	assert.equal(defaultAccentForTheme('IOS', 'LIGHT'), '#007AFF');
 	assert.equal(themeMetaColor('MATERIAL', 'LIGHT'), '#fef7ff');

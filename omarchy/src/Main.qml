@@ -21,16 +21,16 @@ ApplicationWindow {
         if (t === "PLAIN") {
             return light ? ({
                 isLight: true, isTui: false, isPlain: true, isMaterial: false, isIos: false,
-                bg: "#faf9f6", surface: "#ffffff", surfaceAlt: "#f0efea", fg: "#111111", muted: "#636360",
-                line: "#dad9d4", accent: "#111111", onAccent: "#faf9f6",
-                selectedBg: "#f0efea", selectedBorder: "#111111", hoverBg: "#ecebe6", downBg: "#e2e1dc",
-                up: "#2e6b3e", down: "#a63e3a", cardRadius: 14, commandRadius: 24, fontFamily: "sans-serif"
+                bg: "#faf9f6", surface: "#ffffff", surfaceAlt: "#f2f1ec", fg: "#111111", muted: "#636360",
+                line: "#d6d5cf", accent: "#e04828", onAccent: "#ffffff",
+                selectedBg: "#f6f5f0", selectedBorder: "#e04828", hoverBg: "#eeede8", downBg: "#e3e2dc",
+                up: "#2e7d45", down: "#e04828", cardRadius: 12, commandRadius: 18, fontFamily: "sans-serif"
             }) : ({
                 isLight: false, isTui: false, isPlain: true, isMaterial: false, isIos: false,
-                bg: "#000000", surface: "#090909", surfaceAlt: "#0e0e0e", fg: "#f7f7f7", muted: "#8a8a8a",
-                line: "#262626", accent: "#f5f5f5", onAccent: "#000000",
-                selectedBg: "#141414", selectedBorder: "#f5f5f5", hoverBg: "#161616", downBg: "#222222",
-                up: "#72b07e", down: "#c9706b", cardRadius: 14, commandRadius: 24, fontFamily: "sans-serif"
+                bg: "#000000", surface: "#050505", surfaceAlt: "#0a0a0a", fg: "#f5f5f5", muted: "#888888",
+                line: "#2e2e2e", accent: "#f05232", onAccent: "#ffffff",
+                selectedBg: "#0d0d0d", selectedBorder: "#f05232", hoverBg: "#121212", downBg: "#1c1c1c",
+                up: "#4caf6a", down: "#f05232", cardRadius: 12, commandRadius: 18, fontFamily: "sans-serif"
             })
         }
         if (t === "MATERIAL") {
@@ -236,7 +236,7 @@ ApplicationWindow {
                     ToolTip.delay: 500
                 }
                 Label {
-                    text: backend.title
+                    text: win.skin.isPlain ? backend.title.toLowerCase() : backend.title
                     color: win.skin.fg
                     font.pixelSize: win.skin.isIos ? 28 : 22
                     font.bold: win.skin.isIos || win.skin.isTui
@@ -245,61 +245,75 @@ ApplicationWindow {
                 }
                 RowLayout {
                     visible: backend.page === "home"
-                    spacing: 4
-                    Layout.leftMargin: 10
+                    spacing: win.skin.isPlain ? 14 : 4
+                    Layout.leftMargin: 12
                     Layout.alignment: Qt.AlignVCenter
                     AbstractButton {
                         id: homeTasksTab
                         hoverEnabled: true
                         onClicked: backend.nudgeHomePane(80)
-                        Layout.preferredWidth: homeTasksLabel.implicitWidth + 18
+                        Layout.preferredWidth: homeTasksLabel.implicitWidth + (win.skin.isPlain ? 8 : 18)
                         Layout.preferredHeight: 28
                         Accessible.name: qsTr("Tasks")
                         contentItem: Text {
                             id: homeTasksLabel
-                            text: qsTr("Tasks")
+                            text: win.skin.isPlain ? qsTr("Tasks").toUpperCase() : qsTr("Tasks")
                             color: backend.homePane === 0
-                                ? (win.skin.isPlain ? win.skin.onAccent : (win.skin.isIos ? win.skin.fg : win.skin.accent))
+                                ? (win.skin.isPlain ? win.skin.fg : (win.skin.isIos ? win.skin.fg : win.skin.accent))
                                 : win.skin.muted
-                            font.pixelSize: 13
+                            font.pixelSize: win.skin.isPlain ? 12 : 13
+                            font.letterSpacing: win.skin.isPlain ? 1.0 : 0
                             font.bold: backend.homePane === 0
                             horizontalAlignment: Text.AlignHCenter
                             verticalAlignment: Text.AlignVCenter
                         }
                         background: Rectangle {
-                            color: backend.homePane === 0 && !win.skin.isTui
-                                ? (win.skin.isPlain ? win.skin.accent : (win.skin.isMaterial ? win.skin.selectedBg : win.skin.surface))
+                            color: backend.homePane === 0 && !win.skin.isTui && !win.skin.isPlain
+                                ? (win.skin.isMaterial ? win.skin.selectedBg : win.skin.surface)
                                 : (homeTasksTab.down ? win.skin.downBg : (homeTasksTab.hovered ? win.skin.hoverBg : "transparent"))
-                            border.color: win.skin.isPlain && backend.homePane !== 0 ? win.skin.line : "transparent"
-                            border.width: win.skin.isPlain ? 1 : 0
-                            radius: win.skin.isPlain || win.skin.isMaterial ? 14 : (win.skin.isIos ? 7 : Math.min(4, theme.radius))
+                            radius: win.skin.isMaterial ? 14 : (win.skin.isIos ? 7 : Math.min(4, theme.radius))
+                            Rectangle {
+                                visible: win.skin.isPlain && backend.homePane === 0
+                                anchors.left: parent.left
+                                anchors.right: parent.right
+                                anchors.bottom: parent.bottom
+                                height: 2
+                                color: win.skin.accent
+                            }
                         }
                     }
                     AbstractButton {
                         id: homeHabitsTab
                         hoverEnabled: true
                         onClicked: backend.nudgeHomePane(-80)
-                        Layout.preferredWidth: homeHabitsLabel.implicitWidth + 18
+                        Layout.preferredWidth: homeHabitsLabel.implicitWidth + (win.skin.isPlain ? 8 : 18)
                         Layout.preferredHeight: 28
                         Accessible.name: qsTr("Habits")
                         contentItem: Text {
                             id: homeHabitsLabel
-                            text: qsTr("Habits")
+                            text: win.skin.isPlain ? qsTr("Habits").toUpperCase() : qsTr("Habits")
                             color: backend.homePane === 1
-                                ? (win.skin.isPlain ? win.skin.onAccent : (win.skin.isIos ? win.skin.fg : win.skin.accent))
+                                ? (win.skin.isPlain ? win.skin.fg : (win.skin.isIos ? win.skin.fg : win.skin.accent))
                                 : win.skin.muted
-                            font.pixelSize: 13
+                            font.pixelSize: win.skin.isPlain ? 12 : 13
+                            font.letterSpacing: win.skin.isPlain ? 1.0 : 0
                             font.bold: backend.homePane === 1
                             horizontalAlignment: Text.AlignHCenter
                             verticalAlignment: Text.AlignVCenter
                         }
                         background: Rectangle {
-                            color: backend.homePane === 1 && !win.skin.isTui
-                                ? (win.skin.isPlain ? win.skin.accent : (win.skin.isMaterial ? win.skin.selectedBg : win.skin.surface))
+                            color: backend.homePane === 1 && !win.skin.isTui && !win.skin.isPlain
+                                ? (win.skin.isMaterial ? win.skin.selectedBg : win.skin.surface)
                                 : (homeHabitsTab.down ? win.skin.downBg : (homeHabitsTab.hovered ? win.skin.hoverBg : "transparent"))
-                            border.color: win.skin.isPlain && backend.homePane !== 1 ? win.skin.line : "transparent"
-                            border.width: win.skin.isPlain ? 1 : 0
-                            radius: win.skin.isPlain || win.skin.isMaterial ? 14 : (win.skin.isIos ? 7 : Math.min(4, theme.radius))
+                            radius: win.skin.isMaterial ? 14 : (win.skin.isIos ? 7 : Math.min(4, theme.radius))
+                            Rectangle {
+                                visible: win.skin.isPlain && backend.homePane === 1
+                                anchors.left: parent.left
+                                anchors.right: parent.right
+                                anchors.bottom: parent.bottom
+                                height: 2
+                                color: win.skin.accent
+                            }
                         }
                     }
                 }
@@ -583,6 +597,96 @@ ApplicationWindow {
 
                 ColumnLayout {
                     spacing: 8
+                    ColumnLayout {
+                        visible: win.skin.isPlain && backend.page === "home" && !backend.menuOpen
+                        Layout.fillWidth: true
+                        Layout.bottomMargin: 4
+                        spacing: 10
+                        RowLayout {
+                            Layout.fillWidth: true
+                            spacing: 10
+                            ColumnLayout {
+                                spacing: 3
+                                Label {
+                                    text: backend.peekDate
+                                    color: win.skin.fg
+                                    font.pixelSize: 24
+                                    font.family: win.skin.fontFamily
+                                }
+                                RowLayout {
+                                    visible: backend.homeWeather.length > 0
+                                    spacing: 6
+                                    Rectangle {
+                                        width: 8
+                                        height: 8
+                                        radius: 4
+                                        color: win.skin.accent
+                                    }
+                                    Label {
+                                        text: backend.homeWeather
+                                        color: win.skin.muted
+                                        font.pixelSize: 13
+                                        font.family: win.skin.fontFamily
+                                        MouseArea {
+                                            anchors.fill: parent
+                                            cursorShape: Qt.PointingHandCursor
+                                            onClicked: backend.go("weather")
+                                        }
+                                    }
+                                }
+                            }
+                            Item { Layout.fillWidth: true }
+                            Label {
+                                text: backend.peekTime
+                                color: win.skin.muted
+                                font.pixelSize: 14
+                                font.family: win.skin.fontFamily
+                                Layout.alignment: Qt.AlignVCenter
+                            }
+                            Rectangle {
+                                visible: backend.openTaskCount > 0
+                                radius: 999
+                                color: win.skin.accent
+                                implicitWidth: openCountLbl.implicitWidth + 16
+                                implicitHeight: 22
+                                Layout.alignment: Qt.AlignVCenter
+                                Label {
+                                    id: openCountLbl
+                                    anchors.centerIn: parent
+                                    text: backend.openTaskCount.toString()
+                                    color: win.skin.onAccent
+                                    font.pixelSize: 12
+                                    font.bold: true
+                                }
+                                MouseArea {
+                                    anchors.fill: parent
+                                    cursorShape: Qt.PointingHandCursor
+                                    onClicked: backend.go("tasks")
+                                }
+                            }
+                        }
+                        Item {
+                            Layout.fillWidth: true
+                            implicitHeight: 10
+                            Row {
+                                anchors.fill: parent
+                                spacing: Math.max(2, (parent.width - 24 * 7) / 23.0)
+                                Repeater {
+                                    model: backend.dayDots
+                                    Rectangle {
+                                        required property var modelData
+                                        width: 7
+                                        height: 7
+                                        radius: 3.5
+                                        anchors.verticalCenter: parent.verticalCenter
+                                        color: modelData === "accent"
+                                            ? win.skin.accent
+                                            : (modelData === "done" ? win.skin.fg : win.skin.line)
+                                    }
+                                }
+                            }
+                        }
+                    }
                     Rectangle {
                         visible: backend.page === "habits" && !backend.menuOpen && backend.habitGraph.length > 0
                         Layout.fillWidth: true
@@ -1168,6 +1272,55 @@ ApplicationWindow {
                         }
                     }
                 }
+                    RowLayout {
+                        visible: win.skin.isPlain && backend.page === "home" && !backend.menuOpen
+                        Layout.fillWidth: true
+                        Layout.topMargin: 4
+                        spacing: 8
+                        Repeater {
+                            model: [
+                                { page: "notes", label: qsTr("Notes"), glyph: "≡" },
+                                { page: "tasks", label: qsTr("Tasks"), glyph: "✓" },
+                                { page: "habits", label: qsTr("Habits"), glyph: "◎" },
+                                { page: "clock", label: qsTr("Clock"), glyph: "◷" },
+                                { page: "stocks", label: qsTr("Stocks"), glyph: "↗" },
+                                { page: "podcasts", label: qsTr("Podcasts"), glyph: "♫" },
+                                { page: "articles", label: qsTr("Articles"), glyph: "▤" },
+                                { page: "settings", label: qsTr("Settings"), glyph: "◇" }
+                            ]
+                            AbstractButton {
+                                id: quickTile
+                                required property var modelData
+                                hoverEnabled: true
+                                Layout.fillWidth: true
+                                Layout.preferredWidth: 1
+                                Layout.preferredHeight: 54
+                                onClicked: backend.go(modelData.page)
+                                contentItem: ColumnLayout {
+                                    spacing: 2
+                                    Label {
+                                        text: quickTile.modelData.glyph
+                                        color: quickTile.hovered ? win.skin.accent : win.skin.fg
+                                        font.pixelSize: 16
+                                        Layout.alignment: Qt.AlignHCenter
+                                    }
+                                    Label {
+                                        text: quickTile.modelData.label
+                                        color: win.skin.muted
+                                        font.pixelSize: 11
+                                        font.family: win.skin.fontFamily
+                                        Layout.alignment: Qt.AlignHCenter
+                                    }
+                                }
+                                background: Rectangle {
+                                    radius: win.skin.cardRadius
+                                    color: quickTile.down ? win.skin.downBg : (quickTile.hovered ? win.skin.hoverBg : win.skin.surface)
+                                    border.color: quickTile.hovered ? win.skin.accent : win.skin.line
+                                    border.width: 1
+                                }
+                            }
+                        }
+                    }
                 }
 
                 SettingsForm { }
@@ -1347,7 +1500,7 @@ ApplicationWindow {
                 implicitHeight: 50
                 radius: win.skin.commandRadius
                 color: win.skin.isTui ? "transparent" : win.skin.surfaceAlt
-                border.color: win.skin.isPlain ? win.skin.accent : "transparent"
+                border.color: win.skin.isPlain ? win.skin.line : "transparent"
                 border.width: win.skin.isPlain ? 1 : 0
                 RowLayout {
                     anchors.fill: parent

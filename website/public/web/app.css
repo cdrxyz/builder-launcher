@@ -33,19 +33,19 @@
 	--danger: #c5221f;
 }
 
-/* Minimal OS (Minimal Phone 2): stark monochrome OLED / e-ink paper, hairline cards, pill command bar */
+/* Minimal OS (Minimal Phone 2): pure OLED black / warm e-ink paper, 1px outlined 12px cards, coral accent */
 :root[data-theme='plain'] {
 	color-scheme: dark;
 	--bg: #000000;
-	--fg: #f7f7f7;
-	--muted: #8a8a8a;
-	--line: #262626;
-	--surface: #090909;
-	--surface-alt: #0e0e0e;
-	--accent: #f5f5f5;
-	--on-accent: #000000;
-	--up: #72b07e;
-	--danger: #c9706b;
+	--fg: #f5f5f5;
+	--muted: #888888;
+	--line: #2e2e2e;
+	--surface: #050505;
+	--surface-alt: #0a0a0a;
+	--accent: #f05232;
+	--on-accent: #ffffff;
+	--up: #4caf6a;
+	--danger: #f05232;
 	--font: 'Inter', system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
 }
 
@@ -54,13 +54,13 @@
 	--bg: #faf9f6;
 	--fg: #111111;
 	--muted: #636360;
-	--line: #dad9d4;
+	--line: #d6d5cf;
 	--surface: #ffffff;
-	--surface-alt: #f0efea;
-	--accent: #111111;
-	--on-accent: #faf9f6;
-	--up: #2e6b3e;
-	--danger: #a63e3a;
+	--surface-alt: #f2f1ec;
+	--accent: #e04828;
+	--on-accent: #ffffff;
+	--up: #2e7d45;
+	--danger: #e04828;
 }
 
 /* Android Material 3 (Material You): official M3 tonal surface ladder, pill SearchBar, FilterChips */
@@ -1897,37 +1897,65 @@ a.hermes-handoff:hover {
 
 /* --- Minimal OS (Minimal Phone 2) --- */
 :root[data-theme='plain'] header.app-bar {
-	border-bottom: 1px solid var(--line);
+	border-bottom: 0;
 }
 
 :root[data-theme='plain'] header.app-bar h1,
 :root[data-theme='plain'] .screen-title {
+	text-align: left;
+	font-size: 1.25rem;
 	font-weight: 500;
-	letter-spacing: 0.02em;
-	text-transform: capitalize;
+	letter-spacing: -0.02em;
+	text-transform: lowercase;
 	color: var(--fg);
 }
 
+:root[data-theme='plain'] .minimal-dots {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	width: 100%;
+	padding: 0.55rem 0 0.9rem;
+}
+
+:root[data-theme='plain'] .minimal-dot {
+	width: 6px;
+	height: 6px;
+	border-radius: 999px;
+	background: var(--line);
+}
+
+:root[data-theme='plain'] .minimal-dot.done {
+	background: var(--fg);
+}
+
+:root[data-theme='plain'] .minimal-dot.accent {
+	background: var(--accent);
+}
+
 :root[data-theme='plain'] .home-todos {
+	display: flex;
+	flex-direction: column;
+	gap: 0.5rem;
+}
+
+:root[data-theme='plain'] .home-todos .row,
+:root[data-theme='plain'] main:not(.home-main) .row {
 	background: var(--surface);
 	border: 1px solid var(--line);
-	border-radius: 14px;
-	padding: 0.25rem 0.9rem;
+	border-radius: 12px;
+	padding: 0.7rem 0.9rem;
+	margin-bottom: 0.5rem;
 }
 
 :root[data-theme='plain'] .home-todos .row {
-	border-bottom: 1px solid var(--line);
-	padding: 0.7rem 0;
-}
-
-:root[data-theme='plain'] .home-todos .row:last-of-type {
-	border-bottom: 0;
+	margin-bottom: 0;
 }
 
 :root[data-theme='plain'] .command-bar {
 	background: var(--surface-alt);
-	border: 1px solid color-mix(in srgb, var(--accent) 55%, var(--line));
-	border-radius: 999px;
+	border: 1px solid var(--line);
+	border-radius: 18px;
 	padding: 0.15rem 0.55rem;
 	margin: 0.25rem 0.35rem 0;
 }
@@ -1941,44 +1969,50 @@ a.hermes-handoff:hover {
 	color: var(--on-accent);
 	border: 1px solid var(--accent);
 	border-radius: 999px;
-	padding: 0.4rem 0.9rem;
+	padding: 0.38rem 0.9rem;
 	font-weight: 500;
 }
 
 :root[data-theme='plain'] .actions .ghost {
 	border: 1px solid var(--line);
 	border-radius: 999px;
-	padding: 0.4rem 0.85rem;
+	padding: 0.38rem 0.85rem;
 	color: var(--muted);
 }
 
 :root[data-theme='plain'] .home-pane-toggle {
-	background: var(--surface-alt);
-	border: 1px solid var(--line);
-	border-radius: 999px;
-	padding: 3px;
-	gap: 2px;
-	width: fit-content;
+	display: flex;
+	width: 100%;
+	border-bottom: 1px solid var(--line);
+	gap: 0;
+	padding: 0;
 }
 
 :root[data-theme='plain'] .home-pane-toggle .ghost {
-	border-radius: 999px;
-	padding: 0.28rem 0.85rem;
-	border-bottom: 0;
+	flex: 1;
+	text-align: center;
+	text-transform: uppercase;
+	font-size: 0.75rem;
+	letter-spacing: 0.08em;
+	color: var(--muted);
+	padding: 0.5rem 0.5rem;
+	border-radius: 0;
+	border-bottom: 2px solid transparent;
+	margin-bottom: -1px;
 }
 
 :root[data-theme='plain'] .home-pane-toggle .ghost.active {
-	background: var(--accent);
-	color: var(--on-accent);
-	border-bottom: 0;
-	font-weight: 500;
+	background: transparent;
+	color: var(--fg);
+	border-bottom: 2px solid var(--accent);
+	font-weight: 600;
 }
 
 :root[data-theme='plain'] .settings,
 :root[data-theme='plain'] .now-playing {
 	background: var(--surface);
 	border: 1px solid var(--line);
-	border-radius: 14px;
+	border-radius: 12px;
 	padding: 0.85rem 1rem;
 	margin-bottom: 0.85rem;
 }
@@ -1996,19 +2030,19 @@ a.hermes-handoff:hover {
 
 :root[data-theme='plain'] .meta.up,
 :root[data-theme='plain'] .meta.down {
-	border-radius: 6px;
-	padding: 0.1rem 0.45rem;
+	border-radius: 999px;
+	padding: 0.1rem 0.5rem;
 	font-weight: 500;
 	border: 1px solid currentColor;
-	background: color-mix(in srgb, currentColor 12%, transparent);
+	background: color-mix(in srgb, currentColor 14%, transparent);
 }
 
 :root[data-theme='plain'] .now-playing .play {
 	background: var(--accent);
 	color: var(--on-accent);
 	border-radius: 999px;
-	min-width: 2.4rem;
-	min-height: 2.4rem;
+	min-width: 2.35rem;
+	min-height: 2.35rem;
 }
 
 :root[data-theme='plain'] .clock-time-digital {

@@ -92,6 +92,11 @@ class Backend : public QObject {
     Q_PROPERTY(QString weatherUnits READ weatherUnits NOTIFY changed)
     Q_PROPERTY(QString uiTheme READ uiTheme NOTIFY changed)
     Q_PROPERTY(QString uiTone READ uiTone NOTIFY changed)
+    Q_PROPERTY(int openTaskCount READ openTaskCount NOTIFY rowsChanged)
+    Q_PROPERTY(QString homeWeather READ homeWeather NOTIFY rowsChanged)
+    Q_PROPERTY(QString peekDate READ peekDate NOTIFY changed)
+    Q_PROPERTY(QString peekTime READ peekTime NOTIFY changed)
+    Q_PROPERTY(QVariantList dayDots READ dayDots NOTIFY changed)
     Q_PROPERTY(QVariantList habitGraph READ habitGraph NOTIFY rowsChanged)
     Q_PROPERTY(QString commandHint READ commandHint NOTIFY changed)
     Q_PROPERTY(bool dirty READ dirty NOTIFY changed)
@@ -194,6 +199,11 @@ public:
     QString weatherUnits() const;
     QString uiTheme() const;
     QString uiTone() const;
+    int openTaskCount() const;
+    QString homeWeather() const;
+    QString peekDate() const;
+    QString peekTime() const;
+    QVariantList dayDots() const;
     QVariantList habitGraph() const { return m_habitGraph; }
     QString commandHint() const;
     bool dirty() const { return m_dirty; }

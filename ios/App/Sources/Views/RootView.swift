@@ -59,7 +59,7 @@ struct RootView: View {
                         store.goBack()
                     } label: {
                         HStack(spacing: 4) {
-                            Image(systemName: theme.isIos ? "chevron.left" : "arrow.left")
+                            Image(systemName: (theme.isIos || theme.isPlain) ? "chevron.left" : "arrow.left")
                                 .font(.system(size: 14, weight: .semibold))
                             if theme.isIos || theme.isTui {
                                 Text("Back")
@@ -71,8 +71,8 @@ struct RootView: View {
                 }
 
                 if !theme.isIos {
-                    Text(store.route.title)
-                        .font(theme.font(theme.isMaterial ? 21 : 18, weight: theme.isMaterial ? .regular : .semibold))
+                    Text(theme.isPlain ? store.route.title.lowercased() : store.route.title)
+                        .font(theme.font(theme.isMaterial ? 21 : (theme.isPlain ? 20 : 18), weight: theme.isMaterial ? .regular : (theme.isPlain ? .medium : .semibold)))
                         .foregroundStyle(theme.fg)
                         .lineLimit(1)
                 }
@@ -107,7 +107,7 @@ struct RootView: View {
         .padding(.vertical, 10)
         .background(theme.bg)
         .overlay(alignment: .bottom) {
-            if theme.isTui || theme.isPlain {
+            if theme.isTui {
                 Rectangle().fill(theme.line).frame(height: 1)
             }
         }
@@ -211,7 +211,7 @@ struct RootView: View {
                 .overlay(
                     RoundedRectangle(cornerRadius: theme.fieldRadius, style: .continuous)
                         .strokeBorder(
-                            theme.isPlain ? theme.accent.opacity(0.6) : (theme.isTui ? theme.line : Color.clear),
+                            (theme.isPlain || theme.isTui) ? theme.line : Color.clear,
                             lineWidth: 1
                         )
                 )

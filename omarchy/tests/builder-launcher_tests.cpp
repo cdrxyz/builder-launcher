@@ -4048,6 +4048,17 @@ void BuilderLauncherTests::uiThemeAndToneSettingsPersistInVault() {
     const auto settings = backend.m_doc.value(QStringLiteral("settings")).toObject();
     QCOMPARE(settings.value(QStringLiteral("uiTheme")).toString(), QStringLiteral("IOS"));
     QCOMPARE(settings.value(QStringLiteral("uiTone")).toString(), QStringLiteral("LIGHT"));
+
+    backend.loadDemo();
+    QCOMPARE(backend.openTaskCount(), 2);
+    QCOMPARE(backend.peekDate(), QStringLiteral("monday, september 7"));
+    QCOMPARE(backend.peekTime(), QStringLiteral("15:42"));
+    QVERIFY(backend.homeWeather().contains(QStringLiteral("18°")));
+    const auto dots = backend.dayDots();
+    QCOMPARE(dots.size(), 24);
+    QCOMPARE(dots.at(14).toString(), QStringLiteral("done"));
+    QCOMPARE(dots.at(15).toString(), QStringLiteral("accent"));
+    QCOMPARE(dots.at(16).toString(), QStringLiteral("idle"));
 }
 
 QTEST_MAIN(BuilderLauncherTests)

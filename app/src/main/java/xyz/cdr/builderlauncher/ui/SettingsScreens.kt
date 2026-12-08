@@ -227,6 +227,7 @@ import xyz.cdr.builderlauncher.ui.theme.Paper
 import xyz.cdr.builderlauncher.ui.theme.Accent
 import xyz.cdr.builderlauncher.ui.theme.FieldRule
 import xyz.cdr.builderlauncher.ui.theme.LocalTokens
+import xyz.cdr.builderlauncher.ui.theme.MinimalSettingCard
 import xyz.cdr.builderlauncher.ui.theme.ThemeChrome
 import xyz.cdr.builderlauncher.ui.theme.ThemedChip
 import xyz.cdr.builderlauncher.ui.theme.ThemedSectionLabel
@@ -307,13 +308,15 @@ internal fun SettingsPage(
     Column(modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
         ScreenHeader(
             title = "settings",
-            leading = {},
+            leading = { if (chrome == ThemeChrome.PLAIN) ScreenBack("<", onBack = onBack) },
             trailing = {
-                Text(
-                    if (chrome == ThemeChrome.IOS) "Done" else "home",
-                    color = if (chrome == ThemeChrome.IOS) Accent else Dim,
-                    modifier = Modifier.clickable { onBack() },
-                )
+                if (chrome != ThemeChrome.PLAIN) {
+                    Text(
+                        if (chrome == ThemeChrome.IOS) "Done" else "home",
+                        color = if (chrome == ThemeChrome.IOS) Accent else Dim,
+                        modifier = Modifier.clickable { onBack() },
+                    )
+                }
             },
         )
         if (chrome == ThemeChrome.TUI) {
@@ -460,6 +463,130 @@ internal fun SettingsPage(
                 color = Dim,
                 style = MaterialTheme.typography.bodyMedium,
             )
+        } else if (chrome == ThemeChrome.PLAIN) {
+            ThemedSectionLabel("style")
+            ThemedSettingsGroup {
+                MinimalSettingCard {
+                    Text("theme", color = Paper, style = MaterialTheme.typography.bodyLarge)
+                    Spacer(Modifier.height(8.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        UiTheme.entries.forEach { theme ->
+                            ThemedChip(
+                                label = theme.label,
+                                selected = settings.uiTheme == theme,
+                                onClick = {
+                                    val tone = theme.defaultTone
+                                    val accent = theme.defaultAccentHex(tone)
+                                    accentDraft = accent
+                                    repo.update { it.copy(uiTheme = theme, uiTone = tone, accentHex = accent) }
+                                },
+                            )
+                        }
+                    }
+                    Spacer(Modifier.height(6.dp))
+                    Text(settings.uiTheme.blurb, color = Dim, style = MaterialTheme.typography.bodyMedium)
+                }
+                MinimalSettingCard {
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        Text("tone", color = Paper, style = MaterialTheme.typography.bodyLarge, modifier = Modifier.weight(1f))
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            UiTone.entries.forEach { tone ->
+                                ThemedChip(
+                                    label = tone.label,
+                                    selected = settings.uiTone == tone,
+                                    onClick = {
+                                        val accent = settings.uiTheme.defaultAccentHex(tone)
+                                        accentDraft = accent
+                                        repo.update { it.copy(uiTone = tone, accentHex = accent) }
+                                    },
+                                )
+                            }
+                        }
+                    }
+                }
+                MinimalSettingCard {
+                    AccentPicker(
+                        hex = settings.accentHex,
+                        onPick = { next ->
+                            accentDraft = next
+                            repo.update { it.copy(accentHex = next) }
+                        },
+                    )
+                    LabeledField("Hex", accentDraft, AccentColor.DEFAULT_HEX) {
+                        accentDraft = it
+                        if (AccentColor.parse(it) != null) {
+                            repo.update { s -> s.copy(accentHex = AccentColor.normalize(it)) }
+                        }
+                    }
+                }
+            }
+            ThemedSectionLabel("general")
+            ThemedSettingsGroup {
+                MinimalSettingCard(modifier = Modifier.clickable { onOpenAi() }) {
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f)) {
+                            Text("ai providers", color = Paper, style = MaterialTheme.typography.bodyLarge)
+                            Text(AiPlatforms.of(settings.provider).label, color = Dim, style = MaterialTheme.typography.bodyMedium)
+                        }
+                        Text("›", color = Dim, style = MaterialTheme.typography.titleLarge)
+                    }
+                }
+                MinimalSettingCard {
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        Text("keyboard", color = Paper, style = MaterialTheme.typography.bodyLarge, modifier = Modifier.weight(1f))
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            KeyboardMode.entries.forEach { mode ->
+                                ThemedChip(
+                                    label = mode.name.lowercase(),
+                                    selected = settings.keyboardMode == mode,
+                                    onClick = { repo.update { it.copy(keyboardMode = mode) } },
+                                )
+                            }
+                        }
+                    }
+                }
+                MinimalSettingCard {
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        Text("home apps", color = Paper, style = MaterialTheme.typography.bodyLarge, modifier = Modifier.weight(1f))
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            AppIcons.entries.forEach { style ->
+                                ThemedChip(
+                                    label = style.name.lowercase(),
+                                    selected = settings.appIcons == style,
+                                    onClick = { repo.update { it.copy(appIcons = style) } },
+                                )
+                            }
+                        }
+                    }
+                    Spacer(Modifier.height(8.dp))
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        Text("pin time", color = Dim, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            listOf(false to "off", true to "on").forEach { (on, label) ->
+                                ThemedChip(
+                                    label = label,
+                                    selected = settings.pinUsage == on,
+                                    onClick = { repo.update { it.copy(pinUsage = on) } },
+                                )
+                            }
+                        }
+                    }
+                }
+                MinimalSettingCard {
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        Text("home tasks", color = Paper, style = MaterialTheme.typography.bodyLarge, modifier = Modifier.weight(1f))
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            HomeTodos.previewChoices().forEach { count ->
+                                ThemedChip(
+                                    label = count.toString(),
+                                    selected = settings.homeTodoCount == count,
+                                    onClick = { repo.update { it.copy(homeTodoCount = count) } },
+                                )
+                            }
+                        }
+                    }
+                }
+            }
         } else {
             ThemedSectionLabel("appearance")
             ThemedSettingsGroup {

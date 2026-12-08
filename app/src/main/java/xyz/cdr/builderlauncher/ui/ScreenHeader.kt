@@ -39,21 +39,23 @@ fun ScreenHeader(
             Text(title, color = Accent, modifier = Modifier.align(Alignment.Center))
             Box(Modifier.align(Alignment.CenterEnd), content = trailing)
         }
-        ThemeChrome.PLAIN -> Column(Modifier.fillMaxWidth()) {
-            Box(Modifier.fillMaxWidth().padding(bottom = 10.dp)) {
-                Box(Modifier.align(Alignment.CenterStart), content = leading)
-                Text(
-                    displayTitle,
-                    color = Paper,
-                    style = MaterialTheme.typography.bodyLarge.copy(
-                        fontWeight = FontWeight.Medium,
-                        letterSpacing = 0.2.sp,
-                    ),
-                    modifier = Modifier.align(Alignment.Center),
-                )
-                Box(Modifier.align(Alignment.CenterEnd), content = trailing)
-            }
-            HorizontalDivider(thickness = 0.75.dp, color = Line)
+        ThemeChrome.PLAIN -> Row(
+            Modifier.fillMaxWidth().padding(vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Box(content = leading)
+            Spacer(Modifier.width(10.dp))
+            Text(
+                title.lowercase(),
+                color = Paper,
+                style = MaterialTheme.typography.titleLarge.copy(
+                    fontSize = 21.sp,
+                    fontWeight = FontWeight.Medium,
+                    letterSpacing = (-0.3).sp,
+                ),
+                modifier = Modifier.weight(1f),
+            )
+            Box(content = trailing)
         }
         ThemeChrome.MATERIAL -> Row(
             Modifier.fillMaxWidth().padding(vertical = 4.dp),
@@ -97,7 +99,7 @@ fun ScreenBack(
     val chrome = LocalTokens.current.chrome
     val resolvedLabel = when {
         chrome == ThemeChrome.IOS && label == "<" -> "‹ Back"
-        chrome == ThemeChrome.PLAIN && label == "<" -> "←"
+        chrome == ThemeChrome.PLAIN && label == "<" -> "‹"
         chrome == ThemeChrome.MATERIAL && label == "<" -> "←"
         else -> label
     }
@@ -118,10 +120,10 @@ fun ScreenBack(
         Text(
             resolvedLabel,
             color = if (chrome == ThemeChrome.PLAIN) Paper else Accent,
-            style = if (chrome == ThemeChrome.IOS) {
-                MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Normal)
-            } else {
-                MaterialTheme.typography.bodyLarge
+            style = when (chrome) {
+                ThemeChrome.PLAIN -> MaterialTheme.typography.titleLarge.copy(fontSize = 24.sp, fontWeight = FontWeight.Normal)
+                ThemeChrome.IOS -> MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Normal)
+                else -> MaterialTheme.typography.bodyLarge
             },
             modifier = clickMod,
         )

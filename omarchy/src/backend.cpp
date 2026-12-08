@@ -784,6 +784,53 @@ QString Backend::uiTone() const {
         : QStringLiteral("DARK");
 }
 
+int Backend::openTaskCount() const {
+    return openTodos(m_doc).size();
+}
+
+QString Backend::homeWeather() const {
+    const auto current = m_forecast.value(QStringLiteral("current")).toObject();
+    if (current.contains(QStringLiteral("temperature_2m"))) {
+        const QString temp = tr("%1°").arg(displayTemp(current.value(QStringLiteral("temperature_2m")).toDouble()));
+        if (current.contains(QStringLiteral("weather_code"))) {
+            const QString desc = weatherCode(current.value(QStringLiteral("weather_code")).toInt());
+            if (!desc.isEmpty())
+                return temp + QLatin1Char(' ') + desc;
+        }
+        return temp;
+    }
+    if (m_token == QLatin1String("demo"))
+        return QStringLiteral("18° ") + tr("cloud");
+    return weatherPlace();
+}
+
+QString Backend::peekDate() const {
+    if (m_token == QLatin1String("demo"))
+        return QStringLiteral("monday, september 7");
+    return m_locale.toString(QDate::currentDate(), QStringLiteral("dddd, MMMM d")).toLower();
+}
+
+QString Backend::peekTime() const {
+    if (m_token == QLatin1String("demo"))
+        return QStringLiteral("15:42");
+    return QTime::currentTime().toString(QStringLiteral("HH:mm"));
+}
+
+QVariantList Backend::dayDots() const {
+    const int currentHour = (m_token == QLatin1String("demo")) ? 15 : QTime::currentTime().hour();
+    QVariantList dots;
+    dots.reserve(24);
+    for (int hour = 0; hour < 24; ++hour) {
+        if (hour < currentHour)
+            dots.append(QStringLiteral("done"));
+        else if (hour == currentHour)
+            dots.append(QStringLiteral("accent"));
+        else
+            dots.append(QStringLiteral("idle"));
+    }
+    return dots;
+}
+
 QString Backend::formatWind(double kmh) const {
     if (weatherUnits() == QLatin1String("IMPERIAL"))
         return tr("%1 mph").arg(qRound(kmh * 0.621371));
