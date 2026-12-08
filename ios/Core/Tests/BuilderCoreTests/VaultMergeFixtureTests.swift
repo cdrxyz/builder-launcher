@@ -131,4 +131,158 @@ final class VaultMergeFixtureTests: XCTestCase {
         XCTAssertNil(stripped["settings"]?["oauthRefresh"])
         XCTAssertEqual(stripped["settings"]?["weatherPlace"]?.stringValue, "Kitchener")
     }
+
+    func testMergeSettingsProviderSwitchIsolatesCredentials() {
+        let older: JsonValue = .object([
+            "version": .number(1),
+            "exportedAt": .number(1_000),
+            "settings": .object([
+                "provider": .string("XAI"),
+                "apiKey": .string("xai-secret-key"),
+                "oauthAccess": .string("xai-access"),
+                "oauthRefresh": .string("xai-refresh"),
+                "oauthAccount": .string("user@example.com"),
+                "oauthExpiresAt": .number(9_999_999),
+                "oauthExpiresAtEpochMs": .number(9_999_999),
+                "weatherPlace": .string("Toronto"),
+            ]),
+        ])
+        let newerSwitched: JsonValue = .object([
+            "version": .number(1),
+            "exportedAt": .number(2_000),
+            "settings": .object([
+                "provider": .string("ANTHROPIC"),
+                "model": .string("claude-sonnet-4-5"),
+            ]),
+        ])
+
+        let switchedMerged = VaultMerge.mergeDocs(older, newerSwitched)
+        let switchedSettings = switchedMerged["settings"]?.objectValue ?? [:]
+        XCTAssertEqual(switchedSettings["provider"]?.stringValue, "ANTHROPIC")
+        XCTAssertEqual(switchedSettings["model"]?.stringValue, "claude-sonnet-4-5")
+        XCTAssertEqual(switchedSettings["weatherPlace"]?.stringValue, "Toronto")
+        XCTAssertNil(switchedSettings["apiKey"])
+        XCTAssertNil(switchedSettings["oauthAccess"])
+        XCTAssertNil(switchedSettings["oauthRefresh"])
+        XCTAssertNil(switchedSettings["oauthAccount"])
+        XCTAssertNil(switchedSettings["oauthExpiresAt"])
+        XCTAssertNil(switchedSettings["oauthExpiresAtEpochMs"])
+
+        // Switching provider with a new key keeps the new key and drops old OAuth tokens.
+        let newerWithKey: JsonValue = .object([
+            "version": .number(1),
+            "exportedAt": .number(3_000),
+            "settings": .object([
+                "provider": .string("OPENAI"),
+                "apiKey": .string("sk-openai-new"),
+            ]),
+        ])
+        let switchedWithKeyMerged = VaultMerge.mergeDocs(older, newerWithKey)
+        XCTAssertEqual(switchedWithKeyMerged["settings"]?["provider"]?.stringValue, "OPENAI")
+        XCTAssertEqual(switchedWithKeyMerged["settings"]?["apiKey"]?.stringValue, "sk-openai-new")
+        XCTAssertNil(switchedWithKeyMerged["settings"]?["oauthAccess"])
+        XCTAssertNil(switchedWithKeyMerged["settings"]?["oauthRefresh"])
+
+        // Same provider with blank incoming key still preserves existing credentials.
+        let newerSameProvider: JsonValue = .object([
+            "version": .number(1),
+            "exportedAt": .number(2_500),
+            "settings": .object([
+                "provider": .string("XAI"),
+                "apiKey": .string(""),
+                "model": .string("grok-4.6"),
+            ]),
+        ])
+        let sameProviderMerged = VaultMerge.mergeDocs(older, newerSameProvider)
+        XCTAssertEqual(sameProviderMerged["settings"]?["apiKey"]?.stringValue, "xai-secret-key")
+        XCTAssertEqual(sameProviderMerged["settings"]?["oauthRefresh"]?.stringValue, "xai-refresh")
+    }
+
+    func testNewIdProducesUniqueIdsWithinSameMillisecond() {
+        let fixedMs: Int64 = 1_700_000_000_000
+        var ids = Set<String>()
+        for _ in 0..<50 {
+            let id = VaultMerge.newId(nowMs: fixedMs)
+            XCTAssertFalse(id.isEmpty)
+            ids.insert(id)
+        }
+        XCTAssertEqual(ids.count, 50)
+    }
+
+    func testCanonicalVaultKeysAndArticleProgressUpdatedAtMerge() {
+        let iosDoc: JsonValue = .object([
+            "version": .number(1),
+            "exportedAt": .number(5_000),
+            "settings": .object([
+                "weatherPlace": .string("Kitchener, Ontario, Canada"),
+                "weatherUnits": .string("IMPERIAL"),
+                "sponsorBlockEnabled": .bool(true),
+                "captionsEnabled": .bool(false),
+                "videoResolverUrl": .string("https://piped.example"),
+            ]),
+            "reads": .object([
+                "articles": .array([
+                    .object([
+                        "id": .string("r0123456789abcdef"),
+                        "url": .string("https://example.com/post"),
+                        "title": .string("Post"),
+                        "text": .string("Hello world"),
+                        "addedAt": .number(1_000),
+                    ]),
+                ]),
+                "progress": .array([
+                    .object([
+                        "articleId": .string("r0123456789abcdef"),
+                        "positionMs": .number(45_000),
+                        "durationMs": .number(120_000),
+                        "updatedAt": .number(5_000),
+                    ]),
+                ]),
+                "deletedIds": .array([]),
+                "deletedAt": .object([:]),
+            ]),
+        ])
+
+        let androidDoc: JsonValue = .object([
+            "version": .number(1),
+            "exportedAt": .number(3_000),
+            "settings": .object([
+                "weatherPlace": .string("Toronto"),
+                "weatherUnits": .string("METRIC"),
+                "sponsorBlockEnabled": .bool(false),
+                "captionsEnabled": .bool(true),
+                "videoResolverUrl": .string(""),
+            ]),
+            "reads": .object([
+                "articles": .array([
+                    .object([
+                        "id": .string("r0123456789abcdef"),
+                        "url": .string("https://example.com/post"),
+                        "title": .string("Post"),
+                        "text": .string("Hello world"),
+                        "addedAt": .number(1_000),
+                    ]),
+                ]),
+                "progress": .array([
+                    .object([
+                        "articleId": .string("r0123456789abcdef"),
+                        "positionMs": .number(12_000),
+                        "durationMs": .number(120_000),
+                        "updatedAt": .number(3_000),
+                    ]),
+                ]),
+                "deletedIds": .array([]),
+                "deletedAt": .object([:]),
+            ]),
+        ])
+
+        let merged = VaultMerge.slimDoc(VaultMerge.mergeDocs(iosDoc, androidDoc))
+        XCTAssertEqual(merged["settings"]?["weatherPlace"]?.stringValue, "Kitchener, Ontario, Canada")
+        XCTAssertEqual(merged["settings"]?["weatherUnits"]?.stringValue, "IMPERIAL")
+        XCTAssertEqual(merged["settings"]?["sponsorBlockEnabled"]?.boolValue, true)
+        XCTAssertEqual(merged["settings"]?["captionsEnabled"]?.boolValue, false)
+        XCTAssertEqual(merged["settings"]?["videoResolverUrl"]?.stringValue, "https://piped.example")
+        XCTAssertEqual(merged["reads"]?["progress"]?[0]?["positionMs"]?.doubleValue, 45_000)
+        XCTAssertEqual(merged["reads"]?["progress"]?[0]?["updatedAt"]?.doubleValue, 5_000)
+    }
 }

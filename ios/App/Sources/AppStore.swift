@@ -4,6 +4,18 @@ import Network
 import SwiftUI
 import UserNotifications
 
+final class ForegroundNotificationDelegate: NSObject, UNUserNotificationCenterDelegate {
+    static let shared = ForegroundNotificationDelegate()
+
+    func userNotificationCenter(
+        _ center: UNUserNotificationCenter,
+        willPresent notification: UNNotification,
+        withCompletionHandler completionHandler: @escaping (UNNotificationPresentationOptions) -> Void
+    ) {
+        completionHandler([.banner, .sound])
+    }
+}
+
 @MainActor
 final class AppStore: ObservableObject {
     @Published var doc: JsonValue = VaultMerge.emptyDoc()
@@ -51,12 +63,17 @@ final class AppStore: ObservableObject {
 
     private let pathMonitor = NWPathMonitor()
     private let monitorQueue = DispatchQueue(label: "xyz.cdr.builderlauncher.network")
+    private let vaultIoQueue = DispatchQueue(label: "xyz.cdr.builderlauncher.vaultio", qos: .utility)
     private var syncDebounceTask: Task<Void, Never>?
+    private var saveDebounceTask: Task<Void, Never>?
     private var bannerTask: Task<Void, Never>?
+    private var editGeneration: UInt64 = 0
+    private var pendingResync: Bool = false
     private let timersDefaultsKey = "builder_countdown_timers_v1"
     private let autoSyncDefaultsKey = "builder_auto_sync_v1"
 
     init() {
+        UNUserNotificationCenter.current().delegate = ForegroundNotificationDelegate.shared
         self.session = KeychainStore.loadSession()
         self.s3 = KeychainStore.loadS3()
         if UserDefaults.standard.object(forKey: autoSyncDefaultsKey) != nil {
@@ -148,21 +165,76 @@ final class AppStore: ObservableObject {
         }
     }
 
+    var customAccentHex: String {
+        ThemeCore.normalizeAccentHex(settingsDict["accentHex"]?.stringValue)
+    }
+
+    func setCustomAccentHex(_ raw: String) {
+        let normalized = ThemeCore.normalizeAccentHex(raw)
+        guard !normalized.isEmpty else { return }
+        updateSetting("accentHex", value: .string(normalized))
+    }
+
+    func resetAccentHex() {
+        let defaultHex = theme.uiTheme.defaultAccentHex(tone: theme.uiTone)
+        updateSetting("accentHex", value: .string(defaultHex))
+    }
+
+    var weatherPlace: String {
+        if let place = settingsDict["weatherPlace"]?.stringValue,
+           !place.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        {
+            return place
+        }
+        if let legacy = settingsDict["weatherCity"]?.stringValue,
+           !legacy.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        {
+            return legacy
+        }
+        return "San Francisco"
+    }
+
     var useFahrenheit: Bool {
-        let unit = (settingsDict["tempUnit"]?.stringValue ?? settingsDict["weatherUnit"]?.stringValue ?? "C").uppercased()
-        return unit == "F"
+        if let units = settingsDict["weatherUnits"]?.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines).uppercased(),
+           !units.isEmpty
+        {
+            return units == "IMPERIAL" || units == "F"
+        }
+        let legacy = (settingsDict["tempUnit"]?.stringValue ?? settingsDict["weatherUnit"]?.stringValue ?? "C")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .uppercased()
+        return legacy == "F" || legacy == "IMPERIAL"
+    }
+
+    func toggleWeatherUnits() {
+        let nextUnits = useFahrenheit ? "METRIC" : "IMPERIAL"
+        mutateDoc { current in
+            var root = current.objectValue ?? [:]
+            var settings = root["settings"]?.objectValue ?? [:]
+            settings["weatherUnits"] = .string(nextUnits)
+            settings.removeValue(forKey: "tempUnit")
+            root["settings"] = .object(settings)
+            return VaultMerge.touchExported(.object(root), nowMs: VaultMerge.currentEpochMs())
+        }
     }
 
     var sponsorBlockEnabled: Bool {
-        settingsDict["sponsorBlock"]?.boolValue ?? true
+        settingsDict["sponsorBlockEnabled"]?.boolValue
+            ?? settingsDict["sponsorBlock"]?.boolValue
+            ?? true
     }
 
     var captionsDefaultEnabled: Bool {
-        settingsDict["captions"]?.boolValue ?? true
+        settingsDict["captionsEnabled"]?.boolValue
+            ?? settingsDict["captions"]?.boolValue
+            ?? true
     }
 
     var pipedResolverUrl: String {
-        settingsDict["videoResolver"]?.stringValue ?? ""
+        if let canonical = settingsDict["videoResolverUrl"]?.stringValue {
+            return canonical
+        }
+        return settingsDict["videoResolver"]?.stringValue ?? ""
     }
 
     func updateSetting(_ key: String, value: JsonValue) {
@@ -281,32 +353,130 @@ final class AppStore: ObservableObject {
 
     private func loadLocalVault() {
         let url = vaultFileUrl
-        guard FileManager.default.fileExists(atPath: url.path),
-              let data = try? Data(contentsOf: url),
-              let parsed = try? JsonValue.parse(data),
-              case .object = parsed
-        else {
-            doc = VaultMerge.emptyDoc()
+        var loadedDoc: JsonValue
+        if FileManager.default.fileExists(atPath: url.path),
+           let data = try? Data(contentsOf: url),
+           let parsed = try? JsonValue.parse(data),
+           case .object = parsed
+        {
+            loadedDoc = parsed
+        } else {
+            // Stamp exportedAt = 0 on fresh empty install so remote vault wins on first sign-in.
+            loadedDoc = VaultMerge.emptyDoc(nowMs: 0)
+        }
+
+        // Restore Keychain-protected local AI credentials when not stored in vault.json.
+        let localAi = KeychainStore.loadLocalAiCredentials()
+        if !localAi.isEmpty {
+            var root = loadedDoc.objectValue ?? [:]
+            var settings = root["settings"]?.objectValue ?? [:]
+            if (settings["apiKey"]?.stringValue ?? "").isEmpty && !localAi.apiKey.isEmpty {
+                settings["apiKey"] = .string(localAi.apiKey)
+            }
+            if (settings["oauthAccess"]?.stringValue ?? "").isEmpty && !localAi.oauthAccess.isEmpty {
+                settings["oauthAccess"] = .string(localAi.oauthAccess)
+            }
+            if (settings["oauthRefresh"]?.stringValue ?? "").isEmpty && !localAi.oauthRefresh.isEmpty {
+                settings["oauthRefresh"] = .string(localAi.oauthRefresh)
+            }
+            if (settings["oauthAccount"]?.stringValue ?? "").isEmpty && !localAi.oauthAccount.isEmpty {
+                settings["oauthAccount"] = .string(localAi.oauthAccount)
+            }
+            if (settings["oauthExpiresAtEpochMs"]?.int64Value ?? 0) <= 0 && localAi.oauthExpiresAtEpochMs > 0 {
+                settings["oauthExpiresAtEpochMs"] = .int64(localAi.oauthExpiresAtEpochMs)
+            }
+            root["settings"] = .object(settings)
+            loadedDoc = .object(root)
+        }
+
+        doc = loadedDoc
+    }
+
+    private func extractLocalAiCredentials(from docVal: JsonValue) -> LocalAiCredentials {
+        let settings = docVal["settings"]?.objectValue ?? [:]
+        return LocalAiCredentials(
+            apiKey: settings["apiKey"]?.stringValue ?? "",
+            oauthAccess: settings["oauthAccess"]?.stringValue ?? "",
+            oauthRefresh: settings["oauthRefresh"]?.stringValue ?? "",
+            oauthAccount: settings["oauthAccount"]?.stringValue ?? "",
+            oauthExpiresAtEpochMs: settings["oauthExpiresAtEpochMs"]?.int64Value ?? 0
+        )
+    }
+
+    private func saveLocalVault(debounced: Bool = false) {
+        if debounced {
+            saveDebounceTask?.cancel()
+            saveDebounceTask = Task { [weak self] in
+                try? await Task.sleep(nanoseconds: 400_000_000)
+                guard !Task.isCancelled else { return }
+                self?.saveLocalVaultNow()
+            }
             return
         }
-        doc = parsed
+        saveDebounceTask?.cancel()
+        saveDebounceTask = nil
+        saveLocalVaultNow()
     }
 
-    private func saveLocalVault() {
+    func flushPendingSave() {
+        guard saveDebounceTask != nil else { return }
+        saveDebounceTask?.cancel()
+        saveDebounceTask = nil
+        saveLocalVaultNow()
+    }
+
+    private func saveLocalVaultNow() {
         let url = vaultFileUrl
-        do {
-            try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-            let data = try doc.encodeData(sortedKeys: true)
-            try data.write(to: url, options: .atomic)
-        } catch {
-            // Keep running even if disk write fails transiently.
+        let includeAi = session?.includeAi ?? false
+        let diskDoc: JsonValue
+        if includeAi {
+            KeychainStore.clearLocalAiCredentials()
+            diskDoc = doc
+        } else {
+            let localAi = extractLocalAiCredentials(from: doc)
+            KeychainStore.saveLocalAiCredentials(localAi)
+            diskDoc = VaultMerge.stripAiCredentials(doc)
+        }
+        vaultIoQueue.async {
+            do {
+                try FileManager.default.createDirectory(
+                    at: url.deletingLastPathComponent(),
+                    withIntermediateDirectories: true
+                )
+                let data = try diskDoc.encodeData(sortedKeys: true)
+                try data.write(to: url, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+            } catch {
+                // Keep running even if disk write fails transiently.
+            }
         }
     }
 
-    func mutateDoc(_ transform: (JsonValue) -> JsonValue) {
+    private func isDocEffectivelyEmpty(_ value: JsonValue) -> Bool {
+        let root = value.objectValue ?? [:]
+        if (root["exportedAt"]?.doubleValue ?? 0) <= 0 {
+            return true
+        }
+        let hasItems = !(root["items"]?.arrayValue?.isEmpty ?? true)
+        let hasWatch = !(root["watchlist"]?.arrayValue?.isEmpty ?? true)
+        let hasHabits = !(root["habits"]?.arrayValue?.isEmpty ?? true)
+        let hasMarks = !(root["habitMarks"]?.arrayValue?.isEmpty ?? true)
+        let hasChats = !(root["chats"]?.arrayValue?.isEmpty ?? true)
+        let hasAlarms = !(root["alarms"]?.arrayValue?.isEmpty ?? true)
+        let hasZones = !(root["zones"]?.arrayValue?.isEmpty ?? true)
+        let hasShows = !(root["podcasts"]?["shows"]?.arrayValue?.isEmpty ?? true)
+        let hasArticles = !(root["reads"]?["articles"]?.arrayValue?.isEmpty ?? true)
+        let hasVideos = !(root["videos"]?["videos"]?.arrayValue?.isEmpty ?? true)
+        let hasChannels = !(root["videos"]?["channels"]?.arrayValue?.isEmpty ?? true)
+        let hasSettings = !(root["settings"]?.objectValue?.isEmpty ?? true)
+        return !(hasItems || hasWatch || hasHabits || hasMarks || hasChats || hasAlarms || hasZones
+            || hasShows || hasArticles || hasVideos || hasChannels || hasSettings)
+    }
+
+    func mutateDoc(debounceDiskWrite: Bool = false, _ transform: (JsonValue) -> JsonValue) {
         doc = transform(doc)
+        editGeneration &+= 1
         isDirty = true
-        saveLocalVault()
+        saveLocalVault(debounced: debounceDiskWrite)
         scheduleAutoSync()
     }
 
@@ -321,7 +491,7 @@ final class AppStore: ObservableObject {
     }
 
     func pullVault(quiet: Bool = false) async {
-        guard session?.isSignedIn == true, !isOffline else { return }
+        guard session?.isSignedIn == true, !isOffline, !isSyncing else { return }
         isSyncing = true
         defer { isSyncing = false }
         do {
@@ -353,26 +523,50 @@ final class AppStore: ObservableObject {
             if !quiet { showBanner("Offline — changes saved locally.") }
             return
         }
+        if isSyncing {
+            pendingResync = true
+            return
+        }
+        flushPendingSave()
         isSyncing = true
         defer { isSyncing = false }
-        do {
-            let includeAi = session?.includeAi ?? false
-            var payload = VaultMerge.slimDoc(doc)
-            if !includeAi {
-                payload = VaultMerge.stripAiCredentials(payload)
-            }
-            let res = try await api.putVault(payload)
-            let merged = VaultMerge.joinDocs(local: doc, remote: res.document)
-            doc = merged
-            isDirty = false
-            saveLocalVault()
-            lastSyncedAt = Date()
-            if !quiet {
-                showBanner("Vault synced (rev \(res.revision))")
-            }
-        } catch {
-            if !quiet {
-                showBanner("Sync failed: \(error.localizedDescription)")
+
+        var remainingPasses = 3
+        var showSuccessBanner = !quiet
+        while remainingPasses > 0 {
+            remainingPasses -= 1
+            pendingResync = false
+            let startGen = editGeneration
+            do {
+                let includeAi = session?.includeAi ?? false
+                var payload = VaultMerge.slimDoc(doc)
+                if !includeAi {
+                    payload = VaultMerge.stripAiCredentials(payload)
+                }
+                let res = try await api.putVault(payload)
+                let merged = VaultMerge.joinDocs(local: doc, remote: res.document)
+                doc = merged
+                let mutatedInFlight = editGeneration != startGen
+                if !mutatedInFlight {
+                    isDirty = false
+                } else {
+                    isDirty = true
+                    pendingResync = true
+                }
+                saveLocalVault()
+                lastSyncedAt = Date()
+                if showSuccessBanner {
+                    showBanner("Vault synced (rev \(res.revision))")
+                    showSuccessBanner = false
+                }
+                if !pendingResync || isOffline || session?.isSignedIn != true {
+                    break
+                }
+            } catch {
+                if !quiet {
+                    showBanner("Sync failed: \(error.localizedDescription)")
+                }
+                break
             }
         }
     }
@@ -382,6 +576,22 @@ final class AppStore: ObservableObject {
         session = next
         api.session = next
         KeychainStore.saveSession(next)
+
+        // Pull remote vault first so a fresh empty install adopts remote settings cleanly.
+        let localWasEmpty = !isDirty && isDocEffectivelyEmpty(doc)
+        if let pulled = try? await api.getVault(), let remote = pulled.document {
+            if localWasEmpty {
+                doc = remote
+                isDirty = false
+                saveLocalVault()
+                lastSyncedAt = Date()
+                showBanner("Signed in & synced (rev \(pulled.revision))")
+                return
+            } else {
+                doc = VaultMerge.joinDocs(local: doc, remote: remote)
+                saveLocalVault()
+            }
+        }
         await syncNow(quiet: false)
     }
 
@@ -407,12 +617,16 @@ final class AppStore: ObservableObject {
         session = current
         api.session = current
         KeychainStore.saveSession(current)
+        saveLocalVaultNow()
     }
 
     func saveS3Credentials(_ creds: S3Credentials) {
         s3 = creds
-        KeychainStore.saveS3(creds)
-        showBanner("S3 credentials saved in Keychain")
+        if KeychainStore.saveS3(creds) {
+            showBanner("S3 credentials saved in Keychain")
+        } else {
+            showBanner("Could not save S3 credentials to Keychain")
+        }
     }
 
     func s3Push() async {
@@ -424,9 +638,13 @@ final class AppStore: ObservableObject {
         defer { isSyncing = false }
         do {
             let slim = VaultMerge.slimDoc(doc)
-            let plain = try slim.encodeData(sortedKeys: true)
-            let blob = try BackupCrypto.encryptBackup(plain, passphrase: s3.encryptionKey)
-            try await api.s3Put(creds: s3, encryptedBlob: blob)
+            let passphrase = s3.encryptionKey
+            let creds = s3
+            let blob = try await Task.detached(priority: .userInitiated) {
+                let plain = try slim.encodeData(sortedKeys: true)
+                return try BackupCrypto.encryptBackup(plain, passphrase: passphrase)
+            }.value
+            try await api.s3Put(creds: creds, encryptedBlob: blob)
             showBanner("Encrypted S3 backup pushed")
         } catch {
             showBanner("S3 push failed: \(error.localizedDescription)")
@@ -441,9 +659,13 @@ final class AppStore: ObservableObject {
         isSyncing = true
         defer { isSyncing = false }
         do {
-            let blob = try await api.s3Get(creds: s3)
-            let plain = try BackupCrypto.decryptBackup(blob, passphrase: s3.encryptionKey)
-            let remote = try JsonValue.parse(plain)
+            let creds = s3
+            let passphrase = s3.encryptionKey
+            let blob = try await api.s3Get(creds: creds)
+            let remote = try await Task.detached(priority: .userInitiated) {
+                let plain = try BackupCrypto.decryptBackup(blob, passphrase: passphrase)
+                return try JsonValue.parse(plain)
+            }.value
             doc = VaultMerge.joinDocs(local: doc, remote: remote)
             saveLocalVault()
             showBanner("Encrypted S3 backup merged")
@@ -479,12 +701,12 @@ final class AppStore: ObservableObject {
     func addNote(title: String) -> String {
         let nowMs = VaultMerge.currentEpochMs()
         let newNoteId = VaultMerge.newId(nowMs: nowMs)
-        mutateDoc { VaultMerge.addNote($0, title: title, nowMs: nowMs) }
+        mutateDoc { VaultMerge.addNote($0, title: title, id: newNoteId, nowMs: nowMs) }
         return newNoteId
     }
 
     func updateNote(id: String, text: String) {
-        mutateDoc { VaultMerge.updateNote($0, id: id, text: text) }
+        mutateDoc(debounceDiskWrite: true) { VaultMerge.updateNote($0, id: id, text: text) }
     }
 
     // MARK: - Habits
@@ -514,6 +736,7 @@ final class AppStore: ObservableObject {
             "kind": .string(draft.kind),
             "everyMinutes": .int(draft.everyMinutes),
             "times": .array(draft.times.map { .int($0) }),
+            "enabled": .bool(true),
             "createdAt": .int64(nowMs),
             "updatedAt": .int64(nowMs),
         ])
@@ -542,7 +765,7 @@ final class AppStore: ObservableObject {
             root["deletedHabitIds"] = .array(del)
             return VaultMerge.touchExported(.object(root), nowMs: nowMs)
         }
-        UNUserNotificationCenter.current().removePendingNotificationRequests(withIdentifiers: ["habit-\(id)"])
+        removeHabitNotifications(habitId: id)
     }
 
     func daySlotMs(daysAgo: Int = 0) -> Int64 {
@@ -552,47 +775,201 @@ final class AppStore: ObservableObject {
         return Int64((target.timeIntervalSince1970 * 1000.0).rounded())
     }
 
-    func isHabitDone(habitId: String, daysAgo: Int = 0) -> Bool {
-        let slot = daySlotMs(daysAgo: daysAgo)
+    private func habitIntervalMinutes(_ habit: [String: JsonValue]) -> [Int] {
+        let step = habit["everyMinutes"]?.intValue ?? 0
+        guard step > 0 else { return [] }
+        let start = habit["times"]?[0]?.intValue ?? CommandCore.defaultHabitMinute
+        let phase = ((start % step) + step) % step
+        var minutes: [Int] = []
+        var m = phase
+        while m < CommandCore.dayMinutes {
+            minutes.append(m)
+            m += step
+        }
+        return minutes
+    }
+
+    func habitSlotsOnDay(
+        _ habit: [String: JsonValue],
+        daysAgo: Int = 0,
+        ignoreCreatedAt: Bool = false
+    ) -> [Int64] {
+        if habit["enabled"]?.boolValue == false {
+            return []
+        }
         let cal = Calendar.current
+        let todayStart = cal.startOfDay(for: Date())
+        let dayStart = cal.date(byAdding: .day, value: -daysAgo, to: todayStart) ?? todayStart
+        let nextDayStart = cal.date(byAdding: .day, value: 1, to: dayStart) ?? dayStart.addingTimeInterval(86_400)
+        let dayStartMs = Int64((dayStart.timeIntervalSince1970 * 1000.0).rounded())
+        let nextDayStartMs = Int64((nextDayStart.timeIntervalSince1970 * 1000.0).rounded())
+        let createdAt = ignoreCreatedAt ? 0 : (habit["createdAt"]?.int64Value ?? 0)
+        if !ignoreCreatedAt && createdAt >= nextDayStartMs {
+            return []
+        }
+        let kind = (habit["kind"]?.stringValue ?? "daily").lowercased()
+        if kind == "daily" {
+            return [dayStartMs]
+        }
+        let minutes: [Int]
+        if kind == "interval" {
+            minutes = habitIntervalMinutes(habit)
+        } else {
+            minutes = (habit["times"]?.arrayValue ?? []).compactMap { $0.intValue }.sorted()
+        }
+        let dayComps = cal.dateComponents([.year, .month, .day], from: dayStart)
+        return minutes.compactMap { minute -> Int64? in
+            var comps = dayComps
+            comps.hour = minute / 60
+            comps.minute = minute % 60
+            comps.second = 0
+            guard let slotDate = cal.date(from: comps) else { return nil }
+            let ms = Int64((slotDate.timeIntervalSince1970 * 1000.0).rounded())
+            guard ms >= createdAt && ms < nextDayStartMs else { return nil }
+            return ms
+        }
+    }
+
+    func openHabitSlot(_ habit: [String: JsonValue], nowMs: Int64 = VaultMerge.currentEpochMs()) -> Int64 {
+        let kind = (habit["kind"]?.stringValue ?? "daily").lowercased()
+        let slots = habitSlotsOnDay(habit, daysAgo: 0)
+        if kind == "daily" {
+            return slots.first ?? daySlotMs(daysAgo: 0)
+        }
+        let candidates = slots.isEmpty ? habitSlotsOnDay(habit, daysAgo: 0, ignoreCreatedAt: true) : slots
+        if let current = candidates.last(where: { $0 <= nowMs }) {
+            return current
+        }
+        return candidates.first ?? daySlotMs(daysAgo: 0)
+    }
+
+    func isHabitSlotDone(habitId: String, slotAt: Int64, allowSameDayFallback: Bool = false) -> Bool {
+        let cal = Calendar.current
+        let targetDate = Date(timeIntervalSince1970: Double(slotAt) / 1000.0)
         for mark in habitMarks {
             guard (mark["habitId"]?.stringValue ?? "") == habitId,
                   mark["done"]?.boolValue == true,
                   let markSlot = mark["slotAt"]?.int64Value
             else { continue }
-            if markSlot == slot { return true }
-            let d1 = Date(timeIntervalSince1970: Double(markSlot) / 1000.0)
-            let d2 = Date(timeIntervalSince1970: Double(slot) / 1000.0)
-            if cal.isDate(d1, inSameDayAs: d2) { return true }
+            if markSlot == slotAt { return true }
+            if allowSameDayFallback {
+                let d1 = Date(timeIntervalSince1970: Double(markSlot) / 1000.0)
+                if cal.isDate(d1, inSameDayAs: targetDate) { return true }
+            }
         }
         return false
     }
 
+    func isHabitDoneToday(_ habit: [String: JsonValue]) -> Bool {
+        let id = habit["id"]?.stringValue ?? ""
+        let kind = (habit["kind"]?.stringValue ?? "daily").lowercased()
+        let slot = openHabitSlot(habit)
+        return isHabitSlotDone(habitId: id, slotAt: slot, allowSameDayFallback: kind == "daily")
+    }
+
+    func habitTodayProgress(_ habit: [String: JsonValue]) -> (done: Int, total: Int) {
+        let id = habit["id"]?.stringValue ?? ""
+        let kind = (habit["kind"]?.stringValue ?? "daily").lowercased()
+        let slots = habitSlotsOnDay(habit, daysAgo: 0)
+        if kind == "daily" {
+            let done = isHabitDoneToday(habit) ? 1 : 0
+            return (done, 1)
+        }
+        let effectiveSlots = slots.isEmpty ? habitSlotsOnDay(habit, daysAgo: 0, ignoreCreatedAt: true) : slots
+        guard !effectiveSlots.isEmpty else { return (0, 0) }
+        let completed = effectiveSlots.filter { isHabitSlotDone(habitId: id, slotAt: $0) }.count
+        return (completed, effectiveSlots.count)
+    }
+
+    func isHabitDone(habitId: String, daysAgo: Int = 0) -> Bool {
+        if let habit = habits.first(where: { ($0["id"]?.stringValue ?? "") == habitId }) {
+            let kind = (habit["kind"]?.stringValue ?? "daily").lowercased()
+            if kind != "daily" {
+                let slots = habitSlotsOnDay(habit, daysAgo: daysAgo)
+                if !slots.isEmpty {
+                    return slots.contains { isHabitSlotDone(habitId: habitId, slotAt: $0) }
+                }
+            }
+        }
+        let slot = daySlotMs(daysAgo: daysAgo)
+        return isHabitSlotDone(habitId: habitId, slotAt: slot, allowSameDayFallback: true)
+    }
+
     func toggleHabitToday(habitId: String) {
-        let slot = daySlotMs(daysAgo: 0)
+        let slot: Int64
+        if let habit = habits.first(where: { ($0["id"]?.stringValue ?? "") == habitId }) {
+            slot = openHabitSlot(habit)
+        } else {
+            slot = daySlotMs(daysAgo: 0)
+        }
         mutateDoc { VaultMerge.toggleHabitCompletion($0, habitId: habitId, slotAt: slot) }
+    }
+
+    private func removeHabitNotifications(habitId: String) {
+        let center = UNUserNotificationCenter.current()
+        center.getPendingNotificationRequests { requests in
+            let ids = requests
+                .map(\.identifier)
+                .filter { $0 == "habit-\(habitId)" || $0.hasPrefix("habit-\(habitId)-") }
+            if !ids.isEmpty {
+                center.removePendingNotificationRequests(withIdentifiers: ids)
+            }
+        }
     }
 
     func scheduleHabitReminder(habit: [String: JsonValue]) {
         let id = habit["id"]?.stringValue ?? ""
         let name = habit["name"]?.stringValue ?? "Habit"
-        let minute = habit["times"]?[0]?.intValue ?? CommandCore.defaultHabitMinute
+        let kind = (habit["kind"]?.stringValue ?? "daily").lowercased()
         guard !id.isEmpty else { return }
 
-        UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound]) { granted, _ in
-            guard granted else { return }
-            let content = UNMutableNotificationContent()
-            content.title = "Builder Habit"
-            content.body = name
-            content.sound = .default
-            var comps = DateComponents()
-            comps.hour = minute / 60
-            comps.minute = minute % 60
-            let trigger = UNCalendarNotificationTrigger(dateMatching: comps, repeats: true)
-            let req = UNNotificationRequest(identifier: "habit-\(id)", content: content, trigger: trigger)
-            UNUserNotificationCenter.current().add(req)
+        let rawMinutes: [Int]
+        if kind == "interval" {
+            rawMinutes = Array(habitIntervalMinutes(habit).prefix(48))
+        } else {
+            let parsed = (habit["times"]?.arrayValue ?? []).compactMap { $0.intValue }
+            rawMinutes = parsed.isEmpty ? [CommandCore.defaultHabitMinute] : Array(Set(parsed)).sorted()
         }
-        showBanner("Daily reminder set for \(CommandCore.formatHabitMinute(minute))")
+        let minutes = rawMinutes.isEmpty ? [CommandCore.defaultHabitMinute] : rawMinutes
+
+        let center = UNUserNotificationCenter.current()
+        center.requestAuthorization(options: [.alert, .sound]) { [weak self] granted, _ in
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                guard granted else {
+                    self.showBanner("Enable notifications in iOS Settings for habit reminders.")
+                    return
+                }
+                let pending = await center.pendingNotificationRequests()
+                let staleIds = pending
+                    .map(\.identifier)
+                    .filter { $0 == "habit-\(id)" || $0.hasPrefix("habit-\(id)-") }
+                if !staleIds.isEmpty {
+                    center.removePendingNotificationRequests(withIdentifiers: staleIds)
+                }
+                for minute in minutes {
+                    let content = UNMutableNotificationContent()
+                    content.title = "Builder Habit"
+                    content.body = name
+                    content.sound = .default
+                    var comps = DateComponents()
+                    comps.hour = minute / 60
+                    comps.minute = minute % 60
+                    let trigger = UNCalendarNotificationTrigger(dateMatching: comps, repeats: true)
+                    let req = UNNotificationRequest(
+                        identifier: "habit-\(id)-\(minute)",
+                        content: content,
+                        trigger: trigger
+                    )
+                    try? await center.add(req)
+                }
+                if minutes.count == 1 {
+                    self.showBanner("Daily reminder set for \(CommandCore.formatHabitMinute(minutes[0]))")
+                } else {
+                    self.showBanner("Scheduled \(minutes.count) daily reminders for \(name)")
+                }
+            }
+        }
     }
 
     // MARK: - Videos & Channels
@@ -633,9 +1010,14 @@ final class AppStore: ObservableObject {
     }
 
     func unsubscribeChannel(channelId: String) {
-        mutateDoc { VaultMerge.deleteChannel($0, channelId: channelId) }
+        let cleanId = VideoCore.extractChannelId(channelId)
+        let target = cleanId.isEmpty ? channelId : cleanId
+        mutateDoc { VaultMerge.deleteChannel($0, channelId: target) }
         channelFeedVideos.removeAll { v in
-            subscribedChannels.allSatisfy { ($0["title"]?.stringValue ?? "") != v.author }
+            if !v.channelId.isEmpty {
+                return v.channelId == target
+            }
+            return subscribedChannels.allSatisfy { ($0["title"]?.stringValue ?? "") != v.author }
         }
         showBanner("Unsubscribed")
     }
@@ -838,6 +1220,18 @@ final class AppStore: ObservableObject {
         }
     }
 
+    func setPreferredArticleVoice(_ voice: String) {
+        let nowMs = VaultMerge.currentEpochMs()
+        let normalized = ArticleAudioCore.normalizeArticleVoice(voice)
+        mutateDoc { current in
+            var root = current.objectValue ?? [:]
+            var reads = root["reads"]?.objectValue ?? [:]
+            reads["voice"] = .string(normalized)
+            root["reads"] = .object(reads)
+            return VaultMerge.touchExported(.object(root), nowMs: nowMs)
+        }
+    }
+
     func recordArticleProgress(articleId: String, positionMs: Int64, durationMs: Int64, voice: String) {
         let nowMs = VaultMerge.currentEpochMs()
         mutateDoc { current in
@@ -848,7 +1242,7 @@ final class AppStore: ObservableObject {
                 "articleId": .string(articleId),
                 "positionMs": .int64(max(0, positionMs)),
                 "durationMs": .int64(max(0, durationMs)),
-                "lastPlayedAt": .int64(nowMs),
+                "updatedAt": .int64(nowMs),
             ]))
             reads["progress"] = .array(list)
             reads["voice"] = .string(ArticleAudioCore.normalizeArticleVoice(voice))
@@ -1084,7 +1478,7 @@ final class AppStore: ObservableObject {
     // MARK: - Weather & Stocks
 
     func loadWeatherIfConfigured() async {
-        let city = settingsDict["weatherCity"]?.stringValue ?? "San Francisco"
+        let city = weatherPlace
         let lat = settingsDict["weatherLat"]?.doubleValue ?? 37.7749
         let lon = settingsDict["weatherLon"]?.doubleValue ?? -122.4194
         isLoadingWeather = true
@@ -1103,9 +1497,16 @@ final class AppStore: ObservableObject {
     }
 
     func selectWeatherCity(_ city: WeatherCity) async {
-        updateSetting("weatherCity", value: .string(city.label))
-        updateSetting("weatherLat", value: .number(city.lat))
-        updateSetting("weatherLon", value: .number(city.lon))
+        mutateDoc { current in
+            var root = current.objectValue ?? [:]
+            var settings = root["settings"]?.objectValue ?? [:]
+            settings["weatherPlace"] = .string(city.label)
+            settings.removeValue(forKey: "weatherCity")
+            settings["weatherLat"] = .number(city.lat)
+            settings["weatherLon"] = .number(city.lon)
+            root["settings"] = .object(settings)
+            return VaultMerge.touchExported(.object(root), nowMs: VaultMerge.currentEpochMs())
+        }
         weatherSearchHits = []
         await loadWeatherIfConfigured()
     }
@@ -1263,6 +1664,215 @@ final class AppStore: ObservableObject {
             let trigger = UNTimeIntervalNotificationTrigger(timeInterval: delay, repeats: false)
             let req = UNNotificationRequest(identifier: "timer-\(item.id)", content: content, trigger: trigger)
             UNUserNotificationCenter.current().add(req)
+        }
+    }
+
+    // MARK: - Alarms & World Clocks (Synced via Vault)
+
+    var alarms: [[String: JsonValue]] {
+        let raw = (doc["alarms"]?.arrayValue ?? []).compactMap { $0.objectValue }
+        return raw.sorted { lhs, rhs in
+            let lm = (lhs["hour"]?.intValue ?? 0) * 60 + (lhs["minute"]?.intValue ?? 0)
+            let rm = (rhs["hour"]?.intValue ?? 0) * 60 + (rhs["minute"]?.intValue ?? 0)
+            if lm != rm { return lm < rm }
+            return (lhs["id"]?.stringValue ?? "") < (rhs["id"]?.stringValue ?? "")
+        }
+    }
+
+    func addAlarm(hour: Int, minute: Int, label: String, days: [Int]) {
+        let h = max(0, min(23, hour))
+        let m = max(0, min(59, minute))
+        let cleanDays = Array(Set(days.filter { $0 >= 1 && $0 <= 7 })).sorted()
+        let nowMs = VaultMerge.currentEpochMs()
+        let id = VaultMerge.newId(nowMs: nowMs)
+        let row: JsonValue = .object([
+            "id": .string(id),
+            "hour": .int(h),
+            "minute": .int(m),
+            "enabled": .bool(true),
+            "label": .string(label.trimmingCharacters(in: .whitespacesAndNewlines)),
+            "days": .array(cleanDays.map { .int($0) }),
+            "snoozeUntil": .null,
+            "lastFiredAt": .null,
+            "updatedAt": .int64(nowMs),
+        ])
+        mutateDoc { current in
+            var root = current.objectValue ?? [:]
+            var list = root["alarms"]?.arrayValue ?? []
+            list.append(row)
+            root["alarms"] = .array(list)
+            let del = (root["deletedAlarmIds"]?.arrayValue ?? []).filter { $0.stringValue != id }
+            root["deletedAlarmIds"] = .array(del)
+            return VaultMerge.touchExported(.object(root), nowMs: nowMs)
+        }
+        scheduleAlarmNotifications(id: id, hour: h, minute: m, label: label, days: cleanDays)
+    }
+
+    func toggleAlarm(id: String) {
+        let nowMs = VaultMerge.currentEpochMs()
+        var nextEnabled = true
+        var hour = 7
+        var minute = 0
+        var label = ""
+        var days: [Int] = []
+
+        mutateDoc { current in
+            var root = current.objectValue ?? [:]
+            let mapped = (root["alarms"]?.arrayValue ?? []).map { val -> JsonValue in
+                guard var obj = val.objectValue, (obj["id"]?.stringValue ?? "") == id else { return val }
+                let currentlyEnabled = obj["enabled"]?.boolValue != false
+                nextEnabled = !currentlyEnabled
+                hour = obj["hour"]?.intValue ?? 7
+                minute = obj["minute"]?.intValue ?? 0
+                label = obj["label"]?.stringValue ?? ""
+                days = (obj["days"]?.arrayValue ?? []).compactMap { $0.intValue }
+                obj["enabled"] = .bool(nextEnabled)
+                if !nextEnabled {
+                    obj["snoozeUntil"] = .null
+                }
+                obj["updatedAt"] = .int64(nowMs)
+                return .object(obj)
+            }
+            root["alarms"] = .array(mapped)
+            return VaultMerge.touchExported(.object(root), nowMs: nowMs)
+        }
+
+        if nextEnabled {
+            scheduleAlarmNotifications(id: id, hour: hour, minute: minute, label: label, days: days)
+        } else {
+            removeAlarmNotifications(id: id)
+        }
+    }
+
+    func deleteAlarm(id: String) {
+        let nowMs = VaultMerge.currentEpochMs()
+        mutateDoc { current in
+            var root = current.objectValue ?? [:]
+            root["alarms"] = .array((root["alarms"]?.arrayValue ?? []).filter { ($0["id"]?.stringValue ?? "") != id })
+            var del = root["deletedAlarmIds"]?.arrayValue ?? []
+            if !del.contains(where: { $0.stringValue == id }) {
+                del.append(.string(id))
+            }
+            root["deletedAlarmIds"] = .array(del)
+            return VaultMerge.touchExported(.object(root), nowMs: nowMs)
+        }
+        removeAlarmNotifications(id: id)
+    }
+
+    private func removeAlarmNotifications(id: String) {
+        let center = UNUserNotificationCenter.current()
+        center.getPendingNotificationRequests { requests in
+            let ids = requests
+                .map(\.identifier)
+                .filter { $0 == "alarm-\(id)" || $0.hasPrefix("alarm-\(id)-") }
+            if !ids.isEmpty {
+                center.removePendingNotificationRequests(withIdentifiers: ids)
+            }
+        }
+    }
+
+    private func scheduleAlarmNotifications(id: String, hour: Int, minute: Int, label: String, days: [Int]) {
+        let center = UNUserNotificationCenter.current()
+        center.requestAuthorization(options: [.alert, .sound]) { [weak self] granted, _ in
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                guard granted else {
+                    self.showBanner("Enable notifications in iOS Settings for alarms.")
+                    return
+                }
+                let pending = await center.pendingNotificationRequests()
+                let staleIds = pending
+                    .map(\.identifier)
+                    .filter { $0 == "alarm-\(id)" || $0.hasPrefix("alarm-\(id)-") }
+                if !staleIds.isEmpty {
+                    center.removePendingNotificationRequests(withIdentifiers: staleIds)
+                }
+                let cleanLabel = label.trimmingCharacters(in: .whitespacesAndNewlines)
+                let bodyText = cleanLabel.isEmpty ? "Alarm \(TimeFormatters.alarmTime(hour: hour, minute: minute))" : cleanLabel
+                if days.isEmpty {
+                    let content = UNMutableNotificationContent()
+                    content.title = "Alarm"
+                    content.body = bodyText
+                    content.sound = .default
+                    var comps = DateComponents()
+                    comps.hour = hour
+                    comps.minute = minute
+                    let trigger = UNCalendarNotificationTrigger(dateMatching: comps, repeats: false)
+                    let req = UNNotificationRequest(identifier: "alarm-\(id)", content: content, trigger: trigger)
+                    try? await center.add(req)
+                } else {
+                    for day in days {
+                        let content = UNMutableNotificationContent()
+                        content.title = "Alarm"
+                        content.body = bodyText
+                        content.sound = .default
+                        var comps = DateComponents()
+                        comps.weekday = day == 7 ? 1 : (day + 1)
+                        comps.hour = hour
+                        comps.minute = minute
+                        let trigger = UNCalendarNotificationTrigger(dateMatching: comps, repeats: true)
+                        let req = UNNotificationRequest(
+                            identifier: "alarm-\(id)-\(day)",
+                            content: content,
+                            trigger: trigger
+                        )
+                        try? await center.add(req)
+                    }
+                }
+            }
+        }
+    }
+
+    var worldClocks: [[String: JsonValue]] {
+        (doc["zones"]?.arrayValue ?? []).compactMap { $0.objectValue }
+    }
+
+    func addWorldClock(label: String, zoneId: String) {
+        let cleanZone = zoneId.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanZone.isEmpty, TimeZone(identifier: cleanZone) != nil else {
+            showBanner("Unknown timezone identifier.")
+            return
+        }
+        let cleanLabel = label.trimmingCharacters(in: .whitespacesAndNewlines)
+        let displayLabel = cleanLabel.isEmpty
+            ? (cleanZone.split(separator: "/").last.map { String($0).replacingOccurrences(of: "_", with: " ") } ?? cleanZone)
+            : cleanLabel
+        let exists = worldClocks.contains {
+            ($0["zoneId"]?.stringValue ?? "").lowercased() == cleanZone.lowercased()
+        }
+        if exists {
+            showBanner("\(displayLabel) is already added.")
+            return
+        }
+        let nowMs = VaultMerge.currentEpochMs()
+        let id = VaultMerge.newId(nowMs: nowMs)
+        let row: JsonValue = .object([
+            "id": .string(id),
+            "label": .string(displayLabel),
+            "zoneId": .string(cleanZone),
+        ])
+        mutateDoc { current in
+            var root = current.objectValue ?? [:]
+            var list = root["zones"]?.arrayValue ?? []
+            list.append(row)
+            root["zones"] = .array(list)
+            let del = (root["deletedZoneIds"]?.arrayValue ?? []).filter { $0.stringValue != id }
+            root["deletedZoneIds"] = .array(del)
+            return VaultMerge.touchExported(.object(root), nowMs: nowMs)
+        }
+    }
+
+    func deleteWorldClock(id: String) {
+        let nowMs = VaultMerge.currentEpochMs()
+        mutateDoc { current in
+            var root = current.objectValue ?? [:]
+            root["zones"] = .array((root["zones"]?.arrayValue ?? []).filter { ($0["id"]?.stringValue ?? "") != id })
+            var del = root["deletedZoneIds"]?.arrayValue ?? []
+            if !del.contains(where: { $0.stringValue == id }) {
+                del.append(.string(id))
+            }
+            root["deletedZoneIds"] = .array(del)
+            return VaultMerge.touchExported(.object(root), nowMs: nowMs)
         }
     }
 

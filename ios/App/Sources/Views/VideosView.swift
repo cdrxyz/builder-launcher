@@ -34,20 +34,23 @@ struct VideosIndexView: View {
                 .onSubmit(runSearch)
                 .padding(.horizontal, 12)
                 .padding(.vertical, 10)
-                .background(theme.surface, in: RoundedRectangle(cornerRadius: 10))
-                .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(theme.line, lineWidth: 1))
+                .background(theme.surface, in: RoundedRectangle(cornerRadius: theme.fieldRadius, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: theme.fieldRadius, style: .continuous)
+                        .strokeBorder(theme.showsCardBorder ? theme.line : Color.clear, lineWidth: 1)
+                )
 
             Button(action: runSearch) {
                 if store.isSearchingVideos {
-                    ProgressView().tint(theme.bg)
+                    ProgressView().tint(theme.onAccent)
                 } else {
                     Text("Go")
                         .font(theme.font(14, weight: .semibold))
-                        .foregroundStyle(theme.bg)
+                        .foregroundStyle(theme.onAccent)
                 }
             }
             .frame(minWidth: 46, minHeight: 38)
-            .background(theme.accent, in: RoundedRectangle(cornerRadius: 10))
+            .background(theme.accent, in: RoundedRectangle(cornerRadius: theme.fieldRadius, style: .continuous))
         }
     }
 
@@ -138,7 +141,7 @@ struct VideosIndexView: View {
             } else {
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 8) {
-                        ForEach(Array(store.subscribedChannels.enumerated()), id: \.offset) { _, ch in
+                        ForEach(store.subscribedChannels, id: \.stableId) { ch in
                             let cid = ch["channelId"]?.stringValue ?? ""
                             let title = ch["title"]?.stringValue ?? cid
                             HStack(spacing: 6) {
@@ -156,7 +159,7 @@ struct VideosIndexView: View {
                             .padding(.horizontal, 10)
                             .padding(.vertical, 6)
                             .background(theme.surface, in: Capsule())
-                            .overlay(Capsule().strokeBorder(theme.line, lineWidth: 1))
+                            .overlay(Capsule().strokeBorder(theme.showsCardBorder ? theme.line : Color.clear, lineWidth: 1))
                         }
                     }
                 }
@@ -209,7 +212,7 @@ struct VideosIndexView: View {
                     .font(theme.font(14))
                     .foregroundStyle(theme.muted)
             } else {
-                ForEach(Array(store.savedVideos.enumerated()), id: \.offset) { _, row in
+                ForEach(store.savedVideos, id: \.stableId) { row in
                     savedVideoRow(row)
                 }
             }
@@ -224,6 +227,7 @@ struct VideosIndexView: View {
         let ytId = VideoCore.youtubeId(rawUrl.isEmpty ? String(id.dropFirst()) : rawUrl)
         let posMs = store.videoProgressMs(videoId: id)
         let durMs = row["durationMs"]?.int64Value ?? 0
+        let _ = media.offlineDownloadRevision
         let isOffline = media.hasOfflineVideo(youtubeId: ytId)
 
         return HStack(spacing: 10) {
@@ -323,10 +327,10 @@ struct VideoDetailView: View {
         ZStack {
             PiPVideoPlayerView(player: media.videoPlayer, pipBridge: media.pipBridge)
                 .aspectRatio(16.0 / 9.0, contentMode: .fit)
-                .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                .clipShape(RoundedRectangle(cornerRadius: theme.cardRadius, style: .continuous))
 
             if media.audioOnlyVideo {
-                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                RoundedRectangle(cornerRadius: theme.cardRadius, style: .continuous)
                     .fill(Color.black.opacity(0.85))
                 VStack(spacing: 8) {
                     Image(systemName: "waveform")
@@ -463,6 +467,7 @@ struct VideoDetailView: View {
         let resolved = media.resolvedVideo
         let channelId = resolved?.channelId ?? ""
         let isSubbed = !channelId.isEmpty && store.isChannelSubscribed(channelId: channelId)
+        let _ = media.offlineDownloadRevision
         let isOffline = media.hasOfflineVideo(youtubeId: media.activeYouTubeId)
 
         return ScrollView(.horizontal, showsIndicators: false) {
@@ -474,7 +479,7 @@ struct VideoDetailView: View {
                     }
                     if let tracks = resolved?.captionTracks, !tracks.isEmpty {
                         Divider()
-                        ForEach(Array(tracks.enumerated()), id: \.offset) { idx, track in
+                        ForEach(Array(tracks.enumerated()), id: \.element.url) { idx, track in
                             Button("\(track.name)\(track.isAuto ? " (auto)" : "")") {
                                 media.selectCaptionTrack(index: idx, resolver: store.pipedResolverUrl)
                             }
@@ -567,11 +572,11 @@ struct VideoDetailView: View {
             Text(title)
                 .font(theme.font(12, weight: .medium))
         }
-        .foregroundStyle(active ? theme.bg : theme.fg)
+        .foregroundStyle(active ? theme.onAccent : theme.fg)
         .padding(.horizontal, 10)
         .padding(.vertical, 7)
         .background(active ? theme.accent : theme.surface, in: Capsule())
-        .overlay(Capsule().strokeBorder(theme.line, lineWidth: active ? 0 : 1))
+        .overlay(Capsule().strokeBorder((!active && theme.showsCardBorder) ? theme.line : Color.clear, lineWidth: 1))
     }
 
     private func chaptersSection(_ chapters: [VideoChapter]) -> some View {
@@ -582,7 +587,7 @@ struct VideoDetailView: View {
                 .textCase(.uppercase)
 
             VStack(spacing: 0) {
-                ForEach(Array(chapters.enumerated()), id: \.offset) { idx, ch in
+                ForEach(chapters, id: \.startMs) { ch in
                     Button {
                         media.seek(toMs: ch.startMs)
                     } label: {
@@ -600,13 +605,16 @@ struct VideoDetailView: View {
                         .padding(.horizontal, 12)
                         .padding(.vertical, 9)
                     }
-                    if idx < chapters.count - 1 {
+                    if ch.startMs != chapters.last?.startMs {
                         Rectangle().fill(theme.line).frame(height: 1)
                     }
                 }
             }
-            .background(theme.surface, in: RoundedRectangle(cornerRadius: 10))
-            .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(theme.line, lineWidth: 1))
+            .background(theme.surface, in: RoundedRectangle(cornerRadius: theme.cardRadius, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: theme.cardRadius, style: .continuous)
+                    .strokeBorder(theme.showsCardBorder ? theme.line : Color.clear, lineWidth: 1)
+            )
         }
     }
 

@@ -1,4 +1,5 @@
 import Foundation
+import OSLog
 import Security
 
 struct AccountSession: Codable, Equatable, Sendable {
@@ -60,22 +61,53 @@ struct S3Credentials: Codable, Equatable, Sendable {
     }
 }
 
+struct LocalAiCredentials: Codable, Equatable, Sendable {
+    var apiKey: String
+    var oauthAccess: String
+    var oauthRefresh: String
+    var oauthAccount: String
+    var oauthExpiresAtEpochMs: Int64
+
+    init(
+        apiKey: String = "",
+        oauthAccess: String = "",
+        oauthRefresh: String = "",
+        oauthAccount: String = "",
+        oauthExpiresAtEpochMs: Int64 = 0
+    ) {
+        self.apiKey = apiKey
+        self.oauthAccess = oauthAccess
+        self.oauthRefresh = oauthRefresh
+        self.oauthAccount = oauthAccount
+        self.oauthExpiresAtEpochMs = oauthExpiresAtEpochMs
+    }
+
+    var isEmpty: Bool {
+        apiKey.isEmpty && oauthAccess.isEmpty && oauthRefresh.isEmpty
+            && oauthAccount.isEmpty && oauthExpiresAtEpochMs <= 0
+    }
+}
+
 enum KeychainStore {
+    private static let logger = Logger(subsystem: "xyz.cdr.builderlauncher.ios", category: "Keychain")
     private static let service = "xyz.cdr.builderlauncher.ios"
     private static let sessionAccount = "account_session"
     private static let s3Account = "s3_credentials"
+    private static let localAiAccount = "local_ai_credentials"
 
     static func loadSession() -> AccountSession? {
         guard let data = readData(account: sessionAccount) else { return nil }
         return try? JSONDecoder().decode(AccountSession.self, from: data)
     }
 
-    static func saveSession(_ session: AccountSession) {
-        guard let data = try? JSONEncoder().encode(session) else { return }
-        writeData(data, account: sessionAccount)
+    @discardableResult
+    static func saveSession(_ session: AccountSession) -> Bool {
+        guard let data = try? JSONEncoder().encode(session) else { return false }
+        return writeData(data, account: sessionAccount)
     }
 
-    static func clearSession() {
+    @discardableResult
+    static func clearSession() -> Bool {
         deleteData(account: sessionAccount)
     }
 
@@ -88,13 +120,38 @@ enum KeychainStore {
         return decoded
     }
 
-    static func saveS3(_ creds: S3Credentials) {
-        guard let data = try? JSONEncoder().encode(creds) else { return }
-        writeData(data, account: s3Account)
+    @discardableResult
+    static func saveS3(_ creds: S3Credentials) -> Bool {
+        guard let data = try? JSONEncoder().encode(creds) else { return false }
+        return writeData(data, account: s3Account)
     }
 
-    static func clearS3() {
+    @discardableResult
+    static func clearS3() -> Bool {
         deleteData(account: s3Account)
+    }
+
+    static func loadLocalAiCredentials() -> LocalAiCredentials {
+        guard let data = readData(account: localAiAccount),
+              let decoded = try? JSONDecoder().decode(LocalAiCredentials.self, from: data)
+        else {
+            return LocalAiCredentials()
+        }
+        return decoded
+    }
+
+    @discardableResult
+    static func saveLocalAiCredentials(_ creds: LocalAiCredentials) -> Bool {
+        if creds.isEmpty {
+            return deleteData(account: localAiAccount)
+        }
+        guard let data = try? JSONEncoder().encode(creds) else { return false }
+        return writeData(data, account: localAiAccount)
+    }
+
+    @discardableResult
+    static func clearLocalAiCredentials() -> Bool {
+        deleteData(account: localAiAccount)
     }
 
     private static func readData(account: String) -> Data? {
@@ -107,11 +164,16 @@ enum KeychainStore {
         ]
         var result: AnyObject?
         let status = SecItemCopyMatching(query as CFDictionary, &result)
-        guard status == errSecSuccess else { return nil }
-        return result as? Data
+        if status == errSecSuccess {
+            return result as? Data
+        }
+        if status != errSecItemNotFound {
+            logger.error("Keychain read failed for \(account, privacy: .public): OSStatus \(status)")
+        }
+        return nil
     }
 
-    private static func writeData(_ data: Data, account: String) {
+    private static func writeData(_ data: Data, account: String) -> Bool {
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
@@ -122,20 +184,35 @@ enum KeychainStore {
             kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly,
         ]
         let updateStatus = SecItemUpdate(query as CFDictionary, attributes as CFDictionary)
+        if updateStatus == errSecSuccess {
+            return true
+        }
         if updateStatus == errSecItemNotFound {
             var addQuery = query
             addQuery[kSecValueData as String] = data
             addQuery[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
-            _ = SecItemAdd(addQuery as CFDictionary, nil)
+            let addStatus = SecItemAdd(addQuery as CFDictionary, nil)
+            if addStatus != errSecSuccess {
+                logger.error("Keychain add failed for \(account, privacy: .public): OSStatus \(addStatus)")
+                return false
+            }
+            return true
         }
+        logger.error("Keychain update failed for \(account, privacy: .public): OSStatus \(updateStatus)")
+        return false
     }
 
-    private static func deleteData(account: String) {
+    private static func deleteData(account: String) -> Bool {
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
             kSecAttrAccount as String: account,
         ]
-        _ = SecItemDelete(query as CFDictionary)
+        let status = SecItemDelete(query as CFDictionary)
+        if status == errSecSuccess || status == errSecItemNotFound {
+            return true
+        }
+        logger.error("Keychain delete failed for \(account, privacy: .public): OSStatus \(status)")
+        return false
     }
 }

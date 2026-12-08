@@ -11,6 +11,7 @@ final class PiPControllerBridge: NSObject, ObservableObject {
     private var pipController: AVPictureInPictureController?
     private var possibleObservation: NSKeyValueObservation?
     private weak var attachedLayer: AVPlayerLayer?
+    private var notifiedWillStart: Bool = false
 
     var onPiPWillStart: (() -> Void)?
     var onPiPDidStop: (() -> Void)?
@@ -48,7 +49,10 @@ final class PiPControllerBridge: NSObject, ObservableObject {
 
     func startPiP() {
         guard let pipController, pipController.isPictureInPicturePossible else { return }
-        onPiPWillStart?()
+        if !notifiedWillStart {
+            notifiedWillStart = true
+            onPiPWillStart?()
+        }
         pipController.startPictureInPicture()
     }
 
@@ -71,8 +75,12 @@ extension PiPControllerBridge: AVPictureInPictureControllerDelegate {
         _ pictureInPictureController: AVPictureInPictureController
     ) {
         Task { @MainActor [weak self] in
-            self?.onPiPWillStart?()
-            self?.isPiPActive = true
+            guard let self else { return }
+            if !self.notifiedWillStart {
+                self.notifiedWillStart = true
+                self.onPiPWillStart?()
+            }
+            self.isPiPActive = true
         }
     }
 
@@ -89,6 +97,7 @@ extension PiPControllerBridge: AVPictureInPictureControllerDelegate {
     ) {
         Task { @MainActor [weak self] in
             self?.isPiPActive = false
+            self?.notifiedWillStart = false
             self?.onPiPDidStop?()
         }
     }
@@ -99,6 +108,7 @@ extension PiPControllerBridge: AVPictureInPictureControllerDelegate {
     ) {
         Task { @MainActor [weak self] in
             self?.isPiPActive = false
+            self?.notifiedWillStart = false
         }
     }
 

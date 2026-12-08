@@ -5,6 +5,31 @@ import Foundation
 import MediaPlayer
 import UIKit
 
+private final class NotificationTokenBag: @unchecked Sendable {
+    private let lock = NSLock()
+    private var tokens: [NSObjectProtocol] = []
+
+    func add(_ token: NSObjectProtocol) {
+        lock.lock()
+        tokens.append(token)
+        lock.unlock()
+    }
+
+    func removeAll() {
+        lock.lock()
+        let current = tokens
+        tokens.removeAll()
+        lock.unlock()
+        for token in current {
+            NotificationCenter.default.removeObserver(token)
+        }
+    }
+
+    deinit {
+        removeAll()
+    }
+}
+
 enum ActiveMediaKind: Equatable {
     case none
     case video
@@ -34,6 +59,7 @@ final class MediaManager: NSObject, ObservableObject {
     @Published var audioOnlyVideo: Bool = false
     @Published var isPlayingOfflineVideo: Bool = false
     @Published var isDownloadingVideo: Bool = false
+    @Published var offlineDownloadRevision: Int = 0
     @Published var captionsEnabled: Bool = true
     @Published var selectedCaptionIndex: Int = -1
     @Published var captionCues: [CaptionCue] = []
@@ -62,10 +88,15 @@ final class MediaManager: NSObject, ObservableObject {
     private var usingSplitAudio: Bool = false
     private var timeObserverToken: Any?
     private var observedPlayer: AVPlayer?
-    private var endObserver: NSObjectProtocol?
-    private var interruptionObserver: NSObjectProtocol?
-    private var routeChangeObserver: NSObjectProtocol?
+    private var timeControlObservation: NSKeyValueObservation?
+    private var itemStatusObservation: NSKeyValueObservation?
+    private var splitItemStatusObservation: NSKeyValueObservation?
+    private let sessionObserverBag = NotificationTokenBag()
+    private let itemObserverBag = NotificationTokenBag()
     private var lastCheckpointMs: Int64 = 0
+    private var lastNowPlayingUpdateMs: Int64 = 0
+    private var cachedNowPlayingInfo: [String: Any] = [:]
+    private var cachedArtwork: MPMediaItemArtwork?
     private var lastSkippedSegmentEndMs: Int64 = -1
     private var skipNoticeTask: Task<Void, Never>?
     private var articleRows: [StoredSpeechRow] = []
@@ -101,6 +132,11 @@ final class MediaManager: NSObject, ObservableObject {
         }
     }
 
+    deinit {
+        sessionObserverBag.removeAll()
+        itemObserverBag.removeAll()
+    }
+
     var currentPlayer: AVPlayer {
         kind == .video ? videoPlayer : audioPlayer
     }
@@ -126,7 +162,7 @@ final class MediaManager: NSObject, ObservableObject {
     }
 
     private func setupAudioSessionObservers() {
-        interruptionObserver = NotificationCenter.default.addObserver(
+        let interruptionToken = NotificationCenter.default.addObserver(
             forName: AVAudioSession.interruptionNotification,
             object: nil,
             queue: .main
@@ -152,8 +188,9 @@ final class MediaManager: NSObject, ObservableObject {
                 }
             }
         }
+        sessionObserverBag.add(interruptionToken)
 
-        routeChangeObserver = NotificationCenter.default.addObserver(
+        let routeToken = NotificationCenter.default.addObserver(
             forName: AVAudioSession.routeChangeNotification,
             object: nil,
             queue: .main
@@ -168,6 +205,7 @@ final class MediaManager: NSObject, ObservableObject {
                 }
             }
         }
+        sessionObserverBag.add(routeToken)
     }
 
     private func setupRemoteCommands() {
@@ -218,8 +256,9 @@ final class MediaManager: NSObject, ObservableObject {
         }
     }
 
-    private func updateNowPlayingInfo() {
+    private func updateNowPlayingMetadata() {
         guard kind != .none else {
+            cachedNowPlayingInfo = [:]
             MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
             return
         }
@@ -233,11 +272,38 @@ final class MediaManager: NSObject, ObservableObject {
         if durationMs > 0 {
             info[MPMediaItemPropertyPlaybackDuration] = Double(durationMs) / 1000.0
         }
-        if let artworkImage {
-            let img = artworkImage
-            info[MPMediaItemPropertyArtwork] = MPMediaItemArtwork(boundsSize: img.size) { _ in img }
+        if let cachedArtwork {
+            info[MPMediaItemPropertyArtwork] = cachedArtwork
         }
+        cachedNowPlayingInfo = info
+        lastNowPlayingUpdateMs = VaultMerge.currentEpochMs()
         MPNowPlayingInfoCenter.default().nowPlayingInfo = info
+    }
+
+    private func updateNowPlayingPlaybackState(force: Bool) {
+        guard kind != .none else {
+            if !cachedNowPlayingInfo.isEmpty {
+                cachedNowPlayingInfo = [:]
+                MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
+            }
+            return
+        }
+        let nowMs = VaultMerge.currentEpochMs()
+        if !force && (nowMs - lastNowPlayingUpdateMs) < 5_000 {
+            return
+        }
+        if cachedNowPlayingInfo.isEmpty {
+            updateNowPlayingMetadata()
+            return
+        }
+        lastNowPlayingUpdateMs = nowMs
+        cachedNowPlayingInfo[MPNowPlayingInfoPropertyElapsedPlaybackTime] = Double(positionMs) / 1000.0
+        cachedNowPlayingInfo[MPNowPlayingInfoPropertyPlaybackRate] = isPlaying ? Double(playbackRate) : 0.0
+        cachedNowPlayingInfo[MPNowPlayingInfoPropertyDefaultPlaybackRate] = Double(playbackRate)
+        if durationMs > 0 {
+            cachedNowPlayingInfo[MPMediaItemPropertyPlaybackDuration] = Double(durationMs) / 1000.0
+        }
+        MPNowPlayingInfoCenter.default().nowPlayingInfo = cachedNowPlayingInfo
     }
 
     private func loadArtworkIfNeeded(_ urlStr: String) {
@@ -253,7 +319,8 @@ final class MediaManager: NSObject, ObservableObject {
             await MainActor.run { [weak self] in
                 guard let self, self.loadedArtworkUrl == trimmed else { return }
                 self.artworkImage = image
-                self.updateNowPlayingInfo()
+                self.cachedArtwork = MPMediaItemArtwork(boundsSize: image.size) { _ in image }
+                self.updateNowPlayingMetadata()
             }
         }
     }
@@ -273,7 +340,7 @@ final class MediaManager: NSObject, ObservableObject {
             audioPlayer.playImmediately(atRate: playbackRate)
         }
         isPlaying = true
-        updateNowPlayingInfo()
+        updateNowPlayingPlaybackState(force: true)
     }
 
     func pause() {
@@ -287,7 +354,7 @@ final class MediaManager: NSObject, ObservableObject {
         }
         isPlaying = false
         checkpointCurrentProgress(force: true)
-        updateNowPlayingInfo()
+        updateNowPlayingPlaybackState(force: true)
     }
 
     func togglePlayPause() {
@@ -309,7 +376,7 @@ final class MediaManager: NSObject, ObservableObject {
                 audioPlayer.rate = clamped
             }
         }
-        updateNowPlayingInfo()
+        updateNowPlayingPlaybackState(force: true)
     }
 
     func skip(byMs deltaMs: Int64) {
@@ -337,7 +404,7 @@ final class MediaManager: NSObject, ObservableObject {
         } else {
             audioPlayer.seek(to: cmTime, toleranceBefore: .zero, toleranceAfter: .zero)
         }
-        updateNowPlayingInfo()
+        updateNowPlayingPlaybackState(force: true)
         checkpointCurrentProgress(force: true)
     }
 
@@ -367,7 +434,11 @@ final class MediaManager: NSObject, ObservableObject {
         activeYouTubeId = ""
         activeArticleId = ""
         activeEpisodeId = ""
-        updateNowPlayingInfo()
+        cachedArtwork = nil
+        artworkImage = nil
+        loadedArtworkUrl = ""
+        updateNowPlayingMetadata()
+        try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
     }
 
     // MARK: - Video Playback
@@ -606,9 +677,11 @@ final class MediaManager: NSObject, ObservableObject {
         let videoItem = makePlayerItem(url: videoUrl)
         videoPlayer.replaceCurrentItem(with: videoItem)
 
+        var splitItem: AVPlayerItem?
         if let audioUrl, audioUrl != videoUrl {
             usingSplitAudio = true
             let audioItem = makePlayerItem(url: audioUrl)
+            splitItem = audioItem
             splitAudioPlayer.replaceCurrentItem(with: audioItem)
             videoPlayer.isMuted = true
         } else {
@@ -619,6 +692,7 @@ final class MediaManager: NSObject, ObservableObject {
         }
 
         attachTimeObserver(to: videoPlayer)
+        attachPlayerStateObservers(player: videoPlayer, item: videoItem, splitItem: splitItem)
         attachEndObserver(to: videoItem)
 
         if startMs > 1000 {
@@ -637,7 +711,7 @@ final class MediaManager: NSObject, ObservableObject {
             splitAudioPlayer.playImmediately(atRate: playbackRate)
         }
         isPlaying = true
-        updateNowPlayingInfo()
+        updateNowPlayingMetadata()
     }
 
     func downloadOfflineVideo() async -> Bool {
@@ -652,7 +726,7 @@ final class MediaManager: NSObject, ObservableObject {
         do {
             let dest = offlineVideoURL(youtubeId: activeYouTubeId)
             try await api.downloadFile(from: remoteUrl, to: dest)
-            isPlayingOfflineVideo = true
+            offlineDownloadRevision += 1
             return true
         } catch {
             errorMessage = "Download failed: \(error.localizedDescription)"
@@ -663,6 +737,7 @@ final class MediaManager: NSObject, ObservableObject {
     func removeOfflineVideo(youtubeId: String) {
         let dest = offlineVideoURL(youtubeId: youtubeId)
         try? FileManager.default.removeItem(atPath: dest.path)
+        offlineDownloadRevision += 1
         if activeYouTubeId == youtubeId {
             isPlayingOfflineVideo = false
         }
@@ -684,6 +759,7 @@ final class MediaManager: NSObject, ObservableObject {
         splitAudioPlayer.pause()
         if pipBridge.isPiPActive { pipBridge.stopPiP() }
 
+        let spokenSource = String(text.prefix(40_000))
         kind = .article
         activeArticleId = articleId
         activeArticleVoice = ArticleAudioCore.normalizeArticleVoice(voice)
@@ -691,14 +767,15 @@ final class MediaManager: NSObject, ObservableObject {
         self.subtitle = publication.isEmpty ? "Article" : publication
         artworkUrl = ""
         artworkImage = nil
+        cachedArtwork = nil
         loadedArtworkUrl = ""
         errorMessage = ""
-        articleText = text
-        articleHash = ArticleAudioCore.speechHash(text)
+        articleText = spokenSource
+        articleHash = ArticleAudioCore.speechHash(spokenSource)
         articleBearer = bearer
-        articleRows = ArticleAudioCore.storedRows(text)
+        articleRows = ArticleAudioCore.storedRows(spokenSource)
         articlePieceCount = articleRows.count
-        durationMs = articleRows.last?.endMs ?? ArticleAudioCore.speechDurationMs(text)
+        durationMs = articleRows.last?.endMs ?? ArticleAudioCore.speechDurationMs(spokenSource)
         lastCheckpointMs = 0
 
         guard !articleRows.isEmpty else {
@@ -751,7 +828,7 @@ final class MediaManager: NSObject, ObservableObject {
         positionMs = targetMs
         if idx == articlePieceIndex && audioPlayer.currentItem != nil {
             audioPlayer.seek(to: CMTime(value: localOffset, timescale: 1000))
-            updateNowPlayingInfo()
+            updateNowPlayingPlaybackState(force: true)
         } else {
             articleTask?.cancel()
             articlePieceIndex = idx
@@ -865,6 +942,7 @@ final class MediaManager: NSObject, ObservableObject {
         let item = makePlayerItem(url: url)
         audioPlayer.replaceCurrentItem(with: item)
         attachTimeObserver(to: audioPlayer)
+        attachPlayerStateObservers(player: audioPlayer, item: item, splitItem: nil)
         attachEndObserver(to: item)
 
         if startMs > 500 {
@@ -872,13 +950,23 @@ final class MediaManager: NSObject, ObservableObject {
         }
         audioPlayer.playImmediately(atRate: playbackRate)
         isPlaying = true
-        updateNowPlayingInfo()
+        updateNowPlayingMetadata()
     }
 
     // MARK: - Observers & Tick Loop
 
+    private func shouldUseYouTubeUserAgent(for url: URL) -> Bool {
+        let host = (url.host ?? "").lowercased()
+        return host == "googlevideo.com"
+            || host.hasSuffix(".googlevideo.com")
+            || host == "youtube.com"
+            || host.hasSuffix(".youtube.com")
+            || host == "youtu.be"
+            || host.hasSuffix(".ytimg.com")
+    }
+
     private func makePlayerItem(url: URL) -> AVPlayerItem {
-        if url.isFileURL {
+        if url.isFileURL || !shouldUseYouTubeUserAgent(for: url) {
             return AVPlayerItem(url: url)
         }
         let headers: [String: String] = [
@@ -899,8 +987,84 @@ final class MediaManager: NSObject, ObservableObject {
         }
     }
 
+    private func attachPlayerStateObservers(player: AVPlayer, item: AVPlayerItem, splitItem: AVPlayerItem?) {
+        timeControlObservation = player.observe(\.timeControlStatus, options: [.new]) { [weak self] observed, _ in
+            let status = observed.timeControlStatus
+            Task { @MainActor [weak self] in
+                guard let self, self.observedPlayer === observed else { return }
+                self.handleTimeControlStatusChange(status)
+            }
+        }
+
+        itemStatusObservation = item.observe(\.status, options: [.new]) { [weak self] observedItem, _ in
+            let status = observedItem.status
+            let errText = observedItem.error?.localizedDescription ?? "Stream playback failed."
+            Task { @MainActor [weak self] in
+                guard let self, self.observedPlayer?.currentItem === observedItem else { return }
+                if status == .failed {
+                    self.handleStreamFailure(message: errText)
+                }
+            }
+        }
+
+        if let splitItem {
+            splitItemStatusObservation = splitItem.observe(\.status, options: [.new]) { [weak self] observedItem, _ in
+                let status = observedItem.status
+                let errText = observedItem.error?.localizedDescription ?? "Audio stream failed."
+                Task { @MainActor [weak self] in
+                    guard let self, self.usingSplitAudio, self.splitAudioPlayer.currentItem === observedItem else { return }
+                    if status == .failed {
+                        self.handleStreamFailure(message: errText)
+                    }
+                }
+            }
+        }
+    }
+
+    private func handleTimeControlStatusChange(_ status: AVPlayer.TimeControlStatus) {
+        switch status {
+        case .paused:
+            if isPlaying {
+                isPlaying = false
+                if kind == .video && usingSplitAudio {
+                    splitAudioPlayer.pause()
+                }
+                checkpointCurrentProgress(force: true)
+                updateNowPlayingPlaybackState(force: true)
+            }
+        case .playing:
+            if !isPlaying {
+                isPlaying = true
+                if kind == .video && usingSplitAudio {
+                    syncSplitAudio(force: true)
+                    splitAudioPlayer.playImmediately(atRate: playbackRate)
+                }
+                updateNowPlayingPlaybackState(force: true)
+            } else if kind == .video && usingSplitAudio && splitAudioPlayer.timeControlStatus == .paused {
+                syncSplitAudio(force: true)
+                splitAudioPlayer.playImmediately(atRate: playbackRate)
+            }
+        case .waitingToPlayAtSpecifiedRate:
+            if kind == .video && usingSplitAudio {
+                splitAudioPlayer.pause()
+            }
+        @unknown default:
+            break
+        }
+    }
+
+    private func handleStreamFailure(message: String) {
+        isPlaying = false
+        isLoading = false
+        videoPlayer.pause()
+        splitAudioPlayer.pause()
+        audioPlayer.pause()
+        errorMessage = message
+        updateNowPlayingPlaybackState(force: true)
+    }
+
     private func attachEndObserver(to item: AVPlayerItem) {
-        endObserver = NotificationCenter.default.addObserver(
+        let token = NotificationCenter.default.addObserver(
             forName: .AVPlayerItemDidPlayToEndTime,
             object: item,
             queue: .main
@@ -909,6 +1073,7 @@ final class MediaManager: NSObject, ObservableObject {
                 self?.handlePlaybackEnded()
             }
         }
+        itemObserverBag.add(token)
     }
 
     private func removeObservers() {
@@ -917,10 +1082,13 @@ final class MediaManager: NSObject, ObservableObject {
         }
         timeObserverToken = nil
         observedPlayer = nil
-        if let endObserver {
-            NotificationCenter.default.removeObserver(endObserver)
-            self.endObserver = nil
-        }
+        timeControlObservation?.invalidate()
+        timeControlObservation = nil
+        itemStatusObservation?.invalidate()
+        itemStatusObservation = nil
+        splitItemStatusObservation?.invalidate()
+        splitItemStatusObservation = nil
+        itemObserverBag.removeAll()
     }
 
     private func handlePeriodicTick(currentSeconds: Double) {
@@ -955,7 +1123,7 @@ final class MediaManager: NSObject, ObservableObject {
             }
         }
 
-        updateNowPlayingInfo()
+        updateNowPlayingPlaybackState(force: false)
         checkpointCurrentProgress(force: false)
     }
 
@@ -1006,7 +1174,7 @@ final class MediaManager: NSObject, ObservableObject {
         }
         isPlaying = false
         checkpointCurrentProgress(force: true)
-        updateNowPlayingInfo()
+        updateNowPlayingPlaybackState(force: true)
     }
 
     private func checkpointCurrentProgress(force: Bool) {

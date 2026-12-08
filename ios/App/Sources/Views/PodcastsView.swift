@@ -26,11 +26,11 @@ struct PodcastsIndexView: View {
 
                     Button(action: runSearch) {
                         if store.isSearchingPodcasts {
-                            ProgressView().tint(theme.bg)
+                            ProgressView().tint(theme.onAccent)
                         } else {
                             Text("Go")
                                 .font(theme.font(14, weight: .semibold))
-                                .foregroundStyle(theme.bg)
+                                .foregroundStyle(theme.onAccent)
                         }
                     }
                     .frame(minWidth: 46, minHeight: 38)
@@ -73,7 +73,7 @@ struct PodcastsIndexView: View {
                                     }
                                 }
                                 .font(theme.font(12, weight: .semibold))
-                                .foregroundStyle(theme.bg)
+                                .foregroundStyle(theme.onAccent)
                                 .padding(.horizontal, 10)
                                 .padding(.vertical, 6)
                                 .background(theme.accent, in: Capsule())
@@ -94,7 +94,7 @@ struct PodcastsIndexView: View {
                             .font(theme.font(14))
                             .foregroundStyle(theme.muted)
                     } else {
-                        ForEach(Array(store.subscribedShows.enumerated()), id: \.offset) { _, show in
+                        ForEach(store.subscribedShows, id: \.stableId) { show in
                             let feedUrl = show["feedUrl"]?.stringValue ?? ""
                             let title = show["title"]?.stringValue ?? feedUrl
                             let author = show["author"]?.stringValue ?? ""

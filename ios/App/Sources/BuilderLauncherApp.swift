@@ -15,6 +15,8 @@ struct BuilderLauncherApp: App {
                         Task {
                             await store.pullVault(quiet: true)
                         }
+                    } else if phase == .inactive || phase == .background {
+                        store.flushPendingSave()
                     }
                 }
         }

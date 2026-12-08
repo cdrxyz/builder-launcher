@@ -26,11 +26,11 @@ struct ReadsListView: View {
 
                 Button(action: saveUrl) {
                     if isSaving {
-                        ProgressView().tint(theme.bg)
+                        ProgressView().tint(theme.onAccent)
                     } else {
                         Text("Save")
                             .font(theme.font(14, weight: .semibold))
-                            .foregroundStyle(theme.bg)
+                            .foregroundStyle(theme.onAccent)
                     }
                 }
                 .frame(minWidth: 58, minHeight: 38)
@@ -46,7 +46,7 @@ struct ReadsListView: View {
                         .foregroundStyle(theme.muted)
                         .listRowBackground(theme.bg)
                 } else {
-                    ForEach(store.savedArticles, id: \.self) { article in
+                    ForEach(store.savedArticles, id: \.stableId) { article in
                         let id = article["id"]?.stringValue ?? ""
                         let title = article["title"]?.stringValue ?? "Article"
                         let pub = article["publication"]?.stringValue ?? ""
@@ -110,6 +110,9 @@ struct ArticleDetailView: View {
     let articleId: String
     @Environment(\.builderTheme) private var theme
 
+    @State private var isDraggingSlider = false
+    @State private var sliderValue: Double = 0
+
     private var article: [String: JsonValue]? {
         store.savedArticles.first(where: { ($0["id"]?.stringValue ?? "") == articleId })
     }
@@ -169,13 +172,29 @@ struct ArticleDetailView: View {
                         Text((isActiveArticle && media.isPlaying) ? "Pause" : "Listen")
                             .font(theme.font(13, weight: .semibold))
                     }
-                    .foregroundStyle(theme.bg)
+                    .foregroundStyle(theme.onAccent)
                     .padding(.horizontal, 12)
                     .padding(.vertical, 7)
                     .background(theme.accent, in: Capsule())
                 }
 
                 if isActiveArticle {
+                    Button {
+                        media.skip(byMs: -15_000)
+                    } label: {
+                        Image(systemName: "gobackward.15")
+                            .font(.subheadline)
+                            .foregroundStyle(theme.fg)
+                    }
+
+                    Button {
+                        media.skip(byMs: 15_000)
+                    } label: {
+                        Image(systemName: "goforward.15")
+                            .font(.subheadline)
+                            .foregroundStyle(theme.fg)
+                    }
+
                     Button {
                         media.retryArticleAudio()
                     } label: {
@@ -188,13 +207,17 @@ struct ArticleDetailView: View {
                 Menu {
                     ForEach(ArticleAudioCore.articleVoiceIds, id: \.self) { voice in
                         Button(voice.capitalized) {
-                            store.recordArticleProgress(
-                                articleId: articleId,
-                                positionMs: isActiveArticle ? media.positionMs : store.articleProgressMs(articleId: articleId),
-                                durationMs: media.durationMs,
-                                voice: voice
-                            )
-                            media.switchArticleVoice(voice)
+                            if isActiveArticle {
+                                store.recordArticleProgress(
+                                    articleId: articleId,
+                                    positionMs: media.positionMs,
+                                    durationMs: media.durationMs,
+                                    voice: voice
+                                )
+                                media.switchArticleVoice(voice)
+                            } else {
+                                store.setPreferredArticleVoice(voice)
+                            }
                         }
                     }
                 } label: {
@@ -207,16 +230,36 @@ struct ArticleDetailView: View {
                     .padding(.horizontal, 10)
                     .padding(.vertical, 6)
                     .background(theme.surface, in: Capsule())
-                    .overlay(Capsule().strokeBorder(theme.line, lineWidth: 1))
+                    .overlay(Capsule().strokeBorder(theme.showsCardBorder ? theme.line : Color.clear, lineWidth: 1))
                 }
 
                 Spacer()
 
                 if isActiveArticle {
-                    Text("\(TimeFormatters.clock(media.positionMs)) / \(TimeFormatters.clock(media.durationMs))")
+                    let displayPos = isDraggingSlider ? Int64(sliderValue) : media.positionMs
+                    Text("\(TimeFormatters.clock(displayPos)) / \(TimeFormatters.clock(media.durationMs))")
                         .font(theme.mono(11))
                         .foregroundStyle(theme.muted)
                 }
+            }
+
+            if isActiveArticle && media.durationMs > 0 {
+                let dur = max(1.0, Double(media.durationMs))
+                let displayPos = isDraggingSlider ? sliderValue : Double(media.positionMs)
+                Slider(
+                    value: Binding(
+                        get: { min(dur, max(0, displayPos)) },
+                        set: { sliderValue = $0 }
+                    ),
+                    in: 0...dur,
+                    onEditingChanged: { editing in
+                        isDraggingSlider = editing
+                        if !editing {
+                            media.seek(toMs: Int64(sliderValue))
+                        }
+                    }
+                )
+                .tint(theme.accent)
             }
 
             if isActiveArticle && (!media.articleStatusText.isEmpty || !media.errorMessage.isEmpty) {

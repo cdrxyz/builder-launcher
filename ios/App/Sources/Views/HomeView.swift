@@ -96,9 +96,7 @@ struct HomeView: View {
     }
 
     private func minimalPeekDateString(_ date: Date) -> String {
-        let fmt = DateFormatter()
-        fmt.dateFormat = "EEEE,\nMMMM d"
-        return fmt.string(from: date).lowercased()
+        TimeFormatters.minimalPeekDate(date)
     }
 
     private var summaryPills: some View {
@@ -147,25 +145,30 @@ struct HomeView: View {
                         .padding(.horizontal, 12)
                         .padding(.vertical, 8)
                         .background(theme.surface, in: Capsule())
-                        .overlay(Capsule().strokeBorder(theme.line, lineWidth: 1))
+                        .overlay(Capsule().strokeBorder(theme.showsCardBorder ? theme.line : Color.clear, lineWidth: 1))
                     }
                 }
 
-                if let activeTimer = store.timers.first(where: { $0.isRunning }) {
-                    Button {
-                        store.navigate(to: .timers)
-                    } label: {
-                        HStack(spacing: 6) {
-                            Image(systemName: "timer")
-                                .foregroundStyle(theme.accent)
-                            Text("\(activeTimer.label) \(TimeFormatters.seconds(activeTimer.currentRemaining()))")
-                                .font(theme.mono(12, weight: .medium))
-                                .foregroundStyle(theme.fg)
+                if store.timers.contains(where: { $0.isRunning }) {
+                    TimelineView(.periodic(from: .now, by: 1)) { context in
+                        if let activeTimer = store.timers.first(where: { $0.isRunning }) {
+                            let rem = activeTimer.currentRemaining(at: context.date)
+                            Button {
+                                store.navigate(to: .timers)
+                            } label: {
+                                HStack(spacing: 6) {
+                                    Image(systemName: "timer")
+                                        .foregroundStyle(theme.accent)
+                                    Text("\(activeTimer.label) \(rem == 0 ? "Done" : TimeFormatters.seconds(rem))")
+                                        .font(theme.mono(12, weight: .medium))
+                                        .foregroundStyle(theme.fg)
+                                }
+                                .padding(.horizontal, 12)
+                                .padding(.vertical, 8)
+                                .background(theme.surface, in: Capsule())
+                                .overlay(Capsule().strokeBorder(theme.showsCardBorder ? theme.line : Color.clear, lineWidth: 1))
+                            }
                         }
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 8)
-                        .background(theme.surface, in: Capsule())
-                        .overlay(Capsule().strokeBorder(theme.line, lineWidth: 1))
                     }
                 }
             }
@@ -252,7 +255,7 @@ struct HomeView: View {
                     .foregroundStyle(theme.muted)
                     .padding(.vertical, 6)
             } else {
-                ForEach(Array(open.prefix(5).enumerated()), id: \.offset) { _, task in
+                ForEach(Array(open.prefix(5)), id: \.stableId) { task in
                     let id = task["id"]?.stringValue ?? ""
                     let text = task["text"]?.stringValue ?? ""
                     Button {
@@ -284,7 +287,7 @@ struct HomeView: View {
                 .textCase(.uppercase)
 
             VStack(spacing: 0) {
-                ForEach(Array(deskItems.enumerated()), id: \.offset) { idx, item in
+                ForEach(deskItems, id: \.route) { item in
                     Button {
                         store.navigate(to: item.route)
                     } label: {
@@ -307,7 +310,7 @@ struct HomeView: View {
                         .padding(.horizontal, 14)
                         .padding(.vertical, 12)
                     }
-                    if idx < deskItems.count - 1 {
+                    if item.route != deskItems.last?.route {
                         Rectangle()
                             .fill(theme.line)
                             .frame(height: 1)
@@ -315,10 +318,10 @@ struct HomeView: View {
                     }
                 }
             }
-            .background(theme.surface, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .background(theme.surface, in: RoundedRectangle(cornerRadius: theme.cardRadius, style: .continuous))
             .overlay(
-                RoundedRectangle(cornerRadius: 12, style: .continuous)
-                    .strokeBorder(theme.line, lineWidth: 1)
+                RoundedRectangle(cornerRadius: theme.cardRadius, style: .continuous)
+                    .strokeBorder(theme.showsCardBorder ? theme.line : Color.clear, lineWidth: 1)
             )
         }
     }
@@ -346,14 +349,10 @@ struct HomeView: View {
     }
 
     private func timeString(_ date: Date) -> String {
-        let fmt = DateFormatter()
-        fmt.dateFormat = "HH:mm"
-        return fmt.string(from: date)
+        TimeFormatters.clockHHMM(date)
     }
 
     private func dateString(_ date: Date) -> String {
-        let fmt = DateFormatter()
-        fmt.dateFormat = "EEEE, MMM d"
-        return fmt.string(from: date)
+        TimeFormatters.dayMonth(date)
     }
 }

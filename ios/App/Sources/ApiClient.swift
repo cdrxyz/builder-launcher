@@ -116,37 +116,89 @@ final class ApiClient {
         return (rev, merged)
     }
 
-    // MARK: - Encrypted S3 Backup Proxy
+    // MARK: - Direct Encrypted S3 Backup (AWS SigV4)
 
     func s3Get(creds: S3Credentials) async throws -> Data {
-        let payload: JsonValue = .object([
-            "endpoint": .string(creds.endpoint.trimmingCharacters(in: .whitespacesAndNewlines)),
-            "bucket": .string(creds.bucket.trimmingCharacters(in: .whitespacesAndNewlines)),
-            "accessKey": .string(creds.accessKey.trimmingCharacters(in: .whitespacesAndNewlines)),
-            "secretKey": .string(creds.secretKey.trimmingCharacters(in: .whitespacesAndNewlines)),
-        ])
-        return try await sendWorkerRequest(
-            method: "POST",
-            path: "/api/s3/get",
-            body: try payload.encodeData(),
-            authenticated: true
-        )
+        try await s3Request(method: "GET", creds: creds, payload: Data(), extraHeaders: [:])
     }
 
     func s3Put(creds: S3Credentials, encryptedBlob: Data) async throws {
-        let payload: JsonValue = .object([
-            "endpoint": .string(creds.endpoint.trimmingCharacters(in: .whitespacesAndNewlines)),
-            "bucket": .string(creds.bucket.trimmingCharacters(in: .whitespacesAndNewlines)),
-            "accessKey": .string(creds.accessKey.trimmingCharacters(in: .whitespacesAndNewlines)),
-            "secretKey": .string(creds.secretKey.trimmingCharacters(in: .whitespacesAndNewlines)),
-            "bodyB64": .string(encryptedBlob.base64EncodedString()),
-        ])
-        _ = try await sendWorkerRequest(
-            method: "POST",
-            path: "/api/s3/put",
-            body: try payload.encodeData(),
-            authenticated: true
+        _ = try await s3Request(
+            method: "PUT",
+            creds: creds,
+            payload: encryptedBlob,
+            extraHeaders: ["content-type": "application/octet-stream"]
         )
+    }
+
+    private func s3Request(
+        method: String,
+        creds: S3Credentials,
+        payload: Data,
+        extraHeaders: [String: String]
+    ) async throws -> Data {
+        let endpoint = creds.endpoint.trimmingCharacters(in: .whitespacesAndNewlines)
+        let bucket = creds.bucket.trimmingCharacters(in: .whitespacesAndNewlines)
+        let accessKey = creds.accessKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        let secretKey = creds.secretKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard S3Signer.credentialsReady(
+            endpoint: endpoint,
+            bucket: bucket,
+            accessKey: accessKey,
+            secretKey: secretKey
+        ) else {
+            throw ApiError.message("S3 endpoint must start with https:// or http:// and all keys are required.")
+        }
+
+        let targetUrlString = S3Signer.objectUrl(endpoint: endpoint, bucket: bucket)
+        guard let url = URL(string: targetUrlString) else {
+            throw ApiError.message("Invalid S3 endpoint or bucket URL.")
+        }
+
+        let region = S3Signer.regionFor(endpoint)
+        let amzDate = S3Signer.amzDateUtc()
+        let signed = S3Signer.sign(
+            method: method,
+            url: targetUrlString,
+            accessKey: accessKey,
+            secretKey: secretKey,
+            region: region,
+            payload: payload,
+            amzDate: amzDate,
+            extraHeaders: extraHeaders
+        )
+
+        var req = URLRequest(url: url)
+        req.httpMethod = method
+        req.timeoutInterval = 60
+        if method != "GET" {
+            req.httpBody = payload
+        }
+        for (k, v) in signed {
+            if k == "host" { continue }
+            let headerName: String
+            switch k {
+            case "authorization": headerName = "Authorization"
+            case "content-type": headerName = "Content-Type"
+            default: headerName = k
+            }
+            req.setValue(v, forHTTPHeaderField: headerName)
+        }
+
+        let (data, resp) = try await urlSession.data(for: req)
+        guard let http = resp as? HTTPURLResponse else {
+            throw ApiError.message("S3 network error.")
+        }
+        guard (200..<300).contains(http.statusCode) else {
+            if http.statusCode == 404 {
+                throw ApiError.httpStatus(404, "No S3 backup found in bucket.")
+            }
+            if http.statusCode == 403 {
+                throw ApiError.httpStatus(403, "S3 access denied — check access key, secret key, and bucket permissions.")
+            }
+            throw ApiError.httpStatus(http.statusCode, extractErrorMessage(from: data))
+        }
+        return data
     }
 
     // MARK: - Videos (Direct Residential-IP InnerTube -> Piped -> Worker Fallback)
@@ -411,7 +463,12 @@ final class ApiClient {
     func downloadFile(from remoteUrl: URL, to destination: URL) async throws {
         var req = URLRequest(url: remoteUrl)
         req.timeoutInterval = 300
-        req.setValue(VideoCore.androidVrUserAgent, forHTTPHeaderField: "User-Agent")
+        let host = (remoteUrl.host ?? "").lowercased()
+        if host == "googlevideo.com" || host.hasSuffix(".googlevideo.com")
+            || host == "youtube.com" || host.hasSuffix(".youtube.com")
+        {
+            req.setValue(VideoCore.androidVrUserAgent, forHTTPHeaderField: "User-Agent")
+        }
         let (tempUrl, resp) = try await urlSession.download(for: req)
         guard let http = resp as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
             throw ApiError.message("Download failed.")
@@ -600,7 +657,10 @@ final class ApiClient {
         let hUvs = hourlyObj["uv_index"]?.arrayValue ?? []
 
         var hourly: [WeatherHourly] = []
-        let nowPrefix = currentHourIsoPrefix()
+        let nowPrefix = weatherCurrentHourPrefix(
+            currentTime: cur["time"]?.stringValue,
+            utcOffsetSeconds: root["utc_offset_seconds"]?.intValue
+        )
         let startIndex = hTimes.firstIndex(where: { ($0.stringValue ?? "") >= nowPrefix }) ?? 0
         let endIndex = min(hTimes.count, startIndex + 24)
         for idx in startIndex..<endIndex {
@@ -981,9 +1041,10 @@ final class ApiClient {
         if let authRes = await probeDirect(urlString: "\(root)/api/auth/status", apiKey: apiKey),
            authRes.status != 404
         {
-            let body = authRes.body
-            let authed = (200..<300).contains(authRes.status) && body.contains("\"authenticated\"") && body.contains("true")
-            let needsLogin = !authed && (authRes.status == 401 || authRes.status == 403 || body.contains("\"password_required\":true") || body.contains("\"password_required\": true"))
+            let json = (try? JSONSerialization.jsonObject(with: Data(authRes.body.utf8))) as? [String: Any]
+            let authed = (200..<300).contains(authRes.status) && ((json?["authenticated"] as? Bool) == true)
+            let passwordRequired = (json?["password_required"] as? Bool) == true
+            let needsLogin = !authed && (authRes.status == 401 || authRes.status == 403 || passwordRequired)
             if (200..<300).contains(authRes.status) && !needsLogin {
                 return HermesProbeResult(ok: true, mode: "webui-direct", status: authRes.status, message: "Hermes Web UI reachable directly.", webUrl: webUrl, apiBase: apiBase)
             }
@@ -1249,6 +1310,7 @@ final class ApiClient {
                 url: v["url"]?.stringValue ?? VideoCore.canonicalVideoUrl(id),
                 title: vTitle,
                 author: v["author"]?.stringValue ?? title,
+                channelId: cid,
                 publishedAt: v["publishedAt"]?.int64Value ?? 0,
                 thumbnailUrl: v["thumbnailUrl"]?.stringValue ?? "https://i.ytimg.com/vi/\(id)/hqdefault.jpg"
             )
@@ -1302,9 +1364,19 @@ final class ApiClient {
         return "Request failed."
     }
 
-    private func currentHourIsoPrefix() -> String {
+    private static let utcHourFormatter: DateFormatter = {
         let fmt = DateFormatter()
+        fmt.locale = Locale(identifier: "en_US_POSIX")
+        fmt.timeZone = TimeZone(secondsFromGMT: 0)
         fmt.dateFormat = "yyyy-MM-dd'T'HH:00"
-        return fmt.string(from: Date())
+        return fmt
+    }()
+
+    private func weatherCurrentHourPrefix(currentTime: String?, utcOffsetSeconds: Int?) -> String {
+        if let raw = currentTime?.trimmingCharacters(in: .whitespacesAndNewlines), raw.count >= 13 {
+            return String(raw.prefix(13)) + ":00"
+        }
+        let offset = TimeInterval(utcOffsetSeconds ?? TimeZone.current.secondsFromGMT())
+        return Self.utcHourFormatter.string(from: Date().addingTimeInterval(offset))
     }
 }
