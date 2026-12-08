@@ -84,6 +84,7 @@ import xyz.cdr.builderlauncher.backup.S3Signer
 import xyz.cdr.builderlauncher.calendar.CalendarRepository
 import xyz.cdr.builderlauncher.calendar.CalendarSelection
 import xyz.cdr.builderlauncher.calendar.DeviceCalendar
+import xyz.cdr.builderlauncher.calendar.UpcomingEvents
 import xyz.cdr.builderlauncher.clock.Clock
 import xyz.cdr.builderlauncher.clock.ClockSound
 import xyz.cdr.builderlauncher.clock.ClockSoundPlayer
