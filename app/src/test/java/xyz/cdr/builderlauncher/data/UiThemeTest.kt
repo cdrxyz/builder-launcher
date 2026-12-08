@@ -12,6 +12,8 @@ class UiThemeTest {
         )
         assertEquals(UiTheme.CYBERPUNK, UiTheme.parse(null))
         assertEquals(UiTheme.MATERIAL, UiTheme.parse("material"))
+        assertEquals(UiTheme.PLAIN, UiTheme.parse("minimal"))
+        assertEquals(UiTheme.PLAIN, UiTheme.parse("minimal_os"))
         assertEquals(UiTheme.CYBERPUNK, UiTheme.parse("nope"))
         assertEquals(AccentColor.DEFAULT_HEX, UiTheme.CYBERPUNK.defaultAccentHex)
         assertEquals("#F5F5F5", UiTheme.PLAIN.defaultAccentHex)

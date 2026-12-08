@@ -223,6 +223,7 @@ private slots:
     void youtubeChannelFeedSubscribeAndPlayback();
     void offlineVideoDownloadAndLocalPlaybackPriority();
     void hermesUrlsDirectLanChatAndProbe();
+    void uiThemeAndToneSettingsPersistInVault();
 
 private:
     static void finishRemovals(Backend &backend) {
@@ -4022,6 +4023,31 @@ void BuilderLauncherTests::hermesUrlsDirectLanChatAndProbe() {
     // Open in Hermes handoff URL.
     backend.openInHermes(QStringLiteral("Check build"));
     QCOMPARE(backend.m_lastHermesOpenedUrl, lanHermes.url() + QStringLiteral("?q=Check%20build"));
+}
+
+void BuilderLauncherTests::uiThemeAndToneSettingsPersistInVault() {
+    Backend backend;
+    QCOMPARE(backend.uiTheme(), QStringLiteral("CYBERPUNK"));
+    QCOMPARE(backend.uiTone(), QStringLiteral("DARK"));
+
+    backend.setUiTheme(QStringLiteral("minimal"));
+    QCOMPARE(backend.uiTheme(), QStringLiteral("PLAIN"));
+    QCOMPARE(backend.uiTone(), QStringLiteral("DARK"));
+
+    backend.setUiTheme(QStringLiteral("material"));
+    QCOMPARE(backend.uiTheme(), QStringLiteral("MATERIAL"));
+    QCOMPARE(backend.uiTone(), QStringLiteral("LIGHT"));
+
+    backend.setUiTone(QStringLiteral("dark"));
+    QCOMPARE(backend.uiTone(), QStringLiteral("DARK"));
+
+    backend.setUiTheme(QStringLiteral("ios"));
+    QCOMPARE(backend.uiTheme(), QStringLiteral("IOS"));
+    QCOMPARE(backend.uiTone(), QStringLiteral("LIGHT"));
+
+    const auto settings = backend.m_doc.value(QStringLiteral("settings")).toObject();
+    QCOMPARE(settings.value(QStringLiteral("uiTheme")).toString(), QStringLiteral("IOS"));
+    QCOMPARE(settings.value(QStringLiteral("uiTone")).toString(), QStringLiteral("LIGHT"));
 }
 
 QTEST_MAIN(BuilderLauncherTests)

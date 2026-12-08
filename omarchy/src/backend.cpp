@@ -761,6 +761,29 @@ QString Backend::weatherUnits() const {
     return units == QLatin1String("IMPERIAL") ? QStringLiteral("IMPERIAL") : QStringLiteral("METRIC");
 }
 
+QString Backend::uiTheme() const {
+    const QString raw = m_doc.value(QStringLiteral("settings")).toObject().value(QStringLiteral("uiTheme")).toString().trimmed().toUpper();
+    if (raw == QLatin1String("MINIMAL") || raw == QLatin1String("MINIMAL_OS") || raw == QLatin1String("PLAIN"))
+        return QStringLiteral("PLAIN");
+    if (raw == QLatin1String("MATERIAL"))
+        return QStringLiteral("MATERIAL");
+    if (raw == QLatin1String("IOS"))
+        return QStringLiteral("IOS");
+    return QStringLiteral("CYBERPUNK");
+}
+
+QString Backend::uiTone() const {
+    const QString raw = m_doc.value(QStringLiteral("settings")).toObject().value(QStringLiteral("uiTone")).toString().trimmed().toUpper();
+    if (raw == QLatin1String("LIGHT"))
+        return QStringLiteral("LIGHT");
+    if (raw == QLatin1String("DARK"))
+        return QStringLiteral("DARK");
+    const QString theme = uiTheme();
+    return (theme == QLatin1String("MATERIAL") || theme == QLatin1String("IOS"))
+        ? QStringLiteral("LIGHT")
+        : QStringLiteral("DARK");
+}
+
 QString Backend::formatWind(double kmh) const {
     if (weatherUnits() == QLatin1String("IMPERIAL"))
         return tr("%1 mph").arg(qRound(kmh * 0.621371));

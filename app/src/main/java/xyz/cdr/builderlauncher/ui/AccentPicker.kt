@@ -9,12 +9,16 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
@@ -22,13 +26,21 @@ import xyz.cdr.builderlauncher.data.AccentColor
 import xyz.cdr.builderlauncher.ui.theme.Accent
 import xyz.cdr.builderlauncher.ui.theme.Dim
 import xyz.cdr.builderlauncher.ui.theme.Line
+import xyz.cdr.builderlauncher.ui.theme.LocalTokens
 import xyz.cdr.builderlauncher.ui.theme.Paper
+import xyz.cdr.builderlauncher.ui.theme.ThemeChrome
 
 @Composable
 fun AccentPicker(
     hex: String,
     onPick: ((String) -> Unit)? = null,
 ) {
+    val chrome = LocalTokens.current.chrome
+    val swatchShape = when (chrome) {
+        ThemeChrome.TUI -> RectangleShape
+        ThemeChrome.PLAIN -> RoundedCornerShape(6.dp)
+        ThemeChrome.MATERIAL, ThemeChrome.IOS -> CircleShape
+    }
     Column {
         Text("Accent", color = Dim, style = MaterialTheme.typography.labelSmall)
         Row(
@@ -40,8 +52,13 @@ fun AccentPicker(
                 val selected = AccentColor.same(hex, swatch.hex)
                 Box(
                     modifier = Modifier
-                        .size(22.dp)
-                        .border(1.dp, if (selected) Paper else Line)
+                        .size(if (chrome == ThemeChrome.TUI) 22.dp else 24.dp)
+                        .clip(swatchShape)
+                        .border(
+                            if (selected && chrome != ThemeChrome.TUI) 2.dp else 1.dp,
+                            if (selected) Paper else Line,
+                            swatchShape,
+                        )
                         .background(Color(AccentColor.argb(swatch.hex)))
                         .then(
                             if (onPick != null) {

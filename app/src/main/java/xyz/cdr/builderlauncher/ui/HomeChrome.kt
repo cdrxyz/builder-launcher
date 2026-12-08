@@ -209,6 +209,10 @@ import xyz.cdr.builderlauncher.ui.theme.Line
 import xyz.cdr.builderlauncher.ui.theme.Paper
 import xyz.cdr.builderlauncher.ui.theme.Accent
 import xyz.cdr.builderlauncher.ui.theme.CommandBarRule
+import xyz.cdr.builderlauncher.ui.theme.LocalTokens
+import xyz.cdr.builderlauncher.ui.theme.ThemeChrome
+import xyz.cdr.builderlauncher.ui.theme.ThemedList
+import xyz.cdr.builderlauncher.ui.theme.ThemedRow
 import xyz.cdr.builderlauncher.ui.theme.commandBarChrome
 import xyz.cdr.builderlauncher.usage.PinUsageMark
 import xyz.cdr.builderlauncher.usage.Usage
@@ -412,23 +416,53 @@ internal fun TodoPreview(
     onMore: () -> Unit,
     leavingIds: Set<String> = emptySet(),
 ) {
-    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-        open.forEach { item ->
-            TodoLine(
-                item,
-                onToggle = { onToggle(item.id) },
-                compact = true,
-                leaving = item.id in leavingIds,
+    val chrome = LocalTokens.current.chrome
+    if (chrome == ThemeChrome.TUI) {
+        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            open.forEach { item ->
+                TodoLine(
+                    item,
+                    onToggle = { onToggle(item.id) },
+                    compact = true,
+                    leaving = item.id in leavingIds,
+                )
+            }
+            CaretLink(
+                HomeTodos.MORE_TASKS,
+                modifier = Modifier
+                    .clickable { onMore() }
+                    .padding(vertical = 4.dp),
+                color = Dim,
+                caretColor = Dim,
             )
         }
-        CaretLink(
-            HomeTodos.MORE_TASKS,
-            modifier = Modifier
-                .clickable { onMore() }
-                .padding(vertical = 4.dp),
-            color = Dim,
-            caretColor = Dim,
-        )
+    } else {
+        ThemedList {
+            open.forEach { item ->
+                ThemedRow(last = false) {
+                    TodoLine(
+                        item,
+                        onToggle = { onToggle(item.id) },
+                        compact = true,
+                        leaving = item.id in leavingIds,
+                    )
+                }
+            }
+            ThemedRow(
+                modifier = Modifier.clickable { onMore() },
+                last = true,
+            ) {
+                Text(
+                    if (chrome == ThemeChrome.IOS) "More tasks" else HomeTodos.MORE_TASKS,
+                    color = if (chrome == ThemeChrome.IOS) Accent else Dim,
+                    style = MaterialTheme.typography.bodyMedium,
+                    modifier = Modifier.weight(1f),
+                )
+                if (chrome == ThemeChrome.IOS) {
+                    Text("›", color = Dim, style = MaterialTheme.typography.bodyLarge)
+                }
+            }
+        }
     }
 }
 

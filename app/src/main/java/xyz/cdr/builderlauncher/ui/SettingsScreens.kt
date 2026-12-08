@@ -226,6 +226,13 @@ import xyz.cdr.builderlauncher.ui.theme.Line
 import xyz.cdr.builderlauncher.ui.theme.Paper
 import xyz.cdr.builderlauncher.ui.theme.Accent
 import xyz.cdr.builderlauncher.ui.theme.FieldRule
+import xyz.cdr.builderlauncher.ui.theme.LocalTokens
+import xyz.cdr.builderlauncher.ui.theme.ThemeChrome
+import xyz.cdr.builderlauncher.ui.theme.ThemedChip
+import xyz.cdr.builderlauncher.ui.theme.ThemedSectionLabel
+import xyz.cdr.builderlauncher.ui.theme.ThemedSegmented
+import xyz.cdr.builderlauncher.ui.theme.ThemedSettingsDivider
+import xyz.cdr.builderlauncher.ui.theme.ThemedSettingsGroup
 import xyz.cdr.builderlauncher.ui.theme.inputChrome
 import xyz.cdr.builderlauncher.usage.PinUsageMark
 import xyz.cdr.builderlauncher.usage.Usage
@@ -296,156 +303,280 @@ internal fun SettingsPage(
         return
     }
 
+    val chrome = LocalTokens.current.chrome
     Column(modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
         ScreenHeader(
             title = "settings",
             leading = {},
             trailing = {
-                Text("home", color = Dim, modifier = Modifier.clickable { onBack() })
+                Text(
+                    if (chrome == ThemeChrome.IOS) "Done" else "home",
+                    color = if (chrome == ThemeChrome.IOS) Accent else Dim,
+                    modifier = Modifier.clickable { onBack() },
+                )
             },
         )
-        Spacer(Modifier.height(16.dp))
-        Text("Theme", color = Dim, style = MaterialTheme.typography.labelSmall)
-        Row(horizontalArrangement = Arrangement.spacedBy(16.dp), modifier = Modifier.padding(vertical = 8.dp)) {
-            UiTheme.entries.forEach { theme ->
-                Text(
-                    theme.label,
-                    color = if (settings.uiTheme == theme) Accent else Dim,
-                    modifier = Modifier.clickable {
-                        val accent = theme.defaultAccentHex(settings.uiTone)
+        if (chrome == ThemeChrome.TUI) {
+            Spacer(Modifier.height(16.dp))
+            Text("Theme", color = Dim, style = MaterialTheme.typography.labelSmall)
+            Row(horizontalArrangement = Arrangement.spacedBy(16.dp), modifier = Modifier.padding(vertical = 8.dp)) {
+                UiTheme.entries.forEach { theme ->
+                    Text(
+                        theme.label,
+                        color = if (settings.uiTheme == theme) Accent else Dim,
+                        modifier = Modifier.clickable {
+                            val tone = theme.defaultTone
+                            val accent = theme.defaultAccentHex(tone)
+                            accentDraft = accent
+                            repo.update { it.copy(uiTheme = theme, uiTone = tone, accentHex = accent) }
+                        },
+                    )
+                }
+            }
+            Text(
+                settings.uiTheme.blurb,
+                color = Dim,
+                style = MaterialTheme.typography.bodyMedium,
+            )
+            Spacer(Modifier.height(16.dp))
+            Text("Tone", color = Dim, style = MaterialTheme.typography.labelSmall)
+            Row(horizontalArrangement = Arrangement.spacedBy(16.dp), modifier = Modifier.padding(vertical = 8.dp)) {
+                UiTone.entries.forEach { tone ->
+                    Text(
+                        tone.label,
+                        color = if (settings.uiTone == tone) Accent else Dim,
+                        modifier = Modifier.clickable {
+                            val accent = settings.uiTheme.defaultAccentHex(tone)
+                            accentDraft = accent
+                            repo.update { it.copy(uiTone = tone, accentHex = accent) }
+                        },
+                    )
+                }
+            }
+            Text(
+                if (settings.uiTone == UiTone.LIGHT) "Light surfaces." else "Dark surfaces.",
+                color = Dim,
+                style = MaterialTheme.typography.bodyMedium,
+            )
+            Spacer(Modifier.height(16.dp))
+            AccentPicker(
+                hex = settings.accentHex,
+                onPick = { next ->
+                    accentDraft = next
+                    repo.update { it.copy(accentHex = next) }
+                },
+            )
+            LabeledField("Hex", accentDraft, AccentColor.DEFAULT_HEX) {
+                accentDraft = it
+                if (AccentColor.parse(it) != null) {
+                    repo.update { s -> s.copy(accentHex = AccentColor.normalize(it)) }
+                }
+            }
+            Spacer(Modifier.height(16.dp))
+            CaretLink(
+                "… AI providers >",
+                modifier = Modifier
+                    .clickable { onOpenAi() }
+                    .padding(vertical = 6.dp)
+                    .fillMaxWidth(),
+            )
+            Text(
+                AiPlatforms.of(settings.provider).label,
+                color = Dim,
+                style = MaterialTheme.typography.bodyMedium,
+            )
+            Spacer(Modifier.height(16.dp))
+            Text("Keyboard", color = Dim, style = MaterialTheme.typography.labelSmall)
+            Row(horizontalArrangement = Arrangement.spacedBy(16.dp), modifier = Modifier.padding(vertical = 8.dp)) {
+                KeyboardMode.entries.forEach { mode ->
+                    Text(
+                        mode.name.lowercase(),
+                        color = if (settings.keyboardMode == mode) Accent else Dim,
+                        modifier = Modifier.clickable { repo.update { it.copy(keyboardMode = mode) } },
+                    )
+                }
+            }
+            Text(
+                if (hardware) {
+                    "Hardware keyboard detected — command bar sits at the bottom, above the keys."
+                } else {
+                    "Slab mode — software keyboard stays open under the command bar."
+                },
+                color = Dim,
+                style = MaterialTheme.typography.bodyMedium,
+            )
+            Spacer(Modifier.height(16.dp))
+            Text("Home apps", color = Dim, style = MaterialTheme.typography.labelSmall)
+            Row(horizontalArrangement = Arrangement.spacedBy(16.dp), modifier = Modifier.padding(vertical = 8.dp)) {
+                AppIcons.entries.forEach { style ->
+                    Text(
+                        style.name.lowercase(),
+                        color = if (settings.appIcons == style) Accent else Dim,
+                        modifier = Modifier.clickable { repo.update { it.copy(appIcons = style) } },
+                    )
+                }
+            }
+            Text(
+                if (settings.appIcons == AppIcons.ICONS) {
+                    "Pinned apps as grayscale icons. Home search shows grayscale icons."
+                } else {
+                    "Pinned apps and home search as names."
+                },
+                color = Dim,
+                style = MaterialTheme.typography.bodyMedium,
+            )
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(16.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.padding(vertical = 8.dp),
+            ) {
+                Text("Pin time", color = Dim, style = MaterialTheme.typography.bodyMedium)
+                listOf(false to "off", true to "on").forEach { (on, label) ->
+                    Text(
+                        label,
+                        color = if (settings.pinUsage == on) Accent else Dim,
+                        modifier = Modifier.clickable { repo.update { it.copy(pinUsage = on) } },
+                    )
+                }
+            }
+            Text(
+                "Minutes today. Names: 30m (17%) beside the pin. Icons: 30m then 17% under the icon. Green if productive, red if not.",
+                color = Dim,
+                style = MaterialTheme.typography.bodyMedium,
+            )
+            Spacer(Modifier.height(16.dp))
+            Text(HomeTodos.HOME_SETTING, color = Dim, style = MaterialTheme.typography.labelSmall)
+            Row(horizontalArrangement = Arrangement.spacedBy(16.dp), modifier = Modifier.padding(vertical = 8.dp)) {
+                HomeTodos.previewChoices().forEach { count ->
+                    Text(
+                        count.toString(),
+                        color = if (settings.homeTodoCount == count) Accent else Dim,
+                        modifier = Modifier.clickable { repo.update { it.copy(homeTodoCount = count) } },
+                    )
+                }
+            }
+            Text(
+                HomeTodos.HOME_SETTING_BLURB,
+                color = Dim,
+                style = MaterialTheme.typography.bodyMedium,
+            )
+        } else {
+            ThemedSectionLabel("appearance")
+            ThemedSettingsGroup {
+                Text("Theme", color = Dim, style = MaterialTheme.typography.labelSmall)
+                Spacer(Modifier.height(6.dp))
+                ThemedSegmented(
+                    labels = UiTheme.entries.map { it.label },
+                    selected = UiTheme.entries.indexOf(settings.uiTheme).coerceAtLeast(0),
+                    onSelect = { idx ->
+                        val theme = UiTheme.entries[idx]
+                        val tone = theme.defaultTone
+                        val accent = theme.defaultAccentHex(tone)
                         accentDraft = accent
-                        repo.update { it.copy(uiTheme = theme, accentHex = accent) }
+                        repo.update { it.copy(uiTheme = theme, uiTone = tone, accentHex = accent) }
                     },
                 )
-            }
-        }
-        Text(
-            settings.uiTheme.blurb,
-            color = Dim,
-            style = MaterialTheme.typography.bodyMedium,
-        )
-        Spacer(Modifier.height(16.dp))
-        Text("Tone", color = Dim, style = MaterialTheme.typography.labelSmall)
-        Row(horizontalArrangement = Arrangement.spacedBy(16.dp), modifier = Modifier.padding(vertical = 8.dp)) {
-            UiTone.entries.forEach { tone ->
-                Text(
-                    tone.label,
-                    color = if (settings.uiTone == tone) Accent else Dim,
-                    modifier = Modifier.clickable {
+                Spacer(Modifier.height(6.dp))
+                Text(settings.uiTheme.blurb, color = Dim, style = MaterialTheme.typography.bodyMedium)
+                ThemedSettingsDivider()
+                Text("Tone", color = Dim, style = MaterialTheme.typography.labelSmall)
+                Spacer(Modifier.height(6.dp))
+                ThemedSegmented(
+                    labels = UiTone.entries.map { it.label },
+                    selected = UiTone.entries.indexOf(settings.uiTone).coerceAtLeast(0),
+                    onSelect = { idx ->
+                        val tone = UiTone.entries[idx]
                         val accent = settings.uiTheme.defaultAccentHex(tone)
                         accentDraft = accent
                         repo.update { it.copy(uiTone = tone, accentHex = accent) }
                     },
                 )
-            }
-        }
-        Text(
-            if (settings.uiTone == UiTone.LIGHT) "Light surfaces." else "Dark surfaces.",
-            color = Dim,
-            style = MaterialTheme.typography.bodyMedium,
-        )
-        Spacer(Modifier.height(16.dp))
-        AccentPicker(
-            hex = settings.accentHex,
-            onPick = { next ->
-                accentDraft = next
-                repo.update { it.copy(accentHex = next) }
-            },
-        )
-        LabeledField("Hex", accentDraft, AccentColor.DEFAULT_HEX) {
-            accentDraft = it
-            if (AccentColor.parse(it) != null) {
-                repo.update { s -> s.copy(accentHex = AccentColor.normalize(it)) }
-            }
-        }
-        Spacer(Modifier.height(16.dp))
-        CaretLink(
-            "… AI providers >",
-            modifier = Modifier
-                .clickable { onOpenAi() }
-                .padding(vertical = 6.dp)
-                .fillMaxWidth(),
-        )
-        Text(
-            AiPlatforms.of(settings.provider).label,
-            color = Dim,
-            style = MaterialTheme.typography.bodyMedium,
-        )
-        Spacer(Modifier.height(16.dp))
-        Text("Keyboard", color = Dim, style = MaterialTheme.typography.labelSmall)
-        Row(horizontalArrangement = Arrangement.spacedBy(16.dp), modifier = Modifier.padding(vertical = 8.dp)) {
-            KeyboardMode.entries.forEach { mode ->
-                Text(
-                    mode.name.lowercase(),
-                    color = if (settings.keyboardMode == mode) Accent else Dim,
-                    modifier = Modifier.clickable { repo.update { it.copy(keyboardMode = mode) } },
+                ThemedSettingsDivider()
+                AccentPicker(
+                    hex = settings.accentHex,
+                    onPick = { next ->
+                        accentDraft = next
+                        repo.update { it.copy(accentHex = next) }
+                    },
                 )
+                LabeledField("Hex", accentDraft, AccentColor.DEFAULT_HEX) {
+                    accentDraft = it
+                    if (AccentColor.parse(it) != null) {
+                        repo.update { s -> s.copy(accentHex = AccentColor.normalize(it)) }
+                    }
+                }
             }
-        }
-        Text(
-            if (hardware) {
-                "Hardware keyboard detected — command bar sits at the bottom, above the keys."
-            } else {
-                "Slab mode — software keyboard stays open under the command bar."
-            },
-            color = Dim,
-            style = MaterialTheme.typography.bodyMedium,
-        )
-        Spacer(Modifier.height(16.dp))
-        Text("Home apps", color = Dim, style = MaterialTheme.typography.labelSmall)
-        Row(horizontalArrangement = Arrangement.spacedBy(16.dp), modifier = Modifier.padding(vertical = 8.dp)) {
-            AppIcons.entries.forEach { style ->
-                Text(
-                    style.name.lowercase(),
-                    color = if (settings.appIcons == style) Accent else Dim,
-                    modifier = Modifier.clickable { repo.update { it.copy(appIcons = style) } },
+            ThemedSectionLabel("general")
+            ThemedSettingsGroup {
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .clickable { onOpenAi() }
+                        .padding(vertical = 2.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(Modifier.weight(1f)) {
+                        Text("AI providers", color = Paper, style = MaterialTheme.typography.bodyLarge)
+                        Text(AiPlatforms.of(settings.provider).label, color = Dim, style = MaterialTheme.typography.bodyMedium)
+                    }
+                    Text("›", color = Dim, style = MaterialTheme.typography.titleLarge)
+                }
+                ThemedSettingsDivider()
+                Text("Keyboard", color = Dim, style = MaterialTheme.typography.labelSmall)
+                Spacer(Modifier.height(6.dp))
+                ThemedSegmented(
+                    labels = KeyboardMode.entries.map { it.name.lowercase() },
+                    selected = KeyboardMode.entries.indexOf(settings.keyboardMode).coerceAtLeast(0),
+                    onSelect = { idx -> repo.update { it.copy(keyboardMode = KeyboardMode.entries[idx]) } },
                 )
-            }
-        }
-        Text(
-            if (settings.appIcons == AppIcons.ICONS) {
-                "Pinned apps as grayscale icons. Home search shows grayscale icons."
-            } else {
-                "Pinned apps and home search as names."
-            },
-            color = Dim,
-            style = MaterialTheme.typography.bodyMedium,
-        )
-        Row(
-            horizontalArrangement = Arrangement.spacedBy(16.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            modifier = Modifier.padding(vertical = 8.dp),
-        ) {
-            Text("Pin time", color = Dim, style = MaterialTheme.typography.bodyMedium)
-            listOf(false to "off", true to "on").forEach { (on, label) ->
+                Spacer(Modifier.height(6.dp))
                 Text(
-                    label,
-                    color = if (settings.pinUsage == on) Accent else Dim,
-                    modifier = Modifier.clickable { repo.update { it.copy(pinUsage = on) } },
+                    if (hardware) {
+                        "Hardware keyboard detected — command bar sits at the bottom, above the keys."
+                    } else {
+                        "Slab mode — software keyboard stays open under the command bar."
+                    },
+                    color = Dim,
+                    style = MaterialTheme.typography.bodyMedium,
                 )
+                ThemedSettingsDivider()
+                Text("Home apps", color = Dim, style = MaterialTheme.typography.labelSmall)
+                Spacer(Modifier.height(6.dp))
+                ThemedSegmented(
+                    labels = AppIcons.entries.map { it.name.lowercase() },
+                    selected = AppIcons.entries.indexOf(settings.appIcons).coerceAtLeast(0),
+                    onSelect = { idx -> repo.update { it.copy(appIcons = AppIcons.entries[idx]) } },
+                )
+                Spacer(Modifier.height(8.dp))
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text("Pin time", color = Dim, style = MaterialTheme.typography.bodyMedium)
+                    listOf(false to "off", true to "on").forEach { (on, label) ->
+                        ThemedChip(
+                            label = label,
+                            selected = settings.pinUsage == on,
+                            onClick = { repo.update { it.copy(pinUsage = on) } },
+                        )
+                    }
+                }
+                ThemedSettingsDivider()
+                Text(HomeTodos.HOME_SETTING, color = Dim, style = MaterialTheme.typography.labelSmall)
+                Spacer(Modifier.height(6.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    HomeTodos.previewChoices().forEach { count ->
+                        ThemedChip(
+                            label = count.toString(),
+                            selected = settings.homeTodoCount == count,
+                            onClick = { repo.update { it.copy(homeTodoCount = count) } },
+                        )
+                    }
+                }
+                Spacer(Modifier.height(6.dp))
+                Text(HomeTodos.HOME_SETTING_BLURB, color = Dim, style = MaterialTheme.typography.bodyMedium)
             }
         }
-        Text(
-            "Minutes today. Names: 30m (17%) beside the pin. Icons: 30m then 17% under the icon. Green if productive, red if not.",
-            color = Dim,
-            style = MaterialTheme.typography.bodyMedium,
-        )
-        Spacer(Modifier.height(16.dp))
-        Text(HomeTodos.HOME_SETTING, color = Dim, style = MaterialTheme.typography.labelSmall)
-        Row(horizontalArrangement = Arrangement.spacedBy(16.dp), modifier = Modifier.padding(vertical = 8.dp)) {
-            HomeTodos.previewChoices().forEach { count ->
-                Text(
-                    count.toString(),
-                    color = if (settings.homeTodoCount == count) Accent else Dim,
-                    modifier = Modifier.clickable { repo.update { it.copy(homeTodoCount = count) } },
-                )
-            }
-        }
-        Text(
-            HomeTodos.HOME_SETTING_BLURB,
-            color = Dim,
-            style = MaterialTheme.typography.bodyMedium,
-        )
         Spacer(Modifier.height(16.dp))
         Text("Clock face", color = Dim, style = MaterialTheme.typography.labelSmall)
         Row(horizontalArrangement = Arrangement.spacedBy(16.dp), modifier = Modifier.padding(vertical = 8.dp)) {

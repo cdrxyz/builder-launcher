@@ -107,9 +107,45 @@ final class AppStore: ObservableObject {
     }
 
     var theme: BuilderTheme {
-        let tone = settingsDict["tone"]?.stringValue ?? settingsDict["theme"]?.stringValue ?? "dark"
-        let font = settingsDict["font"]?.stringValue ?? settingsDict["theme"]?.stringValue ?? "plain"
-        return BuilderTheme.resolved(tone: tone, fontStyle: font)
+        let uiTheme = settingsDict["uiTheme"]?.stringValue ?? settingsDict["theme"]?.stringValue
+        let uiTone = settingsDict["uiTone"]?.stringValue ?? settingsDict["tone"]?.stringValue
+        let accentHex = settingsDict["accentHex"]?.stringValue
+        let legacyFont = settingsDict["font"]?.stringValue
+        return BuilderTheme.resolved(
+            uiTheme: uiTheme,
+            uiTone: uiTone,
+            accentHex: accentHex,
+            legacyFontStyle: legacyFont
+        )
+    }
+
+    func selectUiTheme(_ next: BuilderUiTheme) {
+        let tone = next.defaultTone
+        let accent = next.defaultAccentHex(tone: tone)
+        mutateDoc { current in
+            var root = current.objectValue ?? [:]
+            var settings = root["settings"]?.objectValue ?? [:]
+            settings["uiTheme"] = .string(next.rawValue)
+            settings["uiTone"] = .string(tone.rawValue)
+            settings["accentHex"] = .string(accent)
+            settings["tone"] = .string(tone.rawValue.lowercased())
+            root["settings"] = .object(settings)
+            return VaultMerge.touchExported(.object(root), nowMs: VaultMerge.currentEpochMs())
+        }
+    }
+
+    func selectUiTone(_ next: BuilderUiTone) {
+        let currentTheme = theme.uiTheme
+        let accent = currentTheme.defaultAccentHex(tone: next)
+        mutateDoc { current in
+            var root = current.objectValue ?? [:]
+            var settings = root["settings"]?.objectValue ?? [:]
+            settings["uiTone"] = .string(next.rawValue)
+            settings["accentHex"] = .string(accent)
+            settings["tone"] = .string(next.rawValue.lowercased())
+            root["settings"] = .object(settings)
+            return VaultMerge.touchExported(.object(root), nowMs: VaultMerge.currentEpochMs())
+        }
     }
 
     var useFahrenheit: Bool {

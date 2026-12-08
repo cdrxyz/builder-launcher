@@ -48,7 +48,49 @@ Flickable {
         id: form
         width: scroller.width - 12
         spacing: 8
-        Label { text: qsTr("Account"); color: "#9a9aa3" }
+        Label { text: qsTr("Appearance"); color: win.skin.muted }
+        RowLayout {
+            Layout.fillWidth: true
+            spacing: 8
+            Label { text: qsTr("Theme"); color: win.skin.muted }
+            Flow {
+                Layout.fillWidth: true
+                spacing: 6
+                Repeater {
+                    model: [
+                        { id: "CYBERPUNK", label: "Cyberpunk" },
+                        { id: "PLAIN", label: "Minimal" },
+                        { id: "MATERIAL", label: "Material" },
+                        { id: "IOS", label: "iOS" }
+                    ]
+                    Button {
+                        required property var modelData
+                        text: modelData.label
+                        highlighted: backend.uiTheme === modelData.id
+                        Material.accent: win.skin.accent
+                        onClicked: backend.setUiTheme(modelData.id)
+                    }
+                }
+            }
+        }
+        RowLayout {
+            Layout.fillWidth: true
+            spacing: 8
+            Label { text: qsTr("Tone"); color: win.skin.muted }
+            Button {
+                text: qsTr("Dark")
+                highlighted: backend.uiTone !== "LIGHT"
+                Material.accent: win.skin.accent
+                onClicked: backend.setUiTone("DARK")
+            }
+            Button {
+                text: qsTr("Light")
+                highlighted: backend.uiTone === "LIGHT"
+                Material.accent: win.skin.accent
+                onClicked: backend.setUiTone("LIGHT")
+            }
+        }
+        Label { text: qsTr("Account"); color: win.skin.muted; Layout.topMargin: 4 }
         TextField {
             id: email
             property string accountEmail: backend.email

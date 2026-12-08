@@ -56,6 +56,9 @@ int main(int argc, char *argv[]) {
     bool demo = false;
     bool resident = false;
     QString screenshotPath;
+    QString cliTheme;
+    QString cliTone;
+    QString cliPage;
     QString command;
     for (int i = 0; i < args.size(); ++i) {
         const QString &arg = args.at(i);
@@ -82,6 +85,18 @@ int main(int argc, char *argv[]) {
                 return 2;
             }
             screenshotPath = args.at(++i);
+            continue;
+        }
+        if (arg == QLatin1String("--theme") && i + 1 < args.size()) {
+            cliTheme = args.at(++i);
+            continue;
+        }
+        if (arg == QLatin1String("--tone") && i + 1 < args.size()) {
+            cliTone = args.at(++i);
+            continue;
+        }
+        if (arg == QLatin1String("--page") && i + 1 < args.size()) {
+            cliPage = args.at(++i);
             continue;
         }
         if ((arg == QLatin1String("open") || arg == QLatin1String("tasks")) && command.isEmpty()) {
@@ -129,7 +144,13 @@ int main(int argc, char *argv[]) {
     if (demo)
         backend.loadDemo();
     backend.start();
-    if (command == QLatin1String("tasks"))
+    if (!cliTheme.isEmpty())
+        backend.setUiTheme(cliTheme);
+    if (!cliTone.isEmpty())
+        backend.setUiTone(cliTone);
+    if (!cliPage.isEmpty())
+        backend.go(cliPage);
+    else if (command == QLatin1String("tasks"))
         backend.go(QStringLiteral("tasks"));
 
     QQmlApplicationEngine engine;

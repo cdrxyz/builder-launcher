@@ -285,6 +285,39 @@ void Backend::setWeatherUnits(const QString &units) {
     publishBar();
 }
 
+void Backend::setUiTheme(const QString &theme) {
+    const QString raw = theme.trimmed().toUpper();
+    const QString nextTheme = (raw == QLatin1String("PLAIN") || raw == QLatin1String("MINIMAL") || raw == QLatin1String("MINIMAL_OS"))
+        ? QStringLiteral("PLAIN")
+        : raw == QLatin1String("MATERIAL") ? QStringLiteral("MATERIAL")
+        : raw == QLatin1String("IOS") ? QStringLiteral("IOS")
+        : QStringLiteral("CYBERPUNK");
+    const QString defaultTone = (nextTheme == QLatin1String("MATERIAL") || nextTheme == QLatin1String("IOS"))
+        ? QStringLiteral("LIGHT")
+        : QStringLiteral("DARK");
+    if (uiTheme() == nextTheme && uiTone() == defaultTone)
+        return;
+    auto settings = m_doc.value(QStringLiteral("settings")).toObject();
+    settings.insert(QStringLiteral("uiTheme"), nextTheme);
+    settings.insert(QStringLiteral("uiTone"), defaultTone);
+    auto next = m_doc;
+    next.insert(QStringLiteral("settings"), settings);
+    mutate(touchExported(next, QDateTime::currentMSecsSinceEpoch()));
+}
+
+void Backend::setUiTone(const QString &tone) {
+    const QString nextTone = tone.trimmed().toUpper() == QLatin1String("LIGHT")
+        ? QStringLiteral("LIGHT")
+        : QStringLiteral("DARK");
+    if (uiTone() == nextTone)
+        return;
+    auto settings = m_doc.value(QStringLiteral("settings")).toObject();
+    settings.insert(QStringLiteral("uiTone"), nextTone);
+    auto next = m_doc;
+    next.insert(QStringLiteral("settings"), settings);
+    mutate(touchExported(next, QDateTime::currentMSecsSinceEpoch()));
+}
+
 bool Backend::exportBackupToPath(const QString &path) {
     if (path.trimmed().isEmpty())
         return false;

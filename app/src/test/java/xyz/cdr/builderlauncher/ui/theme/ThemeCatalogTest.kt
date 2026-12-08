@@ -10,10 +10,14 @@ import xyz.cdr.builderlauncher.data.UiTone
 
 class ThemeCatalogTest {
     @Test
-    fun plainUsesRoundedAccentChrome() {
+    fun plainUsesMinimalOsChrome() {
         assertEquals(ThemeChrome.PLAIN, ThemeCatalog.Plain.chrome)
         assertFalse(ThemeCatalog.Plain.tui)
-        assertEquals(24.dp, ThemeCatalog.Plain.radius)
+        assertEquals(14.dp, ThemeCatalog.Plain.radius)
+        assertEquals(26.dp, ThemeCatalog.Plain.searchRadius)
+        assertEquals(0.dp, ThemeCatalog.Plain.listGap)
+        assertEquals(16.dp, ThemeCatalog.Material.radius)
+        assertEquals(28.dp, ThemeCatalog.Material.searchRadius)
         assertEquals(8.dp, ThemeCatalog.Material.chartRadius)
         assertEquals(0.dp, ThemeCatalog.Ios.listGap)
         assertTrue(ThemeCatalog.Cyberpunk.tui)

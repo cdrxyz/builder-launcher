@@ -40,13 +40,18 @@ enum class UiTheme {
     val blurb: String
         get() = when (this) {
             CYBERPUNK -> "Terminal UI. Monospace, green on black."
-            PLAIN -> "Black and white. Rounded accent command bar."
-            MATERIAL -> "Material Design surfaces and type."
-            IOS -> "iOS grouped lists and system blue."
+            PLAIN -> "Minimal OS (Minimal Phone 2). Monochrome hairline lists and pill bar."
+            MATERIAL -> "Android Material 3. Tonal cards, pill search, segmented buttons."
+            IOS -> "Apple iOS. Large titles, inset grouped cards, segmented controls."
         }
 
     companion object {
-        fun parse(raw: String?): UiTheme =
-            entries.find { it.name.equals(raw, ignoreCase = true) } ?: CYBERPUNK
+        fun parse(raw: String?): UiTheme {
+            val clean = raw?.trim().orEmpty()
+            if (clean.equals("minimal", ignoreCase = true) || clean.equals("minimal_os", ignoreCase = true)) {
+                return PLAIN
+            }
+            return entries.find { it.name.equals(clean, ignoreCase = true) } ?: CYBERPUNK
+        }
     }
 }

@@ -44,7 +44,11 @@ struct HomeView: View {
         TimelineView(.periodic(from: .now, by: 30)) { context in
             VStack(alignment: .leading, spacing: 4) {
                 Text(timeString(context.date))
-                    .font(theme.mono(38, weight: .semibold))
+                    .font(
+                        theme.isTui
+                            ? theme.mono(38, weight: .semibold)
+                            : theme.font(40, weight: theme.isPlain ? .light : (theme.isIos ? .bold : .regular))
+                    )
                     .foregroundStyle(theme.fg)
                 HStack(spacing: 8) {
                     Text(dateString(context.date))
@@ -89,7 +93,7 @@ struct HomeView: View {
                     .padding(.horizontal, 12)
                     .padding(.vertical, 8)
                     .background(theme.surface, in: Capsule())
-                    .overlay(Capsule().strokeBorder(theme.line, lineWidth: 1))
+                    .overlay(Capsule().strokeBorder(theme.showsCardBorder ? theme.line : Color.clear, lineWidth: 1))
                 }
 
                 if let firstSym = store.watchlistSymbols.first {

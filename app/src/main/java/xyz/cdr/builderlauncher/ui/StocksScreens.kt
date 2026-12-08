@@ -60,8 +60,13 @@ import xyz.cdr.builderlauncher.stocks.WatchItem
 import xyz.cdr.builderlauncher.ui.theme.Accent
 import xyz.cdr.builderlauncher.ui.theme.Dim
 import xyz.cdr.builderlauncher.ui.theme.Gain
+import xyz.cdr.builderlauncher.ui.theme.Line
+import xyz.cdr.builderlauncher.ui.theme.LocalTokens
 import xyz.cdr.builderlauncher.ui.theme.Loss
 import xyz.cdr.builderlauncher.ui.theme.Paper
+import xyz.cdr.builderlauncher.ui.theme.ThemeChrome
+import xyz.cdr.builderlauncher.ui.theme.ThemedBadge
+import xyz.cdr.builderlauncher.ui.theme.ThemedRow
 
 @Composable
 internal fun ColumnScope.StocksListScreen(
@@ -104,9 +109,11 @@ internal fun ColumnScope.StocksListScreen(
     var dragTo by remember { mutableStateOf<Int?>(null) }
     var dragY by remember { mutableFloatStateOf(0f) }
     var rowHeight by remember { mutableFloatStateOf(0f) }
-    val gap = with(LocalDensity.current) { 10.dp.toPx() }
+    val tokens = LocalTokens.current
+    val gapDp = if (tokens.chrome == ThemeChrome.IOS || tokens.chrome == ThemeChrome.PLAIN) 0.dp else tokens.listGap
+    val gap = with(LocalDensity.current) { gapDp.toPx() }
     val liveWatch = rememberUpdatedState(watch)
-    LazyColumn(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+    LazyColumn(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(gapDp)) {
         if (searching) {
             if (stockHits.isEmpty()) {
                 item {
@@ -150,14 +157,13 @@ internal fun ColumnScope.StocksListScreen(
                         ListReorder.neighborOffset(index, dragFrom!!, dragTo!!, stepPx)
                     else -> 0f
                 }
-                Row(
-                    Modifier
-                        .fillMaxWidth()
+                ThemedRow(
+                    modifier = Modifier
                         .zIndex(if (lifting) 1f else 0f)
                         .graphicsLayer { translationY = shift }
                         .onSizeChanged { rowHeight = it.height.toFloat() }
                         .then(if (dragFrom == null) Modifier.animateItem() else Modifier),
-                    verticalAlignment = Alignment.CenterVertically,
+                    last = index == watch.lastIndex,
                 ) {
                     Row(
                         Modifier
@@ -195,7 +201,7 @@ internal fun ColumnScope.StocksListScreen(
                                 )
                             }
                             .clickable { onOpenDetail(item.symbol) }
-                            .padding(vertical = 6.dp),
+                            .padding(vertical = if (tokens.tui) 6.dp else 2.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Column(Modifier.weight(1f)) {
@@ -211,10 +217,9 @@ internal fun ColumnScope.StocksListScreen(
                                 if (price != null) Stocks.formatPrice(price, quote?.currency ?: item.currency) else "—",
                                 color = Paper,
                             )
-                            Text(
-                                if (percent != null) Stocks.formatPercent(percent) else "—",
-                                color = if (percent == null) Dim else tone,
-                                style = MaterialTheme.typography.bodyMedium,
+                            ThemedBadge(
+                                text = if (percent != null) Stocks.formatPercent(percent) else "—",
+                                tone = if (percent == null) Dim else tone,
                             )
                         }
                     }

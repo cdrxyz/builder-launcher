@@ -15,8 +15,10 @@ import {
 	CLOCK_FACES,
 	HOME_TODO_MAX,
 	HOME_TODO_MIN,
+	THEME_DESCRIPTIONS,
 	UI_THEMES,
 	UI_TONES,
+	defaultToneForTheme,
 	normalizeAccentHex,
 	resolveThemeSettings,
 } from './theme.js';
@@ -147,16 +149,23 @@ export function buildAppearanceCard({ settings = {}, onUpdateSettings, onSetAcce
 	themeRow.append(section('theme'));
 	for (const id of UI_THEMES) {
 		themeRow.append(
-			button(id.toLowerCase(), () => onUpdateSettings?.({ uiTheme: id }), theme.theme === id ? 'primary' : 'ghost'),
+			button(
+				id.toLowerCase(),
+				() => onUpdateSettings?.({ uiTheme: id, uiTone: defaultToneForTheme(id), accentHex: '' }),
+				theme.theme === id ? 'primary' : 'ghost',
+			),
 		);
 	}
+	const themeDesc = document.createElement('p');
+	themeDesc.className = 'hint';
+	themeDesc.textContent = THEME_DESCRIPTIONS[theme.theme] || '';
 
 	const toneRow = document.createElement('div');
 	toneRow.className = 'actions';
 	toneRow.append(section('tone'));
 	for (const id of UI_TONES) {
 		toneRow.append(
-			button(id.toLowerCase(), () => onUpdateSettings?.({ uiTone: id }), theme.tone === id ? 'primary' : 'ghost'),
+			button(id.toLowerCase(), () => onUpdateSettings?.({ uiTone: id, accentHex: '' }), theme.tone === id ? 'primary' : 'ghost'),
 		);
 	}
 
@@ -203,7 +212,7 @@ export function buildAppearanceCard({ settings = {}, onUpdateSettings, onSetAcce
 		);
 	}
 
-	wrap.append(heading, themeRow, toneRow, accentForm, faceRow, countRow);
+	wrap.append(heading, themeRow, themeDesc, toneRow, accentForm, faceRow, countRow);
 	return wrap;
 }
 

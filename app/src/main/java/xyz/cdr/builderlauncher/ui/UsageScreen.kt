@@ -39,7 +39,9 @@ import xyz.cdr.builderlauncher.ui.theme.Loss
 import xyz.cdr.builderlauncher.ui.theme.Paper
 import xyz.cdr.builderlauncher.ui.theme.ThemedList
 import xyz.cdr.builderlauncher.ui.theme.ThemedRow
+import xyz.cdr.builderlauncher.ui.theme.ThemedSectionLabel
 import xyz.cdr.builderlauncher.ui.theme.ThemedSegmented
+import xyz.cdr.builderlauncher.ui.theme.ThemeChrome
 import xyz.cdr.builderlauncher.data.HomeTodos
 import xyz.cdr.builderlauncher.data.LocalItem
 import xyz.cdr.builderlauncher.usage.Usage
@@ -148,15 +150,19 @@ fun UsageBody(
             selectedIndex = selected,
             onSelect = { scrub = it },
         )
-        Spacer(Modifier.height(16.dp))
+        Spacer(Modifier.height(if (LocalTokens.current.tui) 16.dp else 10.dp))
         ThemedList {
             UsageShare(label = "productive", ms = productive, share = Usage.percent(productive, total), color = Accent, last = false)
             UsageShare(label = "distracting", ms = distracting, share = Usage.percent(distracting, total), color = Loss, last = false)
             UsageShare(label = "other", ms = other, share = Usage.percent(other, total), color = Dim, last = true)
         }
-        Spacer(Modifier.height(16.dp))
-        Text("most used", color = Dim, style = MaterialTheme.typography.labelSmall)
-        Spacer(Modifier.height(6.dp))
+        if (LocalTokens.current.tui) {
+            Spacer(Modifier.height(16.dp))
+            Text("most used", color = Dim, style = MaterialTheme.typography.labelSmall)
+            Spacer(Modifier.height(6.dp))
+        } else {
+            ThemedSectionLabel("most used")
+        }
         ThemedList {
             apps.forEachIndexed { index, app ->
                 UsageAppRow(app = app, onCycle = { onCycleApp(app.packageName) }, last = index == apps.lastIndex)
@@ -302,11 +308,13 @@ fun UsageChart(
     val dim = Dim
     val loss = Loss
     val radiusDp = LocalTokens.current.chartRadius
+    val chrome = LocalTokens.current.chrome
+    val chartHeight = if (chrome == ThemeChrome.TUI) 180.dp else 148.dp
     val select = rememberUpdatedState(onSelect)
     Canvas(
         modifier
             .fillMaxWidth()
-            .height(180.dp)
+            .height(chartHeight)
             .semantics { contentDescription = "usage chart" }
             .pointerInput(bars, period) {
                 if (bars.isEmpty()) return@pointerInput
