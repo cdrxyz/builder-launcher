@@ -21,7 +21,7 @@ struct TasksView: View {
                             .foregroundStyle(theme.muted)
                             .listRowBackground(theme.bg)
                     } else {
-                        ForEach(store.openTasks, id: \.self) { task in
+                        ForEach(store.openTasks, id: \.stableId) { task in
                             taskRow(task, isDone: false)
                         }
                     }
@@ -45,7 +45,7 @@ struct TasksView: View {
                         .listRowBackground(theme.bg)
 
                         if showCompleted {
-                            ForEach(store.doneTasks, id: \.self) { task in
+                            ForEach(store.doneTasks, id: \.stableId) { task in
                                 taskRow(task, isDone: true)
                             }
                         }
@@ -79,7 +79,7 @@ struct TasksView: View {
 
             Button("Add", action: submitNewTask)
                 .font(theme.font(14, weight: .semibold))
-                .foregroundStyle(theme.bg)
+                .foregroundStyle(theme.onAccent)
                 .padding(.horizontal, 14)
                 .padding(.vertical, 10)
                 .background(theme.accent, in: RoundedRectangle(cornerRadius: 10))
@@ -148,7 +148,7 @@ struct TasksView: View {
                         editingId = nil
                     }
                     .font(theme.font(14, weight: .semibold))
-                    .foregroundStyle(theme.bg)
+                    .foregroundStyle(theme.onAccent)
                     .padding(.horizontal, 16)
                     .padding(.vertical, 8)
                     .background(theme.accent, in: RoundedRectangle(cornerRadius: 8))
@@ -183,7 +183,7 @@ struct HabitsView: View {
                             .foregroundStyle(theme.muted)
                             .padding(.top, 24)
                     } else {
-                        ForEach(Array(store.habits.enumerated()), id: \.offset) { _, habit in
+                        ForEach(store.habits, id: \.stableId) { habit in
                             habitCard(habit)
                         }
                     }
@@ -208,7 +208,7 @@ struct HabitsView: View {
 
             Button("Add", action: submitHabit)
                 .font(theme.font(14, weight: .semibold))
-                .foregroundStyle(theme.bg)
+                .foregroundStyle(theme.onAccent)
                 .padding(.horizontal, 14)
                 .padding(.vertical, 10)
                 .background(theme.accent, in: RoundedRectangle(cornerRadius: 10))
@@ -224,7 +224,8 @@ struct HabitsView: View {
         let times = (habit["times"]?.arrayValue ?? []).compactMap { $0.intValue }
         let draft = HabitDraft(name: name, kind: kind, everyMinutes: every, times: times.isEmpty ? [CommandCore.defaultHabitMinute] : times)
         let schedule = CommandCore.formatHabitSchedule(draft)
-        let doneToday = store.isHabitDone(habitId: id, daysAgo: 0)
+        let doneToday = store.isHabitDoneToday(habit)
+        let progress = store.habitTodayProgress(habit)
 
         return VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 12) {
@@ -240,9 +241,16 @@ struct HabitsView: View {
                     Text(name)
                         .font(theme.font(15, weight: .semibold))
                         .foregroundStyle(theme.fg)
-                    Text(schedule)
-                        .font(theme.mono(11))
-                        .foregroundStyle(theme.muted)
+                    HStack(spacing: 6) {
+                        Text(schedule)
+                            .font(theme.mono(11))
+                            .foregroundStyle(theme.muted)
+                        if progress.total > 1 {
+                            Text("· \(progress.done)/\(progress.total) today")
+                                .font(theme.mono(11))
+                                .foregroundStyle(progress.done >= progress.total ? theme.up : theme.accent)
+                        }
+                    }
                 }
 
                 Spacer()

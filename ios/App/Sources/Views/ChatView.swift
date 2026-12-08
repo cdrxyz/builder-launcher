@@ -9,8 +9,21 @@ struct ChatView: View {
     @State private var draft = ""
     @State private var showThreads = false
 
+    private struct IndexedChatMessage: Identifiable {
+        let id: String
+        let message: [String: JsonValue]
+    }
+
     private var messages: [[String: JsonValue]] {
         (store.currentChatThread?["messages"]?.arrayValue ?? []).compactMap { $0.objectValue }
+    }
+
+    private var indexedMessages: [IndexedChatMessage] {
+        let threadId = store.currentChatThread?["id"]?.stringValue ?? store.activeChatId
+        return messages.enumerated().map { idx, msg in
+            let role = msg["role"]?.stringValue ?? ""
+            return IndexedChatMessage(id: "\(threadId)-\(idx)-\(role)", message: msg)
+        }
     }
 
     private var hermesWebUrl: String {
@@ -32,8 +45,8 @@ struct ChatView: View {
                             .foregroundStyle(theme.muted)
                             .padding(.top, 20)
                     } else {
-                        ForEach(Array(messages.enumerated()), id: \.offset) { _, msg in
-                            messageBubble(msg)
+                        ForEach(indexedMessages) { entry in
+                            messageBubble(entry.message)
                         }
                     }
 
@@ -58,14 +71,17 @@ struct ChatView: View {
                     .lineLimit(1...4)
                     .padding(.horizontal, 12)
                     .padding(.vertical, 9)
-                    .background(theme.surface, in: RoundedRectangle(cornerRadius: 10))
-                    .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(theme.line, lineWidth: 1))
+                    .background(theme.surface, in: RoundedRectangle(cornerRadius: theme.fieldRadius, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: theme.fieldRadius, style: .continuous)
+                            .strokeBorder(theme.showsCardBorder ? theme.line : Color.clear, lineWidth: 1)
+                    )
 
                 Button(action: sendPrompt) {
                     Image(systemName: "paperplane.fill")
-                        .foregroundStyle(theme.bg)
+                        .foregroundStyle(theme.onAccent)
                         .frame(width: 38, height: 38)
-                        .background(theme.accent, in: RoundedRectangle(cornerRadius: 10))
+                        .background(theme.accent, in: RoundedRectangle(cornerRadius: theme.fieldRadius, style: .continuous))
                 }
                 .disabled(store.isAskingAI || draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             }
@@ -96,7 +112,7 @@ struct ChatView: View {
                 .padding(.horizontal, 10)
                 .padding(.vertical, 6)
                 .background(theme.surface, in: Capsule())
-                .overlay(Capsule().strokeBorder(theme.line, lineWidth: 1))
+                .overlay(Capsule().strokeBorder(theme.showsCardBorder ? theme.line : Color.clear, lineWidth: 1))
             }
 
             Button {
@@ -162,10 +178,16 @@ struct ChatView: View {
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(12)
-        .background(isUser ? theme.surfaceAlt : theme.surface, in: RoundedRectangle(cornerRadius: 12))
+        .background(
+            isUser ? theme.surfaceAlt : theme.surface,
+            in: RoundedRectangle(cornerRadius: theme.cardRadius, style: .continuous)
+        )
         .overlay(
-            RoundedRectangle(cornerRadius: 12)
-                .strokeBorder(isUser ? theme.accent.opacity(0.35) : theme.line, lineWidth: 1)
+            RoundedRectangle(cornerRadius: theme.cardRadius, style: .continuous)
+                .strokeBorder(
+                    isUser ? theme.accent.opacity(0.35) : (theme.showsCardBorder ? theme.line : Color.clear),
+                    lineWidth: 1
+                )
         )
     }
 
@@ -188,7 +210,7 @@ struct ChatView: View {
                 .padding(.top, 16)
 
                 List {
-                    ForEach(store.chatThreads, id: \.self) { thread in
+                    ForEach(store.chatThreads, id: \.stableId) { thread in
                         let id = thread["id"]?.stringValue ?? ""
                         let title = thread["title"]?.stringValue ?? "Chat"
                         let updated = thread["updatedAt"]?.int64Value ?? 0

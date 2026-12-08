@@ -464,7 +464,7 @@ object AiTools {
         val uri = runCatching { URI(absolute) }.getOrNull() ?: return ""
         val query = uri.rawQuery.orEmpty()
         val uddg = query.split('&').firstOrNull { it.startsWith("uddg=") }?.substringAfter("uddg=")
-        if (!uddg.isNullOrBlank()) return java.net.URLDecoder.decode(uddg, Charsets.UTF_8)
+        if (!uddg.isNullOrBlank()) return java.net.URLDecoder.decode(uddg, Charsets.UTF_8.name())
         if (uri.scheme.equals("https", true) && !uri.host.orEmpty().endsWith("duckduckgo.com")) return uri.toString()
         return ""
     }

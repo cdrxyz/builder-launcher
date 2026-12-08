@@ -17,6 +17,7 @@ import xyz.cdr.builderlauncher.data.AtomicFileWrite
 import xyz.cdr.builderlauncher.net.HttpClients
 import java.io.File
 import java.net.URLEncoder
+import java.util.concurrent.Executors
 
 class VideosRepository(
     context: Context,
@@ -25,6 +26,9 @@ class VideosRepository(
     private val appContext = context.applicationContext
     private val file = File(context.applicationContext.filesDir, "videos.json")
     private val json = Json { ignoreUnknownKeys = true; prettyPrint = true }
+    private val writer = Executors.newSingleThreadExecutor { runnable ->
+        Thread(runnable, "videos-store").apply { isDaemon = true }
+    }
     private val _videos = MutableStateFlow<List<SavedVideo>>(emptyList())
     val videos: StateFlow<List<SavedVideo>> = _videos.asStateFlow()
     private val _progress = MutableStateFlow<Map<String, VideoProgress>>(emptyMap())
@@ -201,6 +205,11 @@ class VideosRepository(
     }
 
     private fun persist() {
-        AtomicFileWrite.writeText(file, json.encodeToString(exportBackup()))
+        val snapshot = exportBackup()
+        val task = {
+            runCatching { AtomicFileWrite.writeText(file, json.encodeToString(snapshot)) }
+            Unit
+        }
+        if (AtomicFileWrite.isMainThread()) writer.execute(task) else writer.submit(task).get()
     }
 }

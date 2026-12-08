@@ -2,8 +2,24 @@ name: CI
 
 on:
   pull_request:
+    paths:
+      - "app/**"
+      - "gradle/**"
+      - "bin/**"
+      - "build.gradle.kts"
+      - "settings.gradle.kts"
+      - "gradle.properties"
+      - ".github/workflows/ci.yml"
   push:
     branches: [master]
+    paths:
+      - "app/**"
+      - "gradle/**"
+      - "bin/**"
+      - "build.gradle.kts"
+      - "settings.gradle.kts"
+      - "gradle.properties"
+      - ".github/workflows/ci.yml"
   workflow_dispatch:
 
 # One in-flight run per ref. A newer master push cancels an older
@@ -35,6 +51,7 @@ jobs:
           cache: "true"
 
       - name: Prepare keystore
+        if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
         env:
           ANDROID_KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_B64 }}
           SECRET_STORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
@@ -72,8 +89,8 @@ jobs:
             sleep $((n * 15))
           done
 
-      - name: Test and assemble
-        run: gradle :app:testDebugUnitTest :app:verifyPaparazziDebug :app:assembleRelease --no-daemon --stacktrace
+      - name: Test and verify Paparazzi
+        run: gradle :app:testDebugUnitTest :app:verifyPaparazziDebug --no-daemon --stacktrace
 
       - name: Upload Paparazzi failures
         if: failure()
@@ -83,7 +100,24 @@ jobs:
           path: app/build/paparazzi
           if-no-files-found: ignore
 
+      - name: Run Android Lint (advisory)
+        continue-on-error: true
+        run: gradle :app:lintDebug --no-daemon
+
+      - name: Upload Android Lint report
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: android-lint-report
+          path: app/build/reports/lint-results-debug.html
+          if-no-files-found: ignore
+
+      - name: Assemble signed release APK
+        if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+        run: gradle :app:assembleRelease --no-daemon --stacktrace
+
       - name: Stage APK
+        if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
         run: |
           set -euo pipefail
           mkdir -p dist
@@ -92,11 +126,13 @@ jobs:
           ls -la dist/builder-launcher-release.apk
 
       - uses: actions/upload-artifact@v7
+        if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
         with:
           name: builder-launcher-release
           path: dist/builder-launcher-release.apk
 
       - name: Publish GitHub Release
+        if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |

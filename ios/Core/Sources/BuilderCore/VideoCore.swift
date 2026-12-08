@@ -164,6 +164,7 @@ public struct YouTubeChannelVideo: Equatable, Hashable, Sendable {
     public let url: String
     public let title: String
     public let author: String
+    public let channelId: String
     public let publishedAt: Int64
     public let thumbnailUrl: String
 
@@ -172,6 +173,7 @@ public struct YouTubeChannelVideo: Equatable, Hashable, Sendable {
         url: String,
         title: String,
         author: String,
+        channelId: String = "",
         publishedAt: Int64,
         thumbnailUrl: String
     ) {
@@ -179,6 +181,7 @@ public struct YouTubeChannelVideo: Equatable, Hashable, Sendable {
         self.url = url
         self.title = title
         self.author = author
+        self.channelId = channelId
         self.publishedAt = publishedAt
         self.thumbnailUrl = thumbnailUrl
     }
@@ -901,6 +904,7 @@ public enum VideoCore {
                 url: canonicalVideoUrl(id),
                 title: videoTitle,
                 author: author,
+                channelId: feed.channelId,
                 publishedAt: publishedAt,
                 thumbnailUrl: thumb
             ))
@@ -1094,18 +1098,35 @@ public enum VideoCore {
         return VideoCaptions.decodeEntities(stripped).trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
+    private final class IsoDateParserBox: @unchecked Sendable {
+        private let lock = NSLock()
+        private let fractional: ISO8601DateFormatter
+        private let standard: ISO8601DateFormatter
+
+        init() {
+            let f1 = ISO8601DateFormatter()
+            f1.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+            self.fractional = f1
+            let f2 = ISO8601DateFormatter()
+            f2.formatOptions = [.withInternetDateTime]
+            self.standard = f2
+        }
+
+        func parseMs(_ raw: String) -> Int64 {
+            lock.lock()
+            defer { lock.unlock() }
+            if let date = fractional.date(from: raw) ?? standard.date(from: raw) {
+                return max(0, Int64((date.timeIntervalSince1970 * 1000.0).rounded()))
+            }
+            return 0
+        }
+    }
+
+    private static let isoDateParser = IsoDateParserBox()
+
     private static func parseIsoDateMs(_ raw: String) -> Int64 {
         guard !raw.isEmpty else { return 0 }
-        let formatter = ISO8601DateFormatter()
-        formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        if let date = formatter.date(from: raw) {
-            return max(0, Int64((date.timeIntervalSince1970 * 1000.0).rounded()))
-        }
-        formatter.formatOptions = [.withInternetDateTime]
-        if let date = formatter.date(from: raw) {
-            return max(0, Int64((date.timeIntervalSince1970 * 1000.0).rounded()))
-        }
-        return 0
+        return isoDateParser.parseMs(raw)
     }
 
     // MARK: - Regex Helpers (UTF-16 safe)

@@ -44,12 +44,29 @@ public enum VaultMerge {
         ])
     }
 
+    private final class MonotonicIdCounter: @unchecked Sendable {
+        private let lock = NSLock()
+        private var value: UInt64 = 0
+
+        func next() -> UInt64 {
+            lock.lock()
+            value &+= 1
+            let out = value
+            lock.unlock()
+            return out
+        }
+    }
+
+    private static let idCounter = MonotonicIdCounter()
+
     public static func currentEpochMs() -> Int64 {
         Int64((Date().timeIntervalSince1970 * 1000.0).rounded())
     }
 
     public static func newId(nowMs: Int64 = currentEpochMs()) -> String {
-        String(nowMs, radix: 36)
+        let seq = idCounter.next()
+        let rand = UInt16.random(in: 0...UInt16.max)
+        return "\(String(nowMs, radix: 36))-\(String(seq, radix: 36))\(String(format: "%04x", rand))"
     }
 
     public static func touchExported(_ doc: JsonValue, nowMs: Int64) -> JsonValue {
@@ -316,12 +333,18 @@ public enum VaultMerge {
         return touchExported(.object(doc), nowMs: nowMs)
     }
 
-    public static func addNote(_ docVal: JsonValue, title: String, nowMs: Int64 = currentEpochMs()) -> JsonValue {
+    public static func addNote(
+        _ docVal: JsonValue,
+        title: String,
+        id: String? = nil,
+        nowMs: Int64 = currentEpochMs()
+    ) -> JsonValue {
         var doc = obj(docVal)
         let heading = title.trimmingCharacters(in: .whitespacesAndNewlines)
         let text = heading.isEmpty ? "# " : (heading.hasPrefix("#") ? heading : "# \(heading)")
+        let noteId = (id?.isEmpty == false) ? id! : newId(nowMs: nowMs)
         let item: JsonValue = .object([
-            "id": .string(newId(nowMs: nowMs)),
+            "id": .string(noteId),
             "kind": .string("note"),
             "text": .string(text),
             "createdAt": .number(Double(nowMs)),
@@ -1548,7 +1571,33 @@ public enum VaultMerge {
         var merged = previous
         for (k, v) in incoming { merged[k] = v }
 
-        let keys = ["apiKey", "oauthAccess", "oauthRefresh", "oauthAccount", "oauthExpiresAtEpochMs"]
+        let olderProvider = (previous["provider"]?.stringValue ?? "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .uppercased()
+        let newerProvider = (incoming["provider"]?.stringValue ?? "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .uppercased()
+        let switchedProvider = !olderProvider.isEmpty && !newerProvider.isEmpty && olderProvider != newerProvider
+
+        let keys = [
+            "apiKey",
+            "oauthAccess",
+            "oauthRefresh",
+            "oauthAccount",
+            "oauthExpiresAt",
+            "oauthExpiresAtEpochMs",
+        ]
+        if switchedProvider {
+            for key in keys {
+                if let incomingValue = incoming[key] {
+                    merged[key] = incomingValue
+                } else {
+                    merged.removeValue(forKey: key)
+                }
+            }
+            return merged
+        }
+
         for key in keys {
             let incomingValue = incoming[key]
             let blank: Bool
@@ -1556,7 +1605,9 @@ public enum VaultMerge {
                 blank = true
             } else if case .string(let s) = incomingValue, s.isEmpty {
                 blank = true
-            } else if key == "oauthExpiresAtEpochMs", case .number(let n) = incomingValue, n == 0 {
+            } else if (key == "oauthExpiresAtEpochMs" || key == "oauthExpiresAt"),
+                      case .number(let n) = incomingValue, n == 0
+            {
                 blank = true
             } else {
                 blank = false

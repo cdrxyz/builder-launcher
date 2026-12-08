@@ -116,24 +116,13 @@ bool Backend::addWatched(const QString &symbol, const QString &name, const QStri
         rebuild();
         return false;
     }
-    QJsonObject item;
-    item.insert(QStringLiteral("symbol"), found);
-    item.insert(QStringLiteral("name"), name.trimmed().isEmpty() ? found : name.trimmed());
-    item.insert(QStringLiteral("exchange"), exchange.trimmed());
-    item.insert(QStringLiteral("addedAt"), double(QDateTime::currentMSecsSinceEpoch()));
-    QJsonArray nextList;
-    nextList.append(item);
-    for (const auto &value : list)
-        nextList.append(value);
-    auto next = m_doc;
-    auto deletedWatchAt = next.value(QStringLiteral("deletedWatchAt")).toObject();
-    deletedWatchAt.remove(found.toUpper());
-    next.insert(QStringLiteral("watchlist"), nextList);
-    next.insert(QStringLiteral("deletedWatchAt"), deletedWatchAt);
-    m_selected = 0;
+    const qint64 now = QDateTime::currentMSecsSinceEpoch();
+    const auto next = addTicker(m_doc, found, name, exchange, now);
+    const auto nextList = next.value(QStringLiteral("watchlist")).toArray();
+    m_selected = (stockInsert() == QLatin1String("BOTTOM") && !nextList.isEmpty()) ? int(nextList.size()) - 1 : 0;
     clearDraft();
     setStatus({});
-    mutate(touchExported(next, QDateTime::currentMSecsSinceEpoch()));
+    mutate(next);
     refreshQuotes();
     return true;
 }
@@ -159,6 +148,7 @@ void Backend::removeWatched(const QString &symbol) {
     deletedWatchAt.insert(id.toUpper(), double(now));
     next.insert(QStringLiteral("watchlist"), kept);
     next.insert(QStringLiteral("deletedWatchAt"), deletedWatchAt);
+    cancelQuoteRefresh();
     mutate(touchExported(next, now));
 }
 
@@ -239,58 +229,62 @@ void Backend::searchPodcast(const QString &query) {
 
 void Backend::subscribeShow(const QString &feedUrl, const QString &title, const QString &author) {
     setStatus(tr("Subscribing…"));
-    m_http.request(QStringLiteral("GET"), QUrl(m_api + QStringLiteral("/api/feed?url=") + QString::fromUtf8(QUrl::toPercentEncoding(feedUrl))),
-                   {}, m_token, [this, feedUrl, title, author](int status, const QByteArray &body, const QString &error) {
-                       if (status < 200 || status >= 300) {
-                           setStatus(error.isEmpty() ? tr("Could not read that feed.") : error);
-                           return;
-                       }
-                       auto pods = m_doc.value(QStringLiteral("podcasts")).toObject();
-                       auto shows = pods.value(QStringLiteral("shows")).toArray();
-                       QJsonArray kept;
-                       for (const auto &value : shows)
-                           if (value.toObject().value(QStringLiteral("feedUrl")).toString().compare(feedUrl, Qt::CaseInsensitive) != 0)
-                               kept.append(value);
-                       QJsonObject show;
-                       show.insert(QStringLiteral("feedUrl"), feedUrl);
-                       show.insert(QStringLiteral("title"), title);
-                       show.insert(QStringLiteral("author"), author);
-                       show.insert(QStringLiteral("episodeOrder"), QStringLiteral("NEWEST"));
-                       show.insert(QStringLiteral("subscribedAt"), double(QDateTime::currentMSecsSinceEpoch()));
-                       show.insert(QStringLiteral("lastCheckedAt"), double(QDateTime::currentMSecsSinceEpoch()));
-                       kept.prepend(show);
-                       QJsonArray episodes;
-                       for (const auto &value : pods.value(QStringLiteral("episodes")).toArray()) {
-                           const auto episode = value.toObject();
-                           const QString showId =
-                               episode.value(QStringLiteral("showId")).toString(episode.value(QStringLiteral("feedUrl")).toString());
-                           if (showId.compare(feedUrl, Qt::CaseInsensitive) != 0)
-                               episodes.append(episode);
-                       }
-                       for (const auto &value : parseFeedEpisodes(body, feedUrl))
-                           episodes.append(value);
-                       auto deletedShowAt = pods.value(QStringLiteral("deletedShowAt")).toObject();
-                       deletedShowAt.remove(feedUrl.toLower());
-                       pods.insert(QStringLiteral("shows"), kept);
-                       pods.insert(QStringLiteral("episodes"), episodes);
-                       pods.insert(QStringLiteral("deletedShowAt"), deletedShowAt);
-                       auto next = m_doc;
-                       next.insert(QStringLiteral("podcasts"), pods);
-                       mutate(touchExported(next, QDateTime::currentMSecsSinceEpoch()));
-                       ++m_searchGen;
-                       m_showPodcastHits = false;
-                       m_podcastHits.clear();
-                       m_detailId = feedUrl;
-                       m_page = QStringLiteral("show");
-                       m_prompt = QStringLiteral(">");
-                       rebuild();
-                   });
+    apiBytes(QStringLiteral("GET"),
+             QStringLiteral("/api/feed?url=") + QString::fromUtf8(QUrl::toPercentEncoding(feedUrl)), {},
+             QByteArrayLiteral("application/rss+xml, application/atom+xml, application/xml, text/xml, */*"), true,
+             [this, feedUrl, title, author](QByteArray body, QString error) {
+                 if (!error.isEmpty()) {
+                     setStatus(error.isEmpty() ? tr("Could not read that feed.") : error);
+                     return;
+                 }
+                 auto pods = m_doc.value(QStringLiteral("podcasts")).toObject();
+                 auto shows = pods.value(QStringLiteral("shows")).toArray();
+                 QJsonArray kept;
+                 for (const auto &value : shows)
+                     if (value.toObject().value(QStringLiteral("feedUrl")).toString().compare(feedUrl, Qt::CaseInsensitive) != 0)
+                         kept.append(value);
+                 QJsonObject show;
+                 show.insert(QStringLiteral("feedUrl"), feedUrl);
+                 show.insert(QStringLiteral("title"), title);
+                 show.insert(QStringLiteral("author"), author);
+                 show.insert(QStringLiteral("episodeOrder"), QStringLiteral("NEWEST"));
+                 show.insert(QStringLiteral("subscribedAt"), double(QDateTime::currentMSecsSinceEpoch()));
+                 show.insert(QStringLiteral("lastCheckedAt"), double(QDateTime::currentMSecsSinceEpoch()));
+                 kept.prepend(show);
+                 QJsonArray episodes;
+                 for (const auto &value : pods.value(QStringLiteral("episodes")).toArray()) {
+                     const auto episode = value.toObject();
+                     const QString showId =
+                         episode.value(QStringLiteral("showId")).toString(episode.value(QStringLiteral("feedUrl")).toString());
+                     if (showId.compare(feedUrl, Qt::CaseInsensitive) != 0)
+                         episodes.append(episode);
+                 }
+                 for (const auto &value : parseFeedEpisodes(body, feedUrl))
+                     episodes.append(value);
+                 auto deletedShowAt = pods.value(QStringLiteral("deletedShowAt")).toObject();
+                 deletedShowAt.remove(feedUrl.toLower());
+                 pods.insert(QStringLiteral("shows"), kept);
+                 pods.insert(QStringLiteral("episodes"), episodes);
+                 pods.insert(QStringLiteral("deletedShowAt"), deletedShowAt);
+                 auto next = m_doc;
+                 next.insert(QStringLiteral("podcasts"), pods);
+                 mutate(touchExported(next, QDateTime::currentMSecsSinceEpoch()));
+                 ++m_searchGen;
+                 m_showPodcastHits = false;
+                 m_podcastHits.clear();
+                 m_detailId = feedUrl;
+                 m_page = QStringLiteral("show");
+                 m_prompt = QStringLiteral(">");
+                 rebuild();
+             });
 }
 
 void Backend::setWeatherPlace(const QString &query) {
     const QString place = query.trimmed();
     if (place.isEmpty())
         return;
+    ++m_weatherSearchGen;
+    m_weatherPlaceHits.clear();
     setStatus(tr("Looking up %1…").arg(place));
     api(QStringLiteral("GET"), QStringLiteral("/api/weather/search?q=") + QString::fromUtf8(QUrl::toPercentEncoding(place)), {}, true,
         [this, place](QJsonObject body, QString error) {
@@ -314,6 +308,71 @@ void Backend::setWeatherPlace(const QString &query) {
             mutate(touchExported(next, QDateTime::currentMSecsSinceEpoch()));
             refreshWeather();
         });
+}
+
+void Backend::searchWeatherPlaces(const QString &query) {
+    const QString clean = query.trimmed();
+    const int gen = ++m_weatherSearchGen;
+    if (clean.isEmpty()) {
+        if (!m_weatherPlaceHits.isEmpty()) {
+            m_weatherPlaceHits.clear();
+            emit changed();
+        }
+        return;
+    }
+    setStatus(tr("Searching places…"));
+    api(QStringLiteral("GET"), QStringLiteral("/api/weather/search?q=") + QString::fromUtf8(QUrl::toPercentEncoding(clean)), {}, true,
+        [this, gen](QJsonObject body, QString error) {
+            if (gen != m_weatherSearchGen)
+                return;
+            m_weatherPlaceHits.clear();
+            if (!error.isEmpty()) {
+                setStatus(error);
+                emit changed();
+                return;
+            }
+            const auto results = body.value(QStringLiteral("results")).toArray();
+            for (int i = 0; i < results.size() && i < 6; ++i) {
+                const auto hit = results.at(i).toObject();
+                const QString name = hit.value(QStringLiteral("name")).toString().trimmed();
+                if (name.isEmpty())
+                    continue;
+                QStringList parts = {name};
+                const QString admin1 = hit.value(QStringLiteral("admin1")).toString().trimmed();
+                const QString country = hit.value(QStringLiteral("country")).toString().trimmed();
+                if (!admin1.isEmpty() && admin1.compare(name, Qt::CaseInsensitive) != 0)
+                    parts.append(admin1);
+                if (!country.isEmpty())
+                    parts.append(country);
+                m_weatherPlaceHits.append(QVariantMap{
+                    {QStringLiteral("name"), name},
+                    {QStringLiteral("label"), parts.join(QStringLiteral(", "))},
+                    {QStringLiteral("lat"), hit.value(QStringLiteral("latitude")).toDouble()},
+                    {QStringLiteral("lon"), hit.value(QStringLiteral("longitude")).toDouble()},
+                });
+            }
+            setStatus(m_weatherPlaceHits.isEmpty() ? tr("No place matches.") : QString());
+            emit changed();
+        });
+}
+
+void Backend::pickWeatherPlace(int index) {
+    if (index < 0 || index >= m_weatherPlaceHits.size())
+        return;
+    const auto hit = m_weatherPlaceHits.at(index).toMap();
+    const QString name = hit.value(QStringLiteral("name")).toString().trimmed();
+    if (name.isEmpty())
+        return;
+    ++m_weatherSearchGen;
+    m_weatherPlaceHits.clear();
+    auto settings = m_doc.value(QStringLiteral("settings")).toObject();
+    settings.insert(QStringLiteral("weatherPlace"), name);
+    settings.insert(QStringLiteral("weatherLat"), hit.value(QStringLiteral("lat")).toDouble());
+    settings.insert(QStringLiteral("weatherLon"), hit.value(QStringLiteral("lon")).toDouble());
+    auto next = m_doc;
+    next.insert(QStringLiteral("settings"), settings);
+    mutate(touchExported(next, QDateTime::currentMSecsSinceEpoch()));
+    refreshWeather();
 }
 
 void Backend::refreshWeather(bool quiet) {
@@ -367,15 +426,21 @@ void Backend::pumpFeeds() {
         return;
     }
     m_feedBusy = true;
+    const int auth = m_authGen;
     const QString feedUrl = m_feedQueue.takeFirst();
-    m_http.request(QStringLiteral("GET"),
-                   QUrl(m_api + QStringLiteral("/api/feed?url=") + QString::fromUtf8(QUrl::toPercentEncoding(feedUrl))), {}, m_token,
-                   [this, feedUrl](int status, const QByteArray &body, const QString &) {
-                       m_feedBusy = false;
-                       if (status >= 200 && status < 300)
-                           storeFeed(feedUrl, body);
-                       pumpFeeds();
-                   });
+    apiBytes(QStringLiteral("GET"),
+             QStringLiteral("/api/feed?url=") + QString::fromUtf8(QUrl::toPercentEncoding(feedUrl)), {},
+             QByteArrayLiteral("application/rss+xml, application/atom+xml, application/xml, text/xml, */*"), true,
+             [this, feedUrl, auth](QByteArray body, QString error) {
+                 m_feedBusy = false;
+                 if (auth != m_authGen) {
+                     m_feedQueue.clear();
+                     return;
+                 }
+                 if (error.isEmpty() && !body.isEmpty())
+                     storeFeed(feedUrl, body);
+                 pumpFeeds();
+             });
 }
 
 void Backend::storeFeed(const QString &feedUrl, const QByteArray &xml) {
@@ -414,26 +479,50 @@ void Backend::storeFeed(const QString &feedUrl, const QByteArray &xml) {
         rebuild();
 }
 
+void Backend::cancelQuoteRefresh() {
+    ++m_quotesGen;
+    m_quoteQueue.clear();
+    m_quotesInFlight = 0;
+}
+
 void Backend::refreshQuotes() {
+    cancelQuoteRefresh();
     if (m_token == QLatin1String("demo"))
         return;
+    QSet<QString> seen;
     const auto list = m_doc.value(QStringLiteral("watchlist")).toArray();
     for (const auto &value : list) {
         const QString symbol = value.toObject().value(QStringLiteral("symbol")).toString().trimmed().toUpper();
-        if (symbol.isEmpty())
+        if (symbol.isEmpty() || seen.contains(symbol))
             continue;
+        seen.insert(symbol);
+        m_quoteQueue.append(symbol);
+    }
+    pumpQuotes(m_quotesGen);
+}
+
+void Backend::pumpQuotes(int gen) {
+    constexpr int kMaxConcurrentQuotes = 4;
+    const int auth = m_authGen;
+    while (gen == m_quotesGen && m_quotesInFlight < kMaxConcurrentQuotes && !m_quoteQueue.isEmpty()) {
+        const QString symbol = m_quoteQueue.takeFirst();
+        ++m_quotesInFlight;
         api(QStringLiteral("GET"),
             QStringLiteral("/api/yahoo/chart?symbol=%1&range=1d&interval=1d").arg(QString::fromUtf8(QUrl::toPercentEncoding(symbol))), {},
-            true, [this, symbol](QJsonObject body, QString error) {
-                if (!error.isEmpty())
+            true, [this, symbol, gen, auth](QJsonObject body, QString error) {
+                if (gen != m_quotesGen || auth != m_authGen)
                     return;
-                const Quote quote = quoteFromChart(body);
-                if (!quote.ok)
-                    return;
-                m_quotes.insert(symbol, quote);
-                scheduleBar();
-                if (m_page == QLatin1String("stocks") || m_page == QLatin1String("home"))
-                    rebuild();
+                m_quotesInFlight = qMax(0, m_quotesInFlight - 1);
+                if (error.isEmpty()) {
+                    const Quote quote = quoteFromChart(body);
+                    if (quote.ok) {
+                        m_quotes.insert(symbol, quote);
+                        scheduleBar();
+                        if (m_page == QLatin1String("stocks") || m_page == QLatin1String("home"))
+                            rebuild();
+                    }
+                }
+                pumpQuotes(gen);
             });
     }
 }

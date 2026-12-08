@@ -11,6 +11,7 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QSaveFile>
+#include <QStandardPaths>
 #include <QUrl>
 #include <QUrlQuery>
 #include <algorithm>
@@ -146,15 +147,16 @@ void Backend::setSponsorBlockEnabled(bool on) {
     }
 }
 
-void Backend::toggleCaptions() {
-    const bool nextOn = !captionsEnabled();
+void Backend::setCaptionsEnabled(bool on) {
+    if (captionsEnabled() == on)
+        return;
     auto settings = m_doc.value(QStringLiteral("settings")).toObject();
-    settings.insert(QStringLiteral("captionsEnabled"), nextOn);
+    settings.insert(QStringLiteral("captionsEnabled"), on);
     auto next = m_doc;
     next.insert(QStringLiteral("settings"), settings);
     mutate(touchExported(next, QDateTime::currentMSecsSinceEpoch()));
 
-    if (!nextOn) {
+    if (!on) {
         m_activeCaptionText.clear();
         emit playbackChanged();
         return;
@@ -172,6 +174,10 @@ void Backend::toggleCaptions() {
         fetchCaptionTrack(*track);
     }
     emit playbackChanged();
+}
+
+void Backend::toggleCaptions() {
+    setCaptionsEnabled(!captionsEnabled());
 }
 
 void Backend::selectCaptionTrack(const QString &lang) {
@@ -526,6 +532,34 @@ void Backend::rebuildChannelFeedList() {
     }
 }
 
+void Backend::cancelVideoDownload() {
+    if (!m_videoDownloading && !m_ytDlpDownloadProc && m_videoDownloadHttpId == 0)
+        return;
+    ++m_videoDownloadGen;
+    if (m_ytDlpDownloadProc) {
+        m_ytDlpDownloadProc->disconnect(this);
+        m_ytDlpDownloadProc->kill();
+        m_ytDlpDownloadProc->deleteLater();
+        m_ytDlpDownloadProc = nullptr;
+    }
+    if (m_videoDownloadHttpId != 0) {
+        const quint64 id = m_videoDownloadHttpId;
+        m_videoDownloadHttpId = 0;
+        m_http.cancel(id);
+    }
+    if (!m_downloadingVideoId.isEmpty()) {
+        const QString targetPath = localVideoPath(m_downloadingVideoId);
+        if (!targetPath.isEmpty()) {
+            QFile::remove(targetPath + QStringLiteral(".part"));
+            QFile::remove(targetPath + QStringLiteral(".part.mp4"));
+        }
+    }
+    m_videoDownloading = false;
+    m_downloadingVideoId.clear();
+    setStatus(tr("Download canceled."));
+    emit playbackChanged();
+}
+
 void Backend::downloadCurrentVideo() {
     if (m_videoId.isEmpty() || m_videoDownloading)
         return;
@@ -559,17 +593,34 @@ void Backend::downloadCurrentVideo() {
                 m_ytDlpDownloadProc->deleteLater();
                 m_ytDlpDownloadProc = nullptr;
             }
-            const QString partPath = targetPath + QStringLiteral(".part");
-            QFile::remove(partPath);
+            const bool hasFfmpeg = !QStandardPaths::findExecutable(QStringLiteral("ffmpeg")).isEmpty();
+            const QString partPath = targetPath + (hasFfmpeg ? QStringLiteral(".part.mp4") : QStringLiteral(".part"));
+            QFile::remove(targetPath + QStringLiteral(".part"));
+            QFile::remove(targetPath + QStringLiteral(".part.mp4"));
             auto *proc = new QProcess(this);
             m_ytDlpDownloadProc = proc;
+            auto handled = std::make_shared<bool>(false);
+            auto *timer = new QTimer(proc);
+            timer->setSingleShot(true);
+            connect(timer, &QTimer::timeout, proc, [proc] { proc->kill(); });
+            timer->start(120000);
+            connect(proc, &QProcess::readyReadStandardOutput, timer, [timer] { timer->start(120000); });
+            connect(proc, &QProcess::readyReadStandardError, timer, [timer] { timer->start(120000); });
             connect(proc, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished), this,
-                    [this, proc, yt, targetPath, partPath, fallbackUrl, gen](int exitCode, QProcess::ExitStatus exitStatus) {
+                    [this, proc, timer, handled, yt, targetPath, partPath, fallbackUrl, gen](
+                        int exitCode, QProcess::ExitStatus exitStatus) {
+                        if (*handled)
+                            return;
+                        *handled = true;
+                        timer->stop();
+                        proc->disconnect(this);
                         if (m_ytDlpDownloadProc == proc)
                             m_ytDlpDownloadProc = nullptr;
                         proc->deleteLater();
-                        if (gen != m_videoDownloadGen)
+                        if (gen != m_videoDownloadGen) {
+                            QFile::remove(partPath);
                             return;
+                        }
                         if (exitStatus == QProcess::NormalExit && exitCode == 0 && QFileInfo(partPath).size() > 0) {
                             QFile::remove(targetPath);
                             if (QFile::rename(partPath, targetPath)) {
@@ -593,10 +644,14 @@ void Backend::downloadCurrentVideo() {
                         emit playbackChanged();
                     });
             connect(proc, &QProcess::errorOccurred, this,
-                    [this, proc, yt, targetPath, partPath, fallbackUrl, gen](QProcess::ProcessError) {
-                        if (m_ytDlpDownloadProc != proc)
+                    [this, proc, timer, handled, yt, targetPath, partPath, fallbackUrl, gen](QProcess::ProcessError) {
+                        if (*handled)
                             return;
-                        m_ytDlpDownloadProc = nullptr;
+                        *handled = true;
+                        timer->stop();
+                        proc->disconnect(this);
+                        if (m_ytDlpDownloadProc == proc)
+                            m_ytDlpDownloadProc = nullptr;
                         proc->deleteLater();
                         QFile::remove(partPath);
                         if (gen != m_videoDownloadGen)
@@ -610,10 +665,17 @@ void Backend::downloadCurrentVideo() {
                         setStatus(tr("Could not download video."));
                         emit playbackChanged();
                     });
-            proc->start(ytdlp, {QStringLiteral("-f"), QStringLiteral("best[ext=mp4]/best"),
-                                QStringLiteral("--no-playlist"), QStringLiteral("--no-warnings"),
-                                QStringLiteral("-o"), partPath,
-                                QStringLiteral("https://www.youtube.com/watch?v=") + yt});
+            QStringList args;
+            if (hasFfmpeg) {
+                args << QStringLiteral("-f")
+                     << QStringLiteral("bestvideo[height<=1080][ext=mp4]+bestaudio[ext=m4a]/best[ext=mp4]/best")
+                     << QStringLiteral("--merge-output-format") << QStringLiteral("mp4");
+            } else {
+                args << QStringLiteral("-f") << QStringLiteral("best[ext=mp4]/best");
+            }
+            args << QStringLiteral("--no-playlist") << QStringLiteral("--no-warnings") << QStringLiteral("--newline")
+                 << QStringLiteral("-o") << partPath << QStringLiteral("https://www.youtube.com/watch?v=") + yt;
+            proc->start(ytdlp, args);
             return;
         }
     }
@@ -632,40 +694,67 @@ void Backend::downloadVideoDirectHttp(const QString &youtubeId, const QString &u
     Q_UNUSED(youtubeId);
     const QString partPath = targetPath + QStringLiteral(".part");
     QFile::remove(partPath);
-    m_http.request(QStringLiteral("GET"), QUrl(url), {}, {}, QByteArrayLiteral("*/*"), 180000, nullptr,
-                   [this, targetPath, partPath, gen](int status, const QString &, const QByteArray &payload,
-                                                     const QString &transport) {
-                       if (gen != m_videoDownloadGen)
-                           return;
-                       m_videoDownloading = false;
-                       m_downloadingVideoId.clear();
-                       if (status < 200 || status >= 300 || payload.isEmpty()) {
-                           QFile::remove(partPath);
-                           setStatus(transport.isEmpty() ? tr("Could not download video.") : transport);
-                           emit playbackChanged();
-                           return;
-                       }
-                       QFile part(partPath);
-                       if (!part.open(QIODevice::WriteOnly) || part.write(payload) != payload.size() || !part.flush()) {
-                           part.close();
-                           QFile::remove(partPath);
-                           setStatus(tr("Could not save video."));
-                           emit playbackChanged();
-                           return;
-                       }
-                       part.close();
-                       QFile::remove(targetPath);
-                       if (!QFile::rename(partPath, targetPath)) {
-                           QFile::remove(partPath);
-                           setStatus(tr("Could not save video."));
-                           emit playbackChanged();
-                           return;
-                       }
-                       setStatus(tr("Video saved offline."));
-                       emit playbackChanged();
-                       if (m_page == QLatin1String("videos"))
-                           rebuild();
-                   });
+    auto part = std::make_shared<QFile>(partPath);
+    if (!part->open(QIODevice::WriteOnly)) {
+        m_videoDownloading = false;
+        m_downloadingVideoId.clear();
+        setStatus(tr("Could not save video."));
+        emit playbackChanged();
+        return;
+    }
+    auto bytesWritten = std::make_shared<qint64>(0);
+    auto writeFailed = std::make_shared<bool>(false);
+    m_videoDownloadHttpId = m_http.request(
+        QStringLiteral("GET"), QUrl(url), {}, {}, QByteArrayLiteral("*/*"), 60000,
+        [this, part, bytesWritten, writeFailed, gen](const QByteArray &chunk) {
+            if (gen != m_videoDownloadGen || *writeFailed)
+                return;
+            if (chunk.isEmpty())
+                return;
+            if (part->write(chunk) != chunk.size()) {
+                *writeFailed = true;
+                return;
+            }
+            *bytesWritten += chunk.size();
+        },
+        [this, part, bytesWritten, writeFailed, targetPath, partPath, gen](
+            int status, const QString &, const QByteArray &, const QString &transport) {
+            m_videoDownloadHttpId = 0;
+            if (part->isOpen()) {
+                part->flush();
+                part->close();
+            }
+            if (gen != m_videoDownloadGen) {
+                QFile::remove(partPath);
+                return;
+            }
+            m_videoDownloading = false;
+            m_downloadingVideoId.clear();
+            if (*writeFailed) {
+                QFile::remove(partPath);
+                setStatus(tr("Could not save video."));
+                emit playbackChanged();
+                return;
+            }
+            if (status < 200 || status >= 300 || *bytesWritten <= 0) {
+                QFile::remove(partPath);
+                setStatus(transport.isEmpty() ? tr("Could not download video.") : transport);
+                emit playbackChanged();
+                return;
+            }
+            QFile::remove(targetPath);
+            if (!QFile::rename(partPath, targetPath)) {
+                QFile::remove(partPath);
+                setStatus(tr("Could not save video."));
+                emit playbackChanged();
+                return;
+            }
+            setStatus(tr("Video saved offline."));
+            emit playbackChanged();
+            if (m_page == QLatin1String("videos"))
+                rebuild();
+        },
+        {}, {}, false);
 }
 
 void Backend::deleteDownloadedVideo(const QString &videoId) {
@@ -674,6 +763,7 @@ void Backend::deleteDownloadedVideo(const QString &videoId) {
         return;
     QFile::remove(path);
     QFile::remove(path + QStringLiteral(".part"));
+    QFile::remove(path + QStringLiteral(".part.mp4"));
     setStatus(tr("Removed offline video."));
     emit playbackChanged();
     if (m_page == QLatin1String("videos"))
@@ -772,12 +862,18 @@ void Backend::resolveVideo(const QString &id) {
         if (!ytdlp.isEmpty()) {
             auto *proc = new QProcess(this);
             m_ytDlpResolveProc = proc;
+            auto handled = std::make_shared<bool>(false);
             auto *timer = new QTimer(proc);
             timer->setSingleShot(true);
             connect(timer, &QTimer::timeout, proc, [proc] { proc->kill(); });
             timer->start(20000);
             connect(proc, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished), this,
-                    [this, proc, id, youtube, gen](int exitCode, QProcess::ExitStatus exitStatus) {
+                    [this, proc, timer, handled, id, youtube, gen](int exitCode, QProcess::ExitStatus exitStatus) {
+                        if (*handled)
+                            return;
+                        *handled = true;
+                        timer->stop();
+                        proc->disconnect(this);
                         const QByteArray stdoutData = proc->readAllStandardOutput();
                         if (m_ytDlpResolveProc == proc)
                             m_ytDlpResolveProc = nullptr;
@@ -793,15 +889,20 @@ void Backend::resolveVideo(const QString &id) {
                         }
                         resolveVideoInnerTube(id, youtube, gen);
                     });
-            connect(proc, &QProcess::errorOccurred, this, [this, proc, id, youtube, gen](QProcess::ProcessError) {
-                if (m_ytDlpResolveProc != proc)
-                    return;
-                m_ytDlpResolveProc = nullptr;
-                proc->deleteLater();
-                if (gen != m_videoResolveGen)
-                    return;
-                resolveVideoInnerTube(id, youtube, gen);
-            });
+            connect(proc, &QProcess::errorOccurred, this,
+                    [this, proc, timer, handled, id, youtube, gen](QProcess::ProcessError) {
+                        if (*handled)
+                            return;
+                        *handled = true;
+                        timer->stop();
+                        proc->disconnect(this);
+                        if (m_ytDlpResolveProc == proc)
+                            m_ytDlpResolveProc = nullptr;
+                        proc->deleteLater();
+                        if (gen != m_videoResolveGen)
+                            return;
+                        resolveVideoInnerTube(id, youtube, gen);
+                    });
             proc->start(ytdlp, {QStringLiteral("--dump-single-json"), QStringLiteral("--no-playlist"),
                                 QStringLiteral("--no-warnings"),
                                 QStringLiteral("https://www.youtube.com/watch?v=") + youtube});
@@ -816,18 +917,22 @@ void Backend::resolveVideo(const QString &id) {
 void Backend::resolveVideoInnerTube(const QString &id, const QString &youtubeId, int gen) {
     const auto attempts = VideoExtractor::innerTubePlayerAttempts(youtubeId, m_innerTubeBase);
     auto step = std::make_shared<std::function<void(int)>>();
-    *step = [this, id, youtubeId, gen, attempts, step](int index) {
+    std::weak_ptr<std::function<void(int)>> weakStep = step;
+    *step = [this, id, youtubeId, gen, attempts, weakStep](int index) {
         if (gen != m_videoResolveGen)
             return;
         if (index >= attempts.size()) {
             resolveVideoWorker(id, youtubeId, gen);
             return;
         }
+        auto nextStep = weakStep.lock();
+        if (!nextStep)
+            return;
         const auto &req = attempts.at(index);
         m_http.request(QStringLiteral("POST"), req.url, req.body, {}, QByteArrayLiteral("application/json"), 15000,
                        nullptr,
-                       [this, id, gen, index, step](int status, const QString &, const QByteArray &payload,
-                                                    const QString &) {
+                       [this, id, gen, index, nextStep](int status, const QString &, const QByteArray &payload,
+                                                        const QString &) {
                            if (gen != m_videoResolveGen)
                                return;
                            if (status >= 200 && status < 300) {
@@ -837,7 +942,7 @@ void Backend::resolveVideoInnerTube(const QString &id, const QString &youtubeId,
                                    return;
                                }
                            }
-                           (*step)(index + 1);
+                           (*nextStep)(index + 1);
                        },
                        req.userAgent);
     };
@@ -1133,12 +1238,18 @@ void Backend::searchVideos(const QString &query) {
         if (!ytdlp.isEmpty()) {
             auto *proc = new QProcess(this);
             m_ytDlpSearchProc = proc;
+            auto handled = std::make_shared<bool>(false);
             auto *timer = new QTimer(proc);
             timer->setSingleShot(true);
             connect(timer, &QTimer::timeout, proc, [proc] { proc->kill(); });
             timer->start(20000);
             connect(proc, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished), this,
-                    [this, proc, trimmed, gen](int exitCode, QProcess::ExitStatus exitStatus) {
+                    [this, proc, timer, handled, trimmed, gen](int exitCode, QProcess::ExitStatus exitStatus) {
+                        if (*handled)
+                            return;
+                        *handled = true;
+                        timer->stop();
+                        proc->disconnect(this);
                         const QByteArray stdoutData = proc->readAllStandardOutput();
                         if (m_ytDlpSearchProc == proc)
                             m_ytDlpSearchProc = nullptr;
@@ -1170,15 +1281,20 @@ void Backend::searchVideos(const QString &query) {
                         }
                         searchVideosInnerTube(trimmed, gen);
                     });
-            connect(proc, &QProcess::errorOccurred, this, [this, proc, trimmed, gen](QProcess::ProcessError) {
-                if (m_ytDlpSearchProc != proc)
-                    return;
-                m_ytDlpSearchProc = nullptr;
-                proc->deleteLater();
-                if (gen != m_videoSearchGen)
-                    return;
-                searchVideosInnerTube(trimmed, gen);
-            });
+            connect(proc, &QProcess::errorOccurred, this,
+                    [this, proc, timer, handled, trimmed, gen](QProcess::ProcessError) {
+                        if (*handled)
+                            return;
+                        *handled = true;
+                        timer->stop();
+                        proc->disconnect(this);
+                        if (m_ytDlpSearchProc == proc)
+                            m_ytDlpSearchProc = nullptr;
+                        proc->deleteLater();
+                        if (gen != m_videoSearchGen)
+                            return;
+                        searchVideosInnerTube(trimmed, gen);
+                    });
             proc->start(ytdlp, {QStringLiteral("--flat-playlist"), QStringLiteral("--dump-single-json"),
                                 QStringLiteral("--no-warnings"), QStringLiteral("ytsearch10:") + trimmed});
             return;

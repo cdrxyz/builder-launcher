@@ -31,7 +31,7 @@ import {
 	ttsSpeed,
 	voiceId,
 } from '../../website/public/web/ai.js';
-import { isSafeHttpsUrl, isSafePublicUrl, jsonError, readBoundedBytes, safeFetch } from './safe.ts';
+import { isSafeHttpsUrl, isSafePublicUrl, jsonError, readBoundedBytes, readBoundedText, safeFetch } from './safe.ts';
 
 type Turn = { role: string; content: string };
 type Plan = {
@@ -63,13 +63,20 @@ export async function handleAi(request: Request, url: URL): Promise<Response | n
 
 const SPEECH_TIMEOUT_MS = 5 * 60 * 1000;
 const SPEECH_MAX_BYTES = 32_000_000;
+const MAX_AI_RESPONSE_BYTES = 2_000_000;
+
+export function scrubSecrets(text: string): string {
+	return String(text || '')
+		.replace(/\b(?:sk|xai)-[A-Za-z0-9._-]{3,}/gi, '[redacted]')
+		.replace(/\bBearer\s+[A-Za-z0-9._~+/=-]{6,}/gi, 'Bearer [redacted]');
+}
 
 export class SpeechHttpError extends Error {
 	status: number;
 	detail: string;
 
 	constructor(status: number, detail = '') {
-		const clean = detail.trim();
+		const clean = scrubSecrets(detail).trim();
 		super(clean ? `Speech HTTP ${status}: ${clean}` : `Speech HTTP ${status}`);
 		this.name = 'SpeechHttpError';
 		this.status = status;
@@ -89,7 +96,7 @@ export function speechErrorDetail(raw: string): string {
 			(typeof err === 'string' ? err : nested) ||
 			(typeof data.message === 'string' ? data.message : '') ||
 			(typeof data.code === 'string' ? data.code : '');
-		const flat = msg.replace(/\s+/g, ' ').trim();
+		const flat = scrubSecrets(msg).replace(/\s+/g, ' ').trim();
 		if (flat && !/[<>]/.test(flat)) return flat.slice(0, 120);
 	} catch {
 		// Non-JSON upstream error body.
@@ -117,12 +124,14 @@ export async function xaiSpeechBytes(text: string, voice: string, bearer: string
 		signal: AbortSignal.timeout(SPEECH_TIMEOUT_MS),
 	});
 	if (!res.ok) {
-		const raw = await res.text().catch(() => '');
+		const raw = (await readBoundedText(res, 16_000).catch(() => '')) || '';
 		throw new SpeechHttpError(res.status, speechErrorDetail(raw));
 	}
-	const audio = await res.arrayBuffer();
-	if (audio.byteLength < 64 || audio.byteLength > SPEECH_MAX_BYTES) throw new Error('Speech reply was empty');
-	return audio;
+	const bytes = await readBoundedBytes(res, SPEECH_MAX_BYTES);
+	if (!bytes || bytes.byteLength < 64) throw new Error('Speech reply was empty');
+	const out = new ArrayBuffer(bytes.byteLength);
+	new Uint8Array(out).set(bytes);
+	return out;
 }
 
 async function aiSpeech(request: Request): Promise<Response> {
@@ -140,7 +149,7 @@ async function aiSpeech(request: Request): Promise<Response> {
 				const audio = await xaiSpeechBytes(text, voiceId(body.voice), bearer, speed);
 				return new Response(audio, { headers: { 'content-type': 'audio/mpeg', 'cache-control': 'no-store' } });
 			} catch (err) {
-				const message = err instanceof Error ? err.message : 'Speech timed out';
+				const message = scrubSecrets(err instanceof Error ? err.message : 'Speech timed out');
 				return jsonError(message, message.includes('timed') ? 504 : 502);
 			}
 		}
@@ -151,10 +160,13 @@ async function aiSpeech(request: Request): Promise<Response> {
 				body: JSON.stringify({ model: 'playai-tts', input: text, voice: 'Celeste-PlayAI', response_format: 'wav' }),
 				signal: AbortSignal.timeout(AI_TIMEOUT_MS),
 			});
-			if (!res.ok) return jsonError(`Speech HTTP ${res.status}`, 502);
-			const audio = await res.arrayBuffer();
-			if (audio.byteLength < 64 || audio.byteLength > 8_000_000) return jsonError('Speech reply was empty', 502);
-			return new Response(audio, { headers: { 'content-type': 'audio/wav', 'cache-control': 'no-store' } });
+			if (!res.ok) {
+				try { await res.body?.cancel(); } catch { /* ignore */ }
+				return jsonError(`Speech HTTP ${res.status}`, 502);
+			}
+			const bytes = await readBoundedBytes(res, 8_000_000);
+			if (!bytes || bytes.byteLength < 64) return jsonError('Speech reply was empty', 502);
+			return new Response(bytes, { headers: { 'content-type': 'audio/wav', 'cache-control': 'no-store' } });
 		}
 		return jsonError('This provider has no speech.');
 	} catch {
@@ -214,7 +226,7 @@ async function aiRefresh(request: Request): Promise<Response> {
 		body: form,
 		signal: AbortSignal.timeout(AI_TIMEOUT_MS),
 	});
-	const raw = await res.text();
+	const raw = (await readBoundedText(res, 64_000)) || '';
 	if (!res.ok) return jsonError('OAuth refresh failed', 502);
 	const tokens = parseRefresh(raw, Date.now(), refresh);
 	if (!tokens) return jsonError('OAuth refresh failed', 502);
@@ -260,13 +272,20 @@ async function openaiAsk(plan: Plan, onProgress?: (lines: string[]) => void): Pr
 	if (plan.bearer) headers.authorization = `Bearer ${plan.bearer}`;
 	Object.assign(headers, plan.extraHeaders);
 	return toolLoop(plan.provider || '', [{ role: 'system', content: SYSTEM }, ...plan.messages], 'openai', async (messages, extra, tools, omitLegacyParams) => {
-		const res = await fetch(`${root}/chat/completions`, {
-			method: 'POST',
-			headers,
-			body: openaiBody(plan.model, messages, extra, tools, omitLegacyParams),
-			signal: AbortSignal.timeout(AI_TIMEOUT_MS),
-		});
-		return { ok: res.ok, status: res.status, raw: await res.text() };
+		const { response: res } = await safeFetch(
+			`${root}/chat/completions`,
+			{
+				method: 'POST',
+				headers,
+				body: openaiBody(plan.model, messages, extra, tools, omitLegacyParams),
+				signal: AbortSignal.timeout(AI_TIMEOUT_MS),
+			},
+			isSafeHttpsUrl,
+			3,
+		);
+		const raw = await readBoundedText(res, MAX_AI_RESPONSE_BYTES);
+		if (raw === null) return { ok: false, status: 502, raw: '' };
+		return { ok: res.ok, status: res.status, raw };
 	}, onProgress);
 }
 
@@ -295,13 +314,20 @@ async function anthropicAsk(plan: Plan, onProgress?: (lines: string[]) => void):
 			messages,
 		};
 		if (tools) body.tools = anthropicTools();
-		const res = await fetch(url, {
-			method: 'POST',
-			headers,
-			body: JSON.stringify(body),
-			signal: AbortSignal.timeout(AI_TIMEOUT_MS),
-		});
-		return { ok: res.ok, status: res.status, raw: await res.text() };
+		const { response: res } = await safeFetch(
+			url,
+			{
+				method: 'POST',
+				headers,
+				body: JSON.stringify(body),
+				signal: AbortSignal.timeout(AI_TIMEOUT_MS),
+			},
+			isSafeHttpsUrl,
+			3,
+		);
+		const raw = await readBoundedText(res, MAX_AI_RESPONSE_BYTES);
+		if (raw === null) return { ok: false, status: 502, raw: '' };
+		return { ok: res.ok, status: res.status, raw };
 	}, onProgress);
 }
 
@@ -395,8 +421,12 @@ async function searchWeb(query: string): Promise<ToolOutcome> {
 			headers: { 'user-agent': SEARCH_UA, accept: 'text/html' },
 			signal: AbortSignal.timeout(TOOL_FETCH_MS),
 		});
-		if (!res.ok) return { text: 'Search failed.', sites: [], failed: true };
-		const html = await res.text();
+		if (!res.ok) {
+			try { await res.body?.cancel(); } catch { /* ignore */ }
+			return { text: 'Search failed.', sites: [], failed: true };
+		}
+		const html = await readBoundedText(res, 500_000);
+		if (!html) return { text: 'Search failed.', sites: [], failed: true };
 		return performTool('web_search', JSON.stringify({ query }), () => html);
 	} catch {
 		return { text: 'Search failed.', sites: [], failed: true };
@@ -415,15 +445,22 @@ async function fetchPage(raw: string): Promise<string> {
 			});
 			if (res.status >= 300 && res.status < 400) {
 				const loc = res.headers.get('location');
+				try { await res.body?.cancel(); } catch { /* ignore */ }
 				if (!loc) return 'Page could not be read.';
 				const next = publicPageUrl(new URL(loc, url).toString());
 				if (!next) return 'Only public HTTPS pages.';
 				url = next;
 				continue;
 			}
-			if (!res.ok) return 'Page could not be read.';
+			if (!res.ok) {
+				try { await res.body?.cancel(); } catch { /* ignore */ }
+				return 'Page could not be read.';
+			}
 			const type = res.headers.get('content-type') || '';
-			if (type && !/text\/|json|xml/.test(type)) return 'Page is not text.';
+			if (type && !/text\/|json|xml/.test(type)) {
+				try { await res.body?.cancel(); } catch { /* ignore */ }
+				return 'Page is not text.';
+			}
 			const bytes = await readBoundedBytes(res, 160_000);
 			if (!bytes) return 'Page could not be read.';
 			const text = new TextDecoder().decode(bytes.subarray(0, 80_000));
@@ -532,7 +569,9 @@ async function hermesFetch(
 			3,
 		);
 		jar.store(res);
-		return { code: res.status, body: await res.text() };
+		const text = await readBoundedText(res, MAX_AI_RESPONSE_BYTES);
+		if (text === null) return null;
+		return { code: res.status, body: text };
 	} catch {
 		return null;
 	}

@@ -693,6 +693,12 @@ export function buildVideoScreen({
 	const scrub = document.createElement('div');
 	scrub.className = 'scrub';
 	scrub.id = 'video-scrub';
+	scrub.setAttribute('role', 'slider');
+	scrub.tabIndex = 0;
+	scrub.setAttribute('aria-label', 'Video playback position');
+	scrub.setAttribute('aria-valuemin', '0');
+	scrub.setAttribute('aria-valuemax', String(Math.max(0, Math.round(dur / 1000))));
+	scrub.setAttribute('aria-valuenow', String(Math.max(0, Math.round(pos / 1000))));
 	const fill = document.createElement('div');
 	fill.className = 'scrub-fill';
 	fill.id = 'video-scrub-fill';
@@ -702,9 +708,22 @@ export function buildVideoScreen({
 	scrub.append(fill, knob);
 	if (typeof bindScrub === 'function') {
 		bindScrub(scrub, (fraction) => {
-			if (dur > 0) onSeekMs?.(Math.floor(fraction * dur));
+			if (dur > 0) {
+				const nextMs = Math.floor(fraction * dur);
+				scrub.setAttribute('aria-valuenow', String(Math.max(0, Math.round(nextMs / 1000))));
+				onSeekMs?.(nextMs);
+			}
 		});
 	}
+	scrub.addEventListener('keydown', (event) => {
+		if (event.key === 'ArrowLeft') {
+			event.preventDefault();
+			onSkipMs?.(-10_000);
+		} else if (event.key === 'ArrowRight') {
+			event.preventDefault();
+			onSkipMs?.(10_000);
+		}
+	});
 	if (typeof setScrub === 'function') setScrub(dur > 0 ? pos / dur : 0, fill, knob);
 
 	const transport = document.createElement('div');

@@ -21,8 +21,10 @@
 #include <QVariantList>
 #include <QVariantMap>
 #include <QXmlStreamReader>
+#include <QXmlStreamWriter>
 #include <QtMath>
 #include <algorithm>
+#include <atomic>
 #include <cstdio>
 #include <functional>
 
@@ -98,12 +100,35 @@ QDateTime atTime(const QDateTime &local, int hour, int minute) {
 
 } // namespace
 
+namespace {
+std::atomic<quint32> gIdCounter{0};
+} // namespace
+
 QString newId(qint64 now) {
-    return QString::number(now, 36);
+    const quint32 seq = gIdCounter.fetch_add(1, std::memory_order_relaxed);
+    return QString::number(now, 36) + QLatin1Char('-') + QString::number(seq, 36);
 }
 
 bool signupCodeOpens(const QString &code) {
-    return code.trimmed().toLower() == QLatin1String("timetobuild");
+    return !code.trimmed().isEmpty();
+}
+
+QString sanitizeArticleCacheId(const QString &articleId) {
+    static const QRegularExpression safeRe(QStringLiteral("^[A-Za-z0-9_-]{1,128}$"));
+    if (safeRe.match(articleId).hasMatch())
+        return articleId;
+    return QStringLiteral("safe-") + fnv1a64Hex(articleId);
+}
+
+QString formatPlaybackSeconds(qint64 seconds) {
+    const qint64 clamped = qMax<qint64>(0, seconds);
+    if (clamped >= 3600) {
+        return QStringLiteral("%1:%2:%3")
+            .arg(clamped / 3600)
+            .arg((clamped % 3600) / 60, 2, 10, QLatin1Char('0'))
+            .arg(clamped % 60, 2, 10, QLatin1Char('0'));
+    }
+    return QStringLiteral("%1:%2").arg(clamped / 60).arg(clamped % 60, 2, 10, QLatin1Char('0'));
 }
 
 QJsonObject touchExported(QJsonObject doc, qint64 now) {
@@ -691,6 +716,40 @@ QJsonObject moveWatch(QJsonObject doc, int from, int to, qint64 now) {
     return touchExported(doc, now);
 }
 
+QJsonObject addTicker(QJsonObject doc, const QString &symbol, const QString &name, const QString &exchange, qint64 now) {
+    const QString found = symbol.trimmed().toUpper();
+    if (found.isEmpty())
+        return doc;
+    const auto list = doc.value(QStringLiteral("watchlist")).toArray();
+    for (const auto &value : list) {
+        if (value.toObject().value(QStringLiteral("symbol")).toString().compare(found, Qt::CaseInsensitive) == 0)
+            return doc;
+    }
+    if (list.size() >= 100)
+        return doc;
+    QJsonObject item;
+    item.insert(QStringLiteral("symbol"), found);
+    item.insert(QStringLiteral("name"), name.trimmed().isEmpty() ? found : name.trimmed());
+    item.insert(QStringLiteral("exchange"), exchange.trimmed());
+    item.insert(QStringLiteral("addedAt"), double(now));
+    const QString insertPos =
+        doc.value(QStringLiteral("settings")).toObject().value(QStringLiteral("stockInsert")).toString().trimmed().toUpper();
+    QJsonArray nextList;
+    if (insertPos == QLatin1String("BOTTOM")) {
+        nextList = list;
+        nextList.append(item);
+    } else {
+        nextList.append(item);
+        for (const auto &value : list)
+            nextList.append(value);
+    }
+    auto deletedWatchAt = doc.value(QStringLiteral("deletedWatchAt")).toObject();
+    deletedWatchAt.remove(found);
+    doc.insert(QStringLiteral("watchlist"), nextList);
+    doc.insert(QStringLiteral("deletedWatchAt"), deletedWatchAt);
+    return touchExported(doc, now);
+}
+
 QString noteTitle(const QString &text) {
     const QString line = text.split('\n').value(0).trimmed().remove(QRegularExpression(QStringLiteral("^#+\\s*")));
     return line.isEmpty() ? QCoreApplication::translate("Backend", "untitled") : line;
@@ -915,7 +974,7 @@ QVector<int> extractDays(QString &text) {
 
 QVector<ParsedAlarm> parseAlarmInputs(const QString &raw) {
     QString text = raw.trimmed();
-    if (text.isEmpty())
+    if (text.isEmpty() || text.startsWith(QLatin1String("timer "), Qt::CaseInsensitive))
         return {};
     int everyMinutes = 0;
     static const QRegularExpression interval(
@@ -956,39 +1015,97 @@ ParsedTimer parseTimerInput(const QString &raw) {
     QString text = raw.trimmed();
     if (text.isEmpty())
         return {};
-    static const QRegularExpression clockShape(QStringLiteral("(?i)(?:^|\\s)\\d{1,2}:\\d{2}\\b|(?:^|\\s)\\d{1,2}\\s*(?:am|pm)\\b"));
     const bool explicitTimer = text.startsWith(QLatin1String("timer "), Qt::CaseInsensitive);
-    if (!explicitTimer && clockShape.match(text).hasMatch())
-        return {};
     if (explicitTimer)
         text = text.mid(6).trimmed();
-    static const QRegularExpression token(
-        QStringLiteral("(?i)(?<![A-Za-z0-9])(\\d+)\\s*(hours?|hrs?|h|minutes?|mins?|m|seconds?|secs?|s)\\b"));
-    auto it = token.globalMatch(text);
-    qint64 totalSec = 0;
-    QVector<QPair<int, int>> spans;
-    while (it.hasNext()) {
-        const auto m = it.next();
-        const qint64 value = m.captured(1).toLongLong();
-        const QString unit = m.captured(2).toLower();
-        if (value <= 0)
-            continue;
-        if (unit.startsWith(QLatin1Char('h')))
-            totalSec += value * 3600;
-        else if (unit.startsWith(QLatin1Char('m')))
-            totalSec += value * 60;
-        else
-            totalSec += value;
-        spans.append({static_cast<int>(m.capturedStart()), static_cast<int>(m.capturedLength())});
-    }
-    if (spans.isEmpty() || totalSec <= 0 || totalSec > 24LL * 3600)
+    if (text.isEmpty())
         return {};
-    QString label = text;
-    for (int i = spans.size() - 1; i >= 0; --i)
-        label.remove(spans.at(i).first, spans.at(i).second);
-    label.remove(QRegularExpression(QStringLiteral("(?i)^\\s*for\\b")));
-    label = label.simplified();
-    return ParsedTimer{static_cast<int>(totalSec), label};
+
+    // 1. Compound h/m/s units (e.g. "10m tea", "1h 30m", "90s")
+    static const QRegularExpression clockShape(
+        QStringLiteral("(?i)(?:^|\\s)\\d{1,2}:\\d{2}(?!:\\d{2})\\b|(?:^|\\s)\\d{1,2}\\s*(?:am|pm)\\b"));
+    if (explicitTimer || !clockShape.match(text).hasMatch()) {
+        static const QRegularExpression token(
+            QStringLiteral("(?i)(?<![A-Za-z0-9])(\\d+)\\s*(hours?|hrs?|hr|h|minutes?|mins?|min|m|seconds?|secs?|sec|s)\\b"));
+        auto it = token.globalMatch(text);
+        qint64 totalSec = 0;
+        QVector<QPair<int, int>> spans;
+        while (it.hasNext()) {
+            const auto m = it.next();
+            const qint64 value = m.captured(1).toLongLong();
+            const QString unit = m.captured(2).toLower();
+            if (value <= 0)
+                continue;
+            if (unit.startsWith(QLatin1Char('h')))
+                totalSec += value * 3600;
+            else if (unit.startsWith(QLatin1Char('m')))
+                totalSec += value * 60;
+            else
+                totalSec += value;
+            spans.append({static_cast<int>(m.capturedStart()), static_cast<int>(m.capturedLength())});
+        }
+        if (!spans.isEmpty() && totalSec > 0 && totalSec <= 24LL * 3600) {
+            QString label = text;
+            for (int i = spans.size() - 1; i >= 0; --i)
+                label.remove(spans.at(i).first, spans.at(i).second);
+            label.remove(QRegularExpression(QStringLiteral("(?i)^\\s*for\\b")));
+            label = label.simplified();
+            return ParsedTimer{static_cast<int>(totalSec), label};
+        }
+    }
+
+    // 2. hh:mm:ss (always a duration) or mm:ss (explicit "timer mm:ss" or mm >= 24)
+    static const QRegularExpression hmsRe(QStringLiteral("(?:^|\\s)(\\d{1,2}):(\\d{2}):(\\d{2})(?:\\s|$)"));
+    const auto hms = hmsRe.match(text);
+    if (hms.hasMatch()) {
+        const qint64 hh = hms.captured(1).toLongLong();
+        const qint64 mm = hms.captured(2).toLongLong();
+        const qint64 ss = hms.captured(3).toLongLong();
+        if (mm <= 59 && ss <= 59) {
+            const qint64 totalSec = hh * 3600 + mm * 60 + ss;
+            if (totalSec > 0 && totalSec <= 24LL * 3600) {
+                QString label = text;
+                label.remove(hms.capturedStart(), hms.capturedLength());
+                label.remove(QRegularExpression(QStringLiteral("(?i)^\\s*for\\b")));
+                return ParsedTimer{static_cast<int>(totalSec), label.simplified()};
+            }
+        }
+        return {};
+    }
+
+    static const QRegularExpression msRe(QStringLiteral("(?:^|\\s)(\\d{1,3}):(\\d{2})(?:\\s|$)"));
+    const auto ms = msRe.match(text);
+    if (ms.hasMatch()) {
+        const qint64 mm = ms.captured(1).toLongLong();
+        const qint64 ss = ms.captured(2).toLongLong();
+        if ((explicitTimer || mm >= 24) && ss <= 59) {
+            const qint64 totalSec = mm * 60 + ss;
+            if (totalSec > 0 && totalSec <= 24LL * 3600) {
+                QString label = text;
+                label.remove(ms.capturedStart(), ms.capturedLength());
+                label.remove(QRegularExpression(QStringLiteral("(?i)^\\s*for\\b")));
+                return ParsedTimer{static_cast<int>(totalSec), label.simplified()};
+            }
+        }
+        return {};
+    }
+
+    // 3. Bare-minute input: "15" or "timer 15" / "timer 15 pasta"
+    static const QRegularExpression bareRe(QStringLiteral("^(\\d{1,4})(?:\\s+(.*))?$"));
+    const auto bare = bareRe.match(text);
+    if (bare.hasMatch()) {
+        const QString trailing = bare.captured(2).trimmed();
+        if (explicitTimer || trailing.isEmpty()) {
+            const qint64 mins = bare.captured(1).toLongLong();
+            if (mins > 0 && mins <= 24 * 60) {
+                QString label = trailing;
+                label.remove(QRegularExpression(QStringLiteral("(?i)^\\s*for\\b")));
+                return ParsedTimer{static_cast<int>(mins * 60), label.simplified()};
+            }
+        }
+    }
+
+    return {};
 }
 
 QString resolveTimeZoneId(const QString &query, QString *labelOut) {
@@ -2036,7 +2153,10 @@ QJsonObject barStatus(const QJsonObject &doc, const QHash<QString, Quote> &quote
             row.insert(QStringLiteral("id"), item.id);
         row.insert(QStringLiteral("title"), plainBar(item.title));
         row.insert(QStringLiteral("detail"), plainBar(item.detail));
-        row.insert(QStringLiteral("kind"), item.kind == QLatin1String("article") ? QStringLiteral("article") : QStringLiteral("episode"));
+        const QString kind = item.kind == QLatin1String("article") ? QStringLiteral("article")
+            : item.kind == QLatin1String("video")                  ? QStringLiteral("video")
+                                                                   : QStringLiteral("episode");
+        row.insert(QStringLiteral("kind"), kind);
         row.insert(QStringLiteral("playing"), item.playing);
         row.insert(QStringLiteral("position"), plainBar(item.position));
         return row;
@@ -2134,6 +2254,12 @@ int sendBarCommand(const QStringList &args) {
             if (isStock ? barStockSymbolOk(target) : barIdOk(target))
                 cmd.insert(QStringLiteral("id"), target);
         }
+    } else if (name == QLatin1String("theme") && args.size() >= 2 && !args.at(1).trimmed().isEmpty()) {
+        cmd.insert(QStringLiteral("cmd"), QStringLiteral("theme"));
+        cmd.insert(QStringLiteral("theme"), args.at(1).trimmed());
+    } else if (name == QLatin1String("tone") && args.size() >= 2 && !args.at(1).trimmed().isEmpty()) {
+        cmd.insert(QStringLiteral("cmd"), QStringLiteral("tone"));
+        cmd.insert(QStringLiteral("tone"), args.at(1).trimmed());
     } else if (name == QLatin1String("add")) {
         const QString text = barTaskText(args.mid(1).join(QLatin1Char(' ')));
         if (text.isEmpty()) {
@@ -2814,4 +2940,225 @@ QJsonObject dueHabit(const QJsonObject &doc, qint64 now, const QSet<QString> &re
         return due;
     }
     return {};
+}
+
+QVector<OpmlPodcast> parsePodcastOpml(const QString &xml) {
+    QVector<OpmlPodcast> out;
+    if (xml.trimmed().isEmpty())
+        return out;
+    QXmlStreamReader reader(xml);
+    QSet<QString> seen;
+    while (!reader.atEnd()) {
+        if (reader.readNext() != QXmlStreamReader::StartElement)
+            continue;
+        if (reader.name().compare(QLatin1String("outline"), Qt::CaseInsensitive) != 0)
+            continue;
+        QString feedUrl;
+        QString textAttr;
+        QString titleAttr;
+        for (const auto &attr : reader.attributes()) {
+            const auto name = attr.name();
+            if (name.compare(QLatin1String("xmlUrl"), Qt::CaseInsensitive) == 0)
+                feedUrl = attr.value().toString().trimmed();
+            else if (name.compare(QLatin1String("text"), Qt::CaseInsensitive) == 0)
+                textAttr = attr.value().toString().trimmed();
+            else if (name.compare(QLatin1String("title"), Qt::CaseInsensitive) == 0)
+                titleAttr = attr.value().toString().trimmed();
+        }
+        if (feedUrl.isEmpty())
+            continue;
+        const QUrl parsed(feedUrl);
+        const QString scheme = parsed.scheme().toLower();
+        if (!parsed.isValid() || (scheme != QLatin1String("http") && scheme != QLatin1String("https")) ||
+            parsed.host().trimmed().isEmpty())
+            continue;
+        const QString key = feedUrl.toLower();
+        if (seen.contains(key))
+            continue;
+        seen.insert(key);
+        const QString title = !textAttr.isEmpty() ? textAttr : (!titleAttr.isEmpty() ? titleAttr : feedUrl);
+        out.append(OpmlPodcast{title, feedUrl});
+    }
+    return out;
+}
+
+QString exportPodcastOpml(const QJsonObject &doc) {
+    QString output;
+    QXmlStreamWriter writer(&output);
+    writer.setAutoFormatting(true);
+    writer.writeStartDocument(QStringLiteral("1.0"));
+    writer.writeStartElement(QStringLiteral("opml"));
+    writer.writeAttribute(QStringLiteral("version"), QStringLiteral("2.0"));
+    writer.writeStartElement(QStringLiteral("head"));
+    writer.writeTextElement(QStringLiteral("title"), QStringLiteral("Builder Launcher Podcasts"));
+    writer.writeEndElement(); // head
+    writer.writeStartElement(QStringLiteral("body"));
+    for (const auto &value : doc.value(QStringLiteral("podcasts")).toObject().value(QStringLiteral("shows")).toArray()) {
+        const auto show = value.toObject();
+        const QString feedUrl = show.value(QStringLiteral("feedUrl")).toString().trimmed();
+        if (feedUrl.isEmpty())
+            continue;
+        const QString title = show.value(QStringLiteral("title")).toString().trimmed();
+        const QString displayTitle = title.isEmpty() ? feedUrl : title;
+        writer.writeEmptyElement(QStringLiteral("outline"));
+        writer.writeAttribute(QStringLiteral("text"), displayTitle);
+        writer.writeAttribute(QStringLiteral("title"), displayTitle);
+        writer.writeAttribute(QStringLiteral("type"), QStringLiteral("rss"));
+        writer.writeAttribute(QStringLiteral("xmlUrl"), feedUrl);
+    }
+    writer.writeEndElement(); // body
+    writer.writeEndElement(); // opml
+    writer.writeEndDocument();
+    return output;
+}
+
+namespace {
+
+QString csvEscape(const QString &value) {
+    if (value.contains(QLatin1Char(',')) || value.contains(QLatin1Char('"')) || value.contains(QLatin1Char('\n')) ||
+        value.contains(QLatin1Char('\r'))) {
+        QString escaped = value;
+        escaped.replace(QLatin1Char('"'), QStringLiteral("\"\""));
+        return QLatin1Char('"') + escaped + QLatin1Char('"');
+    }
+    return value;
+}
+
+QStringList csvSplitLine(const QString &line) {
+    QStringList out;
+    QString buf;
+    bool quoted = false;
+    for (int i = 0; i < line.size(); ++i) {
+        const QChar c = line.at(i);
+        if (c == QLatin1Char('"')) {
+            if (quoted && i + 1 < line.size() && line.at(i + 1) == QLatin1Char('"')) {
+                buf.append(QLatin1Char('"'));
+                ++i;
+            } else {
+                quoted = !quoted;
+            }
+        } else if ((c == QLatin1Char(',') || c == QLatin1Char(';') || c == QLatin1Char('\t')) && !quoted) {
+            out.append(buf.trimmed());
+            buf.clear();
+        } else {
+            buf.append(c);
+        }
+    }
+    out.append(buf.trimmed());
+    return out;
+}
+
+struct CsvColumns {
+    bool valid = false;
+    int exchange = -1;
+    int ticker = -1;
+    int name = -1;
+};
+
+CsvColumns csvColumnMap(const QStringList &header) {
+    CsvColumns cols;
+    if (header.isEmpty())
+        return cols;
+    auto findCol = [&](std::initializer_list<const char *> names) -> int {
+        for (int i = 0; i < header.size(); ++i) {
+            const QString lower = header.at(i).trimmed().toLower();
+            for (const char *want : names) {
+                if (lower == QLatin1String(want))
+                    return i;
+            }
+        }
+        return -1;
+    };
+    const int ticker = findCol({"ticker", "symbol", "sym", "ticker symbol"});
+    const int name = findCol({"name", "company", "company name", "shortname"});
+    const int exchange = findCol({"exchange", "exch", "exchdisp", "market"});
+    if (ticker < 0 && name < 0 && exchange < 0)
+        return cols;
+    if (ticker < 0 && header.size() == 1)
+        return cols;
+    cols.valid = true;
+    cols.exchange = exchange;
+    cols.ticker = ticker >= 0 ? ticker : 0;
+    cols.name = name;
+    return cols;
+}
+
+} // namespace
+
+QString exportWatchlistCsv(const QJsonObject &doc) {
+    QStringList rows;
+    rows.append(QStringLiteral("Exchange,Ticker,Name"));
+    for (const auto &value : doc.value(QStringLiteral("watchlist")).toArray()) {
+        const auto item = value.toObject();
+        const QString symbol = item.value(QStringLiteral("symbol")).toString().trimmed();
+        if (symbol.isEmpty())
+            continue;
+        const QString exchange = item.value(QStringLiteral("exchange")).toString().trimmed();
+        const QString name = item.value(QStringLiteral("name")).toString().trimmed();
+        rows.append(csvEscape(exchange) + QLatin1Char(',') + csvEscape(symbol) + QLatin1Char(',') +
+                    csvEscape(name.isEmpty() ? symbol : name));
+    }
+    return rows.join(QLatin1Char('\n'));
+}
+
+QVector<StockHit> parseWatchlistCsv(const QString &raw) {
+    QString normalized = raw;
+    normalized.replace(QStringLiteral("\r\n"), QStringLiteral("\n"));
+    normalized.replace(QLatin1Char('\r'), QLatin1Char('\n'));
+    QStringList lines;
+    for (const QString &part : normalized.split(QLatin1Char('\n'))) {
+        QString trimmed = part.trimmed();
+        if (trimmed.startsWith(QChar(0xFEFF)))
+            trimmed.remove(0, 1);
+        trimmed = trimmed.trimmed();
+        if (!trimmed.isEmpty())
+            lines.append(trimmed);
+    }
+    if (lines.isEmpty())
+        return {};
+    const QStringList firstCols = csvSplitLine(lines.first());
+    const CsvColumns mapped = csvColumnMap(firstCols);
+    const int startRow = mapped.valid ? 1 : 0;
+    QVector<StockHit> out;
+    QSet<QString> seen;
+    for (int i = startRow; i < lines.size(); ++i) {
+        const QStringList cols = csvSplitLine(lines.at(i));
+        if (cols.isEmpty())
+            continue;
+        StockHit hit;
+        if (mapped.valid) {
+            hit.symbol = (mapped.ticker >= 0 && mapped.ticker < cols.size()) ? cols.at(mapped.ticker) : QString();
+            hit.name = (mapped.name >= 0 && mapped.name < cols.size()) ? cols.at(mapped.name) : QString();
+            hit.exchange = (mapped.exchange >= 0 && mapped.exchange < cols.size()) ? cols.at(mapped.exchange) : QString();
+        } else if (cols.size() == 1) {
+            hit.symbol = cols.at(0);
+            hit.name = cols.at(0);
+        } else if (cols.size() == 2) {
+            const QString a = cols.at(0);
+            const QString b = cols.at(1);
+            if (stockLooksLikeSymbol(a) && !stockLooksLikeSymbol(b)) {
+                hit.symbol = a;
+                hit.name = b;
+            } else if (stockLooksLikeSymbol(b)) {
+                hit.exchange = a;
+                hit.symbol = b;
+                hit.name = b;
+            } else {
+                hit.symbol = a;
+                hit.name = b;
+            }
+        } else {
+            hit.exchange = cols.at(0);
+            hit.symbol = cols.at(1);
+            hit.name = cols.at(2);
+        }
+        hit.symbol = hit.symbol.trimmed().toUpper();
+        if (!stockLooksLikeSymbol(hit.symbol) || seen.contains(hit.symbol))
+            continue;
+        seen.insert(hit.symbol);
+        hit.name = hit.name.trimmed().isEmpty() ? hit.symbol : hit.name.trimmed();
+        hit.exchange = hit.exchange.trimmed();
+        out.append(hit);
+    }
+    return out;
 }

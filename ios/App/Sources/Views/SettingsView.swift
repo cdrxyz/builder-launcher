@@ -32,6 +32,13 @@ struct SettingsView: View {
     @State private var s3SecretKey = ""
     @State private var s3EncryptionKey = ""
 
+    // Appearance
+    @State private var accentColorDraft: Color = Color(hex: 0x00FF41)
+
+    private let accentPresets: [String] = [
+        "#00FF41", "#F05232", "#007AFF", "#6750A4", "#FFB000", "#E84A5F", "#2BB3A3",
+    ]
+
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 18) {
@@ -76,7 +83,7 @@ struct SettingsView: View {
                         Task { await store.syncNow(quiet: false) }
                     }
                     .font(theme.font(13, weight: .semibold))
-                    .foregroundStyle(theme.bg)
+                    .foregroundStyle(theme.onAccent)
                     .padding(.horizontal, 14)
                     .padding(.vertical, 8)
                     .background(theme.accent, in: RoundedRectangle(cornerRadius: 8))
@@ -132,11 +139,11 @@ struct SettingsView: View {
                     HStack {
                         Spacer()
                         if authBusy {
-                            ProgressView().tint(theme.bg)
+                            ProgressView().tint(theme.onAccent)
                         } else {
                             Text(isSignUpMode ? "Create Account" : "Sign In")
                                 .font(theme.font(14, weight: .semibold))
-                                .foregroundStyle(theme.bg)
+                                .foregroundStyle(theme.onAccent)
                         }
                         Spacer()
                     }
@@ -209,12 +216,12 @@ struct SettingsView: View {
                     } label: {
                         HStack(spacing: 6) {
                             if store.isProbingHermes {
-                                ProgressView().tint(theme.bg).scaleEffect(0.8)
+                                ProgressView().tint(theme.onAccent).scaleEffect(0.8)
                             }
                             Text("Test Hermes access")
                                 .font(theme.font(13, weight: .semibold))
                         }
-                        .foregroundStyle(theme.bg)
+                        .foregroundStyle(theme.onAccent)
                         .padding(.horizontal, 12)
                         .padding(.vertical, 8)
                         .background(theme.accent, in: RoundedRectangle(cornerRadius: 8))
@@ -257,7 +264,7 @@ struct SettingsView: View {
 
             Toggle("SponsorBlock auto-skip", isOn: Binding(
                 get: { store.sponsorBlockEnabled },
-                set: { store.updateSetting("sponsorBlock", value: .bool($0)) }
+                set: { store.updateSetting("sponsorBlockEnabled", value: .bool($0)) }
             ))
             .tint(theme.accent)
             .font(theme.font(14))
@@ -265,7 +272,7 @@ struct SettingsView: View {
 
             Toggle("Captions on by default", isOn: Binding(
                 get: { store.captionsDefaultEnabled },
-                set: { store.updateSetting("captions", value: .bool($0)) }
+                set: { store.updateSetting("captionsEnabled", value: .bool($0)) }
             ))
             .tint(theme.accent)
             .font(theme.font(14))
@@ -273,7 +280,7 @@ struct SettingsView: View {
 
             field("Optional Piped resolver URL (https://…)", text: $pipedResolver, keyboard: .URL)
                 .onChange(of: pipedResolver) { _, next in
-                    store.updateSetting("videoResolver", value: .string(next))
+                    store.updateSetting("videoResolverUrl", value: .string(next))
                 }
         }
         .builderCard()
@@ -284,7 +291,7 @@ struct SettingsView: View {
     private var s3BackupSection: some View {
         VStack(alignment: .leading, spacing: 12) {
             sectionTitle("Encrypted S3 Backup (Keychain Only)")
-            Text("AES-256-GCM (BLB1). Credentials stay in iOS Keychain and are never synced in your vault.")
+            Text("AES-256-GCM (BLB1). Signed directly with AWS SigV4 from iPhone — no Builder account required. Credentials stay in iOS Keychain.")
                 .font(theme.font(12))
                 .foregroundStyle(theme.muted)
 
@@ -309,7 +316,7 @@ struct SettingsView: View {
                     Task { await store.s3Push() }
                 }
                 .font(theme.font(13, weight: .semibold))
-                .foregroundStyle(theme.bg)
+                .foregroundStyle(theme.onAccent)
                 .padding(.horizontal, 12)
                 .padding(.vertical, 8)
                 .background(theme.accent, in: RoundedRectangle(cornerRadius: 8))
@@ -345,7 +352,13 @@ struct SettingsView: View {
                     .foregroundStyle(theme.muted)
                 Picker("Theme", selection: Binding(
                     get: { currentTheme },
-                    set: { store.selectUiTheme($0) }
+                    set: { next in
+                        store.selectUiTheme(next)
+                        let defHex = next.defaultAccentHex(tone: next.defaultTone)
+                        if let rgb = ThemeCore.parseHexRgb(defHex) {
+                            accentColorDraft = Color(hex: rgb)
+                        }
+                    }
                 )) {
                     ForEach(BuilderUiTheme.allCases, id: \.self) { item in
                         Text(item.displayName).tag(item)
@@ -364,7 +377,13 @@ struct SettingsView: View {
                 Spacer()
                 Picker("Tone", selection: Binding(
                     get: { currentTone },
-                    set: { store.selectUiTone($0) }
+                    set: { next in
+                        store.selectUiTone(next)
+                        let defHex = currentTheme.defaultAccentHex(tone: next)
+                        if let rgb = ThemeCore.parseHexRgb(defHex) {
+                            accentColorDraft = Color(hex: rgb)
+                        }
+                    }
                 )) {
                     ForEach(BuilderUiTone.allCases, id: \.self) { tone in
                         Text(tone.displayName).tag(tone)
@@ -372,6 +391,50 @@ struct SettingsView: View {
                 }
                 .pickerStyle(.segmented)
                 .frame(maxWidth: 190)
+            }
+
+            VStack(alignment: .leading, spacing: 8) {
+                HStack {
+                    ColorPicker("Accent Color", selection: $accentColorDraft, supportsOpacity: false)
+                        .font(theme.font(14))
+                        .foregroundStyle(theme.fg)
+                        .onChange(of: accentColorDraft) { _, next in
+                            let hex = hexFromColor(next)
+                            if !hex.isEmpty && hex != store.customAccentHex {
+                                store.setCustomAccentHex(hex)
+                            }
+                        }
+
+                    Button("Reset") {
+                        store.resetAccentHex()
+                        if let rgb = ThemeCore.parseHexRgb(currentTheme.defaultAccentHex(tone: currentTone)) {
+                            accentColorDraft = Color(hex: rgb)
+                        }
+                    }
+                    .font(theme.font(12, weight: .medium))
+                    .foregroundStyle(theme.muted)
+                }
+
+                HStack(spacing: 10) {
+                    ForEach(accentPresets, id: \.self) { hex in
+                        if let rgb = ThemeCore.parseHexRgb(hex) {
+                            let isSelected = store.customAccentHex == hex
+                            Button {
+                                accentColorDraft = Color(hex: rgb)
+                                store.setCustomAccentHex(hex)
+                            } label: {
+                                Circle()
+                                    .fill(Color(hex: rgb))
+                                    .frame(width: 24, height: 24)
+                                    .overlay(
+                                        Circle()
+                                            .strokeBorder(isSelected ? theme.fg : Color.clear, lineWidth: 2)
+                                    )
+                            }
+                        }
+                    }
+                    Spacer()
+                }
             }
         }
         .builderCard()
@@ -419,8 +482,15 @@ struct SettingsView: View {
         model = s["model"]?.stringValue ?? ""
         hermesWebUrl = s["hermesWebUrl"]?.stringValue ?? ""
         hermesBaseUrl = s["hermesBaseUrl"]?.stringValue ?? ""
-        pipedResolver = s["videoResolver"]?.stringValue ?? ""
+        pipedResolver = store.pipedResolverUrl
         serverBase = store.session?.apiBase ?? AccountSession.defaultApiBase
+
+        let activeHex = store.customAccentHex.isEmpty
+            ? store.theme.uiTheme.defaultAccentHex(tone: store.theme.uiTone)
+            : store.customAccentHex
+        if let rgb = ThemeCore.parseHexRgb(activeHex) {
+            accentColorDraft = Color(hex: rgb)
+        }
 
         s3Endpoint = store.s3.endpoint
         s3Bucket = store.s3.bucket
@@ -438,6 +508,21 @@ struct SettingsView: View {
             encryptionKey: s3EncryptionKey
         )
         store.saveS3Credentials(creds)
+    }
+
+    private func hexFromColor(_ color: Color) -> String {
+        let uiColor = UIColor(color)
+        var r: CGFloat = 0
+        var g: CGFloat = 0
+        var b: CGFloat = 0
+        var a: CGFloat = 0
+        guard uiColor.getRed(&r, green: &g, blue: &b, alpha: &a) else {
+            return ""
+        }
+        let ri = Int((max(0, min(1, r)) * 255.0).rounded())
+        let gi = Int((max(0, min(1, g)) * 255.0).rounded())
+        let bi = Int((max(0, min(1, b)) * 255.0).rounded())
+        return String(format: "#%02X%02X%02X", ri, gi, bi)
     }
 
     private func submitAuth() {

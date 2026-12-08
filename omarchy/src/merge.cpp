@@ -986,6 +986,16 @@ QJsonObject mergeSettings(const QJsonValue &olderValue, const QJsonValue &newerV
         merged.insert(it.key(), it.value());
     const QStringList keys = {QStringLiteral("apiKey"), QStringLiteral("oauthAccess"), QStringLiteral("oauthRefresh"),
                               QStringLiteral("oauthAccount"), QStringLiteral("oauthExpiresAtEpochMs")};
+    const QString prevProvider = previous.value(QStringLiteral("provider")).toString().trimmed().toUpper();
+    const QString nextProvider = incoming.value(QStringLiteral("provider")).toString().trimmed().toUpper();
+    const bool providerChanged = !prevProvider.isEmpty() && !nextProvider.isEmpty() && prevProvider != nextProvider;
+    if (providerChanged) {
+        for (const auto &key : keys) {
+            if (!incoming.contains(key))
+                merged.remove(key);
+        }
+        return merged;
+    }
     for (const auto &key : keys) {
         const auto incomingValue = incoming.value(key);
         const bool blank = incomingValue.isUndefined() || incomingValue.isNull() ||

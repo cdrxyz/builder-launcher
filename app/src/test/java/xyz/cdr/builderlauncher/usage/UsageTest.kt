@@ -220,4 +220,47 @@ class UsageTest {
         assertEquals(ActivityDot.IDLE, fromTotals[15])
         assertEquals(fromTotals, Usage.activityDots(currentHour = 3, productiveShare = 10, hourlyDots = fromTotals))
     }
+
+    @Test
+    fun usageReaderDayRangesRespectDstTransitions() {
+        val ny = java.time.ZoneId.of("America/New_York")
+        // 2026-03-08 is US spring-forward (23-hour day); check ranges ending on 2026-03-09 12:00 EDT.
+        val springNow = java.time.ZonedDateTime.of(2026, 3, 9, 12, 0, 0, 0, ny).toInstant().toEpochMilli()
+        val springRanges = UsageReader.dayRanges(springNow, count = 3, zone = ny)
+        assertEquals(3, springRanges.size)
+        // Day 0: 2026-03-07 (24h)
+        assertEquals(
+            java.time.LocalDate.of(2026, 3, 7).atStartOfDay(ny).toInstant().toEpochMilli(),
+            springRanges[0].first,
+        )
+        assertEquals(24 * 3_600_000L, springRanges[0].second - springRanges[0].first + 1)
+        // Day 1: 2026-03-08 (23h due to spring-forward)
+        assertEquals(
+            java.time.LocalDate.of(2026, 3, 8).atStartOfDay(ny).toInstant().toEpochMilli(),
+            springRanges[1].first,
+        )
+        assertEquals(23 * 3_600_000L, springRanges[1].second - springRanges[1].first + 1)
+        // Day 2: 2026-03-09 up to springNow
+        assertEquals(
+            java.time.LocalDate.of(2026, 3, 9).atStartOfDay(ny).toInstant().toEpochMilli(),
+            springRanges[2].first,
+        )
+        assertEquals(springNow, springRanges[2].second)
+
+        // 2026-11-01 is US fall-back (25-hour day); check ranges ending on 2026-11-02 12:00 EST.
+        val fallNow = java.time.ZonedDateTime.of(2026, 11, 2, 12, 0, 0, 0, ny).toInstant().toEpochMilli()
+        val fallRanges = UsageReader.dayRanges(fallNow, count = 3, zone = ny)
+        assertEquals(
+            java.time.LocalDate.of(2026, 11, 1).atStartOfDay(ny).toInstant().toEpochMilli(),
+            fallRanges[1].first,
+        )
+        assertEquals(25 * 3_600_000L, fallRanges[1].second - fallRanges[1].first + 1)
+
+        // Previous week range starts at exact local midnight 7 days before the current 7-day window.
+        val (prevStart, prevEnd) = UsageReader.previousWeekRange(springNow, ny)
+        val expectedCurrStart = java.time.LocalDate.of(2026, 3, 3).atStartOfDay(ny).toInstant().toEpochMilli()
+        val expectedPrevStart = java.time.LocalDate.of(2026, 2, 24).atStartOfDay(ny).toInstant().toEpochMilli()
+        assertEquals(expectedPrevStart, prevStart)
+        assertEquals(expectedCurrStart - 1, prevEnd)
+    }
 }

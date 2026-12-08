@@ -61,6 +61,8 @@ class VideoPlayer(context: Context) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var player: ExoPlayer? = null
     private var surface: SurfaceView? = null
+    private var attachedSurface: SurfaceView? = null
+    private var attachedExo: ExoPlayer? = null
     private var picked: PickedVideo? = null
     private var localFile: File? = null
     private var selectedQuality: VideoQuality? = null
@@ -219,18 +221,29 @@ class VideoPlayer(context: Context) {
     fun attach(surface: SurfaceView?) {
         this.surface = surface
         val exo = player ?: return
-        if (_state.value.audioOnly || surface == null) {
-            exo.clearVideoSurface()
-        } else {
-            exo.setVideoSurfaceView(surface)
-        }
+        applySurface(exo, _state.value.audioOnly)
     }
 
     fun detach(surface: SurfaceView?) {
         if (surface == null || this.surface === surface) {
             this.surface = null
-            player?.clearVideoSurface()
+            if (attachedSurface != null) {
+                player?.clearVideoSurface()
+                attachedSurface = null
+            }
         }
+    }
+
+    private fun applySurface(exo: ExoPlayer, audioOnly: Boolean) {
+        val target = if (audioOnly) null else surface
+        if (attachedExo === exo && attachedSurface === target) return
+        if (target == null) {
+            exo.clearVideoSurface()
+        } else {
+            exo.setVideoSurfaceView(target)
+        }
+        attachedExo = exo
+        attachedSurface = target
     }
 
     fun play(
@@ -275,11 +288,7 @@ class VideoPlayer(context: Context) {
         runCatching { exo.setPlaybackSpeed(speed) }
         exo.playWhenReady = true
         exo.play()
-        if (!effectiveAudioOnly && surface != null) {
-            exo.setVideoSurfaceView(surface)
-        } else {
-            exo.clearVideoSurface()
-        }
+        applySurface(exo, effectiveAudioOnly)
         val chosenTrack = if (defaultCaptionsEnabled) VideoCaptions.pickDefaultTrack(picked.captionTracks) else null
         _state.value = VideoPlayback(
             videoId = video.id,
@@ -345,11 +354,7 @@ class VideoPlayer(context: Context) {
         runCatching { exo.setPlaybackSpeed(speed) }
         exo.playWhenReady = true
         exo.play()
-        if (!audioOnly && surface != null) {
-            exo.setVideoSurfaceView(surface)
-        } else {
-            exo.clearVideoSurface()
-        }
+        applySurface(exo, audioOnly)
         _state.value = VideoPlayback(
             videoId = video.id,
             title = video.title.ifBlank { Videos.TITLE },
@@ -400,7 +405,7 @@ class VideoPlayer(context: Context) {
         if (current.videoId == null) return
         if (exo.playbackState == Player.STATE_ENDED) exo.seekTo(0L)
         if (!current.audioOnly && surface != null) {
-            exo.setVideoSurfaceView(surface)
+            applySurface(exo, audioOnly = false)
         }
         runCatching { exo.setPlaybackSpeed(current.speed.coerceIn(MIN_SPEED, MAX_SPEED)) }
         exo.playWhenReady = true
@@ -477,11 +482,7 @@ class VideoPlayer(context: Context) {
             switchStream(cached, quality = quality, audioOnly = audioOnly, label = label, useLocal = useLocal)
         } else if (downloaded != null) {
             val exo = player ?: return
-            if (!audioOnly && surface != null) {
-                exo.setVideoSurfaceView(surface)
-            } else {
-                exo.clearVideoSurface()
-            }
+            applySurface(exo, audioOnly)
             _state.value = current.copy(
                 audioOnly = audioOnly,
                 qualityLabel = if (audioOnly) LABEL_AUDIO else LABEL_OFFLINE,
@@ -518,6 +519,8 @@ class VideoPlayer(context: Context) {
         resetAuxiliaryJobs()
         scope.cancel()
         surface = null
+        attachedSurface = null
+        attachedExo = null
         picked = null
         localFile = null
         selectedQuality = null
@@ -594,11 +597,7 @@ class VideoPlayer(context: Context) {
         runCatching { exo.setPlaybackSpeed(current.speed.coerceIn(MIN_SPEED, MAX_SPEED)) }
         exo.playWhenReady = wasPlaying
         if (wasPlaying) exo.play() else exo.pause()
-        if (!audioOnly && surface != null) {
-            exo.setVideoSurfaceView(surface)
-        } else {
-            exo.clearVideoSurface()
-        }
+        applySurface(exo, audioOnly)
         _state.value = current.copy(
             playing = wasPlaying,
             audioOnly = audioOnly,
@@ -776,9 +775,23 @@ class VideoPlayer(context: Context) {
 }
 
 object VideoMedia {
-    var player: VideoPlayer? = null
-    var videos: VideosRepository? = null
-    var downloads: VideoDownloads? = null
+    @Volatile var player: VideoPlayer? = null
+    @Volatile var videos: VideosRepository? = null
+    @Volatile var downloads: VideoDownloads? = null
+
+    fun obtain(context: Context): VideoPlayer {
+        player?.let { return it }
+        return synchronized(this) {
+            player ?: VideoPlayer(context.applicationContext).also { player = it }
+        }
+    }
+
+    fun obtainDownloads(context: Context): VideoDownloads {
+        downloads?.let { return it }
+        return synchronized(this) {
+            downloads ?: VideoDownloads(context.applicationContext).also { downloads = it }
+        }
+    }
 
     fun bind(player: VideoPlayer) {
         this.player = player

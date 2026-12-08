@@ -1,7 +1,6 @@
 import { objectUrl, regionFor, sign } from '../../website/public/web/s3.js';
-import { clientIp, currentUser, handleAuth, rateLimit } from './auth.ts';
+import { cleanupDatabase, clientIp, currentUser, handleAuth, rateLimit } from './auth.ts';
 import {
-	isItunesHost,
 	isFyydHost,
 	isOpenMeteoHost,
 	isSafeHttpsUrl,
@@ -11,6 +10,7 @@ import {
 	MAX_FEED_BYTES,
 	MAX_S3_BYTES,
 	readBoundedBytes,
+	readBoundedText,
 	safeFetch,
 	UPSTREAM_TIMEOUT_MS,
 	s3EndpointOk,
@@ -68,6 +68,9 @@ export default {
 				XAI_REFRESH_TOKEN: env.XAI_REFRESH_TOKEN,
 			}),
 		);
+		if (env.DB) {
+			ctx.waitUntil(cleanupDatabase(env.DB));
+		}
 	},
 };
 
@@ -154,8 +157,8 @@ async function handleApi(request: Request, url: URL, env: Env, ctx: ExecutionCon
 		if (ai) return ai;
 		return jsonError('Not found', 404);
 	} catch (err) {
-		const message = err instanceof Error ? err.message : 'Proxy failed';
-		return jsonError(message, 502);
+		console.error('api error', err);
+		return jsonError('Upstream request failed', 502);
 	}
 }
 
@@ -166,7 +169,7 @@ async function requireUserAndLimit(
 	max: number,
 	windowSec: number,
 ): Promise<Response | null> {
-	if (!env.DB) return null;
+	if (!env.DB) return jsonError('Account sync is not configured on this Worker', 503);
 	const user = await currentUser(request, { DB: env.DB });
 	if (!user) return jsonError('Not signed in', 401);
 	return rateLimit(env.DB, `${bucket}:${user.id}`, max, windowSec);
@@ -185,8 +188,11 @@ async function publicIpLimit(
 }
 
 type Creds = { endpoint: string; bucket: string; accessKey: string; secretKey: string };
+const MAX_S3_PUT_JSON_BYTES = Math.ceil((MAX_S3_BYTES * 4) / 3) + 65_536;
+const MAX_PROXY_JSON_BYTES = 2_000_000;
+const YAHOO_SYMBOL = /^[A-Z0-9^][A-Z0-9.\-^=]{0,11}$/;
 
-function parseCreds(body: Record<string, unknown>): Creds {
+function parseCreds(body: Record<string, unknown>): { creds: Creds } | { error: Response } {
 	const creds = {
 		endpoint: String(body.endpoint || '').trim(),
 		bucket: String(body.bucket || '').trim(),
@@ -194,30 +200,54 @@ function parseCreds(body: Record<string, unknown>): Creds {
 		secretKey: String(body.secretKey || '').trim(),
 	};
 	if (!creds.endpoint || !creds.bucket || !creds.accessKey || !creds.secretKey) {
-		throw new Error('endpoint, bucket, access key, and secret key are required');
+		return { error: jsonError('endpoint, bucket, access key, and secret key are required', 400) };
 	}
-	if (!s3EndpointOk(creds.endpoint)) throw new Error('S3 endpoint must be https on a public host');
-	return creds;
+	if (!s3EndpointOk(creds.endpoint)) return { error: jsonError('S3 endpoint must be https on a public host', 400) };
+	return { creds };
 }
 
 async function s3Get(request: Request): Promise<Response> {
-	const body = (await request.json()) as Record<string, unknown>;
-	const creds = parseCreds(body);
-	const bytes = await s3Fetch('GET', creds, new Uint8Array(0));
-	return new Response(bytes, {
+	const rawBytes = await readBoundedBytes(request, 65_536);
+	if (!rawBytes) return jsonError('Request too large', 413);
+	let body: Record<string, unknown>;
+	try {
+		body = JSON.parse(new TextDecoder().decode(rawBytes)) as Record<string, unknown>;
+	} catch {
+		return jsonError('JSON body required', 400);
+	}
+	const parsed = parseCreds(body);
+	if ('error' in parsed) return parsed.error;
+	const result = await s3Fetch('GET', parsed.creds, new Uint8Array(0));
+	if ('error' in result) return result.error;
+	return new Response(result.bytes, {
 		headers: { 'content-type': 'application/octet-stream', 'cache-control': 'no-store' },
 	});
 }
 
 async function s3Put(request: Request): Promise<Response> {
-	const body = (await request.json()) as Record<string, unknown>;
-	const creds = parseCreds(body);
+	const rawBytes = await readBoundedBytes(request, MAX_S3_PUT_JSON_BYTES);
+	if (!rawBytes) return jsonError('Backup too large', 413);
+	let body: Record<string, unknown>;
+	try {
+		body = JSON.parse(new TextDecoder().decode(rawBytes)) as Record<string, unknown>;
+	} catch {
+		return jsonError('JSON body required', 400);
+	}
+	const parsed = parseCreds(body);
+	if ('error' in parsed) return parsed.error;
 	const b64 = String(body.bodyB64 || '');
-	if (!b64) throw new Error('bodyB64 is required');
-	const raw = Uint8Array.from(atob(b64), (c) => c.charCodeAt(0));
-	if (raw.length > MAX_S3_BYTES) throw new Error('Backup too large');
-	await s3Fetch('PUT', creds, raw, { 'content-type': 'application/octet-stream' });
-	return Response.json({ ok: true });
+	if (!b64) return jsonError('bodyB64 is required', 400);
+	if (Math.floor((b64.length * 3) / 4) > MAX_S3_BYTES + 4) return jsonError('Backup too large', 413);
+	let raw: Uint8Array;
+	try {
+		raw = Uint8Array.from(atob(b64), (c) => c.charCodeAt(0));
+	} catch {
+		return jsonError('Invalid base64 payload', 400);
+	}
+	if (raw.length > MAX_S3_BYTES) return jsonError('Backup too large', 413);
+	const result = await s3Fetch('PUT', parsed.creds, raw, { 'content-type': 'application/octet-stream' });
+	if ('error' in result) return result.error;
+	return Response.json({ ok: true }, { headers: { 'cache-control': 'no-store' } });
 }
 
 async function s3Fetch(
@@ -225,7 +255,7 @@ async function s3Fetch(
 	creds: Creds,
 	payload: Uint8Array,
 	extraHeaders: Record<string, string> = {},
-): Promise<Uint8Array> {
+): Promise<{ bytes: Uint8Array } | { error: Response }> {
 	const url = objectUrl(creds.endpoint, creds.bucket);
 	const now = new Date();
 	const p = (n: number) => String(n).padStart(2, '0');
@@ -245,26 +275,41 @@ async function s3Fetch(
 		if (k === 'host') continue;
 		headers[k === 'authorization' ? 'Authorization' : k === 'content-type' ? 'Content-Type' : k] = v;
 	}
-	const { response: res } = await safeFetch(
-		url,
-		{
-			method,
-			headers,
-			body: method === 'GET' ? undefined : payload,
-			signal: AbortSignal.timeout(20_000),
-		},
-		isSafeHttpsUrl,
-		3,
-	);
+	let res: Response;
+	try {
+		({ response: res } = await safeFetch(
+			url,
+			{
+				method,
+				headers,
+				body: method === 'GET' ? undefined : payload,
+				signal: AbortSignal.timeout(20_000),
+			},
+			isSafeHttpsUrl,
+			3,
+		));
+	} catch (err) {
+		const msg = err instanceof Error ? err.message : '';
+		if (/redirect|host/i.test(msg)) return { error: jsonError('S3 endpoint must be https on a public host', 400) };
+		return { error: jsonError('Upstream request failed', 502) };
+	}
 	const bytes = await readBoundedBytes(res, MAX_S3_BYTES);
-	if (!bytes) throw new Error('Backup too large');
+	if (!bytes) return { error: jsonError('Backup too large', 413) };
 	if (!res.ok) {
 		const snippet = new TextDecoder().decode(bytes).replace(/\s+/g, ' ').slice(0, 180);
-		if (res.status === 403) throw new Error('S3 access denied');
-		if (res.status === 404) throw new Error(method === 'PUT' ? 'S3 bucket not found' : 'No backup in that bucket');
-		throw new Error(`S3 HTTP ${res.status}${snippet ? `: ${snippet}` : ''}`);
+		if (res.status === 403) return { error: jsonError('S3 access denied', 502) };
+		if (res.status === 404) {
+			return { error: jsonError(method === 'PUT' ? 'S3 bucket not found' : 'No backup in that bucket', 502) };
+		}
+		return { error: jsonError(`S3 HTTP ${res.status}${snippet ? `: ${snippet}` : ''}`, 502) };
 	}
-	return bytes;
+	return { bytes };
+}
+
+export function safeYahooSymbol(raw: string): string {
+	const s = String(raw || '').trim().toUpperCase();
+	if (!s || s.length > 12 || s.includes('..') || !YAHOO_SYMBOL.test(s)) return '';
+	return s;
 }
 
 async function yahooSearch(q: string): Promise<Response> {
@@ -275,8 +320,9 @@ async function yahooSearch(q: string): Promise<Response> {
 }
 
 async function yahooChart(symbol: string, rangeRaw: string, intervalRaw: string): Promise<Response> {
-	const s = symbol.trim().toUpperCase().slice(0, 12);
-	if (!s) return jsonError('symbol is required');
+	if (!symbol.trim()) return jsonError('symbol is required');
+	const s = safeYahooSymbol(symbol);
+	if (!s) return jsonError('Invalid symbol', 400);
 	const range = ['1d', '5d', '1mo', '3mo', '1y', '5y', '10y'].includes(rangeRaw) ? rangeRaw : '1d';
 	const interval = ['5m', '15m', '1d', '1wk'].includes(intervalRaw) ? intervalRaw : '1d';
 	const target = `https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(s)}?interval=${interval}&range=${range}&includePrePost=true`;
@@ -284,8 +330,9 @@ async function yahooChart(symbol: string, rangeRaw: string, intervalRaw: string)
 }
 
 async function yahooTimeseries(symbol: string): Promise<Response> {
-	const s = symbol.trim().toUpperCase().slice(0, 12);
-	if (!s) return jsonError('symbol is required');
+	if (!symbol.trim()) return jsonError('symbol is required');
+	const s = safeYahooSymbol(symbol);
+	if (!s) return jsonError('Invalid symbol', 400);
 	const now = Math.floor(Date.now() / 1000);
 	const start = now - 400 * 86_400;
 	const types = 'trailingPeRatio,trailingMarketCap,trailingDividendYield,trailingDilutedEPS';
@@ -307,8 +354,8 @@ async function itunesSearch(q: string): Promise<Response> {
 		headers: { 'user-agent': USER_AGENT, accept: 'application/json' },
 		signal: AbortSignal.timeout(UPSTREAM_TIMEOUT_MS),
 	});
-	const text = await res.text();
-	if (!res.ok) return jsonError('Podcast search failed', 502);
+	const text = await readBoundedText(res, MAX_PROXY_JSON_BYTES);
+	if (!res.ok || text === null) return jsonError('Podcast search failed', 502);
 	return new Response(fyydToItunes(text), {
 		headers: { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' },
 	});
@@ -318,12 +365,13 @@ async function proxyJson(target: string, expectedHost: string): Promise<Response
 	const url = isSafeHttpsUrl(target);
 	if (!url) return jsonError('Bad URL');
 	if (url.hostname !== expectedHost) return jsonError('Host not allowed');
-	if (!isYahooHost(url.hostname) && !isItunesHost(url.hostname)) return jsonError('Host not allowed');
+	if (!isYahooHost(url.hostname)) return jsonError('Host not allowed');
 	const res = await fetch(url.toString(), {
 		headers: { 'user-agent': USER_AGENT, accept: 'application/json' },
 		signal: AbortSignal.timeout(UPSTREAM_TIMEOUT_MS),
 	});
-	const text = await res.text();
+	const text = await readBoundedText(res, MAX_PROXY_JSON_BYTES);
+	if (text === null) return jsonError('Upstream response too large', 502);
 	return new Response(text, {
 		status: res.ok ? 200 : res.status,
 		headers: { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' },
@@ -346,15 +394,22 @@ async function fetchArticle(raw: string): Promise<Response> {
 			});
 			if (res.status >= 300 && res.status < 400) {
 				const loc = res.headers.get('location');
+				try { await res.body?.cancel(); } catch { /* ignore */ }
 				if (!loc) return jsonError('Article redirect had no location', 502);
 				const next = nextFetchUrl(current, loc);
 				if (!next) return jsonError('Article redirect left the public web');
 				current = next;
 				continue;
 			}
-			if (!res.ok) return jsonError(`Article HTTP ${res.status}`, 502);
+			if (!res.ok) {
+				try { await res.body?.cancel(); } catch { /* ignore */ }
+				return jsonError(`Article HTTP ${res.status}`, 502);
+			}
 			const type = res.headers.get('content-type') || '';
-			if (/pdf|image\//i.test(type)) return jsonError('That link is not an article');
+			if (/pdf|image\//i.test(type)) {
+				try { await res.body?.cancel(); } catch { /* ignore */ }
+				return jsonError('That link is not an article');
+			}
 			const buf = await readBoundedBytes(res, 1_500_000);
 			if (!buf) return jsonError('Article too large', 413);
 			const html = new TextDecoder().decode(buf);
@@ -443,9 +498,12 @@ async function weatherAir(latRaw: string, lonRaw: string): Promise<Response> {
 	return proxyOpenMeteo(target);
 }
 
-function weatherCoords(latRaw: string, lonRaw: string): { lat: number; lon: number } | null {
-	const lat = Number(latRaw);
-	const lon = Number(lonRaw);
+export function weatherCoords(latRaw: string, lonRaw: string): { lat: number; lon: number } | null {
+	const latStr = String(latRaw || '').trim();
+	const lonStr = String(lonRaw || '').trim();
+	if (latStr === '' || lonStr === '') return null;
+	const lat = Number(latStr);
+	const lon = Number(lonStr);
 	if (!Number.isFinite(lat) || !Number.isFinite(lon) || Math.abs(lat) > 90 || Math.abs(lon) > 180) return null;
 	return { lat, lon };
 }
@@ -457,7 +515,8 @@ async function proxyOpenMeteo(target: string): Promise<Response> {
 		headers: { 'user-agent': USER_AGENT, accept: 'application/json' },
 		signal: AbortSignal.timeout(UPSTREAM_TIMEOUT_MS),
 	});
-	const text = await res.text();
+	const text = await readBoundedText(res, MAX_PROXY_JSON_BYTES);
+	if (text === null) return jsonError('Upstream response too large', 502);
 	return new Response(text, {
 		status: res.ok ? 200 : res.status,
 		headers: { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' },
@@ -474,8 +533,28 @@ function apiAllowed(request: Request): boolean {
 	}
 }
 
-function withPwaHeaders(res: Response): Response {
+const PWA_CSP = [
+	"default-src 'self'",
+	"script-src 'self'",
+	"style-src 'self' 'unsafe-inline'",
+	"img-src 'self' data: blob: https:",
+	"media-src 'self' data: blob: https:",
+	"font-src 'self' data:",
+	"connect-src 'self' https:",
+	"worker-src 'self'",
+	"manifest-src 'self'",
+	"object-src 'none'",
+	"base-uri 'self'",
+	"frame-ancestors 'none'",
+].join('; ');
+
+export function withPwaHeaders(res: Response): Response {
 	const headers = new Headers(res.headers);
 	headers.set('cache-control', 'no-cache');
+	headers.set('x-content-type-options', 'nosniff');
+	headers.set('x-frame-options', 'DENY');
+	headers.set('referrer-policy', 'strict-origin-when-cross-origin');
+	headers.set('strict-transport-security', 'max-age=31536000; includeSubDomains');
+	headers.set('content-security-policy', PWA_CSP);
 	return new Response(res.body, { status: res.status, headers });
 }

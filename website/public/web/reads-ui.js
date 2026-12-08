@@ -122,6 +122,12 @@ export function buildArticleScreen({
 	const scrub = document.createElement('div');
 	scrub.className = 'scrub';
 	scrub.id = 'play-scrub';
+	scrub.setAttribute('role', 'slider');
+	scrub.tabIndex = 0;
+	scrub.setAttribute('aria-label', 'Article playback position');
+	scrub.setAttribute('aria-valuemin', '0');
+	scrub.setAttribute('aria-valuemax', String(Math.max(0, Math.round(dur / 1000))));
+	scrub.setAttribute('aria-valuenow', String(Math.max(0, Math.round(pos / 1000))));
 	const fill = document.createElement('div');
 	fill.className = 'scrub-fill';
 	fill.id = 'play-scrub-fill';
@@ -129,14 +135,31 @@ export function buildArticleScreen({
 	knob.className = 'scrub-knob';
 	knob.id = 'play-scrub-knob';
 	scrub.append(fill, knob);
-	bindScrub(scrub, (t) => onSeek?.(article, Math.floor(t * dur)));
+	bindScrub(scrub, (t) => {
+		const nextMs = Math.floor(t * dur);
+		scrub.setAttribute('aria-valuenow', String(Math.max(0, Math.round(nextMs / 1000))));
+		onSeek?.(article, nextMs);
+	});
+	scrub.addEventListener('keydown', (event) => {
+		if (event.key === 'ArrowLeft') {
+			event.preventDefault();
+			onSkip?.(article, -10_000, dur);
+		} else if (event.key === 'ArrowRight') {
+			event.preventDefault();
+			onSkip?.(article, 10_000, dur);
+		}
+	});
 	setScrub(dur ? pos / dur : 0, fill, knob);
 	const controls = document.createElement('div');
 	controls.className = 'player-controls';
+	const back15 = button('−15', () => onSkip?.(article, -15_000, dur), 'ghost');
+	back15.setAttribute('aria-label', 'Back 15 seconds');
+	const fwd15 = button('+15', () => onSkip?.(article, 15_000, dur), 'ghost');
+	fwd15.setAttribute('aria-label', 'Forward 15 seconds');
 	controls.append(
-		button('−15', () => onSkip?.(article, -15_000, dur), 'ghost'),
+		back15,
 		playPauseButton(!(live && readSpeak.playing), () => onTogglePlay?.(article)),
-		button('+15', () => onSkip?.(article, 15_000, dur), 'ghost'),
+		fwd15,
 	);
 	const actions = document.createElement('div');
 	actions.className = 'actions';

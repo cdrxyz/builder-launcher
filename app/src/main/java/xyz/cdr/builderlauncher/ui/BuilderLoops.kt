@@ -14,7 +14,6 @@ import kotlinx.coroutines.withContext
 import xyz.cdr.builderlauncher.backup.BackupFrequency
 import xyz.cdr.builderlauncher.backup.BackupService
 import xyz.cdr.builderlauncher.data.BuilderSettings
-import xyz.cdr.builderlauncher.podcasts.PodcastPlayer
 import xyz.cdr.builderlauncher.podcasts.PodcastsRepository
 import xyz.cdr.builderlauncher.stocks.HomeTicker
 import xyz.cdr.builderlauncher.stocks.Stocks
@@ -60,8 +59,10 @@ internal fun BuilderLoops(
                     backup.localWrites()
                         .debounce(BackupFrequency.WRITE_DEBOUNCE_MS)
                         .collect {
-                            backup.markLocalChange()
-                            val applied = withContext(Dispatchers.IO) { backup.tickAuto() }
+                            val applied = withContext(Dispatchers.IO) {
+                                backup.markLocalChange()
+                                backup.tickAuto()
+                            }
                             if (applied) backup.hydrateMedia()
                         }
                 }
@@ -106,15 +107,6 @@ internal fun BuilderLoops(
     LaunchedEffect(page) {
         if (page == Page.Podcasts || page == Page.PodcastShow) {
             podcasts.refreshAll()
-        }
-    }
-    LaunchedEffect(lifecycleOwner, playing, episodeId) {
-        if (!playing) return@LaunchedEffect
-        lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
-            while (true) {
-                delay(500)
-                PodcastPlayer.poll()
-            }
         }
     }
 }

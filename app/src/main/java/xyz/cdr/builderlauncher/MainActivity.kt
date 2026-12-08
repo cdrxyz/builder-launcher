@@ -37,11 +37,12 @@ import xyz.cdr.builderlauncher.ui.theme.BuilderTheme
 import xyz.cdr.builderlauncher.ui.theme.accentColor
 import xyz.cdr.builderlauncher.backup.AccountSync
 import xyz.cdr.builderlauncher.calendar.CalendarRepository
+import xyz.cdr.builderlauncher.media.BuilderMediaSessionService
+import xyz.cdr.builderlauncher.media.MediaKind
 import xyz.cdr.builderlauncher.weather.WeatherRepository
 import xyz.cdr.builderlauncher.podcasts.PodcastPlayer
 import xyz.cdr.builderlauncher.podcasts.Podcasts
 import xyz.cdr.builderlauncher.read.ArticleMedia
-import xyz.cdr.builderlauncher.videos.VideoDownloads
 import xyz.cdr.builderlauncher.videos.VideoMedia
 import xyz.cdr.builderlauncher.read.ArticlePlayer
 import xyz.cdr.builderlauncher.read.ReadSpeaker
@@ -54,6 +55,7 @@ class MainActivity : ComponentActivity() {
     ) { }
     private val homePresses = MutableStateFlow(0)
     private val nowPlayingRequests = MutableStateFlow(0)
+    private val nowPlayingKind = MutableStateFlow<MediaKind?>(null)
     private val _inPip = MutableStateFlow(false)
     val inPictureInPicture = _inPip.asStateFlow()
     private var stopped = true
@@ -95,12 +97,13 @@ class MainActivity : ComponentActivity() {
         val reads = stores.reads
         val videos = stores.videos
         val reader = ReadSpeaker(this)
-        val grok = ArticlePlayer(this)
-        val picture = VideoPlayer(this)
-        val videoDownloads = VideoDownloads(this)
+        val grok = ArticleMedia.obtain(this)
+        val picture = VideoMedia.obtain(this)
+        val videoDownloads = VideoMedia.obtainDownloads(this)
         picture.setSponsorBlockEnabled(settings.settings.value.sponsorBlockEnabled)
         picture.setCaptionsEnabled(settings.settings.value.captionsEnabled)
         picture.onCaptionsEnabledChanged = { enabled -> settings.setCaptionsEnabled(enabled) }
+        grok.onCheckpoint = { id, pos -> reads.saveProgress(id, pos) }
         ArticleMedia.bind(grok, reader)
         VideoMedia.bind(picture)
         VideoMedia.videos = videos
@@ -145,6 +148,7 @@ class MainActivity : ComponentActivity() {
                     backup = backup,
                     homePresses = homePresses,
                     nowPlayingRequests = nowPlayingRequests,
+                    nowPlayingKind = nowPlayingKind,
                     inPictureInPicture = inPictureInPicture,
                     onEnterPip = { enterVideoPip() },
                     onRequestHome = { askToBeHome(fromSettings = true) },
@@ -195,11 +199,12 @@ class MainActivity : ComponentActivity() {
 
     override fun onDestroy() {
         speaker?.shutdown()
-        articlePlayer?.release()
-        videoPlayer?.release()
-        if (VideoMedia.player === videoPlayer) VideoMedia.player = null
-        if (ArticleMedia.player === articlePlayer) ArticleMedia.player = null
         if (ArticleMedia.speaker === speaker) ArticleMedia.speaker = null
+        articlePlayer?.persist()
+        videoPlayer?.persist()
+        speaker = null
+        articlePlayer = null
+        videoPlayer = null
         super.onDestroy()
     }
 
@@ -228,7 +233,10 @@ class MainActivity : ComponentActivity() {
 
     private fun applyNowPlaying(intent: Intent?) {
         val open = intent?.getBooleanExtra(Podcasts.EXTRA_OPEN_NOW_PLAYING, false) == true
-        if (Podcasts.shouldOpenNowPlaying(intent?.action, open)) {
+        val kindName = intent?.getStringExtra(BuilderMediaSessionService.EXTRA_MEDIA_KIND)
+        val kind = kindName?.let { runCatching { MediaKind.valueOf(it) }.getOrNull() }
+        if (Podcasts.shouldOpenNowPlaying(intent?.action, open) || kind != null) {
+            nowPlayingKind.value = kind
             nowPlayingRequests.value += 1
         }
     }

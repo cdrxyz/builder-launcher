@@ -1,4 +1,4 @@
-const CACHE = 'builder-launcher-web-v73';
+const CACHE = 'builder-launcher-web-v74';
 const SHELL = [
 	'./',
 	'./index.html',
@@ -51,6 +51,30 @@ self.addEventListener('activate', (event) => {
 	);
 });
 
+function offlineFallbackResponse() {
+	return new Response('Offline', {
+		status: 503,
+		statusText: 'Service Unavailable',
+		headers: { 'content-type': 'text/plain; charset=utf-8' },
+	});
+}
+
+function revalidateCache(req) {
+	return fetch(req)
+		.then((res) => {
+			if (res && res.ok && (res.type === 'basic' || res.type === 'default')) {
+				const copy = res.clone();
+				return caches
+					.open(CACHE)
+					.then((cache) => cache.put(req, copy))
+					.catch(() => {})
+					.then(() => res);
+			}
+			return res;
+		})
+		.catch(() => null);
+}
+
 self.addEventListener('fetch', (event) => {
 	const req = event.request;
 	if (req.method !== 'GET') return;
@@ -64,13 +88,36 @@ self.addEventListener('fetch', (event) => {
 	}
 	if (req.mode === 'navigate') {
 		event.respondWith(
-			fetch(req).catch(() =>
-				caches.match(req, { ignoreSearch: true }).then((hit) => hit || caches.match('./index.html')),
-			),
+			fetch(req)
+				.then((res) => {
+					if (res && res.ok && (res.type === 'basic' || res.type === 'default')) {
+						const copy = res.clone();
+						event.waitUntil(
+							caches
+								.open(CACHE)
+								.then((cache) => cache.put(req, copy))
+								.catch(() => {}),
+						);
+					}
+					return res;
+				})
+				.catch(() =>
+					caches
+						.match(req, { ignoreSearch: true })
+						.then((hit) => hit || caches.match('./index.html'))
+						.then((hit) => hit || offlineFallbackResponse()),
+				),
 		);
 		return;
 	}
+	const refresh = revalidateCache(req);
 	event.respondWith(
-		caches.match(req).then((hit) => hit || fetch(req)),
+		caches.match(req).then((hit) => {
+			if (hit) {
+				event.waitUntil(refresh);
+				return hit;
+			}
+			return refresh.then((res) => res || offlineFallbackResponse());
+		}),
 	);
 });

@@ -348,8 +348,7 @@ final class PodcastRssParser: NSObject, XMLParserDelegate {
 
         if tag == "item" || tag == "entry" {
             if !itemAudioUrl.isEmpty {
-                let rawId = itemGuid.isEmpty ? itemAudioUrl : itemGuid
-                let epId = "ep" + ArticleAudioCore.fnv1a64Hex("\(feedUrl)\n\(rawId)")
+                let epId = itemGuid.isEmpty ? itemAudioUrl : itemGuid
                 let cleanTitle = itemTitle.isEmpty ? "Episode" : VideoCaptions.decodeEntities(itemTitle)
                 let cleanSummary = stripHtmlSimple(VideoCaptions.decodeEntities(itemSummary))
                 episodes.append(PodcastEpisodeItem(
@@ -401,26 +400,47 @@ final class PodcastRssParser: NSObject, XMLParserDelegate {
         buffer = ""
     }
 
-    private func parseDateMs(_ raw: String) -> Int64 {
-        guard !raw.isEmpty else { return 0 }
-        let iso = ISO8601DateFormatter()
-        if let d = iso.date(from: raw) {
-            return Int64((d.timeIntervalSince1970 * 1000.0).rounded())
-        }
-        let rfc = DateFormatter()
-        rfc.locale = Locale(identifier: "en_US_POSIX")
-        for fmt in [
-            "EEE, dd MMM yyyy HH:mm:ss Z",
-            "EEE, d MMM yyyy HH:mm:ss Z",
-            "EEE, dd MMM yyyy HH:mm:ss zzz",
-            "dd MMM yyyy HH:mm:ss Z",
-        ] {
-            rfc.dateFormat = fmt
-            if let d = rfc.date(from: raw) {
-                return Int64((d.timeIntervalSince1970 * 1000.0).rounded())
+    private final class FeedDateParsers: @unchecked Sendable {
+        private let lock = NSLock()
+        private let iso = ISO8601DateFormatter()
+        private let rfcFormatters: [DateFormatter]
+
+        init() {
+            let formats = [
+                "EEE, dd MMM yyyy HH:mm:ss Z",
+                "EEE, d MMM yyyy HH:mm:ss Z",
+                "EEE, dd MMM yyyy HH:mm:ss zzz",
+                "dd MMM yyyy HH:mm:ss Z",
+            ]
+            self.rfcFormatters = formats.map { fmt in
+                let df = DateFormatter()
+                df.locale = Locale(identifier: "en_US_POSIX")
+                df.dateFormat = fmt
+                return df
             }
         }
-        return 0
+
+        func parseMs(_ raw: String) -> Int64 {
+            lock.lock()
+            defer { lock.unlock() }
+            if let d = iso.date(from: raw) {
+                return Int64((d.timeIntervalSince1970 * 1000.0).rounded())
+            }
+            for df in rfcFormatters {
+                if let d = df.date(from: raw) {
+                    return Int64((d.timeIntervalSince1970 * 1000.0).rounded())
+                }
+            }
+            return 0
+        }
+    }
+
+    private static let feedDateParsers = FeedDateParsers()
+    private static let htmlTagRegex = try? NSRegularExpression(pattern: "<[^>]+>")
+
+    private func parseDateMs(_ raw: String) -> Int64 {
+        guard !raw.isEmpty else { return 0 }
+        return Self.feedDateParsers.parseMs(raw)
     }
 
     private func parseDurationSeconds(_ raw: String) -> Int {
@@ -434,14 +454,122 @@ final class PodcastRssParser: NSObject, XMLParserDelegate {
     }
 
     private func stripHtmlSimple(_ raw: String) -> String {
-        guard let re = try? NSRegularExpression(pattern: "<[^>]+>") else { return raw }
+        guard let re = Self.htmlTagRegex else { return raw }
         let ns = raw as NSString
         let stripped = re.stringByReplacingMatches(in: raw, range: NSRange(location: 0, length: ns.length), withTemplate: " ")
         return stripped.split(whereSeparator: { $0.isWhitespace }).joined(separator: " ")
     }
 }
 
+struct WorldClockZonePreset: Identifiable, Hashable, Sendable {
+    var id: String { zoneId }
+    let label: String
+    let zoneId: String
+
+    static let common: [WorldClockZonePreset] = [
+        WorldClockZonePreset(label: "UTC", zoneId: "UTC"),
+        WorldClockZonePreset(label: "New York", zoneId: "America/New_York"),
+        WorldClockZonePreset(label: "Toronto", zoneId: "America/Toronto"),
+        WorldClockZonePreset(label: "Chicago", zoneId: "America/Chicago"),
+        WorldClockZonePreset(label: "Denver", zoneId: "America/Denver"),
+        WorldClockZonePreset(label: "Los Angeles", zoneId: "America/Los_Angeles"),
+        WorldClockZonePreset(label: "Vancouver", zoneId: "America/Vancouver"),
+        WorldClockZonePreset(label: "London", zoneId: "Europe/London"),
+        WorldClockZonePreset(label: "Paris", zoneId: "Europe/Paris"),
+        WorldClockZonePreset(label: "Berlin", zoneId: "Europe/Berlin"),
+        WorldClockZonePreset(label: "Dubai", zoneId: "Asia/Dubai"),
+        WorldClockZonePreset(label: "Mumbai", zoneId: "Asia/Kolkata"),
+        WorldClockZonePreset(label: "Singapore", zoneId: "Asia/Singapore"),
+        WorldClockZonePreset(label: "Hong Kong", zoneId: "Asia/Hong_Kong"),
+        WorldClockZonePreset(label: "Tokyo", zoneId: "Asia/Tokyo"),
+        WorldClockZonePreset(label: "Seoul", zoneId: "Asia/Seoul"),
+        WorldClockZonePreset(label: "Sydney", zoneId: "Australia/Sydney"),
+        WorldClockZonePreset(label: "Auckland", zoneId: "Pacific/Auckland"),
+    ]
+}
+
+extension Dictionary where Key == String, Value == JsonValue {
+    var stableId: String {
+        if let s = self["id"]?.stringValue, !s.isEmpty { return s }
+        if let s = self["channelId"]?.stringValue, !s.isEmpty { return s }
+        if let s = self["feedUrl"]?.stringValue, !s.isEmpty { return s }
+        if let s = self["symbol"]?.stringValue, !s.isEmpty { return s }
+        if let s = self["zoneId"]?.stringValue, !s.isEmpty { return s }
+        return ""
+    }
+}
+
 enum TimeFormatters {
+    private final class FormatterCache: @unchecked Sendable {
+        private let lock = NSLock()
+        private let shortDateFmt: DateFormatter
+        private let shortDateTimeFmt: DateFormatter
+        private let clockHHMMFmt: DateFormatter
+        private let dayMonthFmt: DateFormatter
+        private let minimalPeekFmt: DateFormatter
+        private let zoneClockFmt: DateFormatter
+
+        init() {
+            let sd = DateFormatter()
+            sd.dateFormat = "MMM d"
+            self.shortDateFmt = sd
+
+            let sdt = DateFormatter()
+            sdt.dateFormat = "MMM d, HH:mm"
+            self.shortDateTimeFmt = sdt
+
+            let hm = DateFormatter()
+            hm.dateFormat = "HH:mm"
+            self.clockHHMMFmt = hm
+
+            let dm = DateFormatter()
+            dm.dateFormat = "EEEE, MMM d"
+            self.dayMonthFmt = dm
+
+            let mp = DateFormatter()
+            mp.dateFormat = "EEEE,\nMMMM d"
+            self.minimalPeekFmt = mp
+
+            let zc = DateFormatter()
+            zc.dateFormat = "HH:mm"
+            self.zoneClockFmt = zc
+        }
+
+        func shortDate(_ date: Date) -> String {
+            lock.lock(); defer { lock.unlock() }
+            return shortDateFmt.string(from: date)
+        }
+
+        func shortDateTime(_ date: Date) -> String {
+            lock.lock(); defer { lock.unlock() }
+            return shortDateTimeFmt.string(from: date)
+        }
+
+        func clockHHMM(_ date: Date) -> String {
+            lock.lock(); defer { lock.unlock() }
+            return clockHHMMFmt.string(from: date)
+        }
+
+        func dayMonth(_ date: Date) -> String {
+            lock.lock(); defer { lock.unlock() }
+            return dayMonthFmt.string(from: date)
+        }
+
+        func minimalPeekDate(_ date: Date) -> String {
+            lock.lock(); defer { lock.unlock() }
+            return minimalPeekFmt.string(from: date).lowercased()
+        }
+
+        func zoneClock(zoneId: String, date: Date) -> String {
+            guard let tz = TimeZone(identifier: zoneId) else { return "--:--" }
+            lock.lock(); defer { lock.unlock() }
+            zoneClockFmt.timeZone = tz
+            return zoneClockFmt.string(from: date)
+        }
+    }
+
+    private static let cache = FormatterCache()
+
     static func clock(_ ms: Int64) -> String {
         let total = max(0, ms / 1000)
         let h = total / 3600
@@ -459,17 +587,41 @@ enum TimeFormatters {
 
     static func shortDate(_ ms: Int64) -> String {
         guard ms > 0 else { return "" }
-        let date = Date(timeIntervalSince1970: Double(ms) / 1000.0)
-        let fmt = DateFormatter()
-        fmt.dateFormat = "MMM d"
-        return fmt.string(from: date)
+        return cache.shortDate(Date(timeIntervalSince1970: Double(ms) / 1000.0))
     }
 
     static func shortDateTime(_ ms: Int64) -> String {
         guard ms > 0 else { return "" }
-        let date = Date(timeIntervalSince1970: Double(ms) / 1000.0)
-        let fmt = DateFormatter()
-        fmt.dateFormat = "MMM d, HH:mm"
-        return fmt.string(from: date)
+        return cache.shortDateTime(Date(timeIntervalSince1970: Double(ms) / 1000.0))
+    }
+
+    static func clockHHMM(_ date: Date) -> String {
+        cache.clockHHMM(date)
+    }
+
+    static func dayMonth(_ date: Date) -> String {
+        cache.dayMonth(date)
+    }
+
+    static func minimalPeekDate(_ date: Date) -> String {
+        cache.minimalPeekDate(date)
+    }
+
+    static func zoneClock(zoneId: String, date: Date = Date()) -> String {
+        cache.zoneClock(zoneId: zoneId, date: date)
+    }
+
+    static func alarmTime(hour: Int, minute: Int) -> String {
+        String(format: "%02d:%02d", max(0, min(23, hour)), max(0, min(59, minute)))
+    }
+
+    static func alarmDaysSummary(_ days: [Int]) -> String {
+        let sorted = Array(Set(days.filter { $0 >= 1 && $0 <= 7 })).sorted()
+        if sorted.isEmpty { return "Once" }
+        if sorted.count == 7 { return "Daily" }
+        if sorted == [1, 2, 3, 4, 5] { return "Weekdays" }
+        if sorted == [6, 7] { return "Weekends" }
+        let names = ["", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
+        return sorted.map { names[$0] }.joined(separator: ", ")
     }
 }

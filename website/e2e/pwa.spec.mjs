@@ -247,3 +247,111 @@ test('Hermes settings show separate Web UI/API URLs, probe succeeds, and ? chat 
 
 	expect(errors).toEqual([]);
 });
+
+test('Minimal OS theme switches cleanly and renders Peek widget with 24 activity dots on Home', async ({ page }) => {
+	const errors = attachErrorGuards(page);
+	await seedEmptyDoc(page);
+	await page.goto('/');
+
+	await page.getByRole('button', { name: 'settings' }).click();
+	await expect(page.locator('header.app-bar .screen-title')).toHaveText('settings');
+
+	// Switch to Minimal OS (plain)
+	await page.getByRole('button', { name: 'plain', exact: true }).click();
+	await expect(page.locator('html')).toHaveAttribute('data-theme', 'plain');
+
+	// Return to Home via accessible Back button
+	await page.getByRole('button', { name: 'Back', exact: true }).click();
+	await expect(page.locator('.home')).toBeVisible();
+	await expect(page.locator('.minimal-peek')).toBeVisible();
+	await expect(page.locator('.minimal-peek-date')).toBeVisible();
+	await expect(page.locator('.minimal-peek-time')).toBeVisible();
+	await expect(page.locator('.minimal-peek .minimal-dot')).toHaveCount(24);
+
+	expect(errors).toEqual([]);
+});
+
+test('accessibility: Back button aria-label, no nested buttons in Podcasts, and slider scrubber ARIA', async ({ page }) => {
+	const errors = attachErrorGuards(page);
+	await page.addInitScript(() => {
+		const key = 'builder-launcher-web-snapshot';
+		localStorage.setItem(
+			key,
+			JSON.stringify({
+				version: 1,
+				exportedAt: Date.now(),
+				items: [],
+				deletedIds: [],
+				deletedChatIds: [],
+				deletedWatchAt: {},
+				deletedZoneIds: [],
+				watchlist: [],
+				podcasts: {
+					shows: [
+						{
+							feedUrl: 'https://example.com/feed.xml',
+							title: 'Builder Cast',
+							author: 'Cedar Labs',
+							subscribedAt: Date.now(),
+							lastCheckedAt: Date.now(),
+							episodeOrder: 'NEWEST',
+						},
+					],
+					episodes: [
+						{
+							id: 'ep-a11y-1',
+							showId: 'https://example.com/feed.xml',
+							title: 'Accessible Audio Episode',
+							pubDate: Date.now(),
+							durationMs: 600_000,
+							enclosureUrl: `${location.origin}/api/videos/stream`,
+							description: '0:30 Intro',
+						},
+					],
+					progress: [],
+					deletedShowAt: {},
+				},
+				reads: { articles: [], progress: [], deletedIds: [], deletedAt: {} },
+				videos: {
+					videos: [],
+					progress: [],
+					deletedIds: [],
+					deletedAt: {},
+					channels: [],
+					deletedChannelIds: [],
+					deletedChannelsAt: {},
+				},
+				habits: [],
+				habitMarks: [],
+				deletedHabitIds: [],
+				settings: {},
+			}),
+		);
+	});
+	await page.goto('/');
+
+	const cmdInput = page.locator('.command-input');
+	await expect(cmdInput).toHaveAttribute('aria-label', 'Command input');
+	await expect(page.locator('.prompt-glyph')).toHaveAttribute('aria-label', 'Command mode');
+
+	// Navigate to Podcasts
+	await cmdInput.fill('/podcasts');
+	await cmdInput.press('Enter');
+	await expect(page.locator('header.app-bar .screen-title')).toHaveText('podcasts');
+	await expect(page.getByRole('button', { name: 'Back', exact: true })).toBeVisible();
+	await expect(page.getByRole('button', { name: /Accessible Audio Episode/ })).toBeVisible();
+
+	// Zero nested <button> elements anywhere on Podcasts screen
+	const nestedCount = await page.evaluate(() => document.querySelectorAll('button button').length);
+	expect(nestedCount).toBe(0);
+
+	// Open episode and verify scrubber ARIA + skip button labels
+	await page.getByRole('button', { name: /Accessible Audio Episode/ }).click();
+	const scrub = page.locator('#play-scrub');
+	await expect(scrub).toHaveAttribute('role', 'slider');
+	await expect(scrub).toHaveAttribute('tabindex', '0');
+	await expect(page.getByRole('button', { name: 'Back 15 seconds' })).toBeVisible();
+	await expect(page.getByRole('button', { name: 'Forward 15 seconds' })).toBeVisible();
+
+	expect(errors).toEqual([]);
+});

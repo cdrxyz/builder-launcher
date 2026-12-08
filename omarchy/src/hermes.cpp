@@ -203,7 +203,9 @@ QString hermesChatRoot(const QString &base) {
     return trimmed + QStringLiteral("/v1");
 }
 
-QString parseHermesSseReply(const QByteArray &raw) {
+QString parseHermesSseReply(const QByteArray &raw, QString *errorOut) {
+    if (errorOut)
+        errorOut->clear();
     QString src = QString::fromUtf8(raw);
     src.replace(QStringLiteral("\r\n"), QStringLiteral("\n"));
     const QStringList frames = src.split(QStringLiteral("\n\n"), Qt::SkipEmptyParts);
@@ -238,12 +240,17 @@ QString parseHermesSseReply(const QByteArray &raw) {
                 text += piece;
         }
     }
-    if (!error.isEmpty())
-        return error;
+    if (!error.isEmpty()) {
+        if (errorOut)
+            *errorOut = error;
+        return {};
+    }
     return text;
 }
 
-QString parseOpenAiChatReply(const QByteArray &raw) {
+QString parseOpenAiChatReply(const QByteArray &raw, QString *errorOut) {
+    if (errorOut)
+        errorOut->clear();
     const auto doc = QJsonDocument::fromJson(raw);
     if (!doc.isObject())
         return {};
@@ -258,10 +265,18 @@ QString parseOpenAiChatReply(const QByteArray &raw) {
     const QString direct = obj.value(QStringLiteral("text")).toString();
     if (!direct.isEmpty())
         return direct;
+    QString errMsg;
     const auto errVal = obj.value(QStringLiteral("error"));
     if (errVal.isString())
-        return errVal.toString();
-    if (errVal.isObject())
-        return errVal.toObject().value(QStringLiteral("message")).toString();
+        errMsg = errVal.toString();
+    else if (errVal.isObject())
+        errMsg = errVal.toObject().value(QStringLiteral("message")).toString();
+    if (!errMsg.isEmpty()) {
+        if (errorOut) {
+            *errorOut = errMsg;
+            return {};
+        }
+        return errMsg;
+    }
     return {};
 }

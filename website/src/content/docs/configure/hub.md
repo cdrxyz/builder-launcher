@@ -16,4 +16,4 @@ The hub is the notification inbox. This screen is how you choose which apps are 
 
 The selection stays on the phone. It is not part of account sync.
 
-Grant **Notification access (hub)** on the settings screen or the hub stays empty. See [Hub](../use/hub/) for reply, dismiss, and how to open it.
+Grant **Notification access (hub)** on the settings screen or the hub stays empty. See [Hub](../../use/hub/) for reply, dismiss, and how to open it.

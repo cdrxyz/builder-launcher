@@ -2,6 +2,7 @@ package xyz.cdr.builderlauncher.data
 
 import android.content.Context
 import android.content.SharedPreferences
+import android.util.Log
 import androidx.security.crypto.EncryptedSharedPreferences
 import androidx.security.crypto.MasterKey
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -105,7 +106,11 @@ enum class WeatherUnits {
 class SettingsRepository(context: Context) {
     private val appContext = context.applicationContext
     private val lock = Any()
-    private val prefs: SharedPreferences = createPrefs(appContext)
+    private val prefsResult: PrefsResult = createPrefs(appContext)
+    private val prefs: SharedPreferences = prefsResult.prefs
+    private val _storageDegraded = MutableStateFlow(prefsResult.degraded)
+    val storageDegraded: StateFlow<Boolean> = _storageDegraded.asStateFlow()
+    val isStorageDegraded: Boolean get() = _storageDegraded.value
     private val json = Json { ignoreUnknownKeys = true }
     private val _settings = MutableStateFlow(read())
     val settings: StateFlow<BuilderSettings> = _settings.asStateFlow()
@@ -401,7 +406,9 @@ class SettingsRepository(context: Context) {
             )
         }
 
+        private const val TAG = "SettingsRepository"
         private const val PREFS = "builder.secure"
+        private const val FALLBACK_PREFS = "builder.fallback"
         private const val KEY_PROVIDER = "provider"
         private const val KEY_HERMES = "hermes_base"
         private const val KEY_HERMES_HERMEX = "hermes_open_hermex"
@@ -451,7 +458,12 @@ class SettingsRepository(context: Context) {
         private const val KEY_CAPTIONS_ENABLED = "captions_enabled"
         private const val KEY_ACCOUNTS = "provider_accounts"
 
-        private fun createPrefs(context: Context): SharedPreferences {
+        private data class PrefsResult(
+            val prefs: SharedPreferences,
+            val degraded: Boolean,
+        )
+
+        private fun createPrefs(context: Context): PrefsResult {
             fun open(): SharedPreferences {
                 val master = MasterKey.Builder(context)
                     .setKeyScheme(MasterKey.KeyScheme.AES256_GCM)
@@ -465,13 +477,17 @@ class SettingsRepository(context: Context) {
                 )
             }
             return try {
-                open()
-            } catch (_: Exception) {
-                runCatching { context.deleteSharedPreferences(PREFS) }
+                PrefsResult(open(), degraded = false)
+            } catch (first: Exception) {
+                runCatching { Log.w(TAG, "EncryptedSharedPreferences open failed; retrying without wiping credentials", first) }
                 try {
-                    open()
-                } catch (_: Exception) {
-                    MemoryPrefs()
+                    PrefsResult(open(), degraded = false)
+                } catch (second: Exception) {
+                    runCatching { Log.e(TAG, "EncryptedSharedPreferences unavailable; falling back to unencrypted private storage without wiping secure store", second) }
+                    val fallback = runCatching {
+                        context.getSharedPreferences(FALLBACK_PREFS, Context.MODE_PRIVATE)
+                    }.getOrElse { MemoryPrefs() }
+                    PrefsResult(fallback, degraded = true)
                 }
             }
         }

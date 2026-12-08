@@ -172,7 +172,6 @@ void Backend::playArticleAudio() {
     }
 
     m_articleAutoPlay = true;
-    m_articlePendingSeekMs = savedMs;
     probeArticleAudio(m_detailId, true);
 }
 
@@ -268,6 +267,12 @@ void Backend::probeArticleAudio(const QString &articleId, bool autoPrepare) {
             return;
         }
 
+        if (!autoPrepare && !m_articleAutoPlay) {
+            m_articleAudioStatus.clear();
+            m_articleAudioError.clear();
+            emit playbackChanged();
+            return;
+        }
         // Not all pieces are ready yet: trigger POST /api/articles/audio to generate missing pieces.
         m_articleAudioStatus = QStringLiteral("preparing");
         m_articleAudioError.clear();
@@ -349,7 +354,8 @@ void Backend::requestNextArticlePiece(const QString &articleId, const QString &v
 
             if (!allDone)
                 requestNextArticlePiece(articleId, voice, hash, gen);
-        });
+        },
+        360000);
 }
 
 void Backend::downloadAndPlayArticlePiece(const QString &articleId, const QString &voice, const QString &hash,
@@ -358,8 +364,11 @@ void Backend::downloadAndPlayArticlePiece(const QString &articleId, const QStrin
         return;
     const QString audioDir = deskDataDir() + QStringLiteral("/article-audio");
     QDir().mkpath(audioDir);
+    const QString safeId = sanitizeArticleCacheId(articleId);
+    const QString safeVoice = sanitizeArticleCacheId(voice);
+    const QString safeHash = sanitizeArticleCacheId(hash);
     const QString localPath =
-        QStringLiteral("%1/%2-%3-%4-%5.mp3").arg(audioDir, articleId, voice, hash).arg(pieceIndex);
+        QStringLiteral("%1/%2-%3-%4-%5.mp3").arg(audioDir, safeId, safeVoice, safeHash).arg(pieceIndex);
 
     auto startLocalPlayback = [this, articleId, pieceIndex, seekIntoPieceMs, localPath]() {
         const auto article =
@@ -388,6 +397,7 @@ void Backend::downloadAndPlayArticlePiece(const QString &articleId, const QStrin
         m_playSavedPos = 0;
         m_player.setVideoSink(nullptr);
         m_player.setSource(QUrl::fromLocalFile(localPath));
+        m_playbackRate = articleSpeed();
         m_player.setPlaybackRate(m_playbackRate);
         m_player.play();
         m_nowPlaying = title + QStringLiteral(" — ") + pub;
@@ -430,7 +440,8 @@ void Backend::downloadAndPlayArticlePiece(const QString &articleId, const QStrin
                      return;
                  }
                  startLocalPlayback();
-             });
+             },
+             120000);
 }
 
 void Backend::onArticlePieceEnded() {

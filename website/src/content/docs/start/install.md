@@ -1,9 +1,9 @@
 ---
 title: Install
-description: Install Builder Launcher with Obtainium or a signed GitHub Release APK.
+description: Install Builder Launcher on Android, iOS, Omarchy desktop, or the Web PWA.
 ---
 
-## Obtainium (recommended)
+## Android — Obtainium (recommended)
 
 1. Install [Obtainium](https://github.com/ImranR98/Obtainium/releases).
 2. Open this link on the phone (Obtainium must already be installed):
@@ -21,7 +21,7 @@ description: Install Builder Launcher with Obtainium or a signed GitHub Release 
 
 4. Add the app, install the APK, then open **Builder Launcher**.
 
-## Sideload
+## Android — Sideload
 
 Download `builder-launcher-release.apk` from [Releases](https://github.com/cdrxyz/builder-launcher/releases) and install it.
 
@@ -29,8 +29,16 @@ Every pull request also publishes a **prerelease** tagged `pr-<number>` (replace
 
 ## Set as Home
 
-Android asks once to make Builder Launcher the default Home app. If you declined, type `settings` → **Set as default home app**. See [Default home app](../configure/default-home/).
+Android asks once to make Builder Launcher the default Home app. If you declined, type `settings` → **Set as default home app**. See [Default home app](../../configure/default-home/).
 
-## Omarchy
+## iOS (iPhone & iPad)
 
-The desk for the same account is a separate app. Install steps: [Omarchy](./omarchy/).
+A native SwiftUI companion app (iOS 17.0+) shares the same account sync, encrypted S3 backup, native Picture-in-Picture videos, and direct LAN Hermes. Unsigned arm64 `.ipa` builds for **Feather**, SideStore, AltStore, and TrollStore are published on `ios-latest`. Install steps: [iOS](../ios/).
+
+## Omarchy desktop
+
+The native Qt Quick keyboard desk for Arch/Omarchy shares the same account and encrypted S3 backup, with local `yt-dlp` video resolution, pop-out video, and direct LAN Hermes. Install steps: [Omarchy](../omarchy/).
+
+## Web PWA
+
+Open [builder.cdr.xyz](https://builder.cdr.xyz) in Safari, Chrome, or Firefox and install it to your Home Screen or desktop. Setup: [Web](../../configure/web/).

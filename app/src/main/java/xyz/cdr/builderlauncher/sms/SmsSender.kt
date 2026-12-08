@@ -5,6 +5,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
+import android.os.Build
 import android.telephony.SmsManager
 import androidx.core.content.ContextCompat
 import xyz.cdr.builderlauncher.contacts.PhoneContact
@@ -18,7 +19,12 @@ class SmsSender(private val context: Context) {
         val dest = number.filter { it.isDigit() || it == '+' }
         if (dest.isEmpty() || body.isBlank()) return false
         return try {
-            val sms = SmsManager.getDefault()
+            val sms = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                context.getSystemService(SmsManager::class.java)
+            } else {
+                @Suppress("DEPRECATION")
+                SmsManager.getDefault()
+            } ?: return false
             val parts = sms.divideMessage(body)
             if (parts.size <= 1) {
                 sms.sendTextMessage(dest, null, body, null, null)
@@ -35,6 +41,6 @@ class SmsSender(private val context: Context) {
         val intent = Intent(Intent.ACTION_SENDTO, Uri.parse("smsto:${Uri.encode(contact.number)}"))
             .putExtra("sms_body", body)
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        context.startActivity(intent)
+        runCatching { context.startActivity(intent) }
     }
 }

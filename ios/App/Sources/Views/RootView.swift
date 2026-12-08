@@ -315,10 +315,10 @@ struct RootView: View {
             }
         }
         .padding(8)
-        .background(theme.surface, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .background(theme.surface, in: RoundedRectangle(cornerRadius: theme.cardRadius, style: .continuous))
         .overlay(
-            RoundedRectangle(cornerRadius: 14, style: .continuous)
-                .strokeBorder(theme.accent.opacity(0.5), lineWidth: 1)
+            RoundedRectangle(cornerRadius: theme.cardRadius, style: .continuous)
+                .strokeBorder(theme.showsCardBorder ? theme.accent.opacity(0.5) : Color.clear, lineWidth: 1)
         )
         .shadow(color: Color.black.opacity(0.45), radius: 12, x: 0, y: 6)
     }
@@ -378,10 +378,10 @@ private struct CommandSheetView: View {
                                     Spacer()
                                 }
                                 .padding(12)
-                                .background(theme.surface, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                                .background(theme.surface, in: RoundedRectangle(cornerRadius: theme.cardRadius, style: .continuous))
                                 .overlay(
-                                    RoundedRectangle(cornerRadius: 10, style: .continuous)
-                                        .strokeBorder(theme.line, lineWidth: 1)
+                                    RoundedRectangle(cornerRadius: theme.cardRadius, style: .continuous)
+                                        .strokeBorder(theme.showsCardBorder ? theme.line : Color.clear, lineWidth: 1)
                                 )
                             }
                         }

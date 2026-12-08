@@ -10,11 +10,11 @@ This site is the human manual. Feature PRs that skip docs are incomplete.
 | Change | Also update |
 | --- | --- |
 | Existing feature changed | Matching page under `website/src/content/docs/` (steps, tables, screenshots) |
-| Net-new feature | New page, sidebar entry in `website/astro.config.mjs`, screenshot in `website/src/assets/screenshots/`, link from [Commands](../use/commands/) or [Settings](../configure/settings/) if users reach it that way |
+| Net-new feature | New page, sidebar entry in `website/astro.config.mjs`, screenshot in `website/src/assets/screenshots/`, link from [Commands](../../use/commands/) or [Settings](../../configure/settings/) if users reach it that way |
 | Feature removed | Delete or rewrite the page and drop the sidebar entry |
-| UI copy or layout | Paparazzi goldens, `docs/screenshots/`, and docs assets. See [Screenshots](screenshots/) |
-| New prefix / built-in | [Commands](../use/commands/) **and** the feature page **and** on-screen help |
-| New settings field | [Settings](../configure/settings/) plus the topic page |
+| UI copy or layout | Paparazzi goldens, `docs/screenshots/`, and docs assets. See [Screenshots](../screenshots/) |
+| New prefix / built-in | [Commands](../../use/commands/) **and** the feature page **and** on-screen help |
+| New settings field | [Settings](../../configure/settings/) plus the topic page |
 | README-only fact | README **and** the matching docs page — they must not disagree |
 
 Check the Documentation section in `.github/pull_request_template.md`. Reviewers reject feature PRs that skip this.

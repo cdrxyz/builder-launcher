@@ -1,6 +1,6 @@
 import { currentUser, rateLimit } from './auth.ts';
-import { jsonError } from './safe.ts';
-import { SpeechHttpError, xaiSpeechBytes } from './ai.ts';
+import { jsonError, readBoundedBytes, readBoundedText } from './safe.ts';
+import { SpeechHttpError, scrubSecrets, xaiSpeechBytes } from './ai.ts';
 import { XAI_OAUTH, parseRefresh, voiceId } from '../../website/public/web/ai.js';
 import { audioByteRange, audioContentRange, audioIsFullRead, acceptSpeechScript, speechBearer, speechHash, storedPieces, stripSpeechNoise } from '../../website/public/web/article-audio.js';
 
@@ -69,7 +69,7 @@ async function refreshSpeechOauth(env: SpeechEnv, refresh: string): Promise<stri
 			body: form,
 			signal: AbortSignal.timeout(20_000),
 		});
-		const raw = await res.text();
+		const raw = (await readBoundedText(res, 64_000)) || '';
 		if (res.ok) {
 			const tokens = parseRefresh(raw, Date.now(), refresh) as {
 				accessToken?: string;
@@ -119,7 +119,11 @@ export async function handleArticleAudio(request: Request, url: URL, env: AudioE
 	const user = await currentUser(request, env);
 	if (!user) return jsonError('Not signed in', 401);
 	if (!env.VAULT) return jsonError('Audio storage is not configured', 503);
-	if (request.method === 'GET') return getAudio(request, url, env.VAULT, user.id);
+	if (request.method === 'GET') {
+		const limited = await rateLimit(env.DB, `speech-get:${user.id}`, 300, 60 * 60);
+		if (limited) return limited;
+		return getAudio(request, url, env.VAULT, user.id);
+	}
 	if (request.method === 'POST') {
 		const type = request.headers.get('content-type') || '';
 		if (type.includes('audio/') || type.includes('octet-stream')) {
@@ -146,22 +150,40 @@ async function getAudio(request: Request, url: URL, vault: R2Bucket, userId: str
 	}
 	const n = Number(index);
 	if (!Number.isInteger(n) || n < 0 || n > 80) return jsonError('Article not found', 404);
-	const rangeHeader = request.headers.get('Range');
-	const range = audioIsFullRead(rangeHeader) ? null : audioByteRange(rangeHeader);
+	const rawRange = (request.headers.get('Range') || '').trim();
+	const hasRangeHeader = Boolean(rawRange);
+	const parsedRange = hasRangeHeader ? audioByteRange(rawRange) : null;
+	const invalidRange = hasRangeHeader && !parsedRange;
+	const range = parsedRange && !audioIsFullRead(rawRange) ? parsedRange : null;
 	const obj = await vault.get(speechObjectKey(userId, articleId, voice, hash, n), range ? { range } : undefined);
 	if (!obj) return jsonError('Not ready', 404);
+	const size = Number(obj.size || 0);
+	const unsatisfiable =
+		invalidRange ||
+		(hasRangeHeader && size <= 0) ||
+		(range != null && typeof range.offset === 'number' && range.offset >= size);
+	if (unsatisfiable) {
+		try { await obj.body?.cancel(); } catch { /* ignore */ }
+		return new Response(null, {
+			status: 416,
+			headers: {
+				'content-range': `bytes */${size}`,
+				'cache-control': 'no-store',
+			},
+		});
+	}
 	const headers = new Headers({
 		'content-type': 'audio/mpeg',
 		'accept-ranges': 'bytes',
 		'cache-control': 'private, max-age=86400',
 	});
-	const part = audioContentRange(obj.range, obj.size);
+	const part = audioContentRange(obj.range ?? range, size);
 	if (part) {
 		headers.set('content-range', `bytes ${part.start}-${part.end}/${part.size}`);
 		headers.set('content-length', String(part.end - part.start + 1));
 		return new Response(obj.body, { status: 206, headers });
 	}
-	if (obj.size) headers.set('content-length', String(obj.size));
+	if (size) headers.set('content-length', String(size));
 	return new Response(obj.body, { status: 200, headers });
 }
 
@@ -171,11 +193,14 @@ async function storeAudio(request: Request, url: URL, vault: R2Bucket, userId: s
 	const articleId = url.searchParams.get('id') || '';
 	const hash = url.searchParams.get('hash') || '';
 	const voice = voiceId(url.searchParams.get('voice') || '');
-	const index = Number(url.searchParams.get('index') || '');
+	const rawIndex = (url.searchParams.get('index') || '').trim();
 	if (!ARTICLE_ID.test(articleId) || !HASH.test(hash)) return jsonError('Article not found', 404);
-	if (!Number.isInteger(index) || index < 0 || index > 80) return jsonError('Article not found', 404);
-	const audio = await request.arrayBuffer();
-	if (audio.byteLength < 64 || audio.byteLength > SPEECH_MAX_BYTES) return jsonError('Speech reply was empty');
+	if (!rawIndex || !/^\d+$/.test(rawIndex)) return jsonError('index is required', 400);
+	const index = Number(rawIndex);
+	if (!Number.isInteger(index) || index < 0 || index > 80) return jsonError('Invalid index', 400);
+	const audio = await readBoundedBytes(request, SPEECH_MAX_BYTES);
+	if (!audio) return jsonError('Audio too large', 413);
+	if (audio.byteLength < 64) return jsonError('Speech reply was empty');
 	await vault.put(speechObjectKey(userId, articleId, voice, hash, index), audio, {
 		httpMetadata: { contentType: 'audio/mpeg' },
 	});
@@ -206,8 +231,13 @@ async function spokenText(text: string, bearer: string): Promise<{ text: string;
 			}),
 			signal: AbortSignal.timeout(60_000),
 		});
-		if (!res.ok) return { text: plain, cleaned: false };
-		const data = (await res.json()) as { choices?: { message?: { content?: string } }[] };
+		if (!res.ok) {
+			try { await res.body?.cancel(); } catch { /* ignore */ }
+			return { text: plain, cleaned: false };
+		}
+		const raw = await readBoundedText(res, 500_000);
+		if (!raw) return { text: plain, cleaned: false };
+		const data = JSON.parse(raw) as { choices?: { message?: { content?: string } }[] };
 		const cleaned = String(data.choices?.[0]?.message?.content || '');
 		return acceptSpeechScript(plain, cleaned)
 			? { text: cleaned.trim(), cleaned: true }
@@ -307,7 +337,7 @@ async function putAudio(request: Request, env: AudioEnv, userId: string): Promis
 	if (!hasAnyCred) return jsonError('Speech is not configured', 503);
 	const pieces = storedPieces(text);
 	const hash = speechHash(text);
-	if (!pieces.length) return Response.json({ ready: true, total: 0, hash, voice });
+	if (!pieces.length) return Response.json({ ready: true, total: 0, hash, voice }, { headers: { 'cache-control': 'no-store' } });
 	const ready = await readyIndexes(vault, userId, articleId, voice, hash);
 	let index = Number(body.index);
 	if (!Number.isInteger(index) || index < 0 || index >= pieces.length) {
@@ -315,14 +345,25 @@ async function putAudio(request: Request, env: AudioEnv, userId: string): Promis
 		while (index < pieces.length && ready.has(index)) index += 1;
 	}
 	if (index >= pieces.length) {
-		return Response.json({ ready: true, total: pieces.length, hash, voice, index: pieces.length - 1 });
+		return Response.json(
+			{ ready: true, total: pieces.length, hash, voice, index: pieces.length - 1 },
+			{ headers: { 'cache-control': 'no-store' } },
+		);
 	}
 	if (!ready.has(index)) {
-		const audio = await synthesizeWithFallback(pieces[index], voice, env, supplied);
-		await vault.put(speechObjectKey(userId, articleId, voice, hash, index), audio, {
-			httpMetadata: { contentType: 'audio/mpeg' },
-		});
-		ready.add(index);
+		try {
+			const audio = await synthesizeWithFallback(pieces[index], voice, env, supplied);
+			await vault.put(speechObjectKey(userId, articleId, voice, hash, index), audio, {
+				httpMetadata: { contentType: 'audio/mpeg' },
+			});
+			ready.add(index);
+		} catch (err) {
+			if (err instanceof SpeechHttpError) {
+				return jsonError(scrubSecrets(err.message), err.status === 429 ? 429 : 502);
+			}
+			const msg = scrubSecrets(err instanceof Error ? err.message : 'Speech failed');
+			return jsonError(msg, msg === 'Speech is not configured' ? 503 : 502);
+		}
 	}
 	const done = ready.size >= pieces.length && [...Array(pieces.length).keys()].every((n) => ready.has(n));
 	return Response.json(

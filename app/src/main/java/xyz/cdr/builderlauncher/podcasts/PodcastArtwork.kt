@@ -2,35 +2,47 @@ package xyz.cdr.builderlauncher.podcasts
 
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import xyz.cdr.builderlauncher.net.HttpClients
 import java.io.ByteArrayOutputStream
-import java.net.URL
 
 object PodcastArtwork {
     private const val TARGET_PX = 256
     private const val MAX_BYTES = 8 * 1024 * 1024
     private val cache = LinkedHashMap<String, Bitmap>(16, 0.75f, true)
+    private val http: OkHttpClient by lazy {
+        HttpClients.derived(connectSec = 8, readSec = 8)
+    }
+
+    internal fun allowedUrl(url: String): String? {
+        val parsed = url.trim().toHttpUrlOrNull() ?: return null
+        return if (parsed.scheme == "http" || parsed.scheme == "https") parsed.toString() else null
+    }
 
     fun get(url: String): Bitmap? {
-        val key = url.trim()
-        if (key.isEmpty()) return null
+        val key = allowedUrl(url) ?: return null
         synchronized(cache) {
             cache[key]?.let { return it }
         }
         val bmp = runCatching {
-            val conn = URL(key).openConnection()
-            conn.connectTimeout = 8_000
-            conn.readTimeout = 8_000
-            val bytes = conn.getInputStream().use { input ->
-                val out = ByteArrayOutputStream()
-                val buf = ByteArray(16 * 1024)
-                var remaining = MAX_BYTES
-                while (remaining > 0) {
-                    val n = input.read(buf, 0, minOf(buf.size, remaining))
-                    if (n < 0) break
-                    out.write(buf, 0, n)
-                    remaining -= n
+            val req = Request.Builder().url(key).get().build()
+            val bytes = http.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) return@runCatching null
+                val body = resp.body ?: return@runCatching null
+                body.byteStream().use { input ->
+                    val out = ByteArrayOutputStream()
+                    val buf = ByteArray(16 * 1024)
+                    var remaining = MAX_BYTES
+                    while (remaining > 0) {
+                        val n = input.read(buf, 0, minOf(buf.size, remaining))
+                        if (n < 0) break
+                        out.write(buf, 0, n)
+                        remaining -= n
+                    }
+                    out.toByteArray()
                 }
-                out.toByteArray()
             }
             if (bytes.isEmpty()) return@runCatching null
             val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }

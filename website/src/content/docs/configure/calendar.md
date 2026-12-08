@@ -19,4 +19,4 @@ The selection stays on the phone. Recurring meetings are included. Tap the home 
 
 `*` still creates events in the system calendar app. It does not write the calendar itself.
 
-See [Calendar](../use/calendar/) for the `*` command and the home line format.
+See [Calendar](../../use/calendar/) for the `*` command and the home line format.

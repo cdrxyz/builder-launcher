@@ -16,10 +16,11 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
-import xyz.cdr.builderlauncher.data.SettingsRepository
+import xyz.cdr.builderlauncher.backup.AccountSync
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import java.util.concurrent.ConcurrentHashMap
 
 data class HubItem(
     val key: String,
@@ -68,8 +69,8 @@ object HubStore {
 }
 
 class NotificationHubService : NotificationListenerService() {
-    private val intents = mutableMapOf<String, PendingIntent?>()
-    private val replies = mutableMapOf<String, Pair<PendingIntent, Array<RemoteInput>>>()
+    private val intents = ConcurrentHashMap<String, PendingIntent>()
+    private val replies = ConcurrentHashMap<String, Pair<PendingIntent, Array<RemoteInput>>>()
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var filterJob: Job? = null
 
@@ -77,7 +78,7 @@ class NotificationHubService : NotificationListenerService() {
         HubStore.open = { key -> open(key) }
         HubStore.dismiss = { key -> dismiss(key) }
         HubStore.reply = { key, text -> reply(key, text) }
-        val disk = runCatching { SettingsRepository(this).settings.value }.getOrNull()
+        val disk = runCatching { AccountSync.stores(this).settings.settings.value }.getOrNull()
         if (disk != null) {
             HubFilter.ensure(HubAppSelection(disk.hubRestrict, disk.hubPackages))
         }
@@ -99,6 +100,11 @@ class NotificationHubService : NotificationListenerService() {
     override fun onDestroy() {
         filterJob?.cancel()
         scope.cancel()
+        HubStore.open = { false }
+        HubStore.dismiss = {}
+        HubStore.reply = { _, _ -> false }
+        intents.clear()
+        replies.clear()
         super.onDestroy()
     }
 
@@ -232,7 +238,12 @@ class NotificationHubService : NotificationListenerService() {
             sbn.packageName
         }
         val key = itemKey(sbn)
-        intents[key] = notification.contentIntent
+        val contentIntent = notification.contentIntent
+        if (contentIntent != null) {
+            intents[key] = contentIntent
+        } else {
+            intents.remove(key)
+        }
         if (replyAction != null && remoteInputs != null) {
             replies[key] = replyAction.actionIntent to remoteInputs
         } else {

@@ -1,4 +1,5 @@
 import { accessLabel, effectiveProvider, providerLabel } from './ai.js';
+import { formatAlarmTime } from './clock.js';
 import { DEFAULT_PROMPT, isModePrompt, slashMatches, typeMode, webPrefixes } from './commands.js';
 import { button, empty, title } from './dom-ui.js';
 import { isDone, openSlot, pageAfterSwipe } from './habits.js';
@@ -38,6 +39,12 @@ export function buildGearButton(onOpenSettings) {
 	return el;
 }
 
+function backButton(onClick) {
+	const el = button('<', onClick, 'ghost');
+	el.setAttribute('aria-label', 'Back');
+	return el;
+}
+
 export function buildHeader({
 	tab,
 	noteMode,
@@ -56,7 +63,7 @@ export function buildHeader({
 	el.className = 'app-bar';
 	if (tab === 'note' || tab === 'chat') el.classList.add('wide-end');
 	if (tab === 'note') {
-		el.append(button('<', () => onGo?.('notes'), 'ghost'));
+		el.append(backButton(() => onGo?.('notes')));
 		el.append(title('note'));
 		const tools = document.createElement('span');
 		tools.className = 'app-bar-slot note-tools';
@@ -69,14 +76,14 @@ export function buildHeader({
 		return el;
 	}
 	if (tab === 'settings') {
-		el.append(button('<', () => onGo?.('home'), 'ghost'));
+		el.append(backButton(() => onGo?.('home')));
 		el.append(title('settings'));
 		el.append(buildHeaderSlot());
 		return el;
 	}
 	if (tab === 'chat' || tab === 'chats') {
 		const back = tab === 'chats' ? () => (chatId ? onOpenChat?.(chatId) : onGo?.('home')) : () => onGo?.('home');
-		el.append(button('<', back, 'ghost'));
+		el.append(backButton(back));
 		el.append(title(tab === 'chats' ? 'chats' : 'chat'));
 		if (tab === 'chat') {
 			const tools = document.createElement('span');
@@ -104,7 +111,7 @@ export function buildHeader({
 			: tab === 'episode'
 				? () => (showId ? onGo?.('show') : onGo?.('pods'))
 				: () => onGo?.('home');
-	el.append(button('<', back, 'ghost'));
+	el.append(backButton(back));
 	const heading = tab === 'pods'
 		? 'podcasts'
 		: tab === 'read' || tab === 'article'
@@ -232,12 +239,121 @@ export function buildTickerMark({ doc, quotes = {}, tickerAt = 0, onOpenStocks }
 	return wrap;
 }
 
+export function formatMinimalPeekDate(now = new Date()) {
+	const d = now instanceof Date ? now : new Date(now);
+	return d.toLocaleDateString([], { weekday: 'long', month: 'short', day: 'numeric' }).toLowerCase();
+}
+
+function nextEnabledAlarmSummary(alarms = []) {
+	const enabled = (Array.isArray(alarms) ? alarms : [])
+		.filter((row) => row && row.enabled !== false && row.hour != null && row.minute != null)
+		.sort((a, b) => (a.hour * 60 + a.minute) - (b.hour * 60 + b.minute));
+	if (!enabled.length) return '';
+	const first = enabled[0];
+	const when = formatAlarmTime(first.hour, first.minute);
+	const label = String(first.label || '').trim();
+	return label ? `alarm ${when} · ${label}` : `alarm ${when}`;
+}
+
+export function buildMinimalPeekWidget({
+	now = new Date(),
+	doc = null,
+	weather = null,
+	units = 'METRIC',
+	statusEl = null,
+	podcastMarkEl = null,
+	tickerMarkEl = null,
+	onOpenClock,
+	onOpenWeather,
+	onOpenSettings,
+}) {
+	const widget = document.createElement('section');
+	widget.className = 'minimal-peek';
+	widget.setAttribute('aria-label', 'Minimal Peek widget');
+
+	const topBar = document.createElement('div');
+	topBar.className = 'minimal-peek-bar';
+	const left = document.createElement('div');
+	left.className = 'home-side';
+	if (podcastMarkEl) left.append(podcastMarkEl);
+	const right = document.createElement('div');
+	right.className = 'home-side right';
+	if (tickerMarkEl) right.append(tickerMarkEl);
+	right.append(buildGearButton(() => onOpenSettings?.()));
+	topBar.append(left, right);
+
+	const mainRow = document.createElement('div');
+	mainRow.className = 'minimal-peek-main';
+
+	const info = document.createElement('div');
+	info.className = 'minimal-peek-info';
+
+	const dateBtn = document.createElement('button');
+	dateBtn.type = 'button';
+	dateBtn.className = 'minimal-peek-date';
+	dateBtn.setAttribute('aria-label', 'open clock');
+	dateBtn.textContent = formatMinimalPeekDate(now);
+	dateBtn.addEventListener('click', () => onOpenClock?.());
+	info.append(dateBtn);
+
+	const snap = weather?.current;
+	const alarmSummary = nextEnabledAlarmSummary(doc?.alarms);
+	if (snap) {
+		const weatherBtn = document.createElement('button');
+		weatherBtn.type = 'button';
+		weatherBtn.className = 'minimal-peek-summary minimal-peek-weather';
+		const icon = document.createElement('span');
+		icon.className = 'weather-glyph sm';
+		icon.innerHTML = weatherGlyphSvg(kindOfCode(snap.code), snap.isDay);
+		const text = document.createElement('span');
+		text.textContent = `${homeTemperature(snap.temperatureC, units)} · ${weatherLabel(snap.code).toLowerCase()}`;
+		weatherBtn.append(icon, text);
+		weatherBtn.addEventListener('click', () => onOpenWeather?.());
+		info.append(weatherBtn);
+	}
+	if (alarmSummary) {
+		const eventBtn = document.createElement('button');
+		eventBtn.type = 'button';
+		eventBtn.className = 'minimal-peek-summary minimal-peek-event';
+		eventBtn.textContent = alarmSummary;
+		eventBtn.addEventListener('click', () => onOpenClock?.());
+		info.append(eventBtn);
+	}
+
+	const timeBtn = document.createElement('button');
+	timeBtn.type = 'button';
+	timeBtn.className = 'minimal-peek-time';
+	timeBtn.setAttribute('aria-label', 'open clock');
+	timeBtn.textContent = now.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+	timeBtn.addEventListener('click', () => onOpenClock?.());
+
+	mainRow.append(info, timeBtn);
+
+	const dots = document.createElement('div');
+	dots.className = 'minimal-dots';
+	dots.setAttribute('aria-label', 'daily activity dots');
+	for (const state of dayActivityDots(now.getHours())) {
+		const dot = document.createElement('span');
+		dot.className = `minimal-dot ${state}`;
+		dots.append(dot);
+	}
+
+	widget.append(topBar, mainRow, dots);
+	if (statusEl) {
+		statusEl.classList.add('minimal-peek-status');
+		widget.append(statusEl);
+	}
+	return widget;
+}
+
 export function buildHomeScreen({
 	doc,
 	items = [],
 	pendingComplete,
 	menu = null,
 	homePane = 0,
+	weather = null,
+	units = 'METRIC',
 	statusEl,
 	podcastMarkEl,
 	weatherMarkEl,
@@ -249,33 +365,38 @@ export function buildHomeScreen({
 }) {
 	const wrap = document.createElement('div');
 	wrap.className = 'home';
-	const hero = document.createElement('div');
-	hero.className = 'home-hero';
-	const left = document.createElement('div');
-	left.className = 'home-side';
-	left.append(podcastMarkEl, weatherMarkEl);
-	const cluster = document.createElement('div');
-	cluster.className = 'home-clock';
-	cluster.append(buildAnalogClock({ settings: doc?.settings, onOpenClock: () => onGo?.('clock') }), statusEl);
-	const right = document.createElement('div');
-	right.className = 'home-side right';
-	if (tickerMarkEl) right.append(tickerMarkEl);
-	right.append(buildGearButton(() => onGo?.('settings')));
-	hero.append(left, cluster, right);
-	wrap.append(hero);
+	const theme = resolveThemeSettings(doc?.settings);
+	if (theme.theme === 'PLAIN') {
+		wrap.append(
+			buildMinimalPeekWidget({
+				doc,
+				weather,
+				units,
+				statusEl,
+				podcastMarkEl,
+				tickerMarkEl,
+				onOpenClock: () => onGo?.('clock'),
+				onOpenWeather: () => onGo?.('weather'),
+				onOpenSettings: () => onGo?.('settings'),
+			}),
+		);
+	} else {
+		const hero = document.createElement('div');
+		hero.className = 'home-hero';
+		const left = document.createElement('div');
+		left.className = 'home-side';
+		left.append(podcastMarkEl, weatherMarkEl);
+		const cluster = document.createElement('div');
+		cluster.className = 'home-clock';
+		cluster.append(buildAnalogClock({ settings: doc?.settings, onOpenClock: () => onGo?.('clock') }), statusEl);
+		const right = document.createElement('div');
+		right.className = 'home-side right';
+		if (tickerMarkEl) right.append(tickerMarkEl);
+		right.append(buildGearButton(() => onGo?.('settings')));
+		hero.append(left, cluster, right);
+		wrap.append(hero);
+	}
 	if (!menu) {
-		const theme = resolveThemeSettings(doc?.settings);
-		if (theme.theme === 'PLAIN') {
-			const dots = document.createElement('div');
-			dots.className = 'minimal-dots';
-			dots.setAttribute('aria-label', 'daily activity dots');
-			for (const state of dayActivityDots()) {
-				const dot = document.createElement('span');
-				dot.className = `minimal-dot ${state}`;
-				dots.append(dot);
-			}
-			wrap.append(dots);
-		}
 		const limit = theme.homeTodoCount;
 		const switcher = document.createElement('div');
 		switcher.className = 'home-pane-toggle';
@@ -415,6 +536,7 @@ export function buildCommandBar({
 	const glyph = document.createElement('button');
 	glyph.type = 'button';
 	glyph.className = 'prompt-glyph';
+	glyph.setAttribute('aria-label', 'Command mode');
 	glyph.textContent = prompt;
 	glyph.addEventListener('click', () => {
 		const resetHome = tab === 'home' && isModePrompt(prompt) && prompt !== DEFAULT_PROMPT && !draft;
@@ -422,6 +544,7 @@ export function buildCommandBar({
 	});
 	const input = document.createElement('input');
 	input.className = 'command-input';
+	input.setAttribute('aria-label', 'Command input');
 	input.value = draft;
 	input.autocomplete = 'off';
 	input.autocapitalize = prompt === '$' ? 'off' : 'sentences';

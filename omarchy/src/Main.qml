@@ -15,11 +15,20 @@ ApplicationWindow {
     title: "Builder Launcher"
     color: skin.bg
 
+    function contrastOnColor(hex) {
+        const c = Qt.color(hex)
+        const lin = v => (v <= 0.04045 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4))
+        const lum = 0.2126 * lin(c.r) + 0.7152 * lin(c.g) + 0.0722 * lin(c.b)
+        return lum > 0.179 ? "#111111" : "#ffffff"
+    }
+
     readonly property var skin: {
         const t = backend.uiTheme
         const light = backend.uiTone === "LIGHT"
+        const customAccent = backend.accentHex
+        let s
         if (t === "PLAIN") {
-            return light ? ({
+            s = light ? ({
                 isLight: true, isTui: false, isPlain: true, isMaterial: false, isIos: false,
                 bg: "#faf9f6", surface: "#ffffff", surfaceAlt: "#f2f1ec", fg: "#111111", muted: "#636360",
                 line: "#d6d5cf", accent: "#e04828", onAccent: "#ffffff",
@@ -32,9 +41,8 @@ ApplicationWindow {
                 selectedBg: "#0d0d0d", selectedBorder: "#f05232", hoverBg: "#121212", downBg: "#1c1c1c",
                 up: "#4caf6a", down: "#f05232", cardRadius: 12, commandRadius: 18, fontFamily: "sans-serif"
             })
-        }
-        if (t === "MATERIAL") {
-            return light ? ({
+        } else if (t === "MATERIAL") {
+            s = light ? ({
                 isLight: true, isTui: false, isPlain: false, isMaterial: true, isIos: false,
                 bg: "#fef7ff", surface: "#f3edf7", surfaceAlt: "#ece6f0", fg: "#1d1b20", muted: "#49454f",
                 line: "#cac4d0", accent: "#6750a4", onAccent: "#ffffff",
@@ -47,9 +55,8 @@ ApplicationWindow {
                 selectedBg: "#4a4458", selectedBorder: "transparent", hoverBg: "#2b2930", downBg: "#36343b",
                 up: "#6dd58c", down: "#f2b8b5", cardRadius: 16, commandRadius: 24, fontFamily: "sans-serif"
             })
-        }
-        if (t === "IOS") {
-            return light ? ({
+        } else if (t === "IOS") {
+            s = light ? ({
                 isLight: true, isTui: false, isPlain: false, isMaterial: false, isIos: true,
                 bg: "#f2f2f7", surface: "#ffffff", surfaceAlt: "#e3e3e8", fg: "#000000", muted: "#6c6c70",
                 line: "#c6c6c8", accent: "#007aff", onAccent: "#ffffff",
@@ -62,20 +69,28 @@ ApplicationWindow {
                 selectedBg: "#1c1c1e", selectedBorder: "#0a84ff", hoverBg: "#2c2c2e", downBg: "#3a3a3c",
                 up: "#30d158", down: "#ff453a", cardRadius: 12, commandRadius: 12, fontFamily: "sans-serif"
             })
+        } else {
+            s = light ? ({
+                isLight: true, isTui: true, isPlain: false, isMaterial: false, isIos: false,
+                bg: "#f4f1e8", surface: "#ebe6da", surfaceAlt: "#ffffff", fg: "#1a1a1a", muted: "#6a665c",
+                line: "#d4cfc4", accent: "#008c28", onAccent: "#f4f1e8",
+                selectedBg: "#e6e0d2", selectedBorder: "#008c28", hoverBg: "#eae4d6", downBg: "#ddd7c8",
+                up: "#1e8e3e", down: "#c5221f", cardRadius: Math.min(8, theme.radius), commandRadius: Math.min(6, theme.radius), fontFamily: "monospace"
+            }) : ({
+                isLight: false, isTui: true, isPlain: false, isMaterial: false, isIos: false,
+                bg: "#0e0e10", surface: "#16161a", surfaceAlt: "#1c1c22", fg: "#f4f4f5", muted: "#9a9aa3",
+                line: "#2a2a30", accent: theme.accent, onAccent: theme.accentForeground,
+                selectedBg: "#1c1c22", selectedBorder: theme.accent, hoverBg: "#1c1c22", downBg: "#2a2a30",
+                up: "#3DDC97", down: "#FF5F57", cardRadius: Math.min(8, theme.radius), commandRadius: Math.min(6, theme.radius), fontFamily: "monospace"
+            })
         }
-        return light ? ({
-            isLight: true, isTui: true, isPlain: false, isMaterial: false, isIos: false,
-            bg: "#f4f1e8", surface: "#ebe6da", surfaceAlt: "#ffffff", fg: "#1a1a1a", muted: "#6a665c",
-            line: "#d4cfc4", accent: "#008c28", onAccent: "#f4f1e8",
-            selectedBg: "#e6e0d2", selectedBorder: "#008c28", hoverBg: "#eae4d6", downBg: "#ddd7c8",
-            up: "#1e8e3e", down: "#c5221f", cardRadius: Math.min(8, theme.radius), commandRadius: Math.min(6, theme.radius), fontFamily: "monospace"
-        }) : ({
-            isLight: false, isTui: true, isPlain: false, isMaterial: false, isIos: false,
-            bg: "#0e0e10", surface: "#16161a", surfaceAlt: "#1c1c22", fg: "#f4f4f5", muted: "#9a9aa3",
-            line: "#2a2a30", accent: theme.accent, onAccent: theme.accentForeground,
-            selectedBg: "#1c1c22", selectedBorder: theme.accent, hoverBg: "#1c1c22", downBg: "#2a2a30",
-            up: "#3DDC97", down: "#FF5F57", cardRadius: Math.min(8, theme.radius), commandRadius: Math.min(6, theme.radius), fontFamily: "monospace"
-        })
+        if (customAccent && customAccent.length === 7) {
+            s.accent = customAccent
+            s.onAccent = contrastOnColor(customAccent)
+            if (s.selectedBorder !== "transparent")
+                s.selectedBorder = customAccent
+        }
+        return s
     }
 
     Material.theme: skin.isLight ? Material.Light : Material.Dark
@@ -327,7 +342,9 @@ ApplicationWindow {
                             { label: "+1m", secs: 60 },
                             { label: "+5m", secs: 300 },
                             { label: "+10m", secs: 600 },
-                            { label: "+25m", secs: 1500 }
+                            { label: "+15m", secs: 900 },
+                            { label: "+25m", secs: 1500 },
+                            { label: "+30m", secs: 1800 }
                         ]
                         AbstractButton {
                             id: timerPreset
@@ -339,14 +356,16 @@ ApplicationWindow {
                             contentItem: Text {
                                 id: presetLabel
                                 text: timerPreset.modelData.label
-                                color: "#d7d7de"
+                                color: win.skin.fg
                                 font.pixelSize: 12
                                 horizontalAlignment: Text.AlignHCenter
                                 verticalAlignment: Text.AlignVCenter
                             }
                             background: Rectangle {
-                                color: timerPreset.down ? "#2a2a30" : (timerPreset.hovered ? "#1c1c22" : "#16161a")
-                                radius: Math.min(4, theme.radius)
+                                color: timerPreset.down ? win.skin.downBg : (timerPreset.hovered ? win.skin.hoverBg : win.skin.surface)
+                                border.color: win.skin.line
+                                border.width: win.skin.isLight ? 1 : 0
+                                radius: Math.min(4, win.skin.cardRadius)
                             }
                         }
                     }
@@ -363,14 +382,14 @@ ApplicationWindow {
                     contentItem: Text {
                         id: showOrderLabel
                         text: backend.showEpisodeOrder === "OLDEST" ? qsTr("Oldest first") : qsTr("Newest first")
-                        color: "#d7d7de"
+                        color: win.skin.fg
                         font.pixelSize: 13
                         horizontalAlignment: Text.AlignHCenter
                         verticalAlignment: Text.AlignVCenter
                     }
                     background: Rectangle {
-                        color: showOrderButton.down ? "#2a2a30" : (showOrderButton.hovered ? "#1c1c22" : "transparent")
-                        radius: Math.min(4, theme.radius)
+                        color: showOrderButton.down ? win.skin.downBg : (showOrderButton.hovered ? win.skin.hoverBg : "transparent")
+                        radius: Math.min(4, win.skin.cardRadius)
                     }
                 }
                 RowLayout {
@@ -391,14 +410,14 @@ ApplicationWindow {
                                   : backend.articleAudioStatus === "preparing"
                                     ? qsTr("Preparing…")
                                     : qsTr("Listen")
-                            color: backend.articlePlaying || backend.articleAudioStatus === "ready" ? theme.accent : "#d7d7de"
+                            color: backend.articlePlaying || backend.articleAudioStatus === "ready" ? win.skin.accent : win.skin.fg
                             font.pixelSize: 13
                             horizontalAlignment: Text.AlignHCenter
                             verticalAlignment: Text.AlignVCenter
                         }
                         background: Rectangle {
-                            color: listenArticleButton.down ? "#2a2a30" : (listenArticleButton.hovered ? "#1c1c22" : "transparent")
-                            radius: Math.min(4, theme.radius)
+                            color: listenArticleButton.down ? win.skin.downBg : (listenArticleButton.hovered ? win.skin.hoverBg : "transparent")
+                            radius: Math.min(4, win.skin.cardRadius)
                         }
                     }
                     AbstractButton {
@@ -412,14 +431,14 @@ ApplicationWindow {
                         contentItem: Text {
                             id: retryArticleLabel
                             text: qsTr("Retry")
-                            color: "#FF5F57"
+                            color: win.skin.down
                             font.pixelSize: 13
                             horizontalAlignment: Text.AlignHCenter
                             verticalAlignment: Text.AlignVCenter
                         }
                         background: Rectangle {
-                            color: retryArticleButton.down ? "#2a2a30" : (retryArticleButton.hovered ? "#1c1c22" : "transparent")
-                            radius: Math.min(4, theme.radius)
+                            color: retryArticleButton.down ? win.skin.downBg : (retryArticleButton.hovered ? win.skin.hoverBg : "transparent")
+                            radius: Math.min(4, win.skin.cardRadius)
                         }
                     }
                     AbstractButton {
@@ -434,14 +453,14 @@ ApplicationWindow {
                             text: backend.articleVoice.length > 0
                                   ? backend.articleVoice.charAt(0).toUpperCase() + backend.articleVoice.slice(1)
                                   : "Leo"
-                            color: "#d7d7de"
+                            color: win.skin.fg
                             font.pixelSize: 13
                             horizontalAlignment: Text.AlignHCenter
                             verticalAlignment: Text.AlignVCenter
                         }
                         background: Rectangle {
-                            color: voiceButton.down ? "#2a2a30" : (voiceButton.hovered ? "#1c1c22" : "transparent")
-                            radius: Math.min(4, theme.radius)
+                            color: voiceButton.down ? win.skin.downBg : (voiceButton.hovered ? win.skin.hoverBg : "transparent")
+                            radius: Math.min(4, win.skin.cardRadius)
                         }
                         ToolTip.visible: voiceButton.hovered
                         ToolTip.text: qsTr("Article voice")
@@ -473,14 +492,96 @@ ApplicationWindow {
                     contentItem: Text {
                         id: refreshFeedLabel
                         text: qsTr("Refresh feed")
-                        color: "#d7d7de"
+                        color: win.skin.fg
                         font.pixelSize: 13
                         horizontalAlignment: Text.AlignHCenter
                         verticalAlignment: Text.AlignVCenter
                     }
                     background: Rectangle {
-                        color: refreshFeedButton.down ? "#2a2a30" : (refreshFeedButton.hovered ? "#1c1c22" : "transparent")
-                        radius: Math.min(4, theme.radius)
+                        color: refreshFeedButton.down ? win.skin.downBg : (refreshFeedButton.hovered ? win.skin.hoverBg : "transparent")
+                        radius: Math.min(4, win.skin.cardRadius)
+                    }
+                }
+                RowLayout {
+                    visible: backend.page === "chat"
+                    spacing: 4
+                    Layout.alignment: Qt.AlignVCenter
+                    AbstractButton {
+                        id: chatThreadsButton
+                        visible: backend.chatThreads.length > 0
+                        hoverEnabled: true
+                        onClicked: chatThreadsMenu.open()
+                        Layout.preferredWidth: chatThreadsLabel.implicitWidth + 16
+                        Layout.preferredHeight: 32
+                        Accessible.name: qsTr("Threads")
+                        contentItem: Text {
+                            id: chatThreadsLabel
+                            text: qsTr("Threads ▾")
+                            color: win.skin.fg
+                            font.pixelSize: 13
+                            horizontalAlignment: Text.AlignHCenter
+                            verticalAlignment: Text.AlignVCenter
+                        }
+                        background: Rectangle {
+                            color: chatThreadsButton.down ? win.skin.downBg : (chatThreadsButton.hovered ? win.skin.hoverBg : "transparent")
+                            radius: Math.min(4, win.skin.cardRadius)
+                        }
+                        Menu {
+                            id: chatThreadsMenu
+                            y: chatThreadsButton.height
+                            Repeater {
+                                model: backend.chatThreads
+                                MenuItem {
+                                    required property var modelData
+                                    text: modelData.title
+                                    highlighted: backend.activeChatId === modelData.id
+                                    onTriggered: backend.selectChat(modelData.id)
+                                }
+                            }
+                        }
+                    }
+                    AbstractButton {
+                        id: newChatButton
+                        hoverEnabled: true
+                        onClicked: backend.newChat()
+                        Layout.preferredWidth: newChatLabel.implicitWidth + 16
+                        Layout.preferredHeight: 32
+                        Accessible.name: qsTr("New chat")
+                        contentItem: Text {
+                            id: newChatLabel
+                            text: qsTr("New chat")
+                            color: win.skin.fg
+                            font.pixelSize: 13
+                            horizontalAlignment: Text.AlignHCenter
+                            verticalAlignment: Text.AlignVCenter
+                        }
+                        background: Rectangle {
+                            color: newChatButton.down ? win.skin.downBg : (newChatButton.hovered ? win.skin.hoverBg : "transparent")
+                            radius: Math.min(4, win.skin.cardRadius)
+                        }
+                    }
+                    AbstractButton {
+                        id: deleteChatButton
+                        visible: backend.activeChatId.length > 0
+                        hoverEnabled: true
+                        onClicked: backend.deleteChat(backend.activeChatId)
+                        Layout.preferredWidth: 32
+                        Layout.preferredHeight: 32
+                        Accessible.name: qsTr("Delete chat")
+                        contentItem: Text {
+                            text: "×"
+                            color: win.skin.muted
+                            font.pixelSize: 20
+                            horizontalAlignment: Text.AlignHCenter
+                            verticalAlignment: Text.AlignVCenter
+                        }
+                        background: Rectangle {
+                            color: deleteChatButton.down ? win.skin.downBg : (deleteChatButton.hovered ? win.skin.hoverBg : "transparent")
+                            radius: Math.min(4, win.skin.cardRadius)
+                        }
+                        ToolTip.visible: deleteChatButton.hovered
+                        ToolTip.text: qsTr("Delete chat")
+                        ToolTip.delay: 500
                     }
                 }
                 AbstractButton {
@@ -495,14 +596,14 @@ ApplicationWindow {
                     contentItem: Text {
                         id: openHermesLabel
                         text: qsTr("Open in Hermes")
-                        color: theme.accent
+                        color: win.skin.accent
                         font.pixelSize: 13
                         horizontalAlignment: Text.AlignHCenter
                         verticalAlignment: Text.AlignVCenter
                     }
                     background: Rectangle {
-                        color: openHermesButton.down ? "#2a2a30" : (openHermesButton.hovered ? "#1c1c22" : "transparent")
-                        radius: Math.min(4, theme.radius)
+                        color: openHermesButton.down ? win.skin.downBg : (openHermesButton.hovered ? win.skin.hoverBg : "transparent")
+                        radius: Math.min(4, win.skin.cardRadius)
                     }
                 }
                 AbstractButton {
@@ -517,14 +618,14 @@ ApplicationWindow {
                     contentItem: Text {
                         id: previewNoteLabel
                         text: backend.notePreview ? qsTr("Edit") : qsTr("Preview")
-                        color: backend.notePreview ? theme.accent : "#d7d7de"
+                        color: backend.notePreview ? win.skin.accent : win.skin.fg
                         font.pixelSize: 13
                         horizontalAlignment: Text.AlignHCenter
                         verticalAlignment: Text.AlignVCenter
                     }
                     background: Rectangle {
-                        color: previewNoteButton.down ? "#2a2a30" : (previewNoteButton.hovered ? "#1c1c22" : "transparent")
-                        radius: Math.min(4, theme.radius)
+                        color: previewNoteButton.down ? win.skin.downBg : (previewNoteButton.hovered ? win.skin.hoverBg : "transparent")
+                        radius: Math.min(4, win.skin.cardRadius)
                     }
                     ToolTip.visible: previewNoteButton.hovered
                     ToolTip.text: backend.notePreview ? qsTr("Edit note") : qsTr("Preview Markdown")
@@ -542,14 +643,14 @@ ApplicationWindow {
                     contentItem: Text {
                         id: printNoteLabel
                         text: qsTr("Print")
-                        color: "#d7d7de"
+                        color: win.skin.fg
                         font.pixelSize: 13
                         horizontalAlignment: Text.AlignHCenter
                         verticalAlignment: Text.AlignVCenter
                     }
                     background: Rectangle {
-                        color: printNoteButton.down ? "#2a2a30" : (printNoteButton.hovered ? "#1c1c22" : "transparent")
-                        radius: Math.min(4, theme.radius)
+                        color: printNoteButton.down ? win.skin.downBg : (printNoteButton.hovered ? win.skin.hoverBg : "transparent")
+                        radius: Math.min(4, win.skin.cardRadius)
                     }
                     ToolTip.visible: printNoteButton.hovered
                     ToolTip.text: qsTr("Print note")
@@ -566,26 +667,26 @@ ApplicationWindow {
                     Accessible.name: qsTr("Delete note")
                     contentItem: Text {
                         text: "×"
-                        color: "#9a9aa3"
+                        color: win.skin.muted
                         font.pixelSize: 20
                         horizontalAlignment: Text.AlignHCenter
                         verticalAlignment: Text.AlignVCenter
                     }
                     background: Rectangle {
-                        color: deleteNoteButton.down ? "#2a2a30" : (deleteNoteButton.hovered ? "#1c1c22" : "transparent")
-                        radius: Math.min(4, theme.radius)
+                        color: deleteNoteButton.down ? win.skin.downBg : (deleteNoteButton.hovered ? win.skin.hoverBg : "transparent")
+                        radius: Math.min(4, win.skin.cardRadius)
                     }
                     ToolTip.visible: deleteNoteButton.hovered
                     ToolTip.text: qsTr("Delete note")
                     ToolTip.delay: 500
                 }
-                Label { text: backend.syncLabel; color: "#9a9aa3"; font.pixelSize: 12 }
+                Label { text: backend.syncLabel; color: win.skin.muted; font.pixelSize: 12 }
             }
 
             Label {
                 visible: backend.status.length > 0
                 text: backend.status
-                color: theme.accent
+                color: win.skin.accent
                 wrapMode: Text.WordWrap
                 Layout.fillWidth: true
             }
@@ -638,9 +739,10 @@ ApplicationWindow {
                             Item { Layout.fillWidth: true }
                             Label {
                                 text: backend.peekTime
-                                color: win.skin.muted
-                                font.pixelSize: 14
-                                font.family: win.skin.fontFamily
+                                color: backend.clockFace === "DIGITAL" ? win.skin.fg : win.skin.muted
+                                font.pixelSize: backend.clockFace === "DIGITAL" ? 22 : 14
+                                font.bold: backend.clockFace === "DIGITAL"
+                                font.family: backend.clockFace === "DIGITAL" ? "monospace" : win.skin.fontFamily
                                 Layout.alignment: Qt.AlignVCenter
                             }
                             Rectangle {
@@ -666,6 +768,7 @@ ApplicationWindow {
                             }
                         }
                         Item {
+                            visible: backend.clockFace !== "DIGITAL"
                             Layout.fillWidth: true
                             implicitHeight: 10
                             Row {
@@ -692,7 +795,9 @@ ApplicationWindow {
                         Layout.fillWidth: true
                         implicitHeight: 92
                         radius: win.pad
-                        color: "#16161a"
+                        color: win.skin.surface
+                        border.color: win.skin.line
+                        border.width: win.skin.isLight ? 1 : 0
                         RowLayout {
                             anchors.fill: parent
                             anchors.margins: 10
@@ -709,16 +814,16 @@ ApplicationWindow {
                                         Layout.fillHeight: true
                                         Rectangle {
                                             anchors.fill: parent
-                                            radius: Math.min(3, theme.radius)
-                                            color: "#222228"
+                                            radius: Math.min(3, win.skin.cardRadius)
+                                            color: win.skin.surfaceAlt
                                         }
                                         Rectangle {
                                             anchors.left: parent.left
                                             anchors.right: parent.right
                                             anchors.bottom: parent.bottom
                                             height: modelData.due > 0 ? Math.max(modelData.completed > 0 ? 4 : 0, Math.round(parent.height * modelData.ratio)) : 0
-                                            radius: Math.min(3, theme.radius)
-                                            color: modelData.isToday ? theme.accent : "#3DDC97"
+                                            radius: Math.min(3, win.skin.cardRadius)
+                                            color: modelData.isToday ? win.skin.accent : win.skin.up
                                             opacity: modelData.isToday ? 1.0 : 0.78
                                         }
                                         ToolTip.visible: barHover.hovered
@@ -727,7 +832,7 @@ ApplicationWindow {
                                     }
                                     Label {
                                         text: modelData.label
-                                        color: modelData.isToday ? theme.accent : "#9a9aa3"
+                                        color: modelData.isToday ? win.skin.accent : win.skin.muted
                                         font.pixelSize: 11
                                         font.bold: modelData.isToday
                                         Layout.alignment: Qt.AlignHCenter
@@ -990,6 +1095,11 @@ ApplicationWindow {
                                         id: titleLabel
                                         visible: modelData.id !== list.editingId
                                         text: modelData.title
+                                        textFormat: modelData.kind === "message" && modelData.subtitle === "assistant"
+                                            ? Text.MarkdownText
+                                            : Text.PlainText
+                                        linkColor: win.skin.accent
+                                        onLinkActivated: link => Qt.openUrlExternally(link)
                                         color: win.skin.fg
                                         font.family: win.skin.fontFamily
                                         font.strikeout: taskRow.phase === "hold" || taskRow.phase === "leave"
@@ -1084,6 +1194,30 @@ ApplicationWindow {
                                         }
                                     }
                                 }
+                                Label {
+                                    id: timerReset
+                                    text: modelData.kind === "timer" && backend.page === "clock" ? qsTr("reset") : ""
+                                    color: win.skin.accent
+                                    visible: text.length > 0
+                                    z: 2
+                                    MouseArea {
+                                        anchors.fill: parent
+                                        anchors.margins: -8
+                                        onClicked: backend.resetTimer(modelData.id)
+                                    }
+                                }
+                                Label {
+                                    id: msgCopy
+                                    text: modelData.kind === "message" ? qsTr("copy") : ""
+                                    color: win.skin.accent
+                                    visible: text.length > 0
+                                    z: 2
+                                    MouseArea {
+                                        anchors.fill: parent
+                                        anchors.margins: -8
+                                        onClicked: backend.copyText(modelData.title)
+                                    }
+                                }
                                 Rectangle {
                                     visible: (modelData.change || "").length > 0
                                     radius: win.skin.isMaterial ? 8 : 6
@@ -1118,7 +1252,7 @@ ApplicationWindow {
                                     Label {
                                         anchors.centerIn: parent
                                         text: "×"
-                                        color: taskRow.phase === "hold" || taskRow.phase === "leave" ? theme.accent : "#9a9aa3"
+                                        color: taskRow.phase === "hold" || taskRow.phase === "leave" ? win.skin.accent : win.skin.muted
                                         font.pixelSize: 20
                                     }
                                 }
@@ -1132,6 +1266,14 @@ ApplicationWindow {
                                     const editAt = habitEdit.mapFromGlobal(point.globalPosition.x, point.globalPosition.y)
                                     if (habitEdit.visible && editAt.x >= -8 && editAt.y >= -8
                                             && editAt.x <= habitEdit.width + 8 && editAt.y <= habitEdit.height + 8)
+                                        return
+                                    const resetAt = timerReset.mapFromGlobal(point.globalPosition.x, point.globalPosition.y)
+                                    if (timerReset.visible && resetAt.x >= -8 && resetAt.y >= -8
+                                            && resetAt.x <= timerReset.width + 8 && resetAt.y <= timerReset.height + 8)
+                                        return
+                                    const copyAt = msgCopy.mapFromGlobal(point.globalPosition.x, point.globalPosition.y)
+                                    if (msgCopy.visible && copyAt.x >= -8 && copyAt.y >= -8
+                                            && copyAt.x <= msgCopy.width + 8 && copyAt.y <= msgCopy.height + 8)
                                         return
                                     const deleteAt = deleteTap.mapFromGlobal(point.globalPosition.x, point.globalPosition.y)
                                     if (deleteTap.visible && deleteAt.x >= 0 && deleteAt.y >= 0
@@ -1375,14 +1517,14 @@ ApplicationWindow {
                             Accessible.name: qsTr("Back 15 seconds")
                             contentItem: Text {
                                 text: "-15s"
-                                color: "#d7d7de"
+                                color: win.skin.fg
                                 font.pixelSize: 12
                                 horizontalAlignment: Text.AlignHCenter
                                 verticalAlignment: Text.AlignVCenter
                             }
                             background: Rectangle {
-                                color: skipBackBtn.down ? "#2a2a30" : (skipBackBtn.hovered ? "#222228" : "transparent")
-                                radius: Math.min(4, theme.radius)
+                                color: skipBackBtn.down ? win.skin.downBg : (skipBackBtn.hovered ? win.skin.hoverBg : "transparent")
+                                radius: Math.min(4, win.skin.cardRadius)
                             }
                             ToolTip.visible: skipBackBtn.hovered
                             ToolTip.text: qsTr("Back 15 seconds")
@@ -1397,14 +1539,14 @@ ApplicationWindow {
                             Accessible.name: backend.playing ? qsTr("Pause") : qsTr("Play")
                             contentItem: Text {
                                 text: backend.playing ? "❚❚" : "▶"
-                                color: theme.accent
+                                color: win.skin.accent
                                 font.pixelSize: 14
                                 horizontalAlignment: Text.AlignHCenter
                                 verticalAlignment: Text.AlignVCenter
                             }
                             background: Rectangle {
-                                color: playPauseBtn.down ? "#2a2a30" : (playPauseBtn.hovered ? "#222228" : "transparent")
-                                radius: Math.min(4, theme.radius)
+                                color: playPauseBtn.down ? win.skin.downBg : (playPauseBtn.hovered ? win.skin.hoverBg : "transparent")
+                                radius: Math.min(4, win.skin.cardRadius)
                             }
                             ToolTip.visible: playPauseBtn.hovered
                             ToolTip.text: backend.playing ? qsTr("Pause") : qsTr("Play")
@@ -1419,14 +1561,14 @@ ApplicationWindow {
                             Accessible.name: qsTr("Forward 30 seconds")
                             contentItem: Text {
                                 text: "+30s"
-                                color: "#d7d7de"
+                                color: win.skin.fg
                                 font.pixelSize: 12
                                 horizontalAlignment: Text.AlignHCenter
                                 verticalAlignment: Text.AlignVCenter
                             }
                             background: Rectangle {
-                                color: skipFwdBtn.down ? "#2a2a30" : (skipFwdBtn.hovered ? "#222228" : "transparent")
-                                radius: Math.min(4, theme.radius)
+                                color: skipFwdBtn.down ? win.skin.downBg : (skipFwdBtn.hovered ? win.skin.hoverBg : "transparent")
+                                radius: Math.min(4, win.skin.cardRadius)
                             }
                             ToolTip.visible: skipFwdBtn.hovered
                             ToolTip.text: qsTr("Forward 30 seconds")
@@ -1434,11 +1576,12 @@ ApplicationWindow {
                         }
                         Label {
                             text: backend.nowPlaying
+                            color: win.skin.fg
                             elide: Text.ElideRight
                             Layout.fillWidth: true
                             Layout.leftMargin: 4
                         }
-                        Label { text: backend.positionLabel; color: "#9a9aa3"; font.pixelSize: 12 }
+                        Label { text: backend.positionLabel; color: win.skin.muted; font.pixelSize: 12 }
                         AbstractButton {
                             id: speedBtn
                             hoverEnabled: true
@@ -1449,14 +1592,14 @@ ApplicationWindow {
                             contentItem: Text {
                                 id: speedLabel
                                 text: (Math.round(backend.playbackRate * 10) / 10) + "×"
-                                color: theme.accent
+                                color: win.skin.accent
                                 font.pixelSize: 12
                                 horizontalAlignment: Text.AlignHCenter
                                 verticalAlignment: Text.AlignVCenter
                             }
                             background: Rectangle {
-                                color: speedBtn.down ? "#2a2a30" : (speedBtn.hovered ? "#222228" : "transparent")
-                                radius: Math.min(4, theme.radius)
+                                color: speedBtn.down ? win.skin.downBg : (speedBtn.hovered ? win.skin.hoverBg : "transparent")
+                                radius: Math.min(4, win.skin.cardRadius)
                             }
                             ToolTip.visible: speedBtn.hovered
                             ToolTip.text: qsTr("Playback speed")
@@ -1483,7 +1626,7 @@ ApplicationWindow {
                         implicitHeight: 20
                         from: 0.0
                         to: 1.0
-                        Material.accent: theme.accent
+                        Material.accent: win.skin.accent
                         onMoved: backend.seekPlayback(value)
                         Binding {
                             target: seekSlider
@@ -1628,7 +1771,7 @@ ApplicationWindow {
         Rectangle {
             visible: win.helpVisible || backend.alert.length > 0
             anchors.fill: parent
-            color: "#cc0e0e10"
+            color: Qt.alpha(win.skin.bg, 0.92)
             MouseArea {
                 anchors.fill: parent
                 onClicked: if (backend.alert.length === 0) win.helpVisible = false
@@ -1664,19 +1807,19 @@ ApplicationWindow {
                     Label {
                         text: backend.alert.length > 0 ? backend.alert : qsTr("Shortcuts")
                         font.pixelSize: 22
-                        color: theme.accent
+                        color: win.skin.accent
                         width: parent.width
                         wrapMode: Text.WordWrap
                     }
-                    Label { text: backend.alertTime; visible: backend.alert.length > 0; font.pixelSize: 28 }
+                    Label { text: backend.alertTime; visible: backend.alert.length > 0; color: win.skin.fg; font.pixelSize: 28 }
                     Repeater {
                         model: backend.alert.length > 0 ? [] : backend.shortcutRows()
-                        Label { required property string modelData; text: modelData; color: "#d7d7de"; width: parent.width; wrapMode: Text.WordWrap }
+                        Label { required property string modelData; text: modelData; color: win.skin.fg; width: parent.width; wrapMode: Text.WordWrap }
                     }
                     Row {
                         spacing: 8
                         visible: backend.alert.length > 0
-                        Button { text: qsTr("Snooze"); onClicked: backend.snoozeAlert(); Material.accent: theme.accent }
+                        Button { text: qsTr("Snooze"); onClicked: backend.snoozeAlert(); Material.accent: win.skin.accent }
                         Button { text: qsTr("Dismiss"); onClicked: backend.dismissAlert() }
                     }
                 }
@@ -1709,13 +1852,16 @@ ApplicationWindow {
         id: videoPopup
     }
 
+    property var currentVideoSink: null
+
     function syncVideoSink() {
-        if (backend.videoPoppedOut)
-            backend.setVideoSink(videoPopup.videoSink)
-        else if (backend.videoFloatingActive)
-            backend.setVideoSink(floatingMiniPlayer.videoSink)
-        else
-            backend.setVideoSink(videoPane.videoSink)
+        const target = backend.videoPoppedOut
+            ? videoPopup.videoSink
+            : (backend.videoFloatingActive ? floatingMiniPlayer.videoSink : videoPane.videoSink)
+        if (target === win.currentVideoSink)
+            return
+        win.currentVideoSink = target
+        backend.setVideoSink(target)
     }
 
     Connections {
@@ -1723,7 +1869,10 @@ ApplicationWindow {
         function onPlaybackChanged() { win.syncVideoSink() }
     }
 
-    Component.onDestruction: backend.setVideoSink(null)
+    Component.onDestruction: {
+        win.currentVideoSink = null
+        backend.setVideoSink(null)
+    }
 
     Dialog {
         id: quitDialog
@@ -1736,7 +1885,7 @@ ApplicationWindow {
             width: 400
             text: qsTr("Unsynced edits stay on this desk. Quit anyway?")
             wrapMode: Text.WordWrap
-            color: "#f4f4f5"
+            color: win.skin.fg
         }
         footer: DialogButtonBox {
             Button { text: qsTr("Quit"); DialogButtonBox.buttonRole: DialogButtonBox.AcceptRole; onClicked: win.leave() }

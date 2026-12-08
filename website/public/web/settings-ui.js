@@ -1,4 +1,4 @@
-import { applyPasswordManagerAttrs, signupCodeOpens } from './account.js';
+import { applyPasswordManagerAttrs, canSubmitSignupCode } from './account.js';
 import {
 	WEB_PROVIDERS,
 	accessLabel,
@@ -277,10 +277,10 @@ export function buildAccountCard({
 		gate.type = 'button';
 		const codeInput = form.querySelector('[name="code"]');
 		const paintGate = () => {
-			const open = signupCodeOpens(codeInput?.value);
+			const open = canSubmitSignupCode(codeInput?.value);
 			gate.textContent = open ? 'create account' : 'join waitlist';
 			gate.onclick = () => {
-				if (signupCodeOpens(codeInput?.value)) {
+				if (canSubmitSignupCode(codeInput?.value)) {
 					const passwordInput = form.querySelector('[name="password"]');
 					if (passwordInput) applyPasswordManagerAttrs(passwordInput, 'password', 'password', 'signup');
 					onSubmitAccount?.(form, 'signup');

@@ -4,9 +4,12 @@ pkgrel=1
 pkgdesc='A keyboard desk for the builder.cdr.xyz account'
 arch=('x86_64' 'aarch64')
 license=('MIT')
-depends=('qt6-base' 'qt6-declarative' 'qt6-wayland' 'qt6-multimedia' 'qt6-multimedia-ffmpeg' 'xdg-desktop-portal' 'libnotify' 'libcanberra' 'openssl')
-optdepends=('yt-dlp: local ad-free YouTube playback and search')
-makedepends=('gcc' 'make' 'qt6-svg')
+depends=('qt6-base' 'qt6-declarative' 'qt6-svg' 'qt6-wayland' 'qt6-multimedia' 'qt6-multimedia-ffmpeg' 'xdg-desktop-portal' 'libnotify' 'libcanberra' 'openssl')
+optdepends=(
+  'yt-dlp: local ad-free YouTube playback and search'
+  'ffmpeg: merge high-definition YouTube video and audio downloads'
+)
+makedepends=('gcc' 'make')
 source=()
 sha256sums=()
 

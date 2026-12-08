@@ -48,8 +48,9 @@ function signupClosed(): Response {
 
 export const SIGNUP_CODE = 'timetobuild';
 
-export function signupCodeOpens(code: string, expected = SIGNUP_CODE): boolean {
-	const want = String(expected || SIGNUP_CODE).trim().toLowerCase();
+export function signupCodeOpens(code: string, expected: string | undefined = SIGNUP_CODE): boolean {
+	const rawExpected = expected === undefined ? SIGNUP_CODE : expected;
+	const want = String(rawExpected).trim().toLowerCase();
 	if (!want) return false;
 	return String(code || '').trim().toLowerCase() === want;
 }
@@ -71,9 +72,15 @@ async function signup(request: Request, env: AuthEnv): Promise<Response> {
 	const existing = await env.DB.prepare('SELECT id FROM users WHERE email = ?').bind(email).first<{ id: string }>();
 	if (existing) return jsonError('That email already has an account. Sign in.', 409);
 	const id = randomToken(16);
-	await env.DB.prepare('INSERT INTO users (id, email, password_hash) VALUES (?, ?, ?)')
-		.bind(id, email, await hashPassword(password))
-		.run();
+	try {
+		await env.DB.prepare('INSERT INTO users (id, email, password_hash) VALUES (?, ?, ?)')
+			.bind(id, email, await hashPassword(password))
+			.run();
+	} catch (err) {
+		const msg = err instanceof Error ? err.message : String(err);
+		if (/UNIQUE/i.test(msg)) return jsonError('That email already has an account. Sign in.', 409);
+		throw err;
+	}
 	await writeAudit(env.DB, { actorId: id, action: 'auth.signup', ip: clientIp(request) });
 	return issueSession(env, { id, email }, request);
 }
@@ -94,6 +101,8 @@ async function login(request: Request, env: AuthEnv): Promise<Response> {
 	if (limited) return limited;
 	const body = await readAuthBody(request);
 	if (body instanceof Response) return body;
+	const emailLimited = await rateLimit(env.DB, `login-email:${body.email}`, 10, 15 * 60);
+	if (emailLimited) return emailLimited;
 	const user = await env.DB.prepare('SELECT id, email, password_hash FROM users WHERE email = ?')
 		.bind(body.email)
 		.first<UserRow>();
@@ -138,15 +147,31 @@ async function refresh(request: Request, env: AuthEnv): Promise<Response> {
 		.bind(hash)
 		.first<{ id: string; email: string }>();
 	if (!user) return jsonError('Not signed in', 401);
+	const consumed = await env.DB.prepare(
+		"DELETE FROM refresh_tokens WHERE token_hash = ? AND expires_at > datetime('now')",
+	)
+		.bind(hash)
+		.run();
+	if (Number(consumed?.meta?.changes ?? 0) !== 1) return jsonError('Not signed in', 401);
 	const nextRefresh = randomToken(32);
 	const nextRefreshHash = await sha256Hex(nextRefresh);
 	await env.DB.prepare("INSERT INTO refresh_tokens (token_hash, user_id, expires_at) VALUES (?, ?, datetime('now', ?))")
 		.bind(nextRefreshHash, user.id, `+${REFRESH_DAYS} days`)
 		.run();
-	await env.DB.prepare('DELETE FROM refresh_tokens WHERE token_hash = ?').bind(hash).run();
 	await pruneExpiredTokens(env.DB);
 	await writeAudit(env.DB, { actorId: user.id, action: 'auth.refresh', ip: clientIp(request) });
 	return issueAccess(env, user, request, nextRefresh);
+}
+
+export async function cleanupDatabase(db: D1Database): Promise<void> {
+	try {
+		await db.prepare("DELETE FROM sessions WHERE expires_at <= datetime('now')").bind().run();
+		await db.prepare("DELETE FROM refresh_tokens WHERE expires_at <= datetime('now')").bind().run();
+		await db.prepare("DELETE FROM rate_limits WHERE window_start <= datetime('now', '-24 hours')").bind().run();
+		await db.prepare("DELETE FROM audit_log WHERE created_at <= datetime('now', '-90 days')").bind().run();
+	} catch (err) {
+		console.error('db cleanup failed', err);
+	}
 }
 
 async function pruneExpiredTokens(db: D1Database): Promise<void> {

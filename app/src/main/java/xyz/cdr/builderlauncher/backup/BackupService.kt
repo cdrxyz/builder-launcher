@@ -53,12 +53,21 @@ class BackupService(
         encodeDefaults = true
     },
 ) {
+    private val compactJson: Json = Json {
+        ignoreUnknownKeys = true
+        prettyPrint = false
+        encodeDefaults = true
+    }
     private val applyingCount = AtomicInteger(0)
     @Volatile private var dirty = false
     @Volatile private var lastPullAtEpochMs = 0L
     @Volatile private var lastStamp: String? = null
     private val syncLock = ReentrantLock()
     private val refreshLock = Any()
+
+    init {
+        cleanupShareCache()
+    }
 
     fun document(nowMs: Long = System.currentTimeMillis()): BackupDocument {
         val snap = clock.snapshot()
@@ -223,8 +232,9 @@ class BackupService(
         }
         val local = document(nowMs = System.currentTimeMillis())
         val merged = BackupMerge.join(local, remote.document).copy(exportedAt = maxOf(nowMs, local.exportedAt))
-        withAccount { account.putVault(it, merged) }
-        apply(BackupMerge.join(document(nowMs = System.currentTimeMillis()), merged))
+        val returned = withAccount { account.putVault(it, merged) }
+        val serverDoc = returned.document ?: merged
+        apply(BackupMerge.join(document(nowMs = System.currentTimeMillis()), serverDoc))
         settings.markBackup(System.currentTimeMillis())
         rememberSynced()
         return "Synced to builder.cdr.xyz"
@@ -298,9 +308,15 @@ class BackupService(
         podcasts.shows.drop(1).map { },
         podcasts.deletedShowAt.drop(1).map { },
         podcasts.progress.drop(1).map { },
+        podcasts.playbackSpeed.drop(1).map { },
+        podcasts.skipSilence.drop(1).map { },
         reads.articles.drop(1).map { },
         reads.progress.drop(1).map { },
+        reads.speed.drop(1).map { },
+        reads.voice.drop(1).map { },
         videos.videos.drop(1).map { },
+        videos.progress.drop(1).map { },
+        videos.channels.drop(1).map { },
         clock.state.map { it.alarms to it.zones }.distinctUntilChanged().drop(1).map { },
         habits.state.drop(1).map { },
         settings.settings.drop(1).map { },
@@ -359,7 +375,19 @@ class BackupService(
         stocks.refreshQuotes()
     }
 
+    fun cleanupShareCache() {
+        runCatching {
+            val dir = File(context.cacheDir, "backups")
+            if (dir.isDirectory) {
+                dir.listFiles()?.forEach { child ->
+                    if (child.isFile) child.delete()
+                }
+            }
+        }
+    }
+
     fun buildUnencryptedShareIntent(): Intent {
+        cleanupShareCache()
         val text = encode(document())
         val dir = File(context.cacheDir, "backups").apply { mkdirs() }
         val file = File(dir, "builder-launcher.json")
@@ -383,9 +411,40 @@ class BackupService(
         return if (s.accountToken.isNotBlank()) pullAccount(nowMs) else pullS3(nowMs)
     }
 
-    private fun pullAccount(nowMs: Long): Boolean {
+    private fun pullAccount(nowMs: Long): Boolean = pullFrom(
+        nowMs = nowMs,
+        fetchRemote = { withAccount { account.getVault(it) }.document },
+        pushRemote = { doc -> withAccount { account.putVault(it, doc) }.document },
+    )
+
+    private fun pullS3(nowMs: Long): Boolean {
         val s = settings.settings.value
-        val remote = withAccount { account.getVault(it) }.document ?: return false
+        return pullFrom(
+            nowMs = nowMs,
+            fetchRemote = {
+                val blob = try {
+                    s3.get(s.s3Endpoint, s.s3Bucket, s.s3AccessKey, s.s3SecretKey, nowMs)
+                } catch (e: IllegalStateException) {
+                    if (e.message == "No backup in that bucket") null else throw e
+                }
+                blob?.let { decode(BackupCrypto.decrypt(it, s.s3EncryptionKey).decodeToString()) }
+            },
+            pushRemote = { doc ->
+                val plain = encode(doc).toByteArray(Charsets.UTF_8)
+                val outBlob = BackupCrypto.encrypt(plain, s.s3EncryptionKey)
+                s3.put(s.s3Endpoint, s.s3Bucket, s.s3AccessKey, s.s3SecretKey, outBlob, nowMs)
+                null
+            },
+        )
+    }
+
+    private fun pullFrom(
+        nowMs: Long,
+        fetchRemote: () -> BackupDocument?,
+        pushRemote: (BackupDocument) -> BackupDocument?,
+    ): Boolean {
+        val s = settings.settings.value
+        val remote = fetchRemote() ?: return false
         val local = document(nowMs)
         val localKey = stampOf(local)
         val remoteKey = stampOf(remote)
@@ -400,54 +459,23 @@ class BackupService(
         val stamped = merged.copy(exportedAt = maxOf(nowMs, remote.exportedAt, local.exportedAt))
         if (outcome == BackupAuto.Outcome.PUSH_LOCAL) {
             // Local changes that never rode a push (dirty flag lost, process restart).
-            withAccount { account.putVault(it, stamped) }
+            val serverDoc = pushRemote(stamped)
+            if (serverDoc != null && stampOf(serverDoc) != stampOf(stamped)) {
+                apply(BackupMerge.join(document(nowMs = System.currentTimeMillis()), serverDoc))
+                settings.markBackup(maxOf(stamped.exportedAt, serverDoc.exportedAt))
+                rememberSynced()
+                return true
+            }
             settings.markBackup(stamped.exportedAt)
             rememberSynced()
             return false
         }
         apply(stamped)
         if (mergedKey != remoteKey) {
-            withAccount { account.putVault(it, stamped) }
-        }
-        settings.markBackup(stamped.exportedAt)
-        rememberSynced()
-        return true
-    }
-
-    private fun pullS3(nowMs: Long): Boolean {
-        val s = settings.settings.value
-        val blob = try {
-            s3.get(s.s3Endpoint, s.s3Bucket, s.s3AccessKey, s.s3SecretKey, nowMs)
-        } catch (e: IllegalStateException) {
-            if (e.message == "No backup in that bucket") return false
-            throw e
-        }
-        val remote = decode(BackupCrypto.decrypt(blob, s.s3EncryptionKey).decodeToString())
-        val local = document(nowMs)
-        val localKey = stampOf(local)
-        val remoteKey = stampOf(remote)
-        val merged = BackupMerge.join(local, remote)
-        val mergedKey = stampOf(merged)
-        val outcome = BackupAuto.pullOutcome(localKey, remoteKey, mergedKey)
-        if (outcome == BackupAuto.Outcome.MATCHED) {
-            if (remote.exportedAt > s.lastBackupAtEpochMs) settings.markBackup(remote.exportedAt)
-            rememberSynced()
-            return false
-        }
-        val stamped = merged.copy(exportedAt = maxOf(nowMs, remote.exportedAt, local.exportedAt))
-        if (outcome == BackupAuto.Outcome.PUSH_LOCAL) {
-            val plain = encode(stamped).toByteArray(Charsets.UTF_8)
-            val outBlob = BackupCrypto.encrypt(plain, s.s3EncryptionKey)
-            s3.put(s.s3Endpoint, s.s3Bucket, s.s3AccessKey, s.s3SecretKey, outBlob, nowMs)
-            settings.markBackup(stamped.exportedAt)
-            rememberSynced()
-            return false
-        }
-        apply(stamped)
-        if (mergedKey != remoteKey) {
-            val plain = encode(stamped).toByteArray(Charsets.UTF_8)
-            val outBlob = BackupCrypto.encrypt(plain, s.s3EncryptionKey)
-            s3.put(s.s3Endpoint, s.s3Bucket, s.s3AccessKey, s.s3SecretKey, outBlob, nowMs)
+            val serverDoc = pushRemote(stamped)
+            if (serverDoc != null && stampOf(serverDoc) != stampOf(stamped)) {
+                apply(BackupMerge.join(document(nowMs = System.currentTimeMillis()), serverDoc))
+            }
         }
         settings.markBackup(stamped.exportedAt)
         rememberSynced()
@@ -457,7 +485,7 @@ class BackupService(
     private fun contentStamp(): String = stampOf(document(0L))
 
     private fun stampOf(document: BackupDocument): String =
-        encode(document.slimForAccount().copy(exportedAt = 0L))
+        compactJson.encodeToString(document.slimForAccount().copy(exportedAt = 0L))
 
     private fun rememberSynced() {
         lastStamp = contentStamp()

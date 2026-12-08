@@ -1,5 +1,6 @@
 package xyz.cdr.builderlauncher.media
 
+import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
@@ -23,9 +24,9 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import xyz.cdr.builderlauncher.MainActivity
 import xyz.cdr.builderlauncher.R
 import xyz.cdr.builderlauncher.backup.AccountSync
-import xyz.cdr.builderlauncher.podcasts.PodcastPlaybackService
 import xyz.cdr.builderlauncher.podcasts.PodcastPlayer
 import xyz.cdr.builderlauncher.podcasts.Podcasts
 import xyz.cdr.builderlauncher.read.ArticleMedia
@@ -159,6 +160,7 @@ class BuilderMediaSessionService : MediaSessionService() {
     private var mediaSession: MediaSession? = null
     private var fallbackPlayer: ExoPlayer? = null
     private var attachedDelegate: ExoPlayer? = null
+    private var sessionActivityKind: MediaKind? = null
     private var scope: CoroutineScope? = null
 
     private val callbacks = object : BuilderForwardingPlayer.PlaybackCallbacks {
@@ -252,10 +254,12 @@ class BuilderMediaSessionService : MediaSessionService() {
         fallbackPlayer = idle
 
         val initial = resolveActiveExoPlayer() ?: idle
+        val initialKind = ActiveMediaRegistry.activeKind
         attachedDelegate = initial
+        sessionActivityKind = initialKind
         mediaSession = MediaSession.Builder(this, wrap(initial))
             .setId(SESSION_ID)
-            .setSessionActivity(PodcastPlaybackService.nowPlayingIntent(this))
+            .setSessionActivity(sessionActivityIntent(initialKind))
             .build()
 
         val serviceScope = CoroutineScope(Dispatchers.Main.immediate + SupervisorJob())
@@ -324,10 +328,37 @@ class BuilderMediaSessionService : MediaSessionService() {
 
     private fun syncActivePlayer() {
         val session = mediaSession ?: return
+        val kind = ActiveMediaRegistry.activeKind
+        if (sessionActivityKind != kind) {
+            sessionActivityKind = kind
+            session.setSessionActivity(sessionActivityIntent(kind))
+        }
         val target = resolveActiveExoPlayer() ?: fallbackPlayer ?: return
         if (attachedDelegate === target) return
         attachedDelegate = target
         session.setPlayer(wrap(target))
+    }
+
+    private fun sessionActivityIntent(kind: MediaKind?): PendingIntent {
+        val intent = Intent(this, MainActivity::class.java)
+            .setAction(Podcasts.ACTION_NOW_PLAYING)
+            .putExtra(Podcasts.EXTRA_OPEN_NOW_PLAYING, true)
+            .apply {
+                if (kind != null) putExtra(EXTRA_MEDIA_KIND, kind.name)
+            }
+            .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP)
+        val requestCode = when (kind) {
+            MediaKind.PODCAST -> 101
+            MediaKind.ARTICLE -> 102
+            MediaKind.VIDEO -> 103
+            null -> 100
+        }
+        return PendingIntent.getActivity(
+            this,
+            requestCode,
+            intent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
     }
 
     private fun resolveActiveExoPlayer(): ExoPlayer? = when (ActiveMediaRegistry.activeKind) {
@@ -368,12 +399,26 @@ class BuilderMediaSessionService : MediaSessionService() {
         const val NOTIFICATION_ID = 44
         const val ACTION_SYNC = "xyz.cdr.builderlauncher.media.SYNC"
         const val ACTION_STOP = "xyz.cdr.builderlauncher.media.STOP"
+        const val EXTRA_MEDIA_KIND = "xyz.cdr.builderlauncher.media.KIND"
+
+        private fun activeExoPlayer(): ExoPlayer? = when (ActiveMediaRegistry.activeKind) {
+            MediaKind.PODCAST -> PodcastPlayer.currentExoPlayer()
+            MediaKind.ARTICLE -> ArticleMedia.player?.currentExoPlayer()
+            MediaKind.VIDEO -> VideoMedia.player?.currentExoPlayer()
+            null -> null
+        }
+
+        private fun isActivePlayerRunning(): Boolean {
+            val exo = activeExoPlayer() ?: return false
+            return runCatching { exo.isPlaying || exo.playWhenReady }.getOrDefault(false)
+        }
 
         fun start(context: Context) {
+            if (ActiveMediaRegistry.active.value == null || activeExoPlayer() == null) return
             val appCtx = context.applicationContext
             val intent = Intent(appCtx, BuilderMediaSessionService::class.java).setAction(ACTION_SYNC)
             val started = runCatching { appCtx.startService(intent) != null }.getOrDefault(false)
-            if (!started) {
+            if (!started && isActivePlayerRunning()) {
                 runCatching { ContextCompat.startForegroundService(appCtx, intent) }
             }
         }

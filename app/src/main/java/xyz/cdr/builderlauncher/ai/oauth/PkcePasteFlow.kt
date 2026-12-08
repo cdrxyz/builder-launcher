@@ -65,7 +65,7 @@ object PkcePasteFlow {
             "client_id" to spec.clientId,
             "code_verifier" to session.verifier,
         )
-        val state = extracted.state ?: session.state
+        val state = pastedState ?: session.state
         if (state.isNotBlank()) fields["state"] = state
         fields.putAll(spec.extraToken)
         val resp = poster.post(spec.tokenUrl, fields, spec.headers)
@@ -84,7 +84,7 @@ object PkcePasteFlow {
         if (trimmed.startsWith("http://") || trimmed.startsWith("https://")) {
             val uri = runCatching { URI(trimmed) }.getOrNull()
                 ?: throw IllegalArgumentException("Could not parse the pasted URL")
-            val query = uri.query.orEmpty() + "&" + uri.fragment.orEmpty()
+            val query = uri.rawQuery.orEmpty() + "&" + uri.rawFragment.orEmpty()
             val map = query.split("&").mapNotNull { part ->
                 val i = part.indexOf('=')
                 if (i <= 0) null else part.substring(0, i) to part.substring(i + 1)

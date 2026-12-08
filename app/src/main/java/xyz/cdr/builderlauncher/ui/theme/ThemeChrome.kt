@@ -44,6 +44,14 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import xyz.cdr.builderlauncher.usage.ActivityDot
+import java.time.DayOfWeek
+import java.time.Instant
+import java.time.Month
+import java.time.ZoneId
+import java.time.format.DateTimeFormatterBuilder
+import java.time.format.TextStyle
+import java.time.temporal.ChronoField
+import java.util.Locale
 
 @Composable
 fun ThemedList(
@@ -822,33 +830,50 @@ fun MinimalQuickTiles(
     }
 }
 
-fun minimalPeekDate(raw: String): String {
-    val parts = raw.trim().split(Regex("\\s+"))
-    if (parts.size < 3) return raw.lowercase()
-    val dayName = when (parts[0].lowercase().removeSuffix(",")) {
-        "mon" -> "monday"
-        "tue" -> "tuesday"
-        "wed" -> "wednesday"
-        "thu" -> "thursday"
-        "fri" -> "friday"
-        "sat" -> "saturday"
-        "sun" -> "sunday"
-        else -> parts[0].lowercase().removeSuffix(",")
+private val PEEK_DATE_PATTERNS = listOf(
+    "EEE d MMM",
+    "EEE d LLL",
+    "EEE, d MMM",
+    "EEEE d MMMM",
+    "EEE MMM d",
+)
+
+fun minimalPeekDate(
+    epochMs: Long,
+    zone: ZoneId = ZoneId.systemDefault(),
+    locale: Locale = Locale.getDefault(),
+): String {
+    val date = Instant.ofEpochMilli(epochMs).atZone(zone).toLocalDate()
+    val dayName = date.dayOfWeek.getDisplayName(TextStyle.FULL, locale).lowercase(locale)
+    val monthName = date.month.getDisplayName(TextStyle.FULL, locale).lowercase(locale)
+    return "$dayName,\n$monthName ${date.dayOfMonth}"
+}
+
+fun minimalPeekDate(raw: String, locale: Locale = Locale.getDefault()): String {
+    val trimmed = raw.trim()
+    if (trimmed.isEmpty()) return ""
+    val locales = buildList {
+        add(locale)
+        if (locale != Locale.US) add(Locale.US)
     }
-    val monthName = when (parts[2].lowercase()) {
-        "jan" -> "january"
-        "feb" -> "february"
-        "mar" -> "march"
-        "apr" -> "april"
-        "may" -> "may"
-        "jun" -> "june"
-        "jul" -> "july"
-        "aug" -> "august"
-        "sep" -> "september"
-        "oct" -> "october"
-        "nov" -> "november"
-        "dec" -> "december"
-        else -> parts[2].lowercase()
+    for (loc in locales) {
+        for (pattern in PEEK_DATE_PATTERNS) {
+            val parsed = runCatching {
+                DateTimeFormatterBuilder()
+                    .parseCaseInsensitive()
+                    .appendPattern(pattern)
+                    .toFormatter(loc)
+                    .parse(trimmed)
+            }.getOrNull() ?: continue
+            val dow = runCatching { DayOfWeek.from(parsed) }.getOrNull() ?: continue
+            val month = runCatching { Month.from(parsed) }.getOrNull() ?: continue
+            val day = runCatching { parsed.get(ChronoField.DAY_OF_MONTH) }.getOrNull() ?: continue
+            val dayName = dow.getDisplayName(TextStyle.FULL, loc).lowercase(loc)
+            val monthName = month.getDisplayName(TextStyle.FULL, loc).lowercase(loc)
+            return "$dayName,\n$monthName $day"
+        }
     }
-    return "$dayName,\n$monthName ${parts[1]}"
+    val parts = trimmed.split(Regex("\\s+"))
+    if (parts.size < 3) return trimmed.lowercase(locale)
+    return "${parts[0].lowercase(locale).removeSuffix(",")},\n${parts[2].lowercase(locale)} ${parts[1]}"
 }

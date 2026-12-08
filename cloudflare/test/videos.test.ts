@@ -1,6 +1,47 @@
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import test from 'node:test';
+import { DatabaseSync } from 'node:sqlite';
 import { handleVideos } from '../src/videos.ts';
+
+async function sha256Hex(text: string): Promise<string> {
+	const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(text));
+	return [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, '0')).join('');
+}
+
+function d1(db: DatabaseSync): D1Database {
+	return {
+		prepare(sql: string) {
+			return {
+				bind(...args: unknown[]) {
+					return {
+						async first() {
+							return db.prepare(sql).get(...(args as never[])) ?? null;
+						},
+						async run() {
+							const info = db.prepare(sql).run(...(args as never[]));
+							return { success: true, meta: { changes: Number(info.changes ?? 0) } };
+						},
+					};
+				},
+			};
+		},
+	} as unknown as D1Database;
+}
+
+async function setupAuthed(secret = 'test-secret') {
+	const db = new DatabaseSync(':memory:');
+	db.exec(readFileSync(new URL('../schema.sql', import.meta.url), 'utf8'));
+	const token = 'video-session-token';
+	db.prepare('INSERT INTO users (id, email, password_hash) VALUES (?, ?, ?)').run('u1', 'a@b.co', 'x');
+	db.prepare("INSERT INTO sessions (token_hash, user_id, expires_at) VALUES (?, ?, datetime('now', '+1 day'))").run(
+		await sha256Hex(token),
+		'u1',
+	);
+	const env = { DB: d1(db), STREAM_SECRET: secret };
+	const req = (url: URL) => new Request(url, { headers: { authorization: `Bearer ${token}` } });
+	return { env, req, token, db };
+}
 
 test('resolve tries ANDROID_VR first, signs googlevideo audio/video/qualities, and returns chapters/meta', async () => {
 	const origFetch = globalThis.fetch;
@@ -66,8 +107,9 @@ test('resolve tries ANDROID_VR first, signs googlevideo audio/video/qualities, a
 	}) as typeof fetch;
 
 	try {
+		const { env, req } = await setupAuthed('test-secret');
 		const url = new URL('https://builder.cdr.xyz/api/videos/resolve?id=dQw4w9WgXcQ');
-		const res = await handleVideos(new Request(url), url, { STREAM_SECRET: 'test-secret' });
+		const res = await handleVideos(req(url), url, env);
 		assert.ok(res);
 		assert.equal(res.status, 200);
 		assert.deepEqual(seenClients, ['ANDROID_VR']);
@@ -155,8 +197,9 @@ test('resolve falls back across InnerTube clients to Piped resolver and preserve
 	}) as typeof fetch;
 
 	try {
+		const { env, req } = await setupAuthed('test-secret');
 		const url = new URL('https://builder.cdr.xyz/api/videos/resolve?id=dQw4w9WgXcQ&resolver=https%3A%2F%2Fpipedapi.example.com%2F');
-		const res = await handleVideos(new Request(url), url, { STREAM_SECRET: 'test-secret' });
+		const res = await handleVideos(req(url), url, env);
 		assert.ok(res);
 		assert.equal(res.status, 200);
 		// 4 InnerTube attempts + 1 Piped call.
@@ -206,6 +249,7 @@ test('resolve and search reject private or non-HTTPS resolver URLs (SSRF defense
 	}) as typeof fetch;
 
 	try {
+		const { env, req } = await setupAuthed();
 		for (const bad of [
 			'http://127.0.0.1:8080',
 			'https://192.168.1.5',
@@ -214,11 +258,11 @@ test('resolve and search reject private or non-HTTPS resolver URLs (SSRF defense
 			'http://pipedapi.example.com',
 		]) {
 			const rUrl = new URL(`https://builder.cdr.xyz/api/videos/resolve?id=dQw4w9WgXcQ&resolver=${encodeURIComponent(bad)}`);
-			const rRes = await handleVideos(new Request(rUrl), rUrl, {});
+			const rRes = await handleVideos(req(rUrl), rUrl, env);
 			assert.equal(rRes?.status, 400, `resolve should reject ${bad}`);
 
 			const sUrl = new URL(`https://builder.cdr.xyz/api/videos/search?q=cats&resolver=${encodeURIComponent(bad)}`);
-			const sRes = await handleVideos(new Request(sUrl), sUrl, {});
+			const sRes = await handleVideos(req(sUrl), sUrl, env);
 			assert.equal(sRes?.status, 400, `search should reject ${bad}`);
 		}
 		assert.equal(fetched, false);
@@ -270,8 +314,9 @@ test('search returns InnerTube results and falls back to Piped search when Inner
 	}) as typeof fetch;
 
 	try {
+		const { env, req } = await setupAuthed();
 		const url1 = new URL('https://builder.cdr.xyz/api/videos/search?q=test');
-		const res1 = await handleVideos(new Request(url1), url1, {});
+		const res1 = await handleVideos(req(url1), url1, env);
 		assert.equal(res1?.status, 200);
 		const body1 = (await res1!.json()) as { results: Array<{ id: string; title: string; durationMs: number }> };
 		assert.equal(body1.results.length, 1);
@@ -281,7 +326,7 @@ test('search returns InnerTube results and falls back to Piped search when Inner
 
 		failInnerTube = true;
 		const url2 = new URL('https://builder.cdr.xyz/api/videos/search?q=test&resolver=https%3A%2F%2Fpipedapi.example.com');
-		const res2 = await handleVideos(new Request(url2), url2, {});
+		const res2 = await handleVideos(req(url2), url2, env);
 		assert.equal(res2?.status, 200);
 		const body2 = (await res2!.json()) as { results: Array<{ id: string; title: string; durationMs: number }> };
 		assert.equal(body2.results.length, 1);
@@ -315,13 +360,14 @@ test('captions endpoint converts YouTube XML timedtext to WEBVTT, passes WEBVTT 
 	}) as typeof fetch;
 
 	try {
+		const { env, req } = await setupAuthed();
 		const xmlUrl = new URL(
 			`https://builder.cdr.xyz/api/videos/captions?url=${encodeURIComponent('https://www.youtube.com/api/timedtext?v=xml')}`,
 		);
-		const xmlRes = await handleVideos(new Request(xmlUrl), xmlUrl, {});
+		const xmlRes = await handleVideos(req(xmlUrl), xmlUrl, env);
 		assert.equal(xmlRes?.status, 200);
 		assert.equal(xmlRes?.headers.get('content-type'), 'text/vtt; charset=utf-8');
-		assert.equal(xmlRes?.headers.get('cache-control'), 'public, max-age=3600');
+		assert.equal(xmlRes?.headers.get('cache-control'), 'private, max-age=3600');
 		const vtt = await xmlRes!.text();
 		assert.match(vtt, /^WEBVTT\n\n/);
 		assert.match(vtt, /00:00:01\.200 --> 00:00:04\.500\nHello & welcome 'builders'/);
@@ -330,7 +376,7 @@ test('captions endpoint converts YouTube XML timedtext to WEBVTT, passes WEBVTT 
 		const pipedUrl = new URL(
 			`https://builder.cdr.xyz/api/videos/captions?url=${encodeURIComponent('https://pipedproxy.example.com/subs/en.vtt')}&resolver=${encodeURIComponent('https://pipedproxy.example.com')}`,
 		);
-		const pipedRes = await handleVideos(new Request(pipedUrl), pipedUrl, {});
+		const pipedRes = await handleVideos(req(pipedUrl), pipedUrl, env);
 		assert.equal(pipedRes?.status, 200);
 		assert.match(await pipedRes!.text(), /Already VTT/);
 
@@ -342,7 +388,7 @@ test('captions endpoint converts YouTube XML timedtext to WEBVTT, passes WEBVTT 
 			'https://pipedproxy.example.com/subs/en.vtt',
 		]) {
 			const badUrl = new URL(`https://builder.cdr.xyz/api/videos/captions?url=${encodeURIComponent(bad)}`);
-			const badRes = await handleVideos(new Request(badUrl), badUrl, {});
+			const badRes = await handleVideos(req(badUrl), badUrl, env);
 			assert.equal(badRes?.status, 403, `captions should reject ${bad}`);
 		}
 		assert.equal(called, beforeEvil);
@@ -367,9 +413,11 @@ test('sponsorblock endpoint parses sorted segments and falls back to empty segme
 	}) as typeof fetch;
 
 	try {
+		const { env, req } = await setupAuthed();
 		const url = new URL('https://builder.cdr.xyz/api/videos/sponsorblock?id=dQw4w9WgXcQ');
-		const okRes = await handleVideos(new Request(url), url, {});
+		const okRes = await handleVideos(req(url), url, env);
 		assert.equal(okRes?.status, 200);
+		assert.equal(okRes?.headers.get('cache-control'), 'private, max-age=300');
 		assert.deepEqual(await okRes!.json(), {
 			ok: true,
 			segments: [
@@ -379,17 +427,19 @@ test('sponsorblock endpoint parses sorted segments and falls back to empty segme
 		});
 
 		mode = '404';
-		const notFoundRes = await handleVideos(new Request(url), url, {});
+		const notFoundRes = await handleVideos(req(url), url, env);
 		assert.equal(notFoundRes?.status, 200);
+		assert.equal(notFoundRes?.headers.get('cache-control'), 'private, max-age=300');
 		assert.deepEqual(await notFoundRes!.json(), { ok: true, segments: [] });
 
 		mode = 'throw';
-		const errRes = await handleVideos(new Request(url), url, {});
+		const errRes = await handleVideos(req(url), url, env);
 		assert.equal(errRes?.status, 200);
+		assert.equal(errRes?.headers.get('cache-control'), 'private, max-age=60');
 		assert.deepEqual(await errRes!.json(), { ok: true, segments: [] });
 
 		const invalidUrl = new URL('https://builder.cdr.xyz/api/videos/sponsorblock?id=bad');
-		const invalidRes = await handleVideos(new Request(invalidUrl), invalidUrl, {});
+		const invalidRes = await handleVideos(req(invalidUrl), invalidUrl, env);
 		assert.equal(invalidRes?.status, 400);
 	} finally {
 		globalThis.fetch = origFetch;
@@ -431,11 +481,13 @@ test('channel endpoint resolves @handle HTML and parses YouTube Atom RSS feed wh
 	}) as typeof fetch;
 
 	try {
+		const { env, req } = await setupAuthed();
 		const byHandle = new URL(
 			`https://builder.cdr.xyz/api/videos/channel?url=${encodeURIComponent('https://www.youtube.com/@cedarshop')}`,
 		);
-		const res = await handleVideos(new Request(byHandle), byHandle, {});
+		const res = await handleVideos(req(byHandle), byHandle, env);
 		assert.equal(res?.status, 200);
+		assert.equal(res?.headers.get('cache-control'), 'private, max-age=300');
 		assert.deepEqual(await res!.json(), {
 			ok: true,
 			channelId: 'UC_x5XG1OV2P6uZZ5FSM9Ttw',
@@ -454,14 +506,90 @@ test('channel endpoint resolves @handle HTML and parses YouTube Atom RSS feed wh
 		});
 
 		const byId = new URL('https://builder.cdr.xyz/api/videos/channel?id=UC_x5XG1OV2P6uZZ5FSM9Ttw');
-		const idRes = await handleVideos(new Request(byId), byId, {});
+		const idRes = await handleVideos(req(byId), byId, env);
 		assert.equal(idRes?.status, 200);
 
 		const beforeBad = seen.length;
 		const badUrl = new URL(`https://builder.cdr.xyz/api/videos/channel?url=${encodeURIComponent('https://evil.example.com/@cedar')}`);
-		const badRes = await handleVideos(new Request(badUrl), badUrl, {});
+		const badRes = await handleVideos(req(badUrl), badUrl, env);
 		assert.equal(badRes?.status, 400);
 		assert.equal(seen.length, beforeBad);
+	} finally {
+		globalThis.fetch = origFetch;
+	}
+});
+
+test('videos endpoints fail closed with 503 when DB is missing', async () => {
+	const resolveUrl = new URL('https://builder.cdr.xyz/api/videos/resolve?id=dQw4w9WgXcQ');
+	const resolveRes = await handleVideos(new Request(resolveUrl), resolveUrl, {});
+	assert.equal(resolveRes?.status, 503);
+
+	const streamUrl = new URL(
+		`https://builder.cdr.xyz/api/videos/stream?kind=video&id=dQw4w9WgXcQ&src=${encodeURIComponent('https://rr1.googlevideo.com/v')}`,
+	);
+	const streamRes = await handleVideos(new Request(streamUrl), streamUrl, {});
+	assert.equal(streamRes?.status, 503);
+});
+
+test('streamVideo enforces HMAC signature even for logged-in users and clears header timeout after response headers', async () => {
+	const origFetch = globalThis.fetch;
+	let capturedSignal: AbortSignal | undefined;
+	globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+		const target = String(input);
+		if (target.includes('youtubei/v1/player')) {
+			return Response.json({
+				playabilityStatus: { status: 'OK' },
+				videoDetails: { videoId: 'dQw4w9WgXcQ', title: 'Clip', author: 'A', lengthSeconds: '60' },
+				streamingData: {
+					formats: [
+						{
+							mimeType: 'video/mp4; codecs="avc1.42001E, mp4a.40.2"',
+							height: 360,
+							bitrate: 400_000,
+							url: 'https://rr1.googlevideo.com/videoplayback?id=360',
+						},
+					],
+				},
+			});
+		}
+		if (target.startsWith('https://rr1.googlevideo.com/')) {
+			capturedSignal = init?.signal ?? undefined;
+			const body = new ReadableStream({
+				start(controller) {
+					controller.enqueue(new Uint8Array([1, 2, 3, 4]));
+					controller.close();
+				},
+			});
+			return new Response(body, {
+				status: 200,
+				headers: { 'content-type': 'video/mp4', 'content-length': '4' },
+			});
+		}
+		return new Response('not found', { status: 404 });
+	}) as typeof fetch;
+
+	try {
+		const { env, req } = await setupAuthed('stream-hmac-secret');
+
+		// Logged-in user WITHOUT valid HMAC signature must be rejected (401).
+		const unsignedUrl = new URL(
+			`https://builder.cdr.xyz/api/videos/stream?kind=video&id=dQw4w9WgXcQ&src=${encodeURIComponent('https://rr1.googlevideo.com/videoplayback?id=360')}`,
+		);
+		const unsignedRes = await handleVideos(req(unsignedUrl), unsignedUrl, env);
+		assert.equal(unsignedRes?.status, 401);
+
+		// Resolve produces a signed stream URL, which succeeds.
+		const resolveUrl = new URL('https://builder.cdr.xyz/api/videos/resolve?id=dQw4w9WgXcQ');
+		const resolveRes = await handleVideos(req(resolveUrl), resolveUrl, env);
+		assert.equal(resolveRes?.status, 200);
+		const resolved = (await resolveRes!.json()) as { videoUrl: string };
+		const signedUrl = new URL(`https://builder.cdr.xyz${resolved.videoUrl}`);
+		const streamRes = await handleVideos(req(signedUrl), signedUrl, env);
+		assert.equal(streamRes?.status, 200);
+		assert.ok(capturedSignal);
+		assert.equal(capturedSignal.aborted, false);
+		const bytes = new Uint8Array(await streamRes!.arrayBuffer());
+		assert.deepEqual([...bytes], [1, 2, 3, 4]);
 	} finally {
 		globalThis.fetch = origFetch;
 	}

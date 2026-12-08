@@ -27,7 +27,7 @@ struct WeatherView: View {
                         Task { await store.searchWeatherCities(cityQuery) }
                     }
                     .font(theme.font(14, weight: .semibold))
-                    .foregroundStyle(theme.bg)
+                    .foregroundStyle(theme.onAccent)
                     .padding(.horizontal, 14)
                     .padding(.vertical, 10)
                     .background(theme.accent, in: RoundedRectangle(cornerRadius: 10))
@@ -91,7 +91,7 @@ struct WeatherView: View {
                 }
                 Spacer()
                 Button {
-                    store.updateSetting("tempUnit", value: .string(store.useFahrenheit ? "C" : "F"))
+                    store.toggleWeatherUnits()
                 } label: {
                     Text(store.useFahrenheit ? "°F" : "°C")
                         .font(theme.mono(13, weight: .semibold))
@@ -116,7 +116,7 @@ struct WeatherView: View {
 
             HStack(spacing: 16) {
                 metric("Humidity", "\(snap.humidity)%")
-                metric("Wind", String(format: "%.0f km/h", snap.windKmh))
+                metric("Wind", formatWind(snap.windKmh))
                 metric("UV", String(format: "%.1f", snap.uvIndex))
                 if let aqi = snap.aqiUs {
                     metric("US AQI", "\(aqi)")
@@ -203,6 +203,13 @@ struct WeatherView: View {
         let v = store.useFahrenheit ? (c * 9.0 / 5.0 + 32.0) : c
         return String(format: "%.0f°", v)
     }
+
+    private func formatWind(_ kmh: Double) -> String {
+        if store.useFahrenheit {
+            return String(format: "%.0f mph", kmh * 0.621371)
+        }
+        return String(format: "%.0f km/h", kmh)
+    }
 }
 
 struct StocksView: View {
@@ -236,7 +243,7 @@ struct StocksView: View {
                         Task { await store.searchStocks(query) }
                     }
                     .font(theme.font(14, weight: .semibold))
-                    .foregroundStyle(theme.bg)
+                    .foregroundStyle(theme.onAccent)
                     .padding(.horizontal, 12)
                     .padding(.vertical, 10)
                     .background(theme.accent, in: RoundedRectangle(cornerRadius: 10))
@@ -277,7 +284,7 @@ struct StocksView: View {
                             Task { await store.refreshAllStocks() }
                         }
                         .font(theme.mono(12, weight: .semibold))
-                        .foregroundStyle(store.selectedStockRange == r.id ? theme.bg : theme.muted)
+                        .foregroundStyle(store.selectedStockRange == r.id ? theme.onAccent : theme.muted)
                         .padding(.horizontal, 10)
                         .padding(.vertical, 6)
                         .background(
@@ -387,117 +394,351 @@ struct TimersView: View {
     @State private var label = ""
     @State private var minutesText = "5"
 
+    // Alarms
+    @State private var alarmTime: Date = Calendar.current.date(bySettingHour: 7, minute: 0, second: 0, of: Date()) ?? Date()
+    @State private var alarmLabel = ""
+    @State private var alarmDays: Set<Int> = []
+
+    // World Clocks
+    @State private var customZoneInput = ""
+
     private let presets: [(label: String, seconds: Int)] = [
         ("1m", 60), ("5m", 300), ("10m", 600), ("25m Pomodoro", 1500),
     ]
 
+    private let dayButtons: [(day: Int, short: String)] = [
+        (1, "M"), (2, "T"), (3, "W"), (4, "T"), (5, "F"), (6, "S"), (7, "S"),
+    ]
+
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 16) {
-                VStack(alignment: .leading, spacing: 10) {
-                    Text("New Timer")
-                        .font(theme.font(13, weight: .semibold))
-                        .foregroundStyle(theme.muted)
-                        .textCase(.uppercase)
-
-                    HStack(spacing: 10) {
-                        TextField("Label (e.g. Tea)", text: $label)
-                            .textFieldStyle(.plain)
-                            .font(theme.font(14))
-                            .foregroundStyle(theme.fg)
-                            .padding(.horizontal, 10)
-                            .padding(.vertical, 9)
-                            .background(theme.surfaceAlt, in: RoundedRectangle(cornerRadius: 8))
-
-                        TextField("Min", text: $minutesText)
-                            .textFieldStyle(.plain)
-                            .keyboardType(.numberPad)
-                            .font(theme.mono(14))
-                            .foregroundStyle(theme.fg)
-                            .frame(width: 60)
-                            .padding(.horizontal, 10)
-                            .padding(.vertical, 9)
-                            .background(theme.surfaceAlt, in: RoundedRectangle(cornerRadius: 8))
-
-                        Button("Start") {
-                            let mins = max(1, Int(minutesText) ?? 5)
-                            store.addTimer(label: label.isEmpty ? "\(mins)m timer" : label, seconds: mins * 60)
-                            label = ""
-                        }
-                        .font(theme.font(14, weight: .semibold))
-                        .foregroundStyle(theme.bg)
-                        .padding(.horizontal, 14)
-                        .padding(.vertical, 9)
-                        .background(theme.accent, in: RoundedRectangle(cornerRadius: 8))
-                    }
-
-                    ScrollView(.horizontal, showsIndicators: false) {
-                        HStack(spacing: 8) {
-                            ForEach(presets, id: \.label) { preset in
-                                Button(preset.label) {
-                                    store.addTimer(label: preset.label, seconds: preset.seconds)
-                                }
-                                .font(theme.mono(12, weight: .medium))
-                                .foregroundStyle(theme.accent)
-                                .padding(.horizontal, 10)
-                                .padding(.vertical, 6)
-                                .background(theme.surfaceAlt, in: Capsule())
-                            }
-                        }
-                    }
-                }
-                .builderCard()
-
-                TimelineView(.periodic(from: .now, by: 1)) { context in
-                    VStack(spacing: 10) {
-                        if store.timers.isEmpty {
-                            Text("No active timers. Notifications fire even if the app is backgrounded.")
-                                .font(theme.font(14))
-                                .foregroundStyle(theme.muted)
-                                .padding(.top, 8)
-                        } else {
-                            ForEach(store.timers) { timer in
-                                let rem = timer.currentRemaining(at: context.date)
-                                HStack(spacing: 12) {
-                                    VStack(alignment: .leading, spacing: 3) {
-                                        Text(timer.label)
-                                            .font(theme.font(15, weight: .semibold))
-                                            .foregroundStyle(theme.fg)
-                                        Text(rem == 0 ? "Done" : TimeFormatters.seconds(rem))
-                                            .font(theme.mono(24, weight: .bold))
-                                            .foregroundStyle(rem == 0 ? theme.up : theme.accent)
-                                    }
-                                    Spacer()
-                                    Button {
-                                        store.toggleTimer(id: timer.id)
-                                    } label: {
-                                        Image(systemName: timer.isRunning ? "pause.fill" : "play.fill")
-                                            .foregroundStyle(theme.fg)
-                                            .padding(8)
-                                    }
-                                    Button {
-                                        store.resetTimer(id: timer.id)
-                                    } label: {
-                                        Image(systemName: "arrow.counterclockwise")
-                                            .foregroundStyle(theme.muted)
-                                            .padding(8)
-                                    }
-                                    Button {
-                                        store.deleteTimer(id: timer.id)
-                                    } label: {
-                                        Image(systemName: "trash")
-                                            .foregroundStyle(theme.danger)
-                                            .padding(8)
-                                    }
-                                }
-                                .builderCard()
-                            }
-                        }
-                    }
-                }
+            VStack(alignment: .leading, spacing: 18) {
+                timersSection
+                alarmsSection
+                worldClocksSection
             }
             .padding(14)
             .padding(.bottom, 24)
         }
+    }
+
+    private var timersSection: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            VStack(alignment: .leading, spacing: 10) {
+                Text("New Timer")
+                    .font(theme.font(13, weight: .semibold))
+                    .foregroundStyle(theme.muted)
+                    .textCase(.uppercase)
+
+                HStack(spacing: 10) {
+                    TextField("Label (e.g. Tea)", text: $label)
+                        .textFieldStyle(.plain)
+                        .font(theme.font(14))
+                        .foregroundStyle(theme.fg)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 9)
+                        .background(theme.surfaceAlt, in: RoundedRectangle(cornerRadius: 8))
+
+                    TextField("Min", text: $minutesText)
+                        .textFieldStyle(.plain)
+                        .keyboardType(.numberPad)
+                        .font(theme.mono(14))
+                        .foregroundStyle(theme.fg)
+                        .frame(width: 60)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 9)
+                        .background(theme.surfaceAlt, in: RoundedRectangle(cornerRadius: 8))
+
+                    Button("Start") {
+                        let mins = max(1, Int(minutesText) ?? 5)
+                        store.addTimer(label: label.isEmpty ? "\(mins)m timer" : label, seconds: mins * 60)
+                        label = ""
+                    }
+                    .font(theme.font(14, weight: .semibold))
+                    .foregroundStyle(theme.onAccent)
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 9)
+                    .background(theme.accent, in: RoundedRectangle(cornerRadius: 8))
+                }
+
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 8) {
+                        ForEach(presets, id: \.label) { preset in
+                            Button(preset.label) {
+                                store.addTimer(label: preset.label, seconds: preset.seconds)
+                            }
+                            .font(theme.mono(12, weight: .medium))
+                            .foregroundStyle(theme.accent)
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 6)
+                            .background(theme.surfaceAlt, in: Capsule())
+                        }
+                    }
+                }
+            }
+            .builderCard()
+
+            TimelineView(.periodic(from: .now, by: 1)) { context in
+                VStack(spacing: 10) {
+                    if store.timers.isEmpty {
+                        Text("No active timers. Notifications fire even if the app is backgrounded.")
+                            .font(theme.font(14))
+                            .foregroundStyle(theme.muted)
+                            .padding(.top, 4)
+                    } else {
+                        ForEach(store.timers) { timer in
+                            let rem = timer.currentRemaining(at: context.date)
+                            HStack(spacing: 12) {
+                                VStack(alignment: .leading, spacing: 3) {
+                                    Text(timer.label)
+                                        .font(theme.font(15, weight: .semibold))
+                                        .foregroundStyle(theme.fg)
+                                    Text(rem == 0 ? "Done" : TimeFormatters.seconds(rem))
+                                        .font(theme.mono(24, weight: .bold))
+                                        .foregroundStyle(rem == 0 ? theme.up : theme.accent)
+                                }
+                                Spacer()
+                                Button {
+                                    store.toggleTimer(id: timer.id)
+                                } label: {
+                                    Image(systemName: timer.isRunning ? "pause.fill" : "play.fill")
+                                        .foregroundStyle(theme.fg)
+                                        .padding(8)
+                                }
+                                Button {
+                                    store.resetTimer(id: timer.id)
+                                } label: {
+                                    Image(systemName: "arrow.counterclockwise")
+                                        .foregroundStyle(theme.muted)
+                                        .padding(8)
+                                }
+                                Button {
+                                    store.deleteTimer(id: timer.id)
+                                } label: {
+                                    Image(systemName: "trash")
+                                        .foregroundStyle(theme.danger)
+                                        .padding(8)
+                                }
+                            }
+                            .builderCard()
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private var alarmsSection: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("Alarms")
+                .font(theme.font(13, weight: .semibold))
+                .foregroundStyle(theme.muted)
+                .textCase(.uppercase)
+
+            VStack(alignment: .leading, spacing: 10) {
+                HStack(spacing: 10) {
+                    DatePicker("Time", selection: $alarmTime, displayedComponents: .hourAndMinute)
+                        .labelsHidden()
+                        .tint(theme.accent)
+
+                    TextField("Alarm label (optional)", text: $alarmLabel)
+                        .textFieldStyle(.plain)
+                        .font(theme.font(14))
+                        .foregroundStyle(theme.fg)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 8)
+                        .background(theme.surfaceAlt, in: RoundedRectangle(cornerRadius: 8))
+
+                    Button("Add") {
+                        let comps = Calendar.current.dateComponents([.hour, .minute], from: alarmTime)
+                        store.addAlarm(
+                            hour: comps.hour ?? 7,
+                            minute: comps.minute ?? 0,
+                            label: alarmLabel,
+                            days: Array(alarmDays).sorted()
+                        )
+                        alarmLabel = ""
+                        alarmDays.removeAll()
+                    }
+                    .font(theme.font(13, weight: .semibold))
+                    .foregroundStyle(theme.onAccent)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 8)
+                    .background(theme.accent, in: RoundedRectangle(cornerRadius: 8))
+                }
+
+                HStack(spacing: 6) {
+                    ForEach(dayButtons, id: \.day) { item in
+                        let selected = alarmDays.contains(item.day)
+                        Button(item.short) {
+                            if selected {
+                                alarmDays.remove(item.day)
+                            } else {
+                                alarmDays.insert(item.day)
+                            }
+                        }
+                        .font(theme.mono(11, weight: .semibold))
+                        .foregroundStyle(selected ? theme.onAccent : theme.muted)
+                        .frame(width: 28, height: 28)
+                        .background(selected ? theme.accent : theme.surfaceAlt, in: Circle())
+                    }
+                    Spacer()
+                }
+            }
+            .builderCard()
+
+            if store.alarms.isEmpty {
+                Text("No alarms yet. Alarms sync across your Builder devices.")
+                    .font(theme.font(13))
+                    .foregroundStyle(theme.muted)
+            } else {
+                ForEach(store.alarms, id: \.stableId) { alarm in
+                    let id = alarm["id"]?.stringValue ?? ""
+                    let hour = alarm["hour"]?.intValue ?? 0
+                    let minute = alarm["minute"]?.intValue ?? 0
+                    let enabled = alarm["enabled"]?.boolValue != false
+                    let name = alarm["label"]?.stringValue ?? ""
+                    let days = (alarm["days"]?.arrayValue ?? []).compactMap { $0.intValue }
+
+                    HStack(spacing: 12) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(TimeFormatters.alarmTime(hour: hour, minute: minute))
+                                .font(theme.mono(22, weight: .bold))
+                                .foregroundStyle(enabled ? theme.fg : theme.muted)
+                            HStack(spacing: 6) {
+                                if !name.isEmpty {
+                                    Text(name)
+                                        .font(theme.font(12, weight: .medium))
+                                        .foregroundStyle(theme.fg)
+                                }
+                                Text(TimeFormatters.alarmDaysSummary(days))
+                                    .font(theme.mono(11))
+                                    .foregroundStyle(theme.muted)
+                            }
+                        }
+                        Spacer()
+                        Toggle("", isOn: Binding(
+                            get: { enabled },
+                            set: { _ in store.toggleAlarm(id: id) }
+                        ))
+                        .labelsHidden()
+                        .tint(theme.accent)
+
+                        Button {
+                            store.deleteAlarm(id: id)
+                        } label: {
+                            Image(systemName: "trash")
+                                .font(.caption)
+                                .foregroundStyle(theme.danger)
+                                .padding(6)
+                        }
+                    }
+                    .builderCard(padding: 12)
+                }
+            }
+        }
+    }
+
+    private var worldClocksSection: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                Text("World Clocks")
+                    .font(theme.font(13, weight: .semibold))
+                    .foregroundStyle(theme.muted)
+                    .textCase(.uppercase)
+                Spacer()
+                Menu {
+                    ForEach(WorldClockZonePreset.common) { preset in
+                        Button("\(preset.label) (\(preset.zoneId))") {
+                            store.addWorldClock(label: preset.label, zoneId: preset.zoneId)
+                        }
+                    }
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: "plus.circle")
+                        Text("Add City")
+                    }
+                    .font(theme.font(12, weight: .semibold))
+                    .foregroundStyle(theme.accent)
+                }
+            }
+
+            HStack(spacing: 8) {
+                TextField("IANA zone (e.g. Asia/Tokyo)", text: $customZoneInput)
+                    .textFieldStyle(.plain)
+                    .font(theme.font(13))
+                    .foregroundStyle(theme.fg)
+                    .autocorrectionDisabled()
+                    .textInputAutocapitalization(.never)
+                    .onSubmit(addCustomZone)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 8)
+                    .background(theme.surface, in: RoundedRectangle(cornerRadius: 8))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 8)
+                            .strokeBorder(theme.showsCardBorder ? theme.line : Color.clear, lineWidth: 1)
+                    )
+
+                Button("Add", action: addCustomZone)
+                    .font(theme.font(13, weight: .semibold))
+                    .foregroundStyle(theme.onAccent)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 8)
+                    .background(theme.accent, in: RoundedRectangle(cornerRadius: 8))
+            }
+
+            if store.worldClocks.isEmpty {
+                Text("No world clocks added yet.")
+                    .font(theme.font(13))
+                    .foregroundStyle(theme.muted)
+            } else {
+                TimelineView(.periodic(from: .now, by: 30)) { context in
+                    VStack(spacing: 8) {
+                        ForEach(store.worldClocks, id: \.stableId) { zone in
+                            let id = zone["id"]?.stringValue ?? ""
+                            let zoneLabel = zone["label"]?.stringValue ?? "Zone"
+                            let zoneId = zone["zoneId"]?.stringValue ?? "UTC"
+
+                            HStack(spacing: 12) {
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(zoneLabel)
+                                        .font(theme.font(15, weight: .semibold))
+                                        .foregroundStyle(theme.fg)
+                                    Text(zoneId)
+                                        .font(theme.mono(11))
+                                        .foregroundStyle(theme.muted)
+                                }
+                                Spacer()
+                                Text(TimeFormatters.zoneClock(zoneId: zoneId, date: context.date))
+                                    .font(theme.mono(20, weight: .bold))
+                                    .foregroundStyle(theme.accent)
+                                Button {
+                                    store.deleteWorldClock(id: id)
+                                } label: {
+                                    Image(systemName: "trash")
+                                        .font(.caption)
+                                        .foregroundStyle(theme.danger)
+                                        .padding(6)
+                                }
+                            }
+                            .builderCard(padding: 12)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private func addCustomZone() {
+        let trimmed = customZoneInput.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        if let preset = WorldClockZonePreset.common.first(where: {
+            $0.label.lowercased() == trimmed.lowercased() || $0.zoneId.lowercased() == trimmed.lowercased()
+        }) {
+            store.addWorldClock(label: preset.label, zoneId: preset.zoneId)
+        } else {
+            store.addWorldClock(label: "", zoneId: trimmed)
+        }
+        customZoneInput = ""
     }
 }

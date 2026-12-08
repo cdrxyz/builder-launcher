@@ -7,6 +7,8 @@
 #include <QLocalServer>
 #include <QLocalSocket>
 #include <QMetaProperty>
+#include <QQmlComponent>
+#include <QQmlEngine>
 #include <QSignalSpy>
 #include <QStandardPaths>
 #include <QTcpServer>
@@ -224,6 +226,16 @@ private slots:
     void offlineVideoDownloadAndLocalPlaybackPriority();
     void hermesUrlsDirectLanChatAndProbe();
     void uiThemeAndToneSettingsPersistInVault();
+    void mergeSettingsProviderSwitchDropsOldCredentials();
+    void parseTimerInputMmSsBareMinutesAndPersistence();
+    void positionLabelFormatsOneHourPlus();
+    void articleIdPathSanitization();
+    void directS3SigV4Vector();
+    void parseHermesSseReplyErrorHandling();
+    void settingsParityPodcastsArticlesAndStocks();
+    void settingsParityClockHabitsCaptionsAutoSyncAiAndWeather();
+    void translatorLanguageOverrideSwitchesLive();
+    void qmlComponentsCompileCleanly();
 
 private:
     static void finishRemovals(Backend &backend) {
@@ -267,7 +279,9 @@ void BuilderLauncherTests::mergeMatchesTheWebClient() {
 
 void BuilderLauncherTests::signupCodeIsTrimmed() {
     QVERIFY(signupCodeOpens(QStringLiteral("  TimeToBuild ")));
-    QVERIFY(!signupCodeOpens(QStringLiteral("nope")));
+    QVERIFY(signupCodeOpens(QStringLiteral("rotated-code-2026")));
+    QVERIFY(!signupCodeOpens(QString()));
+    QVERIFY(!signupCodeOpens(QStringLiteral("   ")));
 }
 
 void BuilderLauncherTests::reopenKeepsANewerStamp() {
@@ -886,12 +900,17 @@ void BuilderLauncherTests::habitParsesNoonAndEditsInPlace() {
 }
 
 void BuilderLauncherTests::taskSettleHoldsThenLeaves() {
+    QVERIFY(newId(1000) != newId(1000));
     QJsonObject doc = emptyDoc(1);
     doc = addTask(doc, QStringLiteral("one"), 10);
     doc = addTask(doc, QStringLiteral("two"), 20);
     doc = addTask(doc, QStringLiteral("three"), 30);
-    const QString three = QString::number(30, 36);
-    const QString two = QString::number(20, 36);
+    const auto initialOpen = openTodos(doc);
+    QCOMPARE(initialOpen.size(), 3);
+    const QString three = initialOpen.at(0).value(QStringLiteral("id")).toString();
+    const QString two = initialOpen.at(1).value(QStringLiteral("id")).toString();
+    QVERIFY(three.startsWith(QString::number(30, 36)));
+    QVERIFY(two.startsWith(QString::number(20, 36)));
     QCOMPARE(openTodos(doc).first().value(QStringLiteral("id")).toString(), three);
 
     const auto marked = toggleTask(doc, three, 40);
@@ -1755,25 +1774,38 @@ void BuilderLauncherTests::aiChatParsesSseAndJsonAndRefreshesOauth() {
     QCOMPARE(backend.m_detailId, newestThreadId);
     QCOMPARE(backend.rows().last().toMap().value(QStringLiteral("title")).toString(), QStringLiteral("Mistral JSON reply"));
 
-    // 3. DEEPSEEK provider + HTTP 400 JSON error fallback
+    // 3. DEEPSEEK provider + HTTP 400 JSON error does not save error as synced assistant message
     settings.insert(QStringLiteral("provider"), QStringLiteral("DEEPSEEK"));
     backend.m_doc.insert(QStringLiteral("settings"), settings);
     backend.ask(QStringLiteral("Test error"));
     QTRY_VERIFY_WITH_TIMEOUT(!backend.asking(), 3000);
     const auto deepseekPlan = QJsonDocument::fromJson(server.requests.last().body).object();
     QCOMPARE(deepseekPlan.value(QStringLiteral("base")).toString(), QStringLiteral("https://api.deepseek.com"));
-    QCOMPARE(backend.rows().last().toMap().value(QStringLiteral("title")).toString(), QStringLiteral("Bad model"));
+    QCOMPARE(backend.status(), QStringLiteral("Bad model"));
+    QCOMPARE(backend.rows().last().toMap().value(QStringLiteral("title")).toString(), QStringLiteral("Test error"));
 
-    // 4. GENERIC LAN rejection + HERMES public HTTPS via Worker
+    // 4. GENERIC / OLLAMA LAN connects directly on desktop + HERMES / GENERIC public HTTPS via Worker
+    MockHttpServer lanOpenAi;
+    QVERIFY(lanOpenAi.listen());
+    int lanHits = 0;
+    lanOpenAi.handler = [&](const MockHttpRequest &req) {
+        ++lanHits;
+        MockHttpResponse res;
+        if (req.path == QLatin1String("/v1/chat/completions"))
+            res.body = QByteArrayLiteral("{\"choices\":[{\"message\":{\"content\":\"Direct LAN OpenAI reply\"}}]}");
+        return res;
+    };
     QJsonObject genericLan;
     genericLan.insert(QStringLiteral("provider"), QStringLiteral("GENERIC"));
-    genericLan.insert(QStringLiteral("hermesBaseUrl"), QStringLiteral("http://192.168.1.50:8080"));
+    genericLan.insert(QStringLiteral("hermesBaseUrl"), lanOpenAi.url());
     backend.m_doc.insert(QStringLiteral("settings"), genericLan);
     const int beforeLan = server.requests.size();
     backend.ask(QStringLiteral("LAN check"));
-    QVERIFY(!backend.asking());
+    QTRY_VERIFY_WITH_TIMEOUT(!backend.asking(), 3000);
     QCOMPARE(server.requests.size(), beforeLan);
-    QVERIFY(backend.status().contains(QStringLiteral("public HTTPS")));
+    QCOMPARE(lanHits, 1);
+    QCOMPARE(backend.rows().last().toMap().value(QStringLiteral("title")).toString(),
+             QStringLiteral("Direct LAN OpenAI reply"));
 
     QJsonObject hermesPublic;
     hermesPublic.insert(QStringLiteral("provider"), QStringLiteral("HERMES"));
@@ -2757,6 +2789,7 @@ void BuilderLauncherTests::podcastAtomOrderShowTitleAndSavedAt() {
     QTemporaryDir home;
     QVERIFY(home.isValid());
     qputenv("XDG_DATA_HOME", home.path().toUtf8());
+    QFile::remove(deskDataDir() + QStringLiteral("/timers.json"));
     Backend backend;
     backend.m_token.clear();
     QJsonObject show{{QStringLiteral("feedUrl"), feedUrl},
@@ -2924,6 +2957,7 @@ void BuilderLauncherTests::clockAlarmsWordBoundariesTimersZonesAndNonBlocking() 
     QTemporaryDir home;
     QVERIFY(home.isValid());
     qputenv("XDG_DATA_HOME", home.path().toUtf8());
+    QFile::remove(deskDataDir() + QStringLiteral("/timers.json"));
     Backend backend;
     backend.m_token.clear();
     backend.go(QStringLiteral("clock"));
@@ -3381,10 +3415,17 @@ void BuilderLauncherTests::articleSpeechHashTtsDownloadPlaybackAndVoice() {
     reads.insert(QStringLiteral("articles"), QJsonArray{article});
     backend.m_doc.insert(QStringLiteral("reads"), reads);
 
-    // 2. Opening article probes GET -> triggers POST -> marks ready.
+    // 2. Opening article probes GET with autoPrepare=false -> MUST NOT trigger POST TTS synthesis!
     backend.m_detailId = artId;
     backend.m_page = QStringLiteral("article");
     backend.probeArticleAudio(artId, false);
+    QTRY_VERIFY(!server.requests.isEmpty());
+    QTest::qWait(50);
+    QCOMPARE(postCount, 0);
+    QCOMPARE(backend.articleAudioStatus(), QString());
+
+    // Explicit prepare triggers POST -> marks ready.
+    backend.prepareArticleAudio();
     QTRY_COMPARE(backend.articleAudioStatus(), QStringLiteral("ready"));
     QCOMPARE(postCount, 1);
 
@@ -3444,28 +3485,34 @@ void BuilderLauncherTests::backupCryptoAndS3PushPullMerge() {
     MockHttpServer server;
     QVERIFY(server.listen());
     QByteArray storedS3Object;
+    QString seenPutAuth;
+    QString seenGetAuth;
     server.handler = [&](const MockHttpRequest &req) {
         MockHttpResponse res;
-        if (req.method == QLatin1String("POST") && req.path == QLatin1String("/api/s3/put")) {
-            const auto obj = QJsonDocument::fromJson(req.body).object();
-            storedS3Object = QByteArray::fromBase64(obj.value(QStringLiteral("bodyB64")).toString().toLatin1());
-            res.body = R"({"ok":true})";
-        } else if (req.method == QLatin1String("POST") && req.path == QLatin1String("/api/s3/get")) {
+        if (req.method == QLatin1String("PUT") && req.path == QLatin1String("/my-bucket/builder-launcher/backup.enc")) {
+            seenPutAuth = req.headers.value(QStringLiteral("authorization"));
+            storedS3Object = req.body;
+            res.status = 200;
+            res.body = {};
+        } else if (req.method == QLatin1String("GET") && req.path == QLatin1String("/my-bucket/builder-launcher/backup.enc")) {
+            seenGetAuth = req.headers.value(QStringLiteral("authorization"));
             res.contentType = QByteArrayLiteral("application/octet-stream");
             res.body = storedS3Object;
+        } else {
+            res.status = 404;
         }
         return res;
     };
 
+    // Works directly against S3 endpoint without Builder sign-in!
     Backend pusher;
-    pusher.m_api = server.url();
-    pusher.m_token = QStringLiteral("tok");
+    pusher.m_token.clear();
     pusher.m_includeAi = false;
     pusher.m_doc = addTask(emptyDoc(1000), QStringLiteral("Encrypt to S3"), 2000);
     auto settings = pusher.m_doc.value(QStringLiteral("settings")).toObject();
     settings.insert(QStringLiteral("apiKey"), QStringLiteral("do-not-upload"));
     pusher.m_doc.insert(QStringLiteral("settings"), settings);
-    pusher.saveS3Config(QStringLiteral("https://s3.us-east-1.amazonaws.com"), QStringLiteral("my-bucket"),
+    pusher.saveS3Config(server.url(), QStringLiteral("my-bucket"),
                         QStringLiteral("AKIA123"), QStringLiteral("SECRET456"), QStringLiteral("enc-pass-99"));
 
     // Verify 0600 permissions and non-vault storage.
@@ -3475,7 +3522,8 @@ void BuilderLauncherTests::backupCryptoAndS3PushPullMerge() {
     QVERIFY(!pusher.m_doc.contains(QStringLiteral("s3")));
 
     pusher.s3Push();
-    QTRY_COMPARE(pusher.status(), QStringLiteral("S3 backup uploaded."));
+    QTRY_COMPARE_WITH_TIMEOUT(pusher.status(), QStringLiteral("S3 backup uploaded."), 5000);
+    QVERIFY(seenPutAuth.startsWith(QLatin1String("AWS4-HMAC-SHA256 Credential=AKIA123/")));
     QVERIFY(storedS3Object.startsWith("BLB1"));
 
     // Decrypting directly verifies AI credentials were stripped when includeAi is false.
@@ -3484,15 +3532,20 @@ void BuilderLauncherTests::backupCryptoAndS3PushPullMerge() {
     const auto uploadedDoc = QJsonDocument::fromJson(uploadedPlain).object();
     QVERIFY(!uploadedDoc.value(QStringLiteral("settings")).toObject().contains(QStringLiteral("apiKey")));
 
-    // Second desk pulls from S3, decrypts, and merges with its own local task.
+    // Second desk (also signed out) pulls directly from S3, decrypts off-thread, and merges!
     Backend puller;
-    puller.m_api = server.url();
-    puller.m_token = QStringLiteral("tok");
+    puller.m_token.clear();
     puller.m_doc = addTask(emptyDoc(1000), QStringLiteral("Local desk task"), 3000);
     puller.s3Pull();
-    QTRY_COMPARE(puller.status(), QStringLiteral("S3 backup restored."));
+    QTRY_COMPARE_WITH_TIMEOUT(puller.status(), QStringLiteral("S3 backup restored."), 5000);
+    QVERIFY(seenGetAuth.startsWith(QLatin1String("AWS4-HMAC-SHA256 Credential=AKIA123/")));
     const auto open = openTodos(puller.m_doc);
     QCOMPARE(open.size(), 2);
+
+    // Forget S3 removes local s3.json and clears credentials.
+    puller.forgetS3Config();
+    QVERIFY(!QFile::exists(deskDataDir() + QStringLiteral("/s3.json")));
+    QVERIFY(puller.s3Endpoint().isEmpty());
 }
 
 void BuilderLauncherTests::noteMarkdownPreviewToggle() {
@@ -4059,6 +4112,528 @@ void BuilderLauncherTests::uiThemeAndToneSettingsPersistInVault() {
     QCOMPARE(dots.at(14).toString(), QStringLiteral("done"));
     QCOMPARE(dots.at(15).toString(), QStringLiteral("accent"));
     QCOMPARE(dots.at(16).toString(), QStringLiteral("idle"));
+}
+
+void BuilderLauncherTests::mergeSettingsProviderSwitchDropsOldCredentials() {
+    QJsonObject older;
+    older.insert(QStringLiteral("exportedAt"), 100);
+    older.insert(QStringLiteral("settings"), QJsonObject{
+        {QStringLiteral("provider"), QStringLiteral("XAI")},
+        {QStringLiteral("apiKey"), QStringLiteral("xai-secret-key")},
+        {QStringLiteral("oauthAccess"), QStringLiteral("xai-access")},
+        {QStringLiteral("oauthRefresh"), QStringLiteral("xai-refresh")},
+        {QStringLiteral("oauthAccount"), QStringLiteral("me@x.ai")},
+        {QStringLiteral("oauthExpiresAtEpochMs"), 999999999.0},
+    });
+
+    // Switching provider to OPENAI with blank/omitted creds must NOT inherit XAI creds.
+    QJsonObject newerSwitch;
+    newerSwitch.insert(QStringLiteral("exportedAt"), 200);
+    newerSwitch.insert(QStringLiteral("settings"), QJsonObject{
+        {QStringLiteral("provider"), QStringLiteral("OPENAI")},
+        {QStringLiteral("apiKey"), QString()},
+    });
+    const auto mergedSwitch = mergeDocs(older, newerSwitch).value(QStringLiteral("settings")).toObject();
+    QCOMPARE(mergedSwitch.value(QStringLiteral("provider")).toString(), QStringLiteral("OPENAI"));
+    QCOMPARE(mergedSwitch.value(QStringLiteral("apiKey")).toString(), QString());
+    QVERIFY(!mergedSwitch.contains(QStringLiteral("oauthAccess")));
+    QVERIFY(!mergedSwitch.contains(QStringLiteral("oauthRefresh")));
+    QVERIFY(!mergedSwitch.contains(QStringLiteral("oauthAccount")));
+    QVERIFY(!mergedSwitch.contains(QStringLiteral("oauthExpiresAtEpochMs")));
+
+    // Same provider with blank apiKey still preserves older credentials.
+    QJsonObject newerSame;
+    newerSame.insert(QStringLiteral("exportedAt"), 200);
+    newerSame.insert(QStringLiteral("settings"), QJsonObject{
+        {QStringLiteral("provider"), QStringLiteral("XAI")},
+        {QStringLiteral("apiKey"), QString()},
+    });
+    const auto mergedSame = mergeDocs(older, newerSame).value(QStringLiteral("settings")).toObject();
+    QCOMPARE(mergedSame.value(QStringLiteral("apiKey")).toString(), QStringLiteral("xai-secret-key"));
+    QCOMPARE(mergedSame.value(QStringLiteral("oauthRefresh")).toString(), QStringLiteral("xai-refresh"));
+}
+
+void BuilderLauncherTests::parseTimerInputMmSsBareMinutesAndPersistence() {
+    // Explicit mm:ss and hh:mm:ss timers
+    const auto t1 = parseTimerInput(QStringLiteral("timer 5:30"));
+    QCOMPARE(t1.durationSec, 330);
+    QCOMPARE(t1.label, QString());
+
+    const auto t2 = parseTimerInput(QStringLiteral("timer 02:15 tea"));
+    QCOMPARE(t2.durationSec, 135);
+    QCOMPARE(t2.label, QStringLiteral("tea"));
+
+    const auto t3 = parseTimerInput(QStringLiteral("timer 1:05:30 roast"));
+    QCOMPARE(t3.durationSec, 3930);
+    QCOMPARE(t3.label, QStringLiteral("roast"));
+
+    const auto t4 = parseTimerInput(QStringLiteral("45:00"));
+    QCOMPARE(t4.durationSec, 2700);
+
+    const auto t5 = parseTimerInput(QStringLiteral("0:05:30"));
+    QCOMPARE(t5.durationSec, 330);
+
+    // Bare-minute inputs
+    const auto b1 = parseTimerInput(QStringLiteral("15"));
+    QCOMPARE(b1.durationSec, 900);
+    QCOMPARE(b1.label, QString());
+
+    const auto b2 = parseTimerInput(QStringLiteral("timer 25 deep work"));
+    QCOMPARE(b2.durationSec, 1500);
+    QCOMPARE(b2.label, QStringLiteral("deep work"));
+
+    // Alarm clock inputs still do not get stolen by timer parser; "timer 5:30" is not stolen by alarm parser.
+    QCOMPARE(parseTimerInput(QStringLiteral("7:30 stand up")).durationSec, 0);
+    QVERIFY(parseAlarmInputs(QStringLiteral("timer 5:30")).isEmpty());
+
+    // Local persistence and resetTimer()
+    QTemporaryDir home;
+    QVERIFY(home.isValid());
+    qputenv("XDG_DATA_HOME", home.path().toUtf8());
+    QFile::remove(deskDataDir() + QStringLiteral("/timers.json"));
+    {
+        Backend b;
+        b.m_token.clear();
+        b.startTimer(900, QStringLiteral("Pomodoro"));
+        QCOMPARE(b.m_timers.size(), 1);
+        const QString id = b.m_timers.first().id;
+        b.m_timers[0].remainingMs = 123000;
+        b.resetTimer(id);
+        QVERIFY(!b.m_timers.first().running);
+        QCOMPARE(b.m_timers.first().remainingMs, qint64(900000));
+    }
+    {
+        Backend reloaded;
+        QCOMPARE(reloaded.m_timers.size(), 1);
+        QCOMPARE(reloaded.m_timers.first().label, QStringLiteral("Pomodoro"));
+        QCOMPARE(reloaded.m_timers.first().durationMs, qint64(900000));
+        QVERIFY(!reloaded.m_timers.first().running);
+        reloaded.deleteTimer(reloaded.m_timers.first().id);
+    }
+    QFile::remove(deskDataDir() + QStringLiteral("/timers.json"));
+}
+
+void BuilderLauncherTests::positionLabelFormatsOneHourPlus() {
+    QCOMPARE(formatPlaybackSeconds(0), QStringLiteral("0:00"));
+    QCOMPARE(formatPlaybackSeconds(65), QStringLiteral("1:05"));
+    QCOMPARE(formatPlaybackSeconds(3599), QStringLiteral("59:59"));
+    QCOMPARE(formatPlaybackSeconds(3600), QStringLiteral("1:00:00"));
+    QCOMPARE(formatPlaybackSeconds(3661), QStringLiteral("1:01:01"));
+    QCOMPARE(formatPlaybackSeconds(36000), QStringLiteral("10:00:00"));
+    QCOMPARE(formatPlaybackSeconds(-10), QStringLiteral("0:00"));
+}
+
+void BuilderLauncherTests::articleIdPathSanitization() {
+    const QString clean = articleIdForUrl(QStringLiteral("https://example.com/post"));
+    QCOMPARE(sanitizeArticleCacheId(clean), clean);
+    QCOMPARE(sanitizeArticleCacheId(QStringLiteral("abc_123-XYZ")), QStringLiteral("abc_123-XYZ"));
+
+    const QStringList unsafe = {
+        QStringLiteral("../etc/passwd"),
+        QStringLiteral("foo/bar"),
+        QStringLiteral("foo\\bar"),
+        QStringLiteral(".."),
+        QStringLiteral("a..b"),
+        QString(),
+        QString(200, QLatin1Char('a')),
+    };
+    for (const QString &bad : unsafe) {
+        const QString safe = sanitizeArticleCacheId(bad);
+        QVERIFY(safe.startsWith(QLatin1String("safe-")));
+        QVERIFY(!safe.contains(QLatin1Char('/')));
+        QVERIFY(!safe.contains(QLatin1Char('\\')));
+        QVERIFY(!safe.contains(QLatin1String("..")));
+    }
+}
+
+void BuilderLauncherTests::directS3SigV4Vector() {
+    QCOMPARE(s3RegionFor(QStringLiteral("https://s3.us-east-1.amazonaws.com")), QStringLiteral("us-east-1"));
+    QCOMPARE(s3RegionFor(QStringLiteral("https://s3.eu-west-1.amazonaws.com")), QStringLiteral("eu-west-1"));
+    QCOMPARE(s3RegionFor(QStringLiteral("https://abc.r2.cloudflarestorage.com")), QStringLiteral("auto"));
+    QCOMPARE(s3ObjectUrl(QStringLiteral("https://abc.r2.cloudflarestorage.com/"), QStringLiteral("/my-bucket/")),
+             QStringLiteral("https://abc.r2.cloudflarestorage.com/my-bucket/builder-launcher/backup.enc"));
+
+    // Cross-platform verified vectors matching website/public/web/s3.js!
+    const auto h1 = s3SignRequest(
+        QStringLiteral("GET"),
+        s3ObjectUrl(QStringLiteral("https://s3.us-east-1.amazonaws.com"), QStringLiteral("my-bucket")),
+        QStringLiteral("AKIAEXAMPLE"), QStringLiteral("wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY"),
+        QStringLiteral("us-east-1"), QByteArray(), QStringLiteral("20260417T120000Z"));
+    QCOMPARE(h1.value(QStringLiteral("x-amz-content-sha256")),
+             QStringLiteral("e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"));
+    QCOMPARE(h1.value(QStringLiteral("authorization")),
+             QStringLiteral("AWS4-HMAC-SHA256 Credential=AKIAEXAMPLE/20260417/us-east-1/s3/aws4_request, SignedHeaders=host;x-amz-content-sha256;x-amz-date, Signature=0fcb1abb15bbbcfac8a63268aac02984b9ce065b9e7bcf828dc5193736a26971"));
+
+    const auto h2 = s3SignRequest(
+        QStringLiteral("PUT"),
+        s3ObjectUrl(QStringLiteral("https://abc.r2.cloudflarestorage.com"), QStringLiteral("my-bucket")),
+        QStringLiteral("R2KEY"), QStringLiteral("R2SECRET"), QStringLiteral("auto"),
+        QByteArrayLiteral("BLB1payload"), QStringLiteral("20260417T120000Z"),
+        {{QStringLiteral("content-type"), QStringLiteral("application/octet-stream")}});
+    QCOMPARE(h2.value(QStringLiteral("x-amz-content-sha256")),
+             QStringLiteral("ba01cab44f04425ca21a075b2562a3b009dab06a399d43f3533b520a16eb6abb"));
+    QCOMPARE(h2.value(QStringLiteral("authorization")),
+             QStringLiteral("AWS4-HMAC-SHA256 Credential=R2KEY/20260417/auto/s3/aws4_request, SignedHeaders=content-type;host;x-amz-content-sha256;x-amz-date, Signature=5aeb20a64b3640faadbc7a8a957ce33f02cd63d5fd536b8564f08828d86a0898"));
+}
+
+void BuilderLauncherTests::parseHermesSseReplyErrorHandling() {
+    QString err;
+    const QString ok = parseHermesSseReply(
+        QByteArrayLiteral("event: token\ndata: {\"text\":\"Hello \"}\n\nevent: done\ndata: {\"text\":\"world\"}\n\n"), &err);
+    QCOMPARE(ok, QStringLiteral("Hello world"));
+    QVERIFY(err.isEmpty());
+
+    const QString failed = parseHermesSseReply(
+        QByteArrayLiteral("event: token\ndata: {\"text\":\"Partial\"}\n\nevent: error\ndata: {\"error\":\"Model overloaded\"}\n\n"),
+        &err);
+    QVERIFY(failed.isEmpty());
+    QCOMPARE(err, QStringLiteral("Model overloaded"));
+}
+
+void BuilderLauncherTests::settingsParityPodcastsArticlesAndStocks() {
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+
+    Backend backend;
+    backend.m_doc = emptyDoc(1000);
+    backend.m_dirty = false;
+
+    // 1. Podcasts: playbackSpeed, skipSilence, and OPML round-trip
+    QCOMPARE(backend.podcastPlaybackSpeed(), 1.0);
+    QCOMPARE(backend.podcastSkipSilence(), false);
+
+    backend.m_episodeId = QStringLiteral("ep-1");
+    backend.setPodcastPlaybackSpeed(1.75);
+    QCOMPARE(backend.podcastPlaybackSpeed(), 1.75);
+    QCOMPARE(backend.m_doc.value(QStringLiteral("podcasts")).toObject().value(QStringLiteral("playbackSpeed")).toDouble(), 1.75);
+    QCOMPARE(backend.playbackRate(), 1.75);
+    QVERIFY(backend.dirty());
+    backend.m_episodeId.clear();
+
+    backend.setPodcastSkipSilence(true);
+    QCOMPARE(backend.podcastSkipSilence(), true);
+    QCOMPARE(backend.m_doc.value(QStringLiteral("podcasts")).toObject().value(QStringLiteral("skipSilence")).toBool(), true);
+
+    const QString opmlIn = QStringLiteral(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
+        "<opml version=\"2.0\">\n"
+        "  <head><title>Subs</title></head>\n"
+        "  <body>\n"
+        "    <outline text=\"Acquired\" type=\"rss\" xmlUrl=\"https://feeds.example.com/acquired.xml\"/>\n"
+        "    <outline title=\"ATP\" type=\"rss\" xmlUrl=\"https://feeds.example.com/atp.xml\"/>\n"
+        "    <outline text=\"Duplicate\" type=\"rss\" xmlUrl=\"https://feeds.example.com/acquired.xml\"/>\n"
+        "    <outline text=\"Invalid\" type=\"rss\" xmlUrl=\"ftp://bad.example.com/feed.xml\"/>\n"
+        "  </body>\n"
+        "</opml>");
+    QCOMPARE(backend.importPodcastOpmlText(opmlIn), 2);
+    QCOMPARE(backend.importPodcastOpmlText(opmlIn), 0); // deduped
+    const auto shows = backend.m_doc.value(QStringLiteral("podcasts")).toObject().value(QStringLiteral("shows")).toArray();
+    QCOMPARE(shows.size(), 2);
+
+    const QString opmlPath = dir.path() + QStringLiteral("/subs.opml");
+    QVERIFY(backend.exportPodcastOpmlToPath(opmlPath));
+    const QString exportedOpml = backend.exportPodcastOpmlText();
+    QVERIFY(exportedOpml.contains(QStringLiteral("<opml version=\"2.0\">")));
+    QVERIFY(exportedOpml.contains(QStringLiteral("https://feeds.example.com/acquired.xml")));
+    QVERIFY(exportedOpml.contains(QStringLiteral("https://feeds.example.com/atp.xml")));
+
+    Backend second;
+    second.m_doc = emptyDoc(1000);
+    QVERIFY(second.importPodcastOpmlFromPath(opmlPath));
+    QCOMPARE(second.m_doc.value(QStringLiteral("podcasts")).toObject().value(QStringLiteral("shows")).toArray().size(), 2);
+
+    // 2. Articles: voice & reading speed
+    QCOMPARE(backend.articleSpeed(), 1.0);
+    backend.setArticleVoice(QStringLiteral("eve"));
+    QCOMPARE(backend.articleVoice(), QStringLiteral("eve"));
+    QCOMPARE(backend.m_doc.value(QStringLiteral("reads")).toObject().value(QStringLiteral("voice")).toString(),
+             QStringLiteral("eve"));
+    backend.m_articleAudioId = QStringLiteral("art-1");
+    backend.setArticleSpeed(1.5);
+    QCOMPARE(backend.articleSpeed(), 1.5);
+    QCOMPARE(backend.m_doc.value(QStringLiteral("reads")).toObject().value(QStringLiteral("speed")).toDouble(), 1.5);
+    QCOMPARE(backend.playbackRate(), 1.5);
+    backend.m_articleAudioId.clear();
+
+    // 3. Stocks: stockInsert (TOP vs BOTTOM), addTicker, CSV export/import
+    QCOMPARE(backend.stockInsert(), QStringLiteral("TOP"));
+    backend.m_doc = addTicker(backend.m_doc, QStringLiteral("AAPL"), QStringLiteral("Apple Inc."), QStringLiteral("NASDAQ"), 100);
+    backend.m_doc = addTicker(backend.m_doc, QStringLiteral("MSFT"), QStringLiteral("Microsoft"), QStringLiteral("NASDAQ"), 200);
+    {
+        const auto w = backend.m_doc.value(QStringLiteral("watchlist")).toArray();
+        QCOMPARE(w.size(), 2);
+        QCOMPARE(w.at(0).toObject().value(QStringLiteral("symbol")).toString(), QStringLiteral("MSFT"));
+        QCOMPARE(w.at(1).toObject().value(QStringLiteral("symbol")).toString(), QStringLiteral("AAPL"));
+    }
+
+    backend.setStockInsert(QStringLiteral("BOTTOM"));
+    QCOMPARE(backend.stockInsert(), QStringLiteral("BOTTOM"));
+    backend.m_doc = addTicker(backend.m_doc, QStringLiteral("NVDA"), QStringLiteral("NVIDIA"), QStringLiteral("NASDAQ"), 300);
+    {
+        const auto w = backend.m_doc.value(QStringLiteral("watchlist")).toArray();
+        QCOMPARE(w.size(), 3);
+        QCOMPARE(w.at(2).toObject().value(QStringLiteral("symbol")).toString(), QStringLiteral("NVDA"));
+    }
+
+    const QString csvOut = backend.watchlistCsv();
+    QVERIFY(csvOut.startsWith(QStringLiteral("Exchange,Ticker,Name\n")));
+    QVERIFY(csvOut.contains(QStringLiteral("NASDAQ,AAPL,Apple Inc.")));
+    QVERIFY(csvOut.contains(QStringLiteral("NASDAQ,NVDA,NVIDIA")));
+
+    // Import our CSV, Apple Stocks CSV, and one-ticker-per-line
+    QCOMPARE(backend.importWatchlistCsvText(QStringLiteral("Symbol,Name\nGOOG,\"Alphabet, Inc.\"\nAAPL,Apple Inc.\n")), 1);
+    QCOMPARE(backend.importWatchlistCsvText(QStringLiteral("BRK.B\nSPY\n")), 2);
+    const QString csvPath = dir.path() + QStringLiteral("/watch.csv");
+    write(csvPath, "Exchange,Ticker,Name\nNYSE,TSLA,Tesla\n");
+    QVERIFY(backend.importWatchlistCsvFromPath(csvPath));
+    {
+        const auto w = backend.m_doc.value(QStringLiteral("watchlist")).toArray();
+        QCOMPARE(w.size(), 7);
+        QCOMPARE(w.last().toObject().value(QStringLiteral("symbol")).toString(), QStringLiteral("TSLA"));
+    }
+}
+
+void BuilderLauncherTests::settingsParityClockHabitsCaptionsAutoSyncAiAndWeather() {
+    MockHttpServer server;
+    QVERIFY(server.listen());
+    server.handler = [](const MockHttpRequest &req) -> MockHttpResponse {
+        if (req.path.startsWith(QLatin1String("/api/weather/search"))) {
+            return {200,
+                    "application/json",
+                    "{\"results\":["
+                    "{\"name\":\"Kitchener\",\"admin1\":\"Ontario\",\"country\":\"Canada\",\"latitude\":43.45,\"longitude\":-80.49},"
+                    "{\"name\":\"Kitchener\",\"admin1\":\"New South Wales\",\"country\":\"Australia\",\"latitude\":-32.88,\"longitude\":151.37}"
+                    "]}"};
+        }
+        if (req.path.startsWith(QLatin1String("/api/weather/forecast"))) {
+            return {200, "application/json", "{\"current\":{\"temperature_2m\":21.0,\"weather_code\":0}}"};
+        }
+        return {200, "application/json", "{}"};
+    };
+
+    Backend backend;
+    backend.m_api = server.url();
+    backend.m_doc = emptyDoc(1000);
+    backend.m_dirty = false;
+
+    // 1. Clock & Habits settings
+    QCOMPARE(backend.clockSound(), QStringLiteral("PULSE"));
+    QCOMPARE(backend.clockVolume(), 50);
+    QCOMPARE(backend.habitReminders(), true);
+    QCOMPARE(backend.habitSound(), QStringLiteral("PULSE"));
+
+    backend.setClockSound(QStringLiteral("CHIRP"));
+    QCOMPARE(backend.clockSound(), QStringLiteral("CHIRP"));
+    QCOMPARE(backend.m_doc.value(QStringLiteral("settings")).toObject().value(QStringLiteral("clockSound")).toString(),
+             QStringLiteral("CHIRP"));
+
+    backend.setClockVolume(120);
+    QCOMPARE(backend.clockVolume(), 100);
+    backend.setClockVolume(75);
+    QCOMPARE(backend.clockVolume(), 75);
+    QCOMPARE(backend.m_doc.value(QStringLiteral("settings")).toObject().value(QStringLiteral("clockVolume")).toInt(), 75);
+
+    // Silence before testAlarmSound so offscreen test doesn't spawn external audio
+    backend.setClockSound(QStringLiteral("OFF"));
+    backend.testAlarmSound();
+    QCOMPARE(backend.status(), QStringLiteral("Testing alarm sound."));
+
+    backend.setHabitSound(QStringLiteral("SOFT"));
+    QCOMPARE(backend.habitSound(), QStringLiteral("SOFT"));
+    backend.setHabitReminders(false);
+    QCOMPARE(backend.habitReminders(), false);
+
+    // Verify checkAlarms() honors habitReminders == false
+    QJsonObject h = parseHabit(QStringLiteral("stretch daily"));
+    h.insert(QStringLiteral("id"), QStringLiteral("h-off"));
+    h.insert(QStringLiteral("createdAt"), double(QDateTime::currentMSecsSinceEpoch() - 24LL * 3600 * 1000));
+    h.insert(QStringLiteral("updatedAt"), 1000.0);
+    h.insert(QStringLiteral("enabled"), true);
+    h.insert(QStringLiteral("times"), QJsonArray{0});
+    backend.m_doc.insert(QStringLiteral("habits"), QJsonArray{h});
+    backend.m_habitReminded.clear();
+    backend.checkAlarms();
+    QVERIFY(backend.m_habitReminded.isEmpty());
+
+    // 2. Videos: captionsEnabled & clear videoResolverUrl
+    QCOMPARE(backend.captionsEnabled(), false);
+    backend.setCaptionsEnabled(true);
+    QCOMPARE(backend.captionsEnabled(), true);
+    QCOMPARE(backend.m_doc.value(QStringLiteral("settings")).toObject().value(QStringLiteral("captionsEnabled")).toBool(), true);
+    backend.setCaptionsEnabled(false);
+    QCOMPARE(backend.captionsEnabled(), false);
+
+    backend.setVideoResolverUrl(QStringLiteral("https://pipedapi.kavin.rocks"));
+    QCOMPARE(backend.videoResolverUrl(), QStringLiteral("https://pipedapi.kavin.rocks"));
+    backend.setVideoResolverUrl(QString());
+    QCOMPARE(backend.videoResolverUrl(), QString());
+
+    // 3. AI access status & clearApiKey
+    backend.setAiProvider(QStringLiteral("XAI"));
+    QCOMPARE(backend.aiAccessStatus(), QStringLiteral("No API key set"));
+    backend.setIncludeAi(true);
+    backend.saveApiKey(QStringLiteral("sk-test-123"));
+    QCOMPARE(backend.aiAccessStatus(), QStringLiteral("Using API key"));
+    backend.m_dirty = false;
+    backend.clearApiKey();
+    QVERIFY(backend.dirty());
+    QCOMPARE(backend.m_doc.value(QStringLiteral("settings")).toObject().value(QStringLiteral("apiKey")).toString(), QString());
+    QCOMPARE(backend.aiAccessStatus(), QStringLiteral("No API key set"));
+
+    {
+        auto s = backend.m_doc.value(QStringLiteral("settings")).toObject();
+        s.insert(QStringLiteral("oauthAccess"), QStringLiteral("tok"));
+        s.insert(QStringLiteral("oauthAccount"), QStringLiteral("alice@example.com"));
+        s.insert(QStringLiteral("oauthExpiresAtEpochMs"), double(QDateTime::currentMSecsSinceEpoch() + 600000));
+        backend.m_doc.insert(QStringLiteral("settings"), s);
+        QCOMPARE(backend.aiAccessStatus(), QStringLiteral("Signed in via OAuth (alice@example.com)"));
+        s.remove(QStringLiteral("oauthAccess"));
+        s.remove(QStringLiteral("oauthAccount"));
+        s.remove(QStringLiteral("oauthExpiresAtEpochMs"));
+        backend.m_doc.insert(QStringLiteral("settings"), s);
+    }
+
+    backend.setAiProvider(QStringLiteral("HERMES"));
+    backend.setHermesUrls(QStringLiteral("http://192.168.1.50:9119"), QString());
+    QCOMPARE(backend.aiAccessStatus(), QStringLiteral("Using Hermes at http://192.168.1.50:9119"));
+
+    // 4. Auto-sync cadence wired to scheduleSync & m_backgroundSync
+    backend.m_token = QStringLiteral("live-token");
+    backend.setAutoSyncMode(QStringLiteral("off"));
+    QCOMPARE(backend.autoSyncMode(), QStringLiteral("off"));
+    QVERIFY(!backend.m_backgroundSync.isActive());
+    backend.scheduleSync({});
+    QVERIFY(!backend.m_syncTimer.isActive());
+
+    backend.setAutoSyncMode(QStringLiteral("30s"));
+    QCOMPARE(backend.autoSyncMode(), QStringLiteral("30s"));
+    QVERIFY(backend.m_backgroundSync.isActive());
+    QCOMPARE(backend.m_backgroundSync.interval(), 30000);
+    backend.scheduleSync({});
+    QVERIFY(!backend.m_syncTimer.isActive());
+
+    backend.setAutoSyncMode(QStringLiteral("5m"));
+    QCOMPARE(backend.autoSyncMode(), QStringLiteral("5m"));
+    QVERIFY(backend.m_backgroundSync.isActive());
+    QCOMPARE(backend.m_backgroundSync.interval(), 300000);
+    backend.scheduleSync({});
+    QVERIFY(!backend.m_syncTimer.isActive());
+
+    backend.setAutoSyncMode(QStringLiteral("save"));
+    QCOMPARE(backend.autoSyncMode(), QStringLiteral("save"));
+    QVERIFY(backend.m_backgroundSync.isActive());
+    QCOMPARE(backend.m_backgroundSync.interval(), 300000);
+    backend.scheduleSync({});
+    QVERIFY(backend.m_syncTimer.isActive());
+    backend.m_syncTimer.stop();
+    backend.m_backgroundSync.stop();
+
+    // 5. Weather geocoding search + pickWeatherPlace
+    backend.searchWeatherPlaces(QStringLiteral("Kitchener"));
+    QTRY_COMPARE_WITH_TIMEOUT(backend.weatherPlaceHits().size(), 2, 3000);
+    QCOMPARE(backend.weatherPlaceHits().at(0).toMap().value(QStringLiteral("label")).toString(),
+             QStringLiteral("Kitchener, Ontario, Canada"));
+    backend.pickWeatherPlace(1);
+    QVERIFY(backend.weatherPlaceHits().isEmpty());
+    QCOMPARE(backend.weatherPlace(), QStringLiteral("Kitchener"));
+    QCOMPARE(backend.m_doc.value(QStringLiteral("settings")).toObject().value(QStringLiteral("weatherLat")).toDouble(), -32.88);
+    QCOMPARE(backend.m_doc.value(QStringLiteral("settings")).toObject().value(QStringLiteral("weatherLon")).toDouble(), 151.37);
+}
+
+void BuilderLauncherTests::translatorLanguageOverrideSwitchesLive() {
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    const QString langFile = dir.path() + QStringLiteral("/language");
+    write(langFile, "en\n");
+    write(dir.path() + QStringLiteral("/da.json"), "{\"Save\":\"Gem\"}");
+    write(dir.path() + QStringLiteral("/en.json"), "{}");
+
+    Translator translator(langFile, dir.path());
+    QCOMPARE(translator.language(), QStringLiteral("en"));
+    QCOMPARE(translator.languageOverride(), QString());
+
+    QSignalSpy changedSpy(&translator, &Translator::changed);
+    translator.setLanguageOverride(QStringLiteral("da"));
+    QCOMPARE(translator.languageOverride(), QStringLiteral("da"));
+    QCOMPARE(translator.language(), QStringLiteral("da"));
+    QCOMPARE(translator.translate("Backend", "Save"), QStringLiteral("Gem"));
+    QVERIFY(changedSpy.count() >= 1);
+
+    translator.setLanguageOverride(QString());
+    QCOMPARE(translator.languageOverride(), QString());
+    QCOMPARE(translator.language(), QStringLiteral("en"));
+    QVERIFY(translator.translate("Backend", "Save").isEmpty());
+}
+
+void BuilderLauncherTests::qmlComponentsCompileCleanly() {
+    const QString repoRoot = QFileInfo(QString::fromUtf8(__FILE__)).absolutePath() + QStringLiteral("/..");
+    const QString srcDir = repoRoot + QStringLiteral("/src");
+
+    QQmlEngine engine;
+    const QStringList appFiles = {
+        QStringLiteral("Main.qml"),
+        QStringLiteral("SettingsForm.qml"),
+        QStringLiteral("StockPane.qml"),
+        QStringLiteral("VideoControlsBar.qml"),
+        QStringLiteral("VideoPopup.qml"),
+        QStringLiteral("FloatingVideoMini.qml"),
+        QStringLiteral("DetailPane.qml"),
+    };
+    for (const QString &file : appFiles) {
+        QQmlComponent comp(&engine, QUrl::fromLocalFile(srcDir + QLatin1Char('/') + file));
+        if (comp.status() != QQmlComponent::Ready) {
+            qWarning() << file << comp.errorString();
+        }
+        QCOMPARE(comp.status(), QQmlComponent::Ready);
+        QVERIFY(comp.errors().isEmpty());
+    }
+
+    // Compile-check bar/DeskBar.qml with minimal stub modules for Quickshell / qs.Commons / qs.Ui.
+    QTemporaryDir stubDir;
+    QVERIFY(stubDir.isValid());
+    const auto makeStub = [&](const QString &relPath, const QByteArray &content) {
+        const QString full = stubDir.path() + QLatin1Char('/') + relPath;
+        QDir().mkpath(QFileInfo(full).absolutePath());
+        write(full, content);
+    };
+    makeStub(QStringLiteral("Quickshell/qmldir"), "module Quickshell\nsingleton Quickshell 1.0 Quickshell.qml\n");
+    makeStub(QStringLiteral("Quickshell/Quickshell.qml"),
+             "pragma Singleton\nimport QtQuick\nQtObject { function env(name) { return '' } }\n");
+    makeStub(QStringLiteral("Quickshell/Io/qmldir"),
+             "module Quickshell.Io\nProcess 1.0 Process.qml\nFileView 1.0 FileView.qml\n");
+    makeStub(QStringLiteral("Quickshell/Io/Process.qml"),
+             "import QtQuick\nQtObject { property var command: []; property bool running: false; signal exited(int exitCode) }\n");
+    makeStub(QStringLiteral("Quickshell/Io/FileView.qml"),
+             "import QtQuick\nQtObject { property string path: ''; property bool watchChanges: false; property bool printErrors: false; function reload() {} function text() { return '{}' } signal loaded(); signal loadFailed(); signal fileChanged() }\n");
+    makeStub(QStringLiteral("qs/Commons/qmldir"),
+             "module qs.Commons\nsingleton Color 1.0 Color.qml\nsingleton Style 1.0 Style.qml\nsingleton Util 1.0 Util.qml\nTranslations 1.0 Translations.qml\n");
+    makeStub(QStringLiteral("qs/Commons/Color.qml"),
+             "pragma Singleton\nimport QtQuick\nQtObject { property var popups: ({ text: '#ffffff' }) }\n");
+    makeStub(QStringLiteral("qs/Commons/Style.qml"),
+             "pragma Singleton\nimport QtQuick\nQtObject { property var bar: ({ iconSlot: 24, iconSize: 16 }); property var font: ({ body: 13, caption: 11 }); function space(n) { return n } }\n");
+    makeStub(QStringLiteral("qs/Commons/Util.qml"),
+             "pragma Singleton\nimport QtQuick\nQtObject { function shellQuote(s) { return String(s) } }\n");
+    makeStub(QStringLiteral("qs/Commons/Translations.qml"),
+             "import QtQuick\nQtObject { property url directory; function t(k) { return k } }\n");
+    makeStub(QStringLiteral("qs/Ui/qmldir"),
+             "module qs.Ui\nWidgetButton 1.0 WidgetButton.qml\nKeyboardPanel 1.0 KeyboardPanel.qml\nButton 1.0 Button.qml\nTextField 1.0 TextField.qml\n");
+    makeStub(QStringLiteral("qs/Ui/WidgetButton.qml"),
+             "import QtQuick\nItem { property bool hasVisualContent: false; property bool labelVisible: true; property bool vertical: false; property int fixedWidth: -1; property int fixedHeight: -1; property string tooltipText: ''; property color foreground: '#ffffff'; property string fontFamily: 'sans-serif'; property real pressScale: 1; property var bar: null; signal pressed(int pressedButton) }\n");
+    makeStub(QStringLiteral("qs/Ui/KeyboardPanel.qml"),
+             "import QtQuick\nItem { property var anchorItem; property var bar; property var owner; property bool open: false; property var focusTarget; property real contentWidth: 0; property real contentHeight: 0; function fittedContentWidth(w) { return w } function fittedContentHeight(h) { return h } }\n");
+    makeStub(QStringLiteral("qs/Ui/Button.qml"),
+             "import QtQuick\nItem { property string text: ''; property string tooltipText: ''; property color foreground: '#ffffff'; property real horizontalPadding: 0; property real verticalPadding: 0; signal clicked() }\n");
+    makeStub(QStringLiteral("qs/Ui/TextField.qml"),
+             "import QtQuick\nTextInput { property string placeholderText: ''; property color foreground: '#ffffff'; property real horizontalPadding: 0; property real verticalPadding: 0 }\n");
+
+    QQmlEngine barEngine;
+    barEngine.addImportPath(stubDir.path());
+    QQmlComponent barComp(&barEngine, QUrl::fromLocalFile(repoRoot + QStringLiteral("/bar/DeskBar.qml")));
+    if (barComp.status() != QQmlComponent::Ready) {
+        qWarning() << "DeskBar.qml" << barComp.errorString();
+    }
+    QCOMPARE(barComp.status(), QQmlComponent::Ready);
+    QVERIFY(barComp.errors().isEmpty());
 }
 
 QTEST_MAIN(BuilderLauncherTests)

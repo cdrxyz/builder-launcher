@@ -289,8 +289,10 @@ fun VideosHost(
                             }
                         },
                         update = { view ->
-                            surfaceRef = view
-                            player.attach(view)
+                            if (surfaceRef !== view) {
+                                surfaceRef = view
+                                player.attach(view)
+                            }
                         },
                         modifier = Modifier.fillMaxSize(),
                     )

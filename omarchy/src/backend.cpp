@@ -103,6 +103,22 @@ QString aqiCategory(int aqi) {
     return QCoreApplication::translate("Backend", "Unhealthy");
 }
 
+QString normalizeAutoSyncMode(const QString &raw) {
+    const QString mode = raw.trimmed().toLower();
+    if (mode == QLatin1String("off") || mode == QLatin1String("5m") || mode == QLatin1String("30s") ||
+        mode == QLatin1String("save"))
+        return mode;
+    return QStringLiteral("save");
+}
+
+QString normalizeSoundId(const QString &raw) {
+    const QString upper = raw.trimmed().toUpper();
+    static const QStringList valid = {QStringLiteral("PULSE"),   QStringLiteral("CHIME"),   QStringLiteral("BELL"),
+                                      QStringLiteral("SOFT"),    QStringLiteral("CHIRP"),   QStringLiteral("TONE"),
+                                      QStringLiteral("ORTHODOX"), QStringLiteral("HUM"),     QStringLiteral("OFF")};
+    return valid.contains(upper) ? upper : QStringLiteral("PULSE");
+}
+
 } // namespace
 
 Backend::Backend(QObject *parent)
@@ -238,7 +254,17 @@ Backend::~Backend() {
 }
 
 void Backend::setVideoSink(QObject *sink) {
-    m_activeVideoSink = qobject_cast<QVideoSink *>(sink);
+    QVideoSink *next = qobject_cast<QVideoSink *>(sink);
+    if (next == m_activeVideoSink) {
+        if (m_splitVideo) {
+            if (m_videoPlayer.videoSink() == next && m_player.videoSink() == nullptr)
+                return;
+        } else {
+            if (m_player.videoSink() == next && m_videoPlayer.videoSink() == nullptr)
+                return;
+        }
+    }
+    m_activeVideoSink = next;
     if (m_splitVideo) {
         m_player.setVideoSink(nullptr);
         m_videoPlayer.setVideoSink(m_activeVideoSink);
@@ -277,6 +303,8 @@ void Backend::start() {
 
 void Backend::loadDemo() {
     ++m_authGen;
+    cancelQuoteRefresh();
+    m_newChatDraft = false;
     m_sendIsPush = false;
     m_backgroundSync.stop();
     m_barTimer.stop();
@@ -322,6 +350,8 @@ void Backend::loadLocal() {
     m_token = session.value(QStringLiteral("token")).toString();
     m_refresh = session.value(QStringLiteral("refreshToken")).toString();
     m_includeAi = session.value(QStringLiteral("includeAi")).toBool();
+    m_autoSyncMode = normalizeAutoSyncMode(session.value(QStringLiteral("autoSyncMode")).toString());
+    m_backgroundSync.setInterval(m_autoSyncMode == QLatin1String("30s") ? 30000 : int(BACKGROUND_SYNC_MS));
     const QString savedVoice = session.value(QStringLiteral("articleVoice")).toString();
     if (!savedVoice.isEmpty())
         m_articleVoice = normalizeArticleVoice(savedVoice);
@@ -335,6 +365,8 @@ void Backend::loadLocal() {
         m_articleVoice = normalizeArticleVoice(docVoice);
     m_revision = vault.value(QStringLiteral("revision")).toInt();
     m_dirty = vault.value(QStringLiteral("dirty")).toBool();
+    loadTimers();
+    m_lastHomeClockMinute = QDateTime::currentDateTime().toString(QStringLiteral("yyyy-MM-dd HH:mm"));
 }
 
 void Backend::saveVault() {
@@ -359,6 +391,7 @@ void Backend::saveSession() {
     payload.insert(QStringLiteral("token"), m_token);
     payload.insert(QStringLiteral("refreshToken"), m_refresh);
     payload.insert(QStringLiteral("includeAi"), m_includeAi);
+    payload.insert(QStringLiteral("autoSyncMode"), m_autoSyncMode);
     payload.insert(QStringLiteral("articleVoice"), articleVoice());
     writePrivate(dataDir() + QStringLiteral("/session.json"), QJsonDocument(payload).toJson(QJsonDocument::Compact));
 }
@@ -561,7 +594,11 @@ void Backend::publishBar() {
         if (!m_articleAudioId.isEmpty()) {
             media.id = m_articleAudioId;
             media.kind = QStringLiteral("article");
+        } else if (!m_videoId.isEmpty()) {
+            media.id = m_videoId;
+            media.kind = QStringLiteral("video");
         } else {
+            media.id = m_episodeId;
             media.kind = QStringLiteral("episode");
         }
         media.playing = playing();
@@ -584,22 +621,45 @@ void Backend::publishBar() {
     const auto status = barStatus(m_doc, m_quotes, media, reading, temp, m_locale, m_settling);
     const QByteArray payload = QJsonDocument(status).toJson(QJsonDocument::Compact);
     const QString path = barStatusPath();
-    if (payload == m_lastBarPayload && QFile::exists(path))
+    const bool fileExists = QFile::exists(path);
+    if (payload == m_lastBarPayload && fileExists)
         return;
-    if (writePrivate(path, payload))
+    QJsonObject structural = status;
+    if (structural.contains(QStringLiteral("media"))) {
+        auto m = structural.value(QStringLiteral("media")).toObject();
+        m.remove(QStringLiteral("position"));
+        structural.insert(QStringLiteral("media"), m);
+    }
+    const QByteArray structuralPayload = QJsonDocument(structural).toJson(QJsonDocument::Compact);
+    const qint64 now = QDateTime::currentMSecsSinceEpoch();
+    if (structuralPayload == m_lastBarStructuralPayload && fileExists && (now - m_lastBarWriteMs) < 5000)
+        return;
+    if (writePrivate(path, payload)) {
         m_lastBarPayload = payload;
+        m_lastBarStructuralPayload = structuralPayload;
+        m_lastBarWriteMs = now;
+    }
 }
 
 void Backend::startBar() {
     m_lastBarPayload.clear();
+    m_lastBarStructuralPayload.clear();
+    m_lastBarWriteMs = 0;
     m_barServer.setSocketOptions(QLocalServer::UserAccessOption);
     QLocalServer::removeServer(barSocketPath());
     if (!m_barServer.listen(barSocketPath()))
         return;
     connect(&m_barServer, &QLocalServer::newConnection, this, [this] {
         while (auto *socket = m_barServer.nextPendingConnection()) {
-            connect(socket, &QLocalSocket::readyRead, this, [this, socket] {
+            auto *idleTimer = new QTimer(socket);
+            idleTimer->setSingleShot(true);
+            idleTimer->setInterval(2000);
+            connect(idleTimer, &QTimer::timeout, socket, [socket] { socket->abort(); });
+            idleTimer->start();
+            connect(socket, &QLocalSocket::readyRead, this, [this, socket, idleTimer] {
+                idleTimer->start();
                 if (socket->bytesAvailable() > kMaxBarLineBytes && !socket->canReadLine()) {
+                    idleTimer->stop();
                     socket->write(QByteArrayLiteral("{\"ok\":false}\n"));
                     socket->flush();
                     socket->disconnectFromServer();
@@ -607,6 +667,7 @@ void Backend::startBar() {
                 }
                 if (!socket->canReadLine())
                     return;
+                idleTimer->stop();
                 const QByteArray line = socket->readLine(kMaxBarLineBytes + 1);
                 if (line.size() > kMaxBarLineBytes || !line.endsWith('\n')) {
                     socket->write(QByteArrayLiteral("{\"ok\":false}\n"));
@@ -631,6 +692,20 @@ bool Backend::handleBar(const QJsonObject &command) {
     const QString name = command.value(QStringLiteral("cmd")).toString();
     if (name == QLatin1String("ping"))
         return true;
+    if (name == QLatin1String("theme")) {
+        const QString theme = command.value(QStringLiteral("theme")).toString().trimmed();
+        if (theme.isEmpty())
+            return false;
+        setUiTheme(theme);
+        return true;
+    }
+    if (name == QLatin1String("tone")) {
+        const QString tone = command.value(QStringLiteral("tone")).toString().trimmed();
+        if (tone.isEmpty())
+            return false;
+        setUiTone(tone);
+        return true;
+    }
     if (name == QLatin1String("play-pause")) {
         if (m_nowPlaying.isEmpty())
             return false;
@@ -664,7 +739,7 @@ bool Backend::handleBar(const QJsonObject &command) {
     if (name != QLatin1String("open"))
         return false;
     static const QRegularExpression pageOk(
-        QStringLiteral("^(home|tasks|habits|notes|stocks|stock|podcasts|articles|article|videos|weather|clock|settings)$"));
+        QStringLiteral("^(home|tasks|habits|notes|stocks|stock|podcasts|show|articles|article|videos|video|weather|clock|chat|settings)$"));
     const QString page = command.value(QStringLiteral("page")).toString();
     const QString id = command.value(QStringLiteral("id")).toString();
     if (!page.isEmpty() && !pageOk.match(page).hasMatch())
@@ -682,6 +757,28 @@ bool Backend::handleBar(const QJsonObject &command) {
             rebuild();
             probeArticleAudio(id, false);
         }
+    } else if (page == QLatin1String("video")) {
+        if (!id.isEmpty() && id == m_videoId) {
+            dockVideo();
+        } else if (!id.isEmpty()) {
+            go(QStringLiteral("videos"));
+            resolveVideo(id);
+        } else if (!m_videoId.isEmpty()) {
+            dockVideo();
+        } else {
+            go(QStringLiteral("videos"));
+        }
+    } else if (page == QLatin1String("show")) {
+        go(QStringLiteral("podcasts"));
+        if (!id.isEmpty()) {
+            m_detailId = id;
+            m_page = QStringLiteral("show");
+            rebuild();
+        }
+    } else if (page == QLatin1String("chat")) {
+        go(QStringLiteral("chat"));
+        if (!id.isEmpty())
+            selectChat(id);
     } else if (!page.isEmpty()) {
         go(page);
     }
@@ -782,6 +879,32 @@ QString Backend::uiTone() const {
     return (theme == QLatin1String("MATERIAL") || theme == QLatin1String("IOS"))
         ? QStringLiteral("LIGHT")
         : QStringLiteral("DARK");
+}
+
+QString Backend::accentHex() const {
+    QString raw = m_doc.value(QStringLiteral("settings")).toObject().value(QStringLiteral("accentHex")).toString().trimmed();
+    if (raw.isEmpty())
+        return {};
+    if (!raw.startsWith(QLatin1Char('#')))
+        raw.prepend(QLatin1Char('#'));
+    static const QRegularExpression hexRe(QStringLiteral("^#[0-9A-Fa-f]{6}$"));
+    return hexRe.match(raw).hasMatch() ? raw.toUpper() : QString();
+}
+
+QString Backend::clockFace() const {
+    const QString raw = m_doc.value(QStringLiteral("settings")).toObject().value(QStringLiteral("clockFace")).toString().trimmed().toUpper();
+    return raw == QLatin1String("DIGITAL") ? QStringLiteral("DIGITAL") : QStringLiteral("ANALOG");
+}
+
+int Backend::homeTodoCount() const {
+    const auto val = m_doc.value(QStringLiteral("settings")).toObject().value(QStringLiteral("homeTodoCount"));
+    if (!val.isDouble())
+        return 3;
+    return qBound(0, qRound(val.toDouble()), 5);
+}
+
+QString Backend::videoResolverUrl() const {
+    return m_doc.value(QStringLiteral("settings")).toObject().value(QStringLiteral("videoResolverUrl")).toString().trimmed();
 }
 
 int Backend::openTaskCount() const {
@@ -920,6 +1043,49 @@ QString Backend::articleVoice() const {
     return normalizeArticleVoice(m_articleVoice);
 }
 
+double Backend::articleSpeed() const {
+    const double raw = m_doc.value(QStringLiteral("reads")).toObject().value(QStringLiteral("speed")).toDouble(1.0);
+    if (!std::isfinite(raw) || raw <= 0.0)
+        return 1.0;
+    return std::clamp(raw, 0.5, 2.5);
+}
+
+double Backend::podcastPlaybackSpeed() const {
+    const double raw = m_doc.value(QStringLiteral("podcasts")).toObject().value(QStringLiteral("playbackSpeed")).toDouble(1.0);
+    if (!std::isfinite(raw) || raw <= 0.0)
+        return 1.0;
+    return std::clamp(raw, 0.5, 3.0);
+}
+
+bool Backend::podcastSkipSilence() const {
+    return m_doc.value(QStringLiteral("podcasts")).toObject().value(QStringLiteral("skipSilence")).toBool(false);
+}
+
+QString Backend::stockInsert() const {
+    const QString raw = m_doc.value(QStringLiteral("settings")).toObject().value(QStringLiteral("stockInsert")).toString().trimmed().toUpper();
+    return raw == QLatin1String("BOTTOM") ? QStringLiteral("BOTTOM") : QStringLiteral("TOP");
+}
+
+QString Backend::clockSound() const {
+    return normalizeSoundId(m_doc.value(QStringLiteral("settings")).toObject().value(QStringLiteral("clockSound")).toString());
+}
+
+int Backend::clockVolume() const {
+    const auto val = m_doc.value(QStringLiteral("settings")).toObject().value(QStringLiteral("clockVolume"));
+    if (!val.isDouble())
+        return 50;
+    return qBound(0, qRound(val.toDouble()), 100);
+}
+
+bool Backend::habitReminders() const {
+    const auto settings = m_doc.value(QStringLiteral("settings")).toObject();
+    return !settings.contains(QStringLiteral("habitReminders")) || settings.value(QStringLiteral("habitReminders")).toBool(true);
+}
+
+QString Backend::habitSound() const {
+    return normalizeSoundId(m_doc.value(QStringLiteral("settings")).toObject().value(QStringLiteral("habitSound")).toString());
+}
+
 void Backend::toggleNotePreview() {
     setNotePreview(!m_notePreview);
 }
@@ -1005,12 +1171,9 @@ QString Backend::commandHint() const {
 QString Backend::positionLabel() const {
     const qint64 pos = m_player.position() / 1000;
     const qint64 dur = m_player.duration() / 1000;
-    auto fmt = [](qint64 seconds) {
-        return QStringLiteral("%1:%2").arg(seconds / 60).arg(seconds % 60, 2, 10, QLatin1Char('0'));
-    };
     if (dur <= 0)
-        return fmt(pos);
-    return fmt(pos) + QStringLiteral(" / ") + fmt(dur);
+        return formatPlaybackSeconds(pos);
+    return formatPlaybackSeconds(pos) + QStringLiteral(" / ") + formatPlaybackSeconds(dur);
 }
 
 QStringList Backend::shortcutRows() const {
@@ -1108,6 +1271,8 @@ void Backend::travel(int delta) {
     m_podcastHits = place.podcastHits ? place.hits : QVariantList{};
     m_showVideoHits = false;
     m_videoHits.clear();
+    ++m_weatherSearchGen;
+    m_weatherPlaceHits.clear();
     m_notePreview = false;
     m_page = place.page;
     m_selected = 0;
@@ -1191,12 +1356,18 @@ void Backend::mutate(const QJsonObject &next, const QString &hold) {
 }
 
 void Backend::scheduleSync(const QString &hold) {
+    if (m_autoSyncMode != QLatin1String("save")) {
+        m_syncTimer.stop();
+        return;
+    }
     const int wait = hold == QLatin1String("text") ? 8000 : hold == QLatin1String("order") ? 5000 : 2000;
     m_holdUntil = QDateTime::currentMSecsSinceEpoch() + wait;
     m_syncTimer.start(wait);
 }
 
 void Backend::syncIfDue() {
+    if (m_autoSyncMode != QLatin1String("save"))
+        return;
     // One vault request at a time. The edit timer comes back when it finishes.
     if (m_syncing) {
         m_syncTimer.start(1000);
@@ -1211,13 +1382,20 @@ void Backend::syncIfDue() {
 }
 
 void Backend::armBackgroundSync() {
-    if (!signedIn())
+    if (!signedIn() || m_autoSyncMode == QLatin1String("off")) {
+        m_backgroundSync.stop();
         return;
-    if (!m_backgroundSync.isActive())
+    }
+    const int interval = m_autoSyncMode == QLatin1String("30s") ? 30000 : int(BACKGROUND_SYNC_MS);
+    if (m_backgroundSync.interval() != interval || !m_backgroundSync.isActive()) {
+        m_backgroundSync.setInterval(interval);
         m_backgroundSync.start();
+    }
 }
 
 void Backend::syncInBackground() {
+    if (m_autoSyncMode == QLatin1String("off"))
+        return;
     const auto action = backgroundSyncAction(signedIn(), m_syncing, m_syncTimer.isActive(), m_composing, m_dirty,
                                               QDateTime::currentMSecsSinceEpoch(), m_holdUntil);
     if (action == BackgroundSync::Pull)
@@ -1284,7 +1462,10 @@ void Backend::go(const QString &page) {
     m_podcastHits.clear();
     m_showVideoHits = false;
     m_videoHits.clear();
+    ++m_weatherSearchGen;
+    m_weatherPlaceHits.clear();
     m_notePreview = false;
+    m_newChatDraft = false;
     m_page = page;
     m_selected = 0;
     m_editingHabitId.clear();
@@ -1425,15 +1606,16 @@ void Backend::rebuild() {
             add(row(QStringLiteral("habits"), tr("All habits"), tr("%n habits", "", habits.size()), {},
                     QStringLiteral("link")));
         } else {
+            const int todoLimit = homeTodoCount();
             int shown = 0;
             for (const auto &item : open) {
-                if (shown++ >= 3)
+                if (shown++ >= todoLimit)
                     break;
                 add(row(item.value(QStringLiteral("id")).toString(), item.value(QStringLiteral("text")).toString(), tr("task"), {},
                         QStringLiteral("todo")));
             }
         }
-        if (m_homePane != 1 && open.size() > 3)
+        if (m_homePane != 1 && open.size() > homeTodoCount())
             add(row(QStringLiteral("tasks"), tr("All tasks"), tr("%n open tasks", "", openTodos(m_doc).size()), {},
                     QStringLiteral("link")));
         if (!weatherPlace().isEmpty()) {
@@ -1695,7 +1877,7 @@ void Backend::rebuild() {
     } else if (m_page == QLatin1String("chat")) {
         const auto chats = m_doc.value(QStringLiteral("chats")).toArray();
         QJsonObject thread = m_detailId.isEmpty() ? QJsonObject() : findById(chats, m_detailId);
-        if (thread.isEmpty() && !chats.isEmpty()) {
+        if (thread.isEmpty() && !m_newChatDraft && !chats.isEmpty()) {
             thread = chats.first().toObject();
             double best = qMax(docNum(thread, "updatedAt"), docNum(thread, "createdAt"));
             for (int i = 1; i < chats.size(); ++i) {

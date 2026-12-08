@@ -24,8 +24,9 @@ class AccountRefreshTest {
         assertTrue(AccountRefresh.showsSignIn("", ""))
         assertTrue(AccountSignup.opens("timetobuild"))
         assertTrue(AccountSignup.opens(" TimeToBuild "))
-        assertFalse(AccountSignup.opens("nope"))
+        assertTrue(AccountSignup.opens("rotated-invite-code"))
         assertFalse(AccountSignup.opens(""))
+        assertFalse(AccountSignup.opens("   "))
     }
 
     @Test

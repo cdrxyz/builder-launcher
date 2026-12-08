@@ -18,6 +18,7 @@ import xyz.cdr.builderlauncher.podcasts.Podcasts
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.InputStream
+import java.util.concurrent.Executors
 
 @Serializable
 private data class ReadStore(
@@ -36,6 +37,9 @@ class ReadsRepository(
     private val file = File(context.applicationContext.filesDir, "reads.json")
     private val noRedirectHttp = http.newBuilder().followRedirects(false).followSslRedirects(false).build()
     private val json = Json { ignoreUnknownKeys = true; prettyPrint = true }
+    private val writer = Executors.newSingleThreadExecutor { runnable ->
+        Thread(runnable, "reads-store").apply { isDaemon = true }
+    }
     private val _articles = MutableStateFlow<List<ReadArticle>>(emptyList())
     val articles: StateFlow<List<ReadArticle>> = _articles.asStateFlow()
     private val _progress = MutableStateFlow<Map<String, ReadProgress>>(emptyMap())
@@ -167,7 +171,11 @@ class ReadsRepository(
             speed = _speed.value,
             voice = _voice.value,
         )
-        runCatching { AtomicFileWrite.writeText(file, json.encodeToString(store)) }
+        val task = {
+            runCatching { AtomicFileWrite.writeText(file, json.encodeToString(store)) }
+            Unit
+        }
+        if (AtomicFileWrite.isMainThread()) writer.execute(task) else writer.submit(task).get()
     }
 
     companion object {

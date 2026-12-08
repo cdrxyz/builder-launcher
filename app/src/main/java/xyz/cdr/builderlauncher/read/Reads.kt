@@ -62,10 +62,51 @@ object Reads {
     const val SKIP_MS = 15_000L
     private const val FNV_OFFSET = 0xcbf29ce484222325UL
     private const val FNV_PRIME = 0x100000001b3UL
-    private val PRIVATE = Regex(
-        """^(localhost|127\.0\.0\.1|0\.0\.0\.0|10\.\d+\.\d+\.\d+|192\.168\.\d+\.\d+|172\.(1[6-9]|2\d|3[0-1])\.\d+\.\d+|169\.254\.\d+\.\d+|.*\.local|metadata\.google\.internal)$""",
-        RegexOption.IGNORE_CASE,
-    )
+
+    private fun isBlockedHost(rawHost: String): Boolean {
+        val stripped = rawHost.trim().lowercase(Locale.ROOT)
+        if (stripped.isEmpty()) return true
+        val host = stripped.removePrefix("[").removeSuffix("]").trimEnd('.')
+        if (host.isEmpty() || host.startsWith(".")) return true
+        // Block IPv6 literals (loopback ::1, private fc00::/7, link-local fe80::/10, IPv4-mapped ::ffff:...).
+        if (':' in host) return true
+        if (host == "localhost" ||
+            host.endsWith(".localhost") ||
+            host.endsWith(".local") ||
+            host.endsWith(".internal") ||
+            host == "ip6-localhost" ||
+            host == "ip6-loopback"
+        ) {
+            return true
+        }
+        val labels = host.split('.')
+        val allNumeric = labels.all { label ->
+            label.isNotEmpty() && (
+                label.all { it.isDigit() } ||
+                    (label.startsWith("0x") && label.length > 2 && label.drop(2).all { it.isDigit() || it in 'a'..'f' })
+                )
+        }
+        if (allNumeric) {
+            if (labels.size != 4) return true
+            val octets = labels.map { label ->
+                // Reject octal/hex obfuscation such as 0177.0.0.1 or 0x7f.0.0.1
+                if (label.startsWith("0x") || (label.length > 1 && label.startsWith("0"))) return true
+                label.toIntOrNull()?.takeIf { it in 0..255 } ?: return true
+            }
+            val a = octets[0]
+            val b = octets[1]
+            if (a == 0) return true // 0.0.0.0/8
+            if (a == 10) return true // 10.0.0.0/8
+            if (a == 100 && b in 64..127) return true // 100.64.0.0/10 (CGNAT)
+            if (a == 127) return true // 127.0.0.0/8 (loopback)
+            if (a == 169 && b == 254) return true // 169.254.0.0/16 (link-local / cloud metadata)
+            if (a == 172 && b in 16..31) return true // 172.16.0.0/12
+            if (a == 192 && b == 168) return true // 192.168.0.0/16
+            if (a == 198 && (b == 18 || b == 19)) return true // 198.18.0.0/15 (benchmark)
+            if (a in 224..255) return true // 224.0.0.0/4 multicast + 240.0.0.0/4 reserved
+        }
+        return false
+    }
 
     fun fnv1a64(text: String): String {
         var hash = FNV_OFFSET
@@ -89,8 +130,8 @@ object Reads {
         val scheme = uri.scheme?.lowercase() ?: return null
         if (scheme != "http" && scheme != "https") return null
         if (!uri.userInfo.isNullOrEmpty()) return null
-        val host = uri.host?.lowercase() ?: return null
-        if (':' in host || PRIVATE.matches(host)) return null
+        val host = uri.host?.lowercase(Locale.ROOT) ?: return null
+        if (isBlockedHost(host)) return null
         return uri
     }
 
@@ -106,8 +147,8 @@ object Reads {
 
     private fun assemble(raw: String, stripSlash: Boolean): String? {
         val uri = publicUri(raw) ?: return null
-        val scheme = uri.scheme.lowercase()
-        val host = uri.host.lowercase()
+        val scheme = uri.scheme.lowercase(Locale.ROOT)
+        val host = uri.host.lowercase(Locale.ROOT).trimEnd('.')
         var path = uri.rawPath ?: ""
         if (stripSlash && path.length > 1 && path.endsWith("/")) path = path.dropLast(1)
         val port = uri.port

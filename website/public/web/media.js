@@ -776,15 +776,27 @@ export function parseOpml(xml) {
 	return urls;
 }
 
+export function isHttpUrl(raw) {
+	const value = String(raw || '').trim();
+	if (!value) return false;
+	try {
+		const url = new URL(value);
+		return url.protocol === 'http:' || url.protocol === 'https:';
+	} catch {
+		return false;
+	}
+}
+
 export function parseRss(xml, feedUrl) {
 	const channel = inner(xml, 'channel') || xml;
 	const title = text(channel, 'title');
 	if (!title) return null;
 	const author = text(channel, 'itunes:author') || text(channel, 'author');
-	const artwork =
+	const rawArtwork =
 		attr(openTag(channel, 'itunes:image'), 'href') ||
 		text(inner(channel, 'image') || '', 'url') ||
 		'';
+	const artwork = isHttpUrl(rawArtwork) ? rawArtwork.trim() : '';
 	const show = { feedUrl, title, author, artworkUrl: artwork, subscribedAt: Date.now(), episodeOrder: 'NEWEST' };
 	const episodes = [];
 	const itemRe = /<item\b[^>]*>([\s\S]*?)<\/item>/gi;
@@ -792,7 +804,9 @@ export function parseRss(xml, feedUrl) {
 	while ((match = itemRe.exec(channel))) {
 		const item = match[1];
 		const enclosure = openTag(item, 'enclosure');
-		const url = attr(enclosure, 'url') || text(item, 'link');
+		const encUrl = attr(enclosure, 'url');
+		const linkUrl = text(item, 'link');
+		const url = isHttpUrl(encUrl) ? encUrl.trim() : isHttpUrl(linkUrl) ? linkUrl.trim() : '';
 		if (!url) continue;
 		const guid = text(item, 'guid') || url;
 		episodes.push({

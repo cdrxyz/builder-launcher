@@ -16,8 +16,8 @@ function d1(db: DatabaseSync): D1Database {
 							return db.prepare(sql).get(...(args as never[])) ?? null;
 						},
 						async run() {
-							db.prepare(sql).run(...(args as never[]));
-							return { success: true };
+							const info = db.prepare(sql).run(...(args as never[]));
+							return { success: true, meta: { changes: Number(info.changes ?? 0) } };
 						},
 					};
 				},

@@ -27,14 +27,16 @@ ColumnLayout {
             contentItem: Text {
                 id: qualityLabel
                 text: backend.videoQuality.length > 0 ? backend.videoQuality : qsTr("Quality")
-                color: theme.accent
+                color: win.skin.accent
                 font.pixelSize: 13
                 horizontalAlignment: Text.AlignHCenter
                 verticalAlignment: Text.AlignVCenter
             }
             background: Rectangle {
-                color: qualityButton.down ? "#2a2a30" : (qualityButton.hovered ? "#1c1c22" : "#16161a")
-                radius: Math.min(4, theme.radius)
+                color: qualityButton.down ? win.skin.downBg : (qualityButton.hovered ? win.skin.hoverBg : win.skin.surface)
+                border.color: win.skin.line
+                border.width: win.skin.isLight ? 1 : 0
+                radius: Math.min(4, win.skin.cardRadius)
             }
             Menu {
                 id: qualityMenu
@@ -63,15 +65,17 @@ ColumnLayout {
                 text: backend.videoCaptionLang.length > 0 && backend.captionsEnabled
                       ? "CC (" + backend.videoCaptionLang + ")"
                       : "CC"
-                color: backend.captionsEnabled ? theme.accent : "#d7d7de"
+                color: backend.captionsEnabled ? win.skin.accent : win.skin.fg
                 font.pixelSize: 13
                 font.bold: backend.captionsEnabled
                 horizontalAlignment: Text.AlignHCenter
                 verticalAlignment: Text.AlignVCenter
             }
             background: Rectangle {
-                color: ccButton.down ? "#2a2a30" : (ccButton.hovered ? "#1c1c22" : "#16161a")
-                radius: Math.min(4, theme.radius)
+                color: ccButton.down ? win.skin.downBg : (ccButton.hovered ? win.skin.hoverBg : win.skin.surface)
+                border.color: win.skin.line
+                border.width: win.skin.isLight ? 1 : 0
+                radius: Math.min(4, win.skin.cardRadius)
             }
             ToolTip.visible: ccButton.hovered
             ToolTip.text: qsTr("Toggle closed captions")
@@ -89,14 +93,16 @@ ColumnLayout {
             contentItem: Text {
                 id: ccTrackLabel
                 text: qsTr("Subtitles ▾")
-                color: "#d7d7de"
+                color: win.skin.fg
                 font.pixelSize: 12
                 horizontalAlignment: Text.AlignHCenter
                 verticalAlignment: Text.AlignVCenter
             }
             background: Rectangle {
-                color: ccTrackButton.down ? "#2a2a30" : (ccTrackButton.hovered ? "#1c1c22" : "#16161a")
-                radius: Math.min(4, theme.radius)
+                color: ccTrackButton.down ? win.skin.downBg : (ccTrackButton.hovered ? win.skin.hoverBg : win.skin.surface)
+                border.color: win.skin.line
+                border.width: win.skin.isLight ? 1 : 0
+                radius: Math.min(4, win.skin.cardRadius)
             }
             Menu {
                 id: ccMenu
@@ -124,41 +130,51 @@ ColumnLayout {
             contentItem: Text {
                 id: subscribeLabel
                 text: backend.videoChannelSubscribed ? qsTr("Subscribed") : qsTr("Subscribe")
-                color: backend.videoChannelSubscribed ? theme.accent : "#d7d7de"
+                color: backend.videoChannelSubscribed ? win.skin.accent : win.skin.fg
                 font.pixelSize: 13
                 horizontalAlignment: Text.AlignHCenter
                 verticalAlignment: Text.AlignVCenter
             }
             background: Rectangle {
-                color: subscribeButton.down ? "#2a2a30" : (subscribeButton.hovered ? "#1c1c22" : "#16161a")
-                radius: Math.min(4, theme.radius)
+                color: subscribeButton.down ? win.skin.downBg : (subscribeButton.hovered ? win.skin.hoverBg : win.skin.surface)
+                border.color: win.skin.line
+                border.width: win.skin.isLight ? 1 : 0
+                radius: Math.min(4, win.skin.cardRadius)
             }
         }
 
         AbstractButton {
             id: downloadButton
             hoverEnabled: true
-            enabled: !backend.videoDownloading
-            onClicked: backend.videoDownloaded ? backend.deleteDownloadedVideo(backend.detailKey.replace("video:", "")) : backend.downloadCurrentVideo()
+            onClicked: {
+                if (backend.videoDownloading)
+                    backend.cancelVideoDownload()
+                else if (backend.videoDownloaded)
+                    backend.deleteDownloadedVideo(backend.detailKey.replace("video:", ""))
+                else
+                    backend.downloadCurrentVideo()
+            }
             width: downloadLabel.implicitWidth + 16
             height: 30
-            Accessible.name: backend.videoDownloaded ? qsTr("Remove offline") : qsTr("Download")
+            Accessible.name: backend.videoDownloading ? qsTr("Cancel download") : (backend.videoDownloaded ? qsTr("Remove offline") : qsTr("Download"))
             contentItem: Text {
                 id: downloadLabel
                 text: backend.videoDownloading
-                      ? qsTr("Downloading…")
+                      ? qsTr("Cancel")
                       : (backend.videoDownloaded ? qsTr("Offline ✓") : qsTr("Download"))
-                color: backend.videoDownloaded ? theme.accent : "#d7d7de"
+                color: backend.videoDownloading ? win.skin.down : (backend.videoDownloaded ? win.skin.accent : win.skin.fg)
                 font.pixelSize: 13
                 horizontalAlignment: Text.AlignHCenter
                 verticalAlignment: Text.AlignVCenter
             }
             background: Rectangle {
-                color: downloadButton.down ? "#2a2a30" : (downloadButton.hovered ? "#1c1c22" : "#16161a")
-                radius: Math.min(4, theme.radius)
+                color: downloadButton.down ? win.skin.downBg : (downloadButton.hovered ? win.skin.hoverBg : win.skin.surface)
+                border.color: win.skin.line
+                border.width: win.skin.isLight ? 1 : 0
+                radius: Math.min(4, win.skin.cardRadius)
             }
             ToolTip.visible: downloadButton.hovered
-            ToolTip.text: backend.videoDownloaded ? qsTr("Click to remove offline file") : qsTr("Save video for offline playback")
+            ToolTip.text: backend.videoDownloading ? qsTr("Cancel download") : (backend.videoDownloaded ? qsTr("Click to remove offline file") : qsTr("Save video for offline playback"))
             ToolTip.delay: 400
         }
 
@@ -172,14 +188,16 @@ ColumnLayout {
             contentItem: Text {
                 id: videoAudioToggleLabel
                 text: backend.videoAudioOnly ? qsTr("Video") : qsTr("Audio only")
-                color: "#d7d7de"
+                color: win.skin.fg
                 font.pixelSize: 13
                 horizontalAlignment: Text.AlignHCenter
                 verticalAlignment: Text.AlignVCenter
             }
             background: Rectangle {
-                color: videoAudioToggle.down ? "#2a2a30" : (videoAudioToggle.hovered ? "#1c1c22" : "#16161a")
-                radius: Math.min(4, theme.radius)
+                color: videoAudioToggle.down ? win.skin.downBg : (videoAudioToggle.hovered ? win.skin.hoverBg : win.skin.surface)
+                border.color: win.skin.line
+                border.width: win.skin.isLight ? 1 : 0
+                radius: Math.min(4, win.skin.cardRadius)
             }
         }
 
@@ -194,20 +212,23 @@ ColumnLayout {
             contentItem: Text {
                 id: popOutLabel
                 text: backend.videoPoppedOut ? qsTr("Dock") : qsTr("Pop out")
-                color: "#d7d7de"
+                color: win.skin.fg
                 font.pixelSize: 13
                 horizontalAlignment: Text.AlignHCenter
                 verticalAlignment: Text.AlignVCenter
             }
             background: Rectangle {
-                color: popOutButton.down ? "#2a2a30" : (popOutButton.hovered ? "#1c1c22" : "#16161a")
-                radius: Math.min(4, theme.radius)
+                color: popOutButton.down ? win.skin.downBg : (popOutButton.hovered ? win.skin.hoverBg : win.skin.surface)
+                border.color: win.skin.line
+                border.width: win.skin.isLight ? 1 : 0
+                radius: Math.min(4, win.skin.cardRadius)
             }
         }
     }
 
     // Inline video surface + subtitle overlay.
     Rectangle {
+        id: videoSurface
         Layout.fillWidth: true
         Layout.fillHeight: true
         radius: videoPane.pad
@@ -231,7 +252,7 @@ ColumnLayout {
                 text: backend.videoPoppedOut
                       ? qsTr("Playing in pop-out window")
                       : (backend.nowPlaying.length > 0 ? backend.nowPlaying : qsTr("Audio only"))
-                color: "#9a9aa3"
+                color: "#d7d7de"
                 wrapMode: Text.WordWrap
                 horizontalAlignment: Text.AlignHCenter
             }
@@ -239,7 +260,7 @@ ColumnLayout {
                 visible: backend.videoPoppedOut
                 anchors.horizontalCenter: parent.horizontalCenter
                 text: qsTr("Dock")
-                Material.accent: theme.accent
+                Material.accent: win.skin.accent
                 onClicked: backend.dockVideo()
             }
         }
@@ -256,14 +277,14 @@ ColumnLayout {
             anchors.horizontalCenter: parent.horizontalCenter
             anchors.bottom: parent.bottom
             anchors.bottomMargin: 16
-            width: Math.min(parent.width - 32, inlineCaptionText.implicitWidth + 24)
-            height: inlineCaptionText.implicitHeight + 14
+            width: Math.min(Math.max(24, videoSurface.width - 32), inlineCaptionText.contentWidth + 24)
+            height: inlineCaptionText.contentHeight + 14
             radius: 6
             color: "#d9000000"
             Text {
                 id: inlineCaptionText
                 anchors.centerIn: parent
-                width: Math.min(parent.parent.width - 56, implicitWidth)
+                width: Math.max(1, videoSurface.width - 56)
                 text: backend.activeCaptionText
                 color: "#ffffff"
                 font.pixelSize: 16
@@ -293,14 +314,16 @@ ColumnLayout {
             contentItem: Text {
                 id: chapterLabel
                 text: chapterChip.modelData.timeLabel + "  " + chapterChip.modelData.title
-                color: "#d7d7de"
+                color: win.skin.fg
                 font.pixelSize: 12
                 horizontalAlignment: Text.AlignHCenter
                 verticalAlignment: Text.AlignVCenter
             }
             background: Rectangle {
-                color: chapterChip.down ? "#2a2a30" : (chapterChip.hovered ? "#222228" : "#16161a")
-                radius: Math.min(4, theme.radius)
+                color: chapterChip.down ? win.skin.downBg : (chapterChip.hovered ? win.skin.hoverBg : win.skin.surface)
+                border.color: win.skin.line
+                border.width: win.skin.isLight ? 1 : 0
+                radius: Math.min(4, win.skin.cardRadius)
             }
         }
     }

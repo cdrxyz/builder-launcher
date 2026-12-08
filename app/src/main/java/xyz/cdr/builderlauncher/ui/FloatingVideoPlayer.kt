@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.offset
@@ -33,6 +34,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
@@ -115,8 +117,10 @@ fun PipVideoSurface(
                 }
             },
             update = { view ->
-                surfaceRef = view
-                player.attach(view)
+                if (surfaceRef !== view) {
+                    surfaceRef = view
+                    player.attach(view)
+                }
             },
             modifier = Modifier.fillMaxSize(),
         )
@@ -215,8 +219,10 @@ fun FloatingVideoOverlay(
                     }
                 },
                 update = { view ->
-                    surfaceRef = view
-                    player.attach(view)
+                    if (surfaceRef !== view) {
+                        surfaceRef = view
+                        player.attach(view)
+                    }
                 },
                 modifier = Modifier.fillMaxSize(),
             )
@@ -234,46 +240,66 @@ fun FloatingVideoOverlay(
                     .align(Alignment.BottomCenter)
                     .fillMaxWidth()
                     .background(Color.Black.copy(alpha = 0.72f))
-                    .padding(horizontal = 8.dp, vertical = 4.dp),
+                    .padding(horizontal = 4.dp, vertical = 2.dp),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Text(
-                    text = if (playback.playing) "❚❚" else "▶",
-                    color = Color.White,
-                    style = MaterialTheme.typography.labelSmall,
+                Box(
                     modifier = Modifier
+                        .defaultMinSize(minWidth = 36.dp, minHeight = 32.dp)
                         .semantics { contentDescription = if (playback.playing) "pause video" else "play video" }
-                        .clickable(onClick = onTogglePlay)
+                        .clickable(role = Role.Button, onClick = onTogglePlay)
                         .padding(horizontal = 4.dp, vertical = 2.dp),
-                )
-                Text(
-                    text = "open",
-                    color = Accent,
-                    style = MaterialTheme.typography.labelSmall,
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        text = if (playback.playing) "❚❚" else "▶",
+                        color = Color.White,
+                        style = MaterialTheme.typography.labelSmall,
+                    )
+                }
+                Box(
                     modifier = Modifier
+                        .defaultMinSize(minWidth = 36.dp, minHeight = 32.dp)
                         .semantics { contentDescription = "expand video" }
-                        .clickable(onClick = onExpand)
+                        .clickable(role = Role.Button, onClick = onExpand)
                         .padding(horizontal = 4.dp, vertical = 2.dp),
-                )
-                Text(
-                    text = "pip",
-                    color = Color.White,
-                    style = MaterialTheme.typography.labelSmall,
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        text = "open",
+                        color = Accent,
+                        style = MaterialTheme.typography.labelSmall,
+                    )
+                }
+                Box(
                     modifier = Modifier
+                        .defaultMinSize(minWidth = 36.dp, minHeight = 32.dp)
                         .semantics { contentDescription = "picture in picture" }
-                        .clickable(onClick = onPip)
+                        .clickable(role = Role.Button, onClick = onPip)
                         .padding(horizontal = 4.dp, vertical = 2.dp),
-                )
-                Text(
-                    text = "×",
-                    color = Color.White,
-                    style = MaterialTheme.typography.labelSmall,
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        text = "pip",
+                        color = Color.White,
+                        style = MaterialTheme.typography.labelSmall,
+                    )
+                }
+                Box(
                     modifier = Modifier
+                        .defaultMinSize(minWidth = 36.dp, minHeight = 32.dp)
                         .semantics { contentDescription = "close floating video" }
-                        .clickable(onClick = onClose)
+                        .clickable(role = Role.Button, onClick = onClose)
                         .padding(horizontal = 4.dp, vertical = 2.dp),
-                )
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        text = "×",
+                        color = Color.White,
+                        style = MaterialTheme.typography.labelSmall,
+                    )
+                }
             }
         }
     }

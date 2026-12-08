@@ -247,7 +247,18 @@ public struct BuilderTheme: Equatable {
         case (.ios, .light): base = iosLight
         case (.ios, .dark): base = iosDark
         }
-        let customAccent = ThemeCore.parseHexRgb(accentHex).map { Color(hex: $0) }
+        let customRgb = ThemeCore.parseHexRgb(accentHex)
+        let customAccent = customRgb.map { Color(hex: $0) }
+        let resolvedOnAccent: Color
+        if let rgb = customRgb {
+            let r = Double((rgb >> 16) & 0xFF) / 255.0
+            let g = Double((rgb >> 8) & 0xFF) / 255.0
+            let b = Double(rgb & 0xFF) / 255.0
+            let luminance = 0.299 * r + 0.587 * g + 0.114 * b
+            resolvedOnAccent = luminance > 0.6 ? Color(hex: 0x0B0B0B) : Color.white
+        } else {
+            resolvedOnAccent = base.onAccent
+        }
         let legacyFont = (legacyFontStyle ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         let mono = theme == .cyberpunk || legacyFont == "mono" || legacyFont == "monospace"
         return BuilderTheme(
@@ -263,7 +274,7 @@ public struct BuilderTheme: Equatable {
             muted: base.muted,
             line: base.line,
             accent: customAccent ?? base.accent,
-            onAccent: base.onAccent,
+            onAccent: resolvedOnAccent,
             secondaryContainer: base.secondaryContainer,
             onSecondaryContainer: base.onSecondaryContainer,
             up: base.up,

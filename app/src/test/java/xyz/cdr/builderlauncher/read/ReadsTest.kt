@@ -370,6 +370,40 @@ class ReadsTest {
         assertNull(ReadSpeaker.parseUtteranceId("bad"))
     }
 
+    @Test
+    fun publicUrlBlocksExpandedSsrfTargets() {
+        val blocked = listOf(
+            "https://localhost./a",
+            "https://foo.localhost/a",
+            "https://printer.local/a",
+            "https://printer.local./a",
+            "https://service.internal/a",
+            "https://metadata.google.internal./a",
+            "http://127.0.0.2/a",
+            "http://127.255.255.254/a",
+            "http://0.0.0.0/a",
+            "http://0.1.2.3/a",
+            "http://100.64.0.1/a",
+            "http://100.127.255.254/a",
+            "http://198.18.0.1/a",
+            "http://198.19.255.254/a",
+            "http://224.0.0.1/a",
+            "http://240.0.0.1/a",
+            "http://[::1]/a",
+            "http://[fc00::1]/a",
+            "http://[::ffff:127.0.0.1]/a",
+            "http://0177.0.0.1/a",
+            "http://2130706433/a",
+        )
+        for (url in blocked) {
+            assertNull("Expected SSRF block for $url", Reads.publicUri(url))
+        }
+        assertEquals("https://example.com/a", Reads.normalizeUrl("https://example.com./a"))
+        assertEquals("http://100.63.0.1/a", Reads.normalizeUrl("http://100.63.0.1/a"))
+        assertEquals("http://100.128.0.1/a", Reads.normalizeUrl("http://100.128.0.1/a"))
+        assertEquals("http://198.20.0.1/a", Reads.normalizeUrl("http://198.20.0.1/a"))
+    }
+
     private fun article(id: String, title: String = id, text: String = "body", addedAt: Long = 0) =
         ReadArticle(id = id, url = "https://example.com/$id", title = title, publication = "Example", text = text, addedAt = addedAt)
 }

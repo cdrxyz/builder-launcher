@@ -26,6 +26,8 @@ struct ParsedTimer {
 
 QString newId(qint64 now);
 bool signupCodeOpens(const QString &code);
+QString sanitizeArticleCacheId(const QString &articleId);
+QString formatPlaybackSeconds(qint64 seconds);
 
 QJsonObject addTask(QJsonObject doc, const QString &text, qint64 now);
 QJsonObject toggleTask(QJsonObject doc, const QString &id, qint64 now);
@@ -38,6 +40,7 @@ QJsonObject deleteItem(QJsonObject doc, const QString &id, qint64 now);
 QJsonObject moveOpenTask(QJsonObject doc, int from, int to, qint64 now);
 QJsonObject moveNotes(QJsonObject doc, int from, int to, qint64 now);
 QJsonObject moveWatch(QJsonObject doc, int from, int to, qint64 now);
+QJsonObject addTicker(QJsonObject doc, const QString &symbol, const QString &name, const QString &exchange, qint64 now);
 QJsonObject addNote(QJsonObject doc, const QString &title, qint64 now);
 
 QVector<QJsonObject> openTodos(const QJsonObject &doc);
@@ -110,6 +113,14 @@ QString savedVideoId(const QString &raw);
 QString slashCommand(const QString &query);
 QStringList slashNames();
 QJsonArray parseFeedEpisodes(const QByteArray &xml, const QString &feedUrl);
+
+struct OpmlPodcast {
+    QString title;
+    QString feedUrl;
+};
+
+QVector<OpmlPodcast> parsePodcastOpml(const QString &xml);
+QString exportPodcastOpml(const QJsonObject &doc);
 
 // Shows with no episodes always need a fetch. A show that already has episodes
 // is fetched again once lastCheckedAt is missing or older than staleMs. The
@@ -281,6 +292,8 @@ struct StockHit {
 bool stockLooksLikeSymbol(const QString &query);
 // Quotes from /api/yahoo/search, in Yahoo's order, with duplicate symbols dropped.
 QVector<StockHit> stockHitsFromYahoo(const QJsonObject &body, int limit = 8);
+QString exportWatchlistCsv(const QJsonObject &doc);
+QVector<StockHit> parseWatchlistCsv(const QString &raw);
 
 // What the top bar is allowed to show. Titles are plain text: a task body is
 // untrusted, and the bar paints it in a process that treats rich text as markup.

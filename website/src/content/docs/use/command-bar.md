@@ -8,7 +8,7 @@ description: Type at the bottom of home. Tap > for the prefix menu. Hardware key
 The prompt is always at the bottom. On a slab phone the software keyboard stays open under the bar. On hardware keys it stays out of the way.
 
 - Type, then **Enter** / Go.
-- **D-pad right** opens the [hub](hub/). **D-pad left** opens [podcasts](podcasts/).
+- **D-pad right** opens the [hub](../hub/). **D-pad left** opens [podcasts](../podcasts/).
 - Tap the prompt glyph (`>`) to open the prefix menu. The glyph is a large tap target so it does not steal taps into the field. On home, that menu and the `/` slash list hide todos and pinned apps so the list can use the space. Typing in default `>` mode to filter apps also hides todos so more matches fit. Both lists scroll when they do not fit. Math-shaped input (`2+2`, `12*`, `sqrt(9)`, `5000*.05`) stays calculator on home, including while you are still typing the number. A keyboard space after a period is removed in `>` mode so decimals stay as typed. ALL-CAPS tickers (`AAPL`) and symbols with an exchange or class (`OBE.TO`, `BRK.B`, `BTC-USD`) switch to `$` when no app matches. Otherwise, three more unmatched characters switch the bar to `-` task mode with the same text. An equation that already switched returns to the calculator.
 
 The **glyph holds the prefix**. The field stays empty so `$` mode is the prompt, not text in the box.
@@ -32,4 +32,4 @@ Software keyboards keep autocorrect **off** in default `>` mode so live calculat
 
 Picking **ask AI** keeps you on the current screen. The dedicated chat screen opens only after you submit a question, with the same bar at the bottom. `/ai` in the slash menu opens that screen immediately so you can switch providers or open history without asking first.
 
-On hardware QWERTY, auto mode hides the software keyboard so the bar sits next to the keys. See [Keyboard](../configure/keyboard/).
+On hardware QWERTY, auto mode hides the software keyboard so the bar sits next to the keys. See [Keyboard](../../configure/keyboard/).

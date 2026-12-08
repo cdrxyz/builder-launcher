@@ -32,6 +32,9 @@ void printUsage(FILE *stream) {
                  "Options:\n"
                  "  --demo                Run with sample data (does not touch live socket)\n"
                  "  --resident            Start hidden in the background for the bar\n"
+                 "  --theme NAME          Set UI theme (cyberpunk, minimal, material, ios)\n"
+                 "  --tone TONE           Set UI tone (dark, light)\n"
+                 "  --page PAGE           Open directly on PAGE (home, tasks, notes, clock, ...)\n"
                  "  --screenshot PATH     Grab a screenshot to PATH and exit\n"
                  "  -h, --help            Show this help and exit\n"
                  "  -v, --version         Show version and exit\n");
@@ -87,15 +90,30 @@ int main(int argc, char *argv[]) {
             screenshotPath = args.at(++i);
             continue;
         }
-        if (arg == QLatin1String("--theme") && i + 1 < args.size()) {
+        if (arg == QLatin1String("--theme")) {
+            if (i + 1 >= args.size() || args.at(i + 1).isEmpty()) {
+                std::fprintf(stderr, "builder-launcher: --theme requires a theme name\n");
+                printUsage(stderr);
+                return 2;
+            }
             cliTheme = args.at(++i);
             continue;
         }
-        if (arg == QLatin1String("--tone") && i + 1 < args.size()) {
+        if (arg == QLatin1String("--tone")) {
+            if (i + 1 >= args.size() || args.at(i + 1).isEmpty()) {
+                std::fprintf(stderr, "builder-launcher: --tone requires dark or light\n");
+                printUsage(stderr);
+                return 2;
+            }
             cliTone = args.at(++i);
             continue;
         }
-        if (arg == QLatin1String("--page") && i + 1 < args.size()) {
+        if (arg == QLatin1String("--page")) {
+            if (i + 1 >= args.size() || args.at(i + 1).isEmpty()) {
+                std::fprintf(stderr, "builder-launcher: --page requires a page name\n");
+                printUsage(stderr);
+                return 2;
+            }
             cliPage = args.at(++i);
             continue;
         }
@@ -116,10 +134,17 @@ int main(int argc, char *argv[]) {
         probe.setApplicationName(QStringLiteral("builder-launcher"));
         probe.setOrganizationName(QStringLiteral("cdr"));
         if (barDeskListening()) {
+            if (!cliTheme.isEmpty())
+                sendBarCommand({QStringLiteral("theme"), cliTheme});
+            if (!cliTone.isEmpty())
+                sendBarCommand({QStringLiteral("tone"), cliTone});
             if (resident)
                 return 0;
-            if (command == QLatin1String("tasks"))
-                return sendBarCommand({QStringLiteral("open"), QStringLiteral("tasks")});
+            const QString targetPage = !cliPage.isEmpty() ? cliPage
+                : command == QLatin1String("tasks")       ? QStringLiteral("tasks")
+                                                          : QString();
+            if (!targetPage.isEmpty())
+                return sendBarCommand({QStringLiteral("open"), targetPage});
             return sendBarCommand({QStringLiteral("open")});
         }
     }

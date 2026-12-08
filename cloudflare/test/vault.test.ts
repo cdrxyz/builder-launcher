@@ -219,3 +219,28 @@ test('putVault normalizes quoted httpEtag fallback when raw etag is absent', asy
 	assert.equal(body.revision, 2);
 	assert.deepEqual(onlyIfCalls, [{ etagMatches: 'quoted456' }]);
 });
+
+test('putVault rejects oversized Content-Length before reading and checks UTF-8 byte size for D1', async () => {
+	const { db, token } = await setupUser();
+	const oversized = new Request('https://builder.cdr.xyz/api/vault', {
+		method: 'PUT',
+		headers: {
+			authorization: `Bearer ${token}`,
+			'content-type': 'application/json',
+			'content-length': String(40_000_000),
+		},
+		body: JSON.stringify({ document: { version: 1, exportedAt: 1, items: [] } }),
+	});
+	const res413 = await handleVault(oversized, new URL(oversized.url), { DB: d1(db) });
+	assert.equal(res413?.status, 413);
+
+	// 700,000 CJK chars = 700,000 UTF-16 code units (< 1.8M) but ~2.1 MB in UTF-8 (> MAX_D1_DOC).
+	const bigUtf8 = '漢'.repeat(700_000);
+	const utf8Req = putReq(token, {
+		version: 1,
+		exportedAt: 10,
+		items: [{ id: 'n1', kind: 'note', text: bigUtf8, createdAt: 10, updatedAt: 10 }],
+	});
+	const resUtf8 = await handleVault(utf8Req, new URL(utf8Req.url), { DB: d1(db) });
+	assert.equal(resUtf8?.status, 413);
+});
