@@ -84,6 +84,6 @@ is the offline fallback when you cannot run Gradle. Do not commit `*-ai.png` dra
 | `home-theme-material.png` | `homeThemeMaterial` |
 | `home-theme-ios.png` | `homeThemeIos` |
 
-Theme comparison lives on [Themes](../configure/themes/).
+Theme comparison lives on [Themes](../../configure/themes/).
 
 PRs that change UI must include screenshots in the PR body (see `.github/pull_request_template.md`).

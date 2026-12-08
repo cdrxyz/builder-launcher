@@ -11,7 +11,7 @@ Prefix `-`. Example: `-buy milk`. From default `>` mode, typing with no app matc
 - Long tasks wrap in the bar on home and on the tasks page after they no longer fit on one line. Enter still saves.
 
 ![A long task wrapping in the home command bar](../../../assets/screenshots/home-todo-wrap.png)
-- Home shows **open** todos, up to the count in [settings](../configure/settings/) (default 3). `0` hides them on home.
+- Home shows **open** todos, up to the count in [settings](../../configure/settings/) (default 3). `0` hides them on home.
 - Tap a line on home to complete it. The line strikes through, then fades after a second and moves to the top of completed on the tasks page. On the tasks page, the checkbox completes or reopens; tap a done line to reopen it.
 - `… more tasks >` is always on home and opens the full list.
 

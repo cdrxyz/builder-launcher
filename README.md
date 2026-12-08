@@ -8,9 +8,9 @@ A simple Android launcher for builders who want to be deliberate with their phon
 
 Manual: [Builder Launcher docs](https://cdrxyz.github.io/builder-launcher/) (Starlight on GitHub Pages). Source lives in `website/`.
 
-The home screen is a command bar, not an icon grid. Works on ordinary slab phones and hardware-keyboard devices such as the Unihertz Titan 2 Elite. Settings can switch the same screens between `cyberpunk`, `plain`, Material, and iOS chrome.
+The home screen is a command bar, not an icon grid. Works on ordinary slab phones and hardware-keyboard devices such as the Unihertz Titan 2 Elite, with synced native companion apps for **iOS** and **Omarchy Linux** plus the **[web PWA](https://builder.cdr.xyz)**. Settings can switch the same screens between `cyberpunk`, Minimal OS (`plain` — Minimal Phone 2 chrome with pure OLED black or warm e-ink paper, vermilion coral accent, Peek Widget, 24-dot hourly Activity Bar, and 4-tile Quick-Action bar), `material` (Material 3), and `ios` chrome.
 
-AI stays optional and private: point `?` at your own Hermes instance, or sign in to xAI / OpenAI / Anthropic (API key still works as a fallback). Tokens never leave the device except as a Bearer token to the provider you chose.
+AI stays optional and private: point `?` at your own Hermes instance (direct LAN/Tailscale connections from Android, iOS, and Omarchy), or sign in to xAI / OpenAI / Anthropic (API key still works as a fallback). Tokens never leave the device except as a Bearer token to the provider you chose.
 
 <p align="center">
   <img src="docs/screenshots/home.png" alt="Home: analog clock, next calendar event, weather on the left, headphones mark, command bar" width="240" />
@@ -82,6 +82,16 @@ omarchy-pkg-add base-devel qt6-base qt6-declarative qt6-multimedia qt6-svg qt6-w
 
 Full steps: [omarchy/README.md](omarchy/README.md). The manual page is [Omarchy](https://cdrxyz.github.io/builder-launcher/start/omarchy/).
 
+## iOS (Feather unsigned IPA)
+
+A native SwiftUI companion app for iPhone and iPad (iOS 17.0+) lives in [`ios/`](ios/README.md) and shares the same account sync, encrypted `BLB1` S3 backup, native Picture-in-Picture (`AVPictureInPictureController`) videos, background audio, and direct LAN/Tailscale Hermes connections.
+
+1. Download **`BuilderLauncher-unsigned.ipa`** from the [`ios-latest` GitHub Release](https://github.com/cdrxyz/builder-launcher/releases/tag/ios-latest).
+2. Open **Feather** → **Library** → **`+`** → import `BuilderLauncher-unsigned.ipa`, sign with your certificate, and tap **Install**.
+3. Also compatible with **SideStore**, **AltStore**, and **TrollStore**.
+
+Full steps: [ios/README.md](ios/README.md). The manual page is [iOS](https://cdrxyz.github.io/builder-launcher/start/ios/).
+
 ## Commands
 
 Type on the home screen, then Enter.
@@ -98,12 +108,13 @@ Type on the home screen, then Enter.
 | `$` | `$AAPL` or `$ apple` | Search and add a ticker to the stocks list |
 | | `stocks` | Open all stocks. App search shows `… all stocks >` |
 | | `podcasts` | Open all podcasts. App search shows `… all podcasts >` |
-| | `articles` | Open saved articles. Paste a URL, then `1` opens the player |
+| | `articles` | Open saved articles. Paste a URL, then `1` opens the player with synced speech & Retry |
+| | `videos` | Open saved videos. Paste a YouTube video or channel URL (`@handle` / `/channel/UC...`), or search YouTube ad-free with HD quality, CC captions, SponsorBlock, channel feeds, floating mini-player, system PiP, and offline downloads |
 | `?` | `?` then write, Enter | Write on home (bar stays at the bottom, one line until it wraps). Submit opens full-screen AI chat with the same bar at the bottom. Markdown answers (tables, lists, code). `<` home; tap the provider mark to open Grok/ChatGPT/Claude/Hermes with the prompt; long-press it to switch providers; history icon lists past chats with a date and delete |
-| `/` | `/` then pick `settings` | Slash commands listed above the bar (ai, apps, articles, clock, habits, help, hub, notes, podcasts, settings, stocks, usage, weather) |
+| `/` | `/` then pick `settings` | Slash commands listed above the bar (ai, apps, articles, clock, habits, help, hub, notes, podcasts, settings, stocks, usage, videos, weather) |
 | (none) | `Termux` | Search and launch apps. Tap a match to open it |
 | | `pin Termux` / `unpin Termux` | Filter by the name after `pin` or `unpin`; tap a match to pin or unpin. Names on home; icons if settings says so. Pin time (off by default) shows `30m (17%)` beside names, or `30m` then `17%` under icons |
-| | `hub` / `notes` / `apps` / `stocks` / `podcasts` / `articles` / `clock` / `weather` / `settings` / `help` / `ai` / `habits` | Built-ins. Screen time is `/usage`. Habits are `/habits` |
+| | `hub` / `notes` / `apps` / `stocks` / `podcasts` / `articles` / `videos` / `clock` / `weather` / `settings` / `help` / `ai` / `habits` | Built-ins. Screen time is `/usage`. Habits are `/habits` |
 
 Swipe up to Home (or the Home button) while already in the launcher returns to this home screen. Home from another app restores the last launcher page (tasks, hub, notes, and so on). Back from an inner page returns home; Back on home resets the command bar to normal `>` mode.
 
@@ -128,9 +139,13 @@ OAuth tokens are stored in encrypted prefs on the device and refreshed automatic
 
 Nothing is sent anywhere until you submit a question. No analytics.
 
+## Videos (NewPipe-class YouTube)
+
+Type `videos` or `/videos` to search YouTube ad-free, paste a video URL, or subscribe to channels (`youtube.com/@handle` / `/channel/UC...`) with an Atom RSS Channel Feed. Playback supports adaptive HD quality (`1080p`/`720p`/`480p`/`360p` and `Audio only`), speed (`0.8×`–`2×`), clickable chapters, closed captions (**CC** overlay & language picker), **SponsorBlock** auto-skip, draggable in-app floating mini-player, system Picture-in-Picture (Android PiP, native iOS `AVPictureInPictureController`, browser PiP, and Omarchy always-on-top pop-out window), optional Piped resolver fallback, offline downloads (Android, iOS, Omarchy), and synced resume progress across all devices.
+
 ## Backup
 
-Settings → **… backup >**. Preferred: a builder.cdr.xyz account (email + password) for two-way sync with the [web app](https://builder.cdr.xyz). Optional S3-compatible snapshot (R2, AWS, B2, MinIO): endpoint, bucket, access key, secret key, encryption key. Frequency `auto` (default) / `off` / `daily` / `weekly`. Auto uploads a few seconds after a local change, and while a podcast is playing, and pulls every 5 minutes while the launcher is open. Encrypted on the phone before S3 upload. Restore/sync merges or replaces local todos, notes, chats, pins, stocks, podcasts, alarms, and settings. **Include AI credentials** is off by default. When on, the current API key and OAuth tokens are in the snapshot so `?` works at [builder.cdr.xyz](https://builder.cdr.xyz). **Share unencrypted JSON** uses the Android share sheet (email, Signal, another program).
+Settings → **… backup >**. Preferred: a builder.cdr.xyz account (email + password) for two-way sync across Android, [web](https://builder.cdr.xyz), iOS, and Omarchy. Optional end-to-end encrypted `BLB1` S3 snapshot (R2, AWS, B2, MinIO — byte-compatible across Android, Web, iOS, and Omarchy): endpoint, bucket, access key, secret key, encryption key. Frequency `auto` (default) / `off` / `daily` / `weekly`. Auto uploads a few seconds after a local change, and while a podcast is playing, and pulls every 5 minutes while the launcher is open. Encrypted locally before S3 upload; S3 keys never sync into the vault. Restore/sync merges or replaces local todos, notes, chats, pins, stocks, podcasts, articles, videos, alarms, and settings. **Include AI credentials** is off by default. When on, the current API key and OAuth tokens are in the snapshot so `?` works across devices. **Share unencrypted JSON** uses the Android share sheet (email, Signal, another program).
 
 ## Keyboard phones
 

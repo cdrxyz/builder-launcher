@@ -7,7 +7,7 @@ description: City autocomplete, no GPS required. Metric or imperial on the home 
 
 1. Settings → **Weather location**.
 2. Type a city (placeholder is New York). Pick a match from geocoding suggestions.
-3. Home shows a condition icon over the temperature between the clock and the ticker. Tap that mark for the [full forecast](../use/weather/).
+3. Home shows a condition icon over the temperature between the clock and the ticker. Tap that mark for the [full forecast](../../use/weather/).
 
 ![Weather mark between the clock and ticker on home](../../../assets/screenshots/home.png)
 

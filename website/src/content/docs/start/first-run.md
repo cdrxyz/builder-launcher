@@ -14,4 +14,4 @@ description: What to do the first time Builder Launcher opens.
 
 The command bar always sits at the bottom. On a slab phone the software keyboard stays open. On a hardware QWERTY (auto or hardware mode) it stays out of the way.
 
-Next: [Home](../use/home/) and [Commands](../use/commands/).
+Next: [Home](../../use/home/) and [Commands](../../use/commands/).
