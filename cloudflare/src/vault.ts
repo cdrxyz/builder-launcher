@@ -1,14 +1,20 @@
-import { currentUser, writeAudit, clientIp } from './auth.ts';
-import { jsonError } from './safe.ts';
+import { currentUser, rateLimit, writeAudit, clientIp } from './auth.ts';
+import { jsonError, readBoundedBytes } from './safe.ts';
 import { mergeDocs, roundStamps, slimDoc } from '../../website/public/web/merge.js';
 
 export type VaultEnv = { DB: D1Database; VAULT?: R2Bucket };
 
 /** Uncompressed JSON after dropping podcast show notes. R2 holds the blob. */
 export const MAX_DOC = 25_000_000;
+/** Upper bound on raw HTTP PUT body before compacting to prevent unbounded allocation. */
+const MAX_VAULT_REQUEST_BYTES = MAX_DOC + 5_000_000;
 /** D1 row cap is 2 MB. Used only when R2 is not bound. */
 const MAX_D1_DOC = 1_800_000;
 const MAX_CONFLICT_RETRIES = 3;
+
+function utf8Bytes(text: string): number {
+	return new TextEncoder().encode(text).byteLength;
+}
 
 /**
  * R2's `etag` is the raw value used by `onlyIf.etagMatches`; `httpEtag` is the
@@ -29,8 +35,16 @@ export async function handleVault(request: Request, url: URL, env: VaultEnv): Pr
 	if (url.pathname !== '/api/vault') return null;
 	const user = await currentUser(request, env);
 	if (!user) return jsonError('Not signed in', 401);
-	if (request.method === 'GET') return getVault(env, user.id);
-	if (request.method === 'PUT') return putVault(request, env, user.id);
+	if (request.method === 'GET') {
+		const limited = await rateLimit(env.DB, `vault-get:${user.id}`, 300, 60 * 60);
+		if (limited) return limited;
+		return getVault(env, user.id);
+	}
+	if (request.method === 'PUT') {
+		const limited = await rateLimit(env.DB, `vault-put:${user.id}`, 120, 60 * 60);
+		if (limited) return limited;
+		return putVault(request, env, user.id);
+	}
 	return jsonError('Method not allowed', 405);
 }
 
@@ -51,9 +65,14 @@ async function getVault(env: VaultEnv, userId: string): Promise<Response> {
 }
 
 async function putVault(request: Request, env: VaultEnv, userId: string): Promise<Response> {
+	const rawBytes = await readBoundedBytes(request, MAX_VAULT_REQUEST_BYTES);
+	if (!rawBytes) {
+		const declared = Number(request.headers.get('content-length') || 0);
+		return jsonError(tooLarge(Number.isFinite(declared) && declared > 0 ? declared : MAX_VAULT_REQUEST_BYTES), 413);
+	}
 	let raw: Record<string, unknown>;
 	try {
-		raw = (await request.json()) as Record<string, unknown>;
+		raw = JSON.parse(new TextDecoder().decode(rawBytes)) as Record<string, unknown>;
 	} catch {
 		return jsonError('JSON body required');
 	}
@@ -63,7 +82,8 @@ async function putVault(request: Request, env: VaultEnv, userId: string): Promis
 	}
 	const slimmed = slimDoc(incoming);
 	const encoded = JSON.stringify(slimmed);
-	if (encoded.length > MAX_DOC) return jsonError(tooLarge(encoded.length), 413);
+	const encodedBytes = utf8Bytes(encoded);
+	if (encodedBytes > MAX_DOC) return jsonError(tooLarge(encodedBytes), 413);
 
 	for (let attempt = 0; attempt < MAX_CONFLICT_RETRIES; attempt++) {
 		const existing = await env.DB.prepare('SELECT revision, document FROM vaults WHERE user_id = ?')
@@ -73,8 +93,9 @@ async function putVault(request: Request, env: VaultEnv, userId: string): Promis
 		if (existing && !previous) return jsonError('Could not read the saved snapshot. Nothing was replaced.', 409);
 		const merged = slimDoc(previous ? mergeDocs(previous, slimmed) : slimmed);
 		const next = JSON.stringify(merged);
-		if (next.length > MAX_DOC) return jsonError(tooLarge(next.length), 413);
-		if (!env.VAULT && next.length > MAX_D1_DOC) return jsonError(tooLarge(next.length), 413);
+		const nextBytes = utf8Bytes(next);
+		if (nextBytes > MAX_DOC) return jsonError(tooLarge(nextBytes), 413);
+		if (!env.VAULT && nextBytes > MAX_D1_DOC) return jsonError(tooLarge(nextBytes), 413);
 
 		const prevRev = existing?.revision || 0;
 		const revision = prevRev + 1;

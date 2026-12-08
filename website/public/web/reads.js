@@ -6,8 +6,42 @@ export const WPM = 160;
 const FNV_OFFSET = 0xcbf29ce484222325n;
 const FNV_PRIME = 0x100000001b3n;
 const FNV_MASK = 0xffffffffffffffffn;
-const PRIVATE =
-	/^(localhost|127\.\d+\.\d+\.\d+|0\.\d+\.\d+\.\d+|10\.\d+\.\d+\.\d+|100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.\d+\.\d+|192\.168\.\d+\.\d+|172\.(1[6-9]|2\d|3[0-1])\.\d+\.\d+|169\.254\.\d+\.\d+|.*\.local|metadata\.google\.internal)$/i;
+function isPrivateHost(rawHost) {
+	const host = String(rawHost || '').toLowerCase().replace(/\.+$/, '');
+	if (
+		!host ||
+		host === 'localhost' ||
+		host.endsWith('.localhost') ||
+		host.endsWith('.local') ||
+		host.endsWith('.internal')
+	) {
+		return true;
+	}
+	if (host.includes(':') || host.startsWith('[') || host.endsWith(']')) return true;
+	const parts = host.split('.');
+	if (parts.length === 4 && parts.every((part) => /^(?:0|[1-9]\d*)$/.test(part))) {
+		const nums = parts.map(Number);
+		if (nums.some((n) => n < 0 || n > 255)) return true;
+		const [a, b, c] = nums;
+		if (
+			a === 0 ||
+			a === 10 ||
+			(a === 100 && b >= 64 && b <= 127) ||
+			a === 127 ||
+			(a === 169 && b === 254) ||
+			(a === 172 && b >= 16 && b <= 31) ||
+			(a === 192 && b === 0 && c === 0) ||
+			(a === 192 && b === 168) ||
+			(a === 198 && (b === 18 || b === 19)) ||
+			a >= 224
+		) {
+			return true;
+		}
+		return false;
+	}
+	if (/^(?:0x[0-9a-f]+|\d+)$/i.test(parts[parts.length - 1])) return true;
+	return false;
+}
 
 export function fnv1a64(text) {
 	let hash = FNV_OFFSET;
@@ -33,8 +67,7 @@ export function publicUrl(raw) {
 	}
 	if (url.protocol !== 'https:' && url.protocol !== 'http:') return null;
 	if (url.username || url.password) return null;
-	const host = url.hostname.toLowerCase();
-	if (host.includes(':') || PRIVATE.test(host)) return null;
+	if (isPrivateHost(url.hostname)) return null;
 	return url;
 }
 

@@ -4,6 +4,10 @@ export function signupCodeOpens(code) {
 	return String(code || '').trim().toLowerCase() === SIGNUP_CODE;
 }
 
+export function canSubmitSignupCode(code) {
+	return String(code || '').trim().length > 0;
+}
+
 export const OVERWRITE_WARNING =
 	'S3 pull or signing into a different account will overwrite any local data on this device (todos, notes, chats, pins, stocks, podcasts, articles, alarms, and settings). Signing into the same account or from an anonymous device merges local data. OAuth tokens on this device stay unless the snapshot includes them. Continue?';
 

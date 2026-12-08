@@ -2,8 +2,9 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import { DatabaseSync } from 'node:sqlite';
-import { handleAuth } from '../src/auth.ts';
+import { handleAuth, signupCodeOpens } from '../src/auth.ts';
 import { hashPassword, isValidEmail, isValidPassword, verifyPassword } from '../src/crypto.ts';
+import { canSubmitSignupCode } from '../../website/public/web/account.js';
 
 test('argon2id round trip', async () => {
 	const stored = await hashPassword('correct horse');
@@ -89,6 +90,72 @@ test('a refresh token mints a new session after the access token expires', async
 	assert.equal(dead.status, 401);
 });
 
+test('refresh token rotation is atomic under concurrent reuse', async () => {
+	const db = new DatabaseSync(':memory:');
+	db.exec(readFileSync(new URL('../schema.sql', import.meta.url), 'utf8'));
+	const env = { DB: d1(db) };
+	const passwordHash = await hashPassword('longenough');
+	db.prepare('INSERT INTO users (id, email, password_hash) VALUES (?, ?, ?)').run('user-1', 'race@b.co', passwordHash);
+	const created = await (
+		await handleAuth(
+			jsonRequest('/api/auth/login', { email: 'race@b.co', password: 'longenough' }),
+			new URL('https://builder.cdr.xyz/api/auth/login'),
+			env,
+		)
+	).json();
+	const [r1, r2] = await Promise.all([
+		handleAuth(jsonRequest('/api/auth/refresh', { refreshToken: created.refreshToken }), new URL('https://builder.cdr.xyz/api/auth/refresh'), env),
+		handleAuth(jsonRequest('/api/auth/refresh', { refreshToken: created.refreshToken }), new URL('https://builder.cdr.xyz/api/auth/refresh'), env),
+	]);
+	const statuses = [r1.status, r2.status].sort((a, b) => a - b);
+	assert.deepEqual(statuses, [200, 401]);
+	const remaining = db.prepare('SELECT COUNT(*) AS n FROM refresh_tokens').get().n;
+	assert.equal(remaining, 1);
+});
+
+test('empty SIGNUP_CODE closes signup instead of falling back to timetobuild', async () => {
+	assert.equal(signupCodeOpens('timetobuild', undefined), true);
+	assert.equal(signupCodeOpens('timetobuild', ''), false);
+	assert.equal(signupCodeOpens('timetobuild', '   '), false);
+	assert.equal(signupCodeOpens('custom-invite', 'custom-invite'), true);
+	assert.equal(canSubmitSignupCode('custom-invite'), true);
+	assert.equal(canSubmitSignupCode('   '), false);
+
+	const db = new DatabaseSync(':memory:');
+	db.exec(readFileSync(new URL('../schema.sql', import.meta.url), 'utf8'));
+	const env = { DB: d1(db), SIGNUP_CODE: '' };
+	const res = await handleAuth(
+		jsonRequest('/api/auth/signup', { email: 'closed@example.com', password: 'longenough', code: 'timetobuild' }),
+		new URL('https://builder.cdr.xyz/api/auth/signup'),
+		env,
+	);
+	assert.equal(res.status, 403);
+});
+
+test('login enforces per-email rate limit across distinct IPs', async () => {
+	const db = new DatabaseSync(':memory:');
+	db.exec(readFileSync(new URL('../schema.sql', import.meta.url), 'utf8'));
+	const env = { DB: d1(db) };
+	const passwordHash = await hashPassword('longenough');
+	db.prepare('INSERT INTO users (id, email, password_hash) VALUES (?, ?, ?)').run('user-1', 'target@b.co', passwordHash);
+	for (let i = 0; i < 10; i++) {
+		const req = new Request('https://builder.cdr.xyz/api/auth/login', {
+			method: 'POST',
+			headers: { 'content-type': 'application/json', 'cf-connecting-ip': `203.0.113.${i + 1}` },
+			body: JSON.stringify({ email: 'target@b.co', password: 'wrongpassword' }),
+		});
+		const res = await handleAuth(req, new URL(req.url), env);
+		assert.equal(res.status, 401);
+	}
+	const blockedReq = new Request('https://builder.cdr.xyz/api/auth/login', {
+		method: 'POST',
+		headers: { 'content-type': 'application/json', 'cf-connecting-ip': '203.0.113.99' },
+		body: JSON.stringify({ email: 'target@b.co', password: 'longenough' }),
+	});
+	const blocked = await handleAuth(blockedReq, new URL(blockedReq.url), env);
+	assert.equal(blocked.status, 429);
+});
+
 function jsonRequest(path, body) {
 	return new Request(`https://builder.cdr.xyz${path}`, {
 		method: 'POST',
@@ -111,8 +178,8 @@ function d1(db) {
 							return db.prepare(sql).get(...args) ?? null;
 						},
 						async run() {
-							db.prepare(sql).run(...args);
-							return { success: true };
+							const info = db.prepare(sql).run(...args);
+							return { success: true, meta: { changes: Number(info.changes ?? 0) } };
 						},
 					};
 				},

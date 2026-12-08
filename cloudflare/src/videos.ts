@@ -1,5 +1,5 @@
-import { currentUser, rateLimit } from './auth.ts';
-import { isSafeHttpsUrl, jsonError, readBoundedBytes, safeFetch } from './safe.ts';
+import { clientIp, currentUser, rateLimit } from './auth.ts';
+import { isSafeHttpsUrl, jsonError, readBoundedBytes, readBoundedText, safeFetch } from './safe.ts';
 import {
 	PLAYER_UA,
 	WEB_UA,
@@ -157,7 +157,7 @@ function safeResolverBase(raw: string | null): string {
 }
 
 async function gateVideosUser(request: Request, env: VideosEnv, bucket = 'videos', max = 60): Promise<Response | null> {
-	if (!env.DB) return null;
+	if (!env.DB) return jsonError('Account sync is not configured on this Worker', 503);
 	const user = await currentUser(request, { DB: env.DB });
 	if (!user) return jsonError('Not signed in', 401);
 	return rateLimit(env.DB, `${bucket}:${user.id}`, max, 60 * 60);
@@ -221,14 +221,19 @@ async function resolveVideo(request: Request, url: URL, env: VideosEnv): Promise
 				3,
 			);
 			if (res.ok) {
-				const data = await res.json();
-				const picked = parsePipedStreams(id, data);
-				if (picked.ok) {
-					return Response.json(await signPickedStreams(env, id, picked as PickedOk), {
-						headers: { 'cache-control': 'no-store' },
-					});
+				const raw = await readBoundedText(res, 2_000_000);
+				if (raw) {
+					const data = JSON.parse(raw);
+					const picked = parsePipedStreams(id, data);
+					if (picked.ok) {
+						return Response.json(await signPickedStreams(env, id, picked as PickedOk), {
+							headers: { 'cache-control': 'no-store' },
+						});
+					}
+					if (picked.reason) last = publicVideoError(picked.reason);
 				}
-				if (picked.reason) last = publicVideoError(picked.reason);
+			} else {
+				try { await res.body?.cancel(); } catch { /* ignore */ }
 			}
 		} catch {
 			// Fall through to returning last error.
@@ -280,9 +285,14 @@ async function searchVideos(request: Request, url: URL, env: VideosEnv): Promise
 				3,
 			);
 			if (res.ok) {
-				const data = await res.json();
-				const results = parsePipedSearch(data);
-				return Response.json({ results }, { headers: { 'cache-control': 'no-store' } });
+				const raw = await readBoundedText(res, 2_000_000);
+				if (raw) {
+					const data = JSON.parse(raw);
+					const results = parsePipedSearch(data);
+					return Response.json({ results }, { headers: { 'cache-control': 'no-store' } });
+				}
+			} else {
+				try { await res.body?.cancel(); } catch { /* ignore */ }
 			}
 		} catch {
 			// Fall through.
@@ -292,22 +302,26 @@ async function searchVideos(request: Request, url: URL, env: VideosEnv): Promise
 	return jsonError('Could not search videos.', 502);
 }
 
-async function streamAuthorized(request: Request, url: URL, env: VideosEnv): Promise<boolean> {
-	if (!env.DB) return true;
-	const user = await currentUser(request, { DB: env.DB });
-	if (user) return true;
+async function streamAuthorized(request: Request, url: URL, env: VideosEnv): Promise<Response | null> {
+	if (!env.DB) return jsonError('Account sync is not configured on this Worker', 503);
 	const kind = url.searchParams.get('kind') || '';
 	const id = url.searchParams.get('id') || '';
 	const src = url.searchParams.get('src') || '';
 	const exp = Number(url.searchParams.get('exp') || 0);
 	const sig = url.searchParams.get('sig') || '';
-	if (!kind || !id || !src || !sig || !Number.isFinite(exp) || exp < Math.floor(Date.now() / 1000)) return false;
+	if (!kind || !id || !src || !sig || !Number.isFinite(exp) || exp < Math.floor(Date.now() / 1000)) {
+		return jsonError('Not signed in', 401);
+	}
 	const expected = await signStream(await streamSecret(env), kind, id, src, exp);
-	return timingSafeEqualHex(sig, expected);
+	if (!timingSafeEqualHex(sig, expected)) return jsonError('Not signed in', 401);
+	const user = await currentUser(request, { DB: env.DB });
+	const key = user ? `videos-stream:${user.id}` : `videos-stream:ip:${clientIp(request) || 'anon'}`;
+	return rateLimit(env.DB, key, 600, 60 * 60);
 }
 
 async function streamVideo(request: Request, url: URL, env: VideosEnv): Promise<Response> {
-	if (!(await streamAuthorized(request, url, env))) return jsonError('Not signed in', 401);
+	const gated = await streamAuthorized(request, url, env);
+	if (gated) return gated;
 	const src = url.searchParams.get('src') || '';
 	if (!streamHostAllowed(src)) return jsonError('Stream host refused.', 403);
 	const headers = new Headers();
@@ -318,11 +332,18 @@ async function streamVideo(request: Request, url: URL, env: VideosEnv): Promise<
 	let upstream: Response | null = null;
 	try {
 		for (let hop = 0; hop < 4; hop++) {
-			const res = await fetch(current, {
-				headers,
-				redirect: 'manual',
-				signal: AbortSignal.timeout(20_000),
-			});
+			const controller = new AbortController();
+			const timer = setTimeout(() => controller.abort(), 20_000);
+			let res: Response;
+			try {
+				res = await fetch(current, {
+					headers,
+					redirect: 'manual',
+					signal: controller.signal,
+				});
+			} finally {
+				clearTimeout(timer);
+			}
 			if (res.status >= 300 && res.status < 400) {
 				const loc = res.headers.get('location');
 				try { await res.body?.cancel(); } catch { /* ignore */ }
@@ -397,7 +418,7 @@ async function fetchCaptions(request: Request, url: URL, env: VideosEnv): Promis
 			status: 200,
 			headers: {
 				'content-type': 'text/vtt; charset=utf-8',
-				'cache-control': 'public, max-age=3600',
+				'cache-control': 'private, max-age=3600',
 			},
 		});
 	} catch {
@@ -418,13 +439,14 @@ async function fetchSponsorBlock(request: Request, url: URL, env: VideosEnv): Pr
 			signal: AbortSignal.timeout(4_000),
 		});
 		if (!res.ok) {
-			return Response.json({ ok: true, segments: [] }, { headers: { 'cache-control': 'public, max-age=300' } });
+			try { await res.body?.cancel(); } catch { /* ignore */ }
+			return Response.json({ ok: true, segments: [] }, { headers: { 'cache-control': 'private, max-age=300' } });
 		}
-		const text = await res.text();
+		const text = (await readBoundedText(res, 1_000_000)) || '';
 		const segments = parseSponsorBlockSegments(text);
-		return Response.json({ ok: true, segments }, { headers: { 'cache-control': 'public, max-age=300' } });
+		return Response.json({ ok: true, segments }, { headers: { 'cache-control': 'private, max-age=300' } });
 	} catch {
-		return Response.json({ ok: true, segments: [] }, { headers: { 'cache-control': 'public, max-age=60' } });
+		return Response.json({ ok: true, segments: [] }, { headers: { 'cache-control': 'private, max-age=60' } });
 	}
 }
 
@@ -551,7 +573,7 @@ async function fetchChannel(request: Request, url: URL, env: VideosEnv): Promise
 				feedUrl: parsed.feedUrl || feedUrl,
 				videos: parsed.videos,
 			},
-			{ headers: { 'cache-control': 'public, max-age=300' } },
+			{ headers: { 'cache-control': 'private, max-age=300' } },
 		);
 	} catch {
 		return jsonError('Could not reach YouTube.', 502);

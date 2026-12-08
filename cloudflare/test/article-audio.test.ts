@@ -1,21 +1,76 @@
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import test from 'node:test';
+import { DatabaseSync } from 'node:sqlite';
 import { SpeechHttpError, speechErrorDetail, xaiSpeechBytes } from '../src/ai.ts';
-import { refreshSpeechSession, speechAccess, synthesizeWithFallback } from '../src/article-audio.ts';
+import { handleArticleAudio, refreshSpeechSession, speechAccess, synthesizeWithFallback } from '../src/article-audio.ts';
+import { audioByteRange, audioIsFullRead } from '../../website/public/web/article-audio.js';
+
+async function sha256Hex(text: string): Promise<string> {
+	const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(text));
+	return [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, '0')).join('');
+}
+
+function d1(db: DatabaseSync): D1Database {
+	return {
+		prepare(sql: string) {
+			return {
+				bind(...args: unknown[]) {
+					return {
+						async first() {
+							return db.prepare(sql).get(...(args as never[])) ?? null;
+						},
+						async run() {
+							const info = db.prepare(sql).run(...(args as never[]));
+							return { success: true, meta: { changes: Number(info.changes ?? 0) } };
+						},
+					};
+				},
+			};
+		},
+	} as unknown as D1Database;
+}
+
+async function setupAuthedDb(token = 'audio-session') {
+	const db = new DatabaseSync(':memory:');
+	db.exec(readFileSync(new URL('../schema.sql', import.meta.url), 'utf8'));
+	db.prepare('INSERT INTO users (id, email, password_hash) VALUES (?, ?, ?)').run('u1', 'a@b.co', 'x');
+	db.prepare("INSERT INTO sessions (token_hash, user_id, expires_at) VALUES (?, ?, datetime('now', '+1 day'))").run(
+		await sha256Hex(token),
+		'u1',
+	);
+	return { db: d1(db), token };
+}
 
 function fakeVault(initial: Record<string, string> = {}) {
 	const store = new Map<string, Uint8Array>();
 	for (const [k, v] of Object.entries(initial)) store.set(k, new TextEncoder().encode(v));
 	return {
 		store,
-		async get(key: string) {
+		async get(key: string, opts?: { range?: { offset?: number; length?: number; suffix?: number } }) {
 			const bytes = store.get(key);
 			if (!bytes) return null;
+			let slice = bytes;
+			let returnedRange: { offset?: number; length?: number; suffix?: number } | undefined;
+			if (opts?.range) {
+				if (typeof opts.range.suffix === 'number') {
+					const len = Math.min(opts.range.suffix, bytes.byteLength);
+					const start = bytes.byteLength - len;
+					slice = bytes.subarray(start);
+					returnedRange = { suffix: opts.range.suffix };
+				} else if (typeof opts.range.offset === 'number') {
+					const start = opts.range.offset;
+					const end = typeof opts.range.length === 'number' ? Math.min(bytes.byteLength, start + opts.range.length) : bytes.byteLength;
+					slice = start < bytes.byteLength ? bytes.subarray(start, end) : new Uint8Array(0);
+					returnedRange = { offset: start, length: slice.byteLength };
+				}
+			}
 			return {
 				size: bytes.byteLength,
+				range: returnedRange,
 				body: new ReadableStream({
 					start(c) {
-						c.enqueue(bytes);
+						c.enqueue(slice);
 						c.close();
 					},
 				}),
@@ -42,7 +97,7 @@ function fakeVault(initial: Record<string, string> = {}) {
 	} as unknown as R2Bucket & { store: Map<string, Uint8Array> };
 }
 
-test('speechErrorDetail extracts concise JSON errors and ignores HTML WAF pages', () => {
+test('speechErrorDetail extracts concise JSON errors, scrubs API keys, and ignores HTML WAF pages', () => {
 	assert.equal(
 		speechErrorDetail(JSON.stringify({ error: 'Your team has used all available credits.' })),
 		'Your team has used all available credits.',
@@ -53,8 +108,12 @@ test('speechErrorDetail extracts concise JSON errors and ignores HTML WAF pages'
 	);
 	assert.equal(speechErrorDetail('<!DOCTYPE html><html><body>403 Forbidden</body></html>'), '');
 	assert.equal(
-		speechErrorDetail(JSON.stringify({ code: 'Client specified an invalid argument', error: 'Incorrect API key provided: sk-test' })),
-		'Incorrect API key provided: sk-test',
+		speechErrorDetail(JSON.stringify({ code: 'Client specified an invalid argument', error: 'Incorrect API key provided: sk-test12345' })),
+		'Incorrect API key provided: [redacted]',
+	);
+	assert.equal(
+		speechErrorDetail(JSON.stringify({ error: 'Invalid key xai-abcDEF123456 in Authorization: Bearer tok_secret_999' })),
+		'Invalid key [redacted] in Authorization: Bearer [redacted]',
 	);
 });
 
@@ -469,4 +528,84 @@ test('refreshSpeechSession stores a fresh OAuth pair for the cron', async () => 
 	} finally {
 		globalThis.fetch = origFetch;
 	}
+});
+
+test('storeAudio rejects missing/empty index with 400 and oversized Content-Length with 413', async () => {
+	const { db, token } = await setupAuthedDb();
+	const vault = fakeVault();
+	const mp3 = new Uint8Array(128).fill(0x49);
+	const base = 'https://builder.cdr.xyz/api/articles/audio?id=r0123456789abcdef&hash=0123456789abcdef&voice=leo';
+
+	for (const suffix of ['', '&index=', '&index=abc']) {
+		const req = new Request(`${base}${suffix}`, {
+			method: 'POST',
+			headers: { authorization: `Bearer ${token}`, 'content-type': 'audio/mpeg' },
+			body: mp3,
+		});
+		const res = await handleArticleAudio(req, new URL(req.url), { DB: db, VAULT: vault });
+		assert.equal(res?.status, 400, `expected 400 for suffix ${suffix}`);
+	}
+
+	const oversized = new Request(`${base}&index=0`, {
+		method: 'POST',
+		headers: {
+			authorization: `Bearer ${token}`,
+			'content-type': 'audio/mpeg',
+			'content-length': String(40_000_000),
+		},
+		body: mp3,
+	});
+	const res413 = await handleArticleAudio(oversized, new URL(oversized.url), { DB: db, VAULT: vault });
+	assert.equal(res413?.status, 413);
+	assert.equal(vault.store.size, 0);
+});
+
+test('audioByteRange supports suffix ranges and getAudio returns 206 for suffix and 416 for unsatisfiable ranges', async () => {
+	assert.deepEqual(audioByteRange('bytes=-500'), { suffix: 500 });
+	assert.equal(audioByteRange('bytes=-0'), null);
+	assert.equal(audioIsFullRead('bytes=-500'), false);
+
+	const { db, token } = await setupAuthedDb();
+	const vault = fakeVault();
+	const mp3 = new Uint8Array(1000).fill(0x55);
+	await vault.put('speech/u1/r0123456789abcdef/leo/0123456789abcdef/0.mp3', mp3);
+	const urlStr = 'https://builder.cdr.xyz/api/articles/audio?id=r0123456789abcdef&hash=0123456789abcdef&voice=leo&index=0';
+
+	const suffixReq = new Request(urlStr, {
+		headers: { authorization: `Bearer ${token}`, Range: 'bytes=-200' },
+	});
+	const suffixRes = await handleArticleAudio(suffixReq, new URL(urlStr), { DB: db, VAULT: vault });
+	assert.equal(suffixRes?.status, 206);
+	assert.equal(suffixRes?.headers.get('content-range'), 'bytes 800-999/1000');
+	assert.equal((await suffixRes!.arrayBuffer()).byteLength, 200);
+
+	const oobReq = new Request(urlStr, {
+		headers: { authorization: `Bearer ${token}`, Range: 'bytes=5000-' },
+	});
+	const oobRes = await handleArticleAudio(oobReq, new URL(urlStr), { DB: db, VAULT: vault });
+	assert.equal(oobRes?.status, 416);
+	assert.equal(oobRes?.headers.get('content-range'), 'bytes */1000');
+	assert.equal(oobRes?.headers.get('cache-control'), 'no-store');
+
+	const badSyntaxReq = new Request(urlStr, {
+		headers: { authorization: `Bearer ${token}`, Range: 'bytes=900-100' },
+	});
+	const badSyntaxRes = await handleArticleAudio(badSyntaxReq, new URL(urlStr), { DB: db, VAULT: vault });
+	assert.equal(badSyntaxRes?.status, 416);
+	assert.equal(badSyntaxRes?.headers.get('content-range'), 'bytes */1000');
+});
+
+test('putAudio returns cache-control: no-store even when already ready', async () => {
+	const { db, token } = await setupAuthedDb();
+	const vault = fakeVault();
+	const text = 'Short spoken text.';
+	const req = new Request('https://builder.cdr.xyz/api/articles/audio', {
+		method: 'POST',
+		headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
+		body: JSON.stringify({ id: 'r0123456789abcdef', text: '   ', voice: 'leo' }),
+	});
+	const res = await handleArticleAudio(req, new URL(req.url), { DB: db, VAULT: vault, XAI_API_KEY: 'xai-key' });
+	assert.equal(res?.status, 200);
+	assert.equal(res?.headers.get('cache-control'), 'no-store');
+	assert.ok(text.length > 0);
 });

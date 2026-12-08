@@ -171,3 +171,53 @@ test('legit fractional numbers are not rounded', () => {
 	assert.equal(out.items[0].weatherLat, 43.461);
 	assert.equal(out.podcasts.progress[0].positionMs, 1235);
 });
+
+test('mergeSettings isolates AI credentials when switching providers', () => {
+	const older = {
+		exportedAt: 100,
+		settings: {
+			provider: 'XAI',
+			apiKey: 'xai-secret-key',
+			oauthAccess: 'xai-access',
+			oauthRefresh: 'xai-refresh',
+			oauthAccount: 'me@x.ai',
+			oauthExpiresAtEpochMs: 9_999_999,
+			oauthExpiresAt: 9_999_999,
+			theme: 'dark',
+		},
+	};
+	const newerSwitched = {
+		exportedAt: 200,
+		settings: {
+			provider: 'ANTHROPIC',
+			apiKey: '',
+		},
+	};
+	for (const merged of [mergeDocs(older, newerSwitched), mergeDocs(newerSwitched, older)]) {
+		assert.equal(merged.settings.provider, 'ANTHROPIC');
+		assert.equal(merged.settings.apiKey, '');
+		assert.equal(merged.settings.oauthAccess, undefined);
+		assert.equal(merged.settings.oauthRefresh, undefined);
+		assert.equal(merged.settings.oauthAccount, undefined);
+		assert.equal(merged.settings.oauthExpiresAtEpochMs, undefined);
+		assert.equal(merged.settings.oauthExpiresAt, undefined);
+		assert.equal(merged.settings.theme, 'dark');
+	}
+
+	const newerSameProvider = {
+		exportedAt: 200,
+		settings: {
+			provider: 'XAI',
+			theme: 'light',
+		},
+	};
+	for (const merged of [mergeDocs(older, newerSameProvider), mergeDocs(newerSameProvider, older)]) {
+		assert.equal(merged.settings.provider, 'XAI');
+		assert.equal(merged.settings.apiKey, 'xai-secret-key');
+		assert.equal(merged.settings.oauthAccess, 'xai-access');
+		assert.equal(merged.settings.oauthRefresh, 'xai-refresh');
+		assert.equal(merged.settings.oauthAccount, 'me@x.ai');
+		assert.equal(merged.settings.oauthExpiresAtEpochMs, 9_999_999);
+		assert.equal(merged.settings.theme, 'light');
+	}
+});

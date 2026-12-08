@@ -1,10 +1,44 @@
-const PRIVATE_HOST =
-	/^(localhost|127\.\d+\.\d+\.\d+|0\.\d+\.\d+\.\d+|\[::1\]|10\.\d+\.\d+\.\d+|100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.\d+\.\d+|192\.168\.\d+\.\d+|172\.(1[6-9]|2\d|3[0-1])\.\d+\.\d+|169\.254\.\d+\.\d+|.*\.local|metadata\.google\.internal)$/i;
-
 export const MAX_S3_BYTES = 4_000_000;
-export const MAX_FEED_BYTES = 24_000_000;
+export const MAX_FEED_BYTES = 10_000_000;
 export const UPSTREAM_TIMEOUT_MS = 12_000;
 export const USER_AGENT = 'Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 BuilderLauncher';
+
+function isBlockedHost(rawHost: string): boolean {
+	const host = rawHost.toLowerCase().replace(/\.+$/, '');
+	if (
+		!host ||
+		host === 'localhost' ||
+		host.endsWith('.localhost') ||
+		host.endsWith('.local') ||
+		host.endsWith('.internal')
+	) {
+		return true;
+	}
+	if (host.includes(':') || host.startsWith('[') || host.endsWith(']')) return true;
+	const parts = host.split('.');
+	if (parts.length === 4 && parts.every((part) => /^(?:0|[1-9]\d*)$/.test(part))) {
+		const nums = parts.map(Number);
+		if (nums.some((n) => n < 0 || n > 255)) return true;
+		const [a, b, c] = nums;
+		if (
+			a === 0 ||
+			a === 10 ||
+			(a === 100 && b >= 64 && b <= 127) ||
+			a === 127 ||
+			(a === 169 && b === 254) ||
+			(a === 172 && b >= 16 && b <= 31) ||
+			(a === 192 && b === 0 && c === 0) ||
+			(a === 192 && b === 168) ||
+			(a === 198 && (b === 18 || b === 19)) ||
+			a >= 224
+		) {
+			return true;
+		}
+		return false;
+	}
+	if (/^(?:0x[0-9a-f]+|\d+)$/i.test(parts[parts.length - 1])) return true;
+	return false;
+}
 
 export function isSafePublicUrl(raw: string): URL | null {
 	let url: URL;
@@ -15,9 +49,7 @@ export function isSafePublicUrl(raw: string): URL | null {
 	}
 	if (url.protocol !== 'https:' && url.protocol !== 'http:') return null;
 	if (url.username || url.password) return null;
-	const host = url.hostname.toLowerCase();
-	if (PRIVATE_HOST.test(host)) return null;
-	if (host.includes(':')) return null;
+	if (isBlockedHost(url.hostname)) return null;
 	return url;
 }
 
@@ -35,11 +67,12 @@ export async function safeFetch(
 ): Promise<{ response: Response; url: string }> {
 	let current = validate(startUrl)?.toString() || '';
 	if (!current) throw new Error('Host not allowed');
+	let currentInit: RequestInit = { ...init, redirect: 'manual' };
 	const seen = new Set<string>();
 	for (let hop = 0; hop <= maxHops; hop++) {
 		if (seen.has(current)) throw new Error('Too many redirects');
 		seen.add(current);
-		const res = await fetch(current, { ...init, redirect: 'manual' });
+		const res = await fetch(current, currentInit);
 		if (res.status >= 300 && res.status < 400) {
 			const loc = res.headers.get('location');
 			try { await res.body?.cancel(); } catch { /* ignore */ }
@@ -52,6 +85,13 @@ export async function safeFetch(
 			}
 			const next = validate(resolved)?.toString() || '';
 			if (!next) throw new Error('Redirect left the public web');
+			if (new URL(next).origin !== new URL(current).origin) {
+				const headers = new Headers(currentInit.headers);
+				headers.delete('authorization');
+				headers.delete('cookie');
+				headers.delete('x-api-key');
+				currentInit = { ...currentInit, headers };
+			}
 			current = next;
 			continue;
 		}
@@ -60,14 +100,14 @@ export async function safeFetch(
 	throw new Error('Too many redirects');
 }
 
-export async function readBoundedBytes(res: Response, maxBytes: number): Promise<Uint8Array | null> {
-	const declared = Number(res.headers.get('content-length') || 0);
+export async function readBoundedBytes(msg: Response | Request, maxBytes: number): Promise<Uint8Array | null> {
+	const declared = Number(msg.headers.get('content-length') || 0);
 	if (Number.isFinite(declared) && declared > maxBytes) {
-		try { await res.body?.cancel(); } catch { /* ignore */ }
+		try { await msg.body?.cancel(); } catch { /* ignore */ }
 		return null;
 	}
-	if (!res.body) return new Uint8Array(0);
-	const reader = res.body.getReader();
+	if (!msg.body) return new Uint8Array(0);
+	const reader = msg.body.getReader();
 	const chunks: Uint8Array[] = [];
 	let total = 0;
 	try {
@@ -94,12 +134,14 @@ export async function readBoundedBytes(res: Response, maxBytes: number): Promise
 	return out;
 }
 
-export function isYahooHost(host: string): boolean {
-	return host === 'query1.finance.yahoo.com' || host === 'query2.finance.yahoo.com';
+export async function readBoundedText(res: Response, maxBytes: number): Promise<string | null> {
+	const bytes = await readBoundedBytes(res, maxBytes);
+	if (!bytes) return null;
+	return new TextDecoder().decode(bytes);
 }
 
-export function isItunesHost(host: string): boolean {
-	return host === 'itunes.apple.com';
+export function isYahooHost(host: string): boolean {
+	return host === 'query1.finance.yahoo.com' || host === 'query2.finance.yahoo.com';
 }
 
 export function isFyydHost(host: string): boolean {

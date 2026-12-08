@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { handleAi } from '../src/ai.ts';
 import {
 	anthropicTools,
 	calculate,
@@ -253,4 +254,35 @@ test('a search failure stays one short line and is not returned as the page', ()
 	assert.equal(failed.failed, true);
 	assert.deepEqual(failed.sites, []);
 	assert.equal(failed.text.includes('anomaly'), false);
+});
+
+test('openaiAsk blocks redirects from user-supplied GENERIC base URL to private hosts', async () => {
+	const origFetch = globalThis.fetch;
+	const seen: string[] = [];
+	globalThis.fetch = (async (input: RequestInfo | URL) => {
+		const target = String(input);
+		seen.push(target);
+		return new Response(null, { status: 302, headers: { location: 'https://169.254.169.254/latest/meta-data/' } });
+	}) as typeof fetch;
+
+	try {
+		const req = new Request('https://builder.cdr.xyz/api/ai/chat', {
+			method: 'POST',
+			headers: { 'content-type': 'application/json' },
+			body: JSON.stringify({
+				provider: 'GENERIC',
+				base: 'https://proxy.example.com/v1',
+				model: 'gpt-4o',
+				bearer: 'sk-user-secret',
+				messages: [{ role: 'user', content: 'hi' }],
+			}),
+		});
+		const res = await handleAi(req, new URL(req.url));
+		assert.equal(res?.status, 200);
+		const sse = await res!.text();
+		assert.match(sse, /Could not reach the model\./);
+		assert.deepEqual(seen, ['https://proxy.example.com/v1/chat/completions']);
+	} finally {
+		globalThis.fetch = origFetch;
+	}
 });

@@ -480,13 +480,34 @@ export function joinDocs(local, remote) {
 	return mergeDocs(local, remote);
 }
 
+const CREDENTIAL_SETTING_KEYS = [
+	'apiKey',
+	'oauthAccess',
+	'oauthRefresh',
+	'oauthAccount',
+	'oauthExpiresAtEpochMs',
+	'oauthExpiresAt',
+];
+
 function mergeSettings(older, newer) {
 	const previous = older || {};
 	const incoming = newer || {};
 	const merged = { ...previous, ...incoming };
-	for (const key of ['apiKey', 'oauthAccess', 'oauthRefresh', 'oauthAccount', 'oauthExpiresAtEpochMs']) {
-		const empty = incoming[key] == null || incoming[key] === '' || (key === 'oauthExpiresAtEpochMs' && incoming[key] === 0);
-		if (empty) merged[key] = previous[key] ?? incoming[key];
+	const prevProvider = String(previous.provider || '').trim().toUpperCase();
+	const nextProvider = String(incoming.provider || '').trim().toUpperCase();
+	const switchedProvider = Boolean(prevProvider && nextProvider && prevProvider !== nextProvider);
+	if (switchedProvider) {
+		for (const key of CREDENTIAL_SETTING_KEYS) {
+			if (!(key in incoming)) delete merged[key];
+		}
+		return merged;
+	}
+	for (const key of CREDENTIAL_SETTING_KEYS) {
+		const empty =
+			incoming[key] == null ||
+			incoming[key] === '' ||
+			((key === 'oauthExpiresAtEpochMs' || key === 'oauthExpiresAt') && incoming[key] === 0);
+		if (empty && key in previous) merged[key] = previous[key] ?? incoming[key];
 	}
 	return merged;
 }

@@ -121,7 +121,14 @@ export function articleFileName(title) {
 }
 
 export function audioByteRange(header) {
-	const match = /^bytes=(\d+)-(\d*)$/i.exec(String(header || '').trim());
+	const trimmed = String(header || '').trim();
+	const suffixMatch = /^bytes=-(\d+)$/i.exec(trimmed);
+	if (suffixMatch) {
+		const suffix = Number(suffixMatch[1]);
+		if (!Number.isInteger(suffix) || suffix <= 0) return null;
+		return { suffix };
+	}
+	const match = /^bytes=(\d+)-(\d*)$/i.exec(trimmed);
 	if (!match) return null;
 	const offset = Number(match[1]);
 	const end = match[2] === '' ? null : Number(match[2]);
@@ -184,7 +191,7 @@ export function liveAudioPath(id, token) {
 export function audioIsFullRead(header) {
 	const range = audioByteRange(header);
 	if (!range) return true;
-	return range.offset === 0 && range.length == null;
+	return range.offset === 0 && range.length == null && range.suffix == null;
 }
 
 export function staleMediaError(current, seen) {
