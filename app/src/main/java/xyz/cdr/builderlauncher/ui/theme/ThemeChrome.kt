@@ -253,18 +253,20 @@ fun ThemedSegmented(
                                 .background(Line),
                         )
                     }
+                    val showCheck = active && labels.size <= 3
                     Box(
                         modifier = Modifier
                             .weight(1f)
                             .background(if (active) tokens.secondaryContainer else Color.Transparent)
                             .clickable { onSelect(index) }
-                            .padding(vertical = 8.dp, horizontal = 6.dp),
+                            .padding(vertical = 8.dp, horizontal = if (labels.size >= 4) 3.dp else 6.dp),
                         contentAlignment = Alignment.Center,
                     ) {
                         Text(
-                            if (active) "✓ $label" else label,
+                            if (showCheck) "✓ $label" else label,
                             color = if (active) tokens.onSecondaryContainer else Paper,
                             style = MaterialTheme.typography.bodyMedium.copy(
+                                fontSize = if (labels.size >= 4) 13.sp else 14.sp,
                                 fontWeight = if (active) FontWeight.Medium else FontWeight.Normal,
                             ),
                             maxLines = 1,

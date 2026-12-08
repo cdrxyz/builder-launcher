@@ -101,24 +101,29 @@ fun ScreenBack(
         chrome == ThemeChrome.MATERIAL && label == "<" -> "←"
         else -> label
     }
-    Text(
-        resolvedLabel,
-        color = if (chrome == ThemeChrome.PLAIN) Paper else Accent,
-        style = if (chrome == ThemeChrome.IOS) {
-            MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Normal)
-        } else {
-            MaterialTheme.typography.bodyLarge
-        },
-        modifier = Modifier
-            .then(
-                if (onBack != null) {
-                    Modifier
-                        .semantics { contentDescription = description }
-                        .clickable { onBack() }
-                } else {
-                    Modifier
-                },
-            )
-            .padding(vertical = 6.dp),
-    )
+    val clickMod = Modifier
+        .then(
+            if (onBack != null) {
+                Modifier
+                    .semantics { contentDescription = description }
+                    .clickable { onBack() }
+            } else {
+                Modifier
+            },
+        )
+        .padding(vertical = 6.dp)
+    if (chrome == ThemeChrome.TUI) {
+        Text(label, color = Accent, modifier = clickMod)
+    } else {
+        Text(
+            resolvedLabel,
+            color = if (chrome == ThemeChrome.PLAIN) Paper else Accent,
+            style = if (chrome == ThemeChrome.IOS) {
+                MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Normal)
+            } else {
+                MaterialTheme.typography.bodyLarge
+            },
+            modifier = clickMod,
+        )
+    }
 }
