@@ -583,6 +583,7 @@ if (filtering) {
     }
 } else {
     Column(modifier = Modifier.weight(1f)) {
+    val isPlain = LocalTokens.current.chrome == ThemeChrome.PLAIN
     val showPins = people.isEmpty() && pinned.isNotEmpty() && shown.isEmpty()
     if (showPins) {
         if (settings.appIcons == AppIcons.ICONS) {
@@ -664,7 +665,7 @@ if (filtering) {
                 )
             }
             if (shown.isEmpty() && pinned.isEmpty() && input.isBlank()) {
-                if (LocalTokens.current.chrome != ThemeChrome.PLAIN) {
+                if (!isPlain) {
                     item {
                         Text("Type to work. help for commands. Then put it down.", color = Dim)
                     }
@@ -672,7 +673,7 @@ if (filtering) {
             }
         }
     }
-    if (LocalTokens.current.chrome == ThemeChrome.PLAIN && people.isEmpty() && shown.isEmpty() && pinned.isEmpty()) {
+    if (isPlain && people.isEmpty() && shown.isEmpty() && pinned.isEmpty()) {
         MinimalQuickTiles(
             onOpenNotes = { openNotesList() },
             onOpenClock = { openClock(null) },

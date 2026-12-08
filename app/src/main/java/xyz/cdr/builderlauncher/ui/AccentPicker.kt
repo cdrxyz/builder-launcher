@@ -23,6 +23,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import xyz.cdr.builderlauncher.data.AccentColor
+import xyz.cdr.builderlauncher.data.AccentSwatch
 import xyz.cdr.builderlauncher.ui.theme.Accent
 import xyz.cdr.builderlauncher.ui.theme.Dim
 import xyz.cdr.builderlauncher.ui.theme.Line
@@ -41,7 +42,7 @@ fun AccentPicker(
         ThemeChrome.PLAIN, ThemeChrome.MATERIAL, ThemeChrome.IOS -> CircleShape
     }
     val swatches = if (chrome == ThemeChrome.PLAIN) {
-        listOf(AccentColor.Swatch("coral", if (LocalTokens.current.light) "#E04828" else "#F05232")) +
+        listOf(AccentSwatch("coral", if (LocalTokens.current.light) "#E04828" else "#F05232")) +
             AccentColor.presets.take(5)
     } else {
         AccentColor.presets

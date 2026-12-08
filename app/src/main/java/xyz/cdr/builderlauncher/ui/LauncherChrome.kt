@@ -234,7 +234,9 @@ fun MinimalHomeHeader(
     productiveShare: Int?,
     hourlyDots: List<ActivityDot> = emptyList(),
     event: String? = null,
-    ticker: HomeTickerLine? = null,
+    tickerSymbol: String? = null,
+    tickerChange: String? = null,
+    tickerUp: Boolean = true,
     podcastMark: HomePodcastMark = HomePodcastMark.HEADPHONES,
     onOpenClock: () -> Unit = {},
     onOpenWeather: () -> Unit = {},
@@ -265,14 +267,15 @@ fun MinimalHomeHeader(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
             ) {
-                if (ticker != null) {
-                    val unknown = ticker.change.isBlank() || ticker.change == "—"
+                if (!tickerSymbol.isNullOrBlank()) {
+                    val changeText = tickerChange?.ifBlank { "—" } ?: "—"
+                    val unknown = changeText == "—"
                     Text(
-                        "${ticker.symbol} ${ticker.change}",
-                        color = if (unknown) Dim else if (ticker.up) Gain else Loss,
+                        "$tickerSymbol $changeText",
+                        color = if (unknown) Dim else if (tickerUp) Gain else Loss,
                         style = MaterialTheme.typography.labelSmall.copy(fontSize = 12.sp, letterSpacing = 0.sp),
                         modifier = Modifier
-                            .semantics { contentDescription = "${ticker.symbol} ${ticker.change}" }
+                            .semantics { contentDescription = "$tickerSymbol $changeText" }
                             .clickable(onClick = onOpenTicker),
                     )
                 }
@@ -390,7 +393,9 @@ fun HomeChrome(
                 hour24 = hour,
                 productiveShare = productiveShare,
                 event = event.ifBlank { null },
-                ticker = ticker?.let { HomeTickerLine(it, tickerChange ?: "—", tickerUp) },
+                tickerSymbol = ticker,
+                tickerChange = tickerChange,
+                tickerUp = tickerUp,
                 podcastMark = podcastMark,
             )
         } else {
