@@ -21,25 +21,48 @@ Rectangle {
 
     property bool positioned: false
     function resetPosition() {
+        if (!parent)
+            return
         x = Math.max(18, parent.width - width - 24)
         y = Math.max(56, parent.height - height - 156)
         positioned = true
     }
+    function clampPosition() {
+        if (!parent || !positioned)
+            return
+        const maxX = Math.max(8, parent.width - width - 8)
+        const maxY = Math.max(8, parent.height - height - 8)
+        const clampedX = Math.max(8, Math.min(maxX, x))
+        const clampedY = Math.max(8, Math.min(maxY, y))
+        if (x !== clampedX)
+            x = clampedX
+        if (y !== clampedY)
+            y = clampedY
+    }
+    Connections {
+        target: floatingMiniPlayer.parent
+        function onWidthChanged() { floatingMiniPlayer.clampPosition() }
+        function onHeightChanged() { floatingMiniPlayer.clampPosition() }
+    }
     onVisibleChanged: {
         if (visible && !positioned)
             resetPosition()
+        else if (visible)
+            clampPosition()
     }
     onXChanged: {
         if (!parent)
             return
-        const clamped = Math.max(8, Math.min(parent.width - width - 8, x))
+        const maxX = Math.max(8, parent.width - width - 8)
+        const clamped = Math.max(8, Math.min(maxX, x))
         if (x !== clamped)
             x = clamped
     }
     onYChanged: {
         if (!parent)
             return
-        const clamped = Math.max(8, Math.min(parent.height - height - 8, y))
+        const maxY = Math.max(8, parent.height - height - 8)
+        const clamped = Math.max(8, Math.min(maxY, y))
         if (y !== clamped)
             y = clamped
     }
@@ -69,14 +92,14 @@ Rectangle {
         anchors.horizontalCenter: parent.horizontalCenter
         anchors.bottom: parent.bottom
         anchors.bottomMargin: (miniHover.hovered || !backend.playing) ? 34 : 6
-        width: Math.min(parent.width - 12, miniCaptionText.implicitWidth + 12)
-        height: miniCaptionText.implicitHeight + 6
+        width: Math.min(Math.max(16, floatingMiniPlayer.width - 12), miniCaptionText.contentWidth + 12)
+        height: miniCaptionText.contentHeight + 6
         radius: 4
         color: "#cc000000"
         Text {
             id: miniCaptionText
             anchors.centerIn: parent
-            width: Math.min(floatingMiniPlayer.width - 24, implicitWidth)
+            width: Math.max(1, floatingMiniPlayer.width - 24)
             text: backend.activeCaptionText
             color: "#ffffff"
             font.pixelSize: 10

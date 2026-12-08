@@ -15,5 +15,5 @@ HermesResolvedUrls hermesResolvedUrls(const QString &hermesWebUrl, const QString
 bool isLocalOrLanUrl(const QString &raw);
 bool isPublicHttpsUrl(const QString &raw);
 QString hermesChatRoot(const QString &base);
-QString parseHermesSseReply(const QByteArray &raw);
-QString parseOpenAiChatReply(const QByteArray &raw);
+QString parseHermesSseReply(const QByteArray &raw, QString *errorOut = nullptr);
+QString parseOpenAiChatReply(const QByteArray &raw, QString *errorOut = nullptr);

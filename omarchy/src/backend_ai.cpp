@@ -3,12 +3,15 @@
 #include "hermes.h"
 #include "library.h"
 
+#include <QClipboard>
 #include <QDateTime>
 #include <QDesktopServices>
+#include <QGuiApplication>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QRegularExpression>
 #include <QUrl>
+#include <algorithm>
 #include <memory>
 
 namespace {
@@ -69,9 +72,16 @@ QString providerBase(const QString &provider, const QJsonObject &settings) {
                                                  settings.value(QStringLiteral("hermesBaseUrl")).toString());
         return !resolved.webUrl.isEmpty() ? resolved.webUrl : resolved.apiBase;
     }
-    if (key == QLatin1String("GENERIC") || key == QLatin1String("LMSTUDIO") || key == QLatin1String("OLLAMA")) {
-        const QString candidate = settings.value(QStringLiteral("hermesBaseUrl")).toString().trimmed();
-        return isPublicHttpsUrl(candidate) ? candidate : QString();
+    if (key == QLatin1String("OLLAMA")) {
+        const QString candidate = normalizeHermesUrl(settings.value(QStringLiteral("hermesBaseUrl")).toString());
+        return candidate.isEmpty() ? QStringLiteral("http://localhost:11434/v1") : candidate;
+    }
+    if (key == QLatin1String("LMSTUDIO")) {
+        const QString candidate = normalizeHermesUrl(settings.value(QStringLiteral("hermesBaseUrl")).toString());
+        return candidate.isEmpty() ? QStringLiteral("http://localhost:1234/v1") : candidate;
+    }
+    if (key == QLatin1String("GENERIC")) {
+        return normalizeHermesUrl(settings.value(QStringLiteral("hermesBaseUrl")).toString());
     }
     return {};
 }
@@ -101,7 +111,9 @@ QString jsonStringField(const QByteArray &raw, const QString &key) {
 struct ChatSseParser {
     QByteArray buffer;
     QString doneText;
+    QString errorText;
     bool sawDone = false;
+    bool sawError = false;
     bool sawSse = false;
 
     void processFrame(const QString &frame, const std::function<void(const QString &)> &onSearch) {
@@ -127,7 +139,11 @@ struct ChatSseParser {
         sawSse = true;
         const QByteArray data = dataLines.join(QLatin1Char('\n')).toUtf8();
         const auto parsed = QJsonDocument::fromJson(data).object();
-        if (event == QLatin1String("search")) {
+        if (event == QLatin1String("error")) {
+            sawError = true;
+            errorText = parsed.value(QStringLiteral("error")).toString(
+                parsed.value(QStringLiteral("message")).toString(QString::fromUtf8(data)));
+        } else if (event == QLatin1String("search")) {
             QStringList lines;
             for (const auto &value : parsed.value(QStringLiteral("lines")).toArray()) {
                 const QString text = value.toString().trimmed();
@@ -169,6 +185,78 @@ QString Backend::aiProvider() const {
     return m_doc.value(QStringLiteral("settings")).toObject().value(QStringLiteral("provider")).toString(QStringLiteral("XAI")).toUpper();
 }
 
+QString Backend::aiModel() const {
+    return m_doc.value(QStringLiteral("settings")).toObject().value(QStringLiteral("model")).toString().trimmed();
+}
+
+QString Backend::aiBaseUrl() const {
+    return m_doc.value(QStringLiteral("settings")).toObject().value(QStringLiteral("hermesBaseUrl")).toString().trimmed();
+}
+
+QString Backend::aiAccessStatus() const {
+    const auto settings = m_doc.value(QStringLiteral("settings")).toObject();
+    const QString provider = aiProvider();
+    const qint64 now = QDateTime::currentMSecsSinceEpoch();
+    if (oauthValid(settings, now)) {
+        const QString account = settings.value(QStringLiteral("oauthAccount")).toString().trimmed();
+        return account.isEmpty() ? tr("Signed in via OAuth") : tr("Signed in via OAuth (%1)").arg(account);
+    }
+    if (needsOauthRefresh(settings, provider, now))
+        return tr("OAuth refresh on next question");
+    if (!settings.value(QStringLiteral("apiKey")).toString().trimmed().isEmpty())
+        return tr("Using API key");
+    if (provider == QLatin1String("HERMES")) {
+        const auto resolved = hermesResolvedUrls(hermesWebUrl(), hermesBaseUrl());
+        const QString target = !resolved.webUrl.isEmpty() ? resolved.webUrl : resolved.apiBase;
+        return target.isEmpty() ? tr("No Hermes URL set") : tr("Using Hermes at %1").arg(target);
+    }
+    if (provider == QLatin1String("OLLAMA") || provider == QLatin1String("LMSTUDIO")) {
+        const QString label = provider == QLatin1String("OLLAMA") ? QStringLiteral("Ollama") : QStringLiteral("LM Studio");
+        return tr("Using %1 at %2").arg(label, providerBase(provider, settings));
+    }
+    return tr("No API key set");
+}
+
+QVariantList Backend::chatThreads() const {
+    const auto chats = m_doc.value(QStringLiteral("chats")).toArray();
+    struct Entry {
+        QString id;
+        QString title;
+        double stamp = 0;
+    };
+    QVector<Entry> entries;
+    entries.reserve(chats.size());
+    for (const auto &value : chats) {
+        const auto thread = value.toObject();
+        const QString id = thread.value(QStringLiteral("id")).toString();
+        if (id.isEmpty())
+            continue;
+        QString title = thread.value(QStringLiteral("title")).toString().trimmed();
+        if (title.isEmpty()) {
+            const auto msgs = thread.value(QStringLiteral("messages")).toArray();
+            if (!msgs.isEmpty())
+                title = msgs.first().toObject().value(QStringLiteral("content")).toString().simplified();
+        }
+        if (title.isEmpty())
+            title = tr("Chat");
+        if (title.size() > 48)
+            title = title.left(47) + QStringLiteral("…");
+        const double updated = thread.value(QStringLiteral("updatedAt")).toDouble();
+        const double created = thread.value(QStringLiteral("createdAt")).toDouble();
+        entries.append(Entry{id, title, qMax(updated, created)});
+    }
+    std::stable_sort(entries.begin(), entries.end(), [](const Entry &a, const Entry &b) {
+        return a.stamp > b.stamp;
+    });
+    QVariantList out;
+    for (const auto &e : entries) {
+        out.append(QVariantMap{{QStringLiteral("id"), e.id},
+                               {QStringLiteral("title"), e.title},
+                               {QStringLiteral("updatedAt"), e.stamp}});
+    }
+    return out;
+}
+
 QString Backend::hermesWebUrl() const {
     return m_doc.value(QStringLiteral("settings")).toObject().value(QStringLiteral("hermesWebUrl")).toString().trimmed();
 }
@@ -186,6 +274,93 @@ void Backend::setAiProvider(const QString &provider) {
     auto next = m_doc;
     next.insert(QStringLiteral("settings"), settings);
     mutate(touchExported(next, QDateTime::currentMSecsSinceEpoch()));
+}
+
+void Backend::setAiModel(const QString &model) {
+    const QString clean = model.trimmed();
+    if (clean == aiModel())
+        return;
+    auto settings = m_doc.value(QStringLiteral("settings")).toObject();
+    settings.insert(QStringLiteral("model"), clean);
+    auto next = m_doc;
+    next.insert(QStringLiteral("settings"), settings);
+    mutate(touchExported(next, QDateTime::currentMSecsSinceEpoch()));
+    setStatus(clean.isEmpty() ? tr("Cleared model.") : tr("Saved model."));
+}
+
+void Backend::setAiBaseUrl(const QString &url) {
+    const QString clean = url.trimmed();
+    if (!clean.isEmpty() && normalizeHermesUrl(clean).isEmpty()) {
+        setStatus(tr("Enter a valid http:// or https:// URL."));
+        return;
+    }
+    if (clean == aiBaseUrl())
+        return;
+    auto settings = m_doc.value(QStringLiteral("settings")).toObject();
+    settings.insert(QStringLiteral("hermesBaseUrl"), clean);
+    auto next = m_doc;
+    next.insert(QStringLiteral("settings"), settings);
+    mutate(touchExported(next, QDateTime::currentMSecsSinceEpoch()));
+    setStatus(clean.isEmpty() ? tr("Cleared base URL.") : tr("Saved base URL."));
+}
+
+void Backend::newChat() {
+    m_newChatDraft = true;
+    m_detailId.clear();
+    m_page = QStringLiteral("chat");
+    m_prompt = QStringLiteral("?");
+    m_status.clear();
+    rebuild();
+}
+
+void Backend::selectChat(const QString &id) {
+    const QString trimmed = id.trimmed();
+    if (trimmed.isEmpty())
+        return;
+    if (findById(m_doc.value(QStringLiteral("chats")).toArray(), trimmed).isEmpty())
+        return;
+    m_newChatDraft = false;
+    m_detailId = trimmed;
+    m_page = QStringLiteral("chat");
+    m_prompt = QStringLiteral("?");
+    m_status.clear();
+    rebuild();
+}
+
+void Backend::deleteChat(const QString &id) {
+    const QString trimmed = id.trimmed();
+    if (trimmed.isEmpty())
+        return;
+    const auto chats = m_doc.value(QStringLiteral("chats")).toArray();
+    QJsonArray kept;
+    bool removed = false;
+    for (const auto &value : chats) {
+        if (value.toObject().value(QStringLiteral("id")).toString() == trimmed) {
+            removed = true;
+            continue;
+        }
+        kept.append(value);
+    }
+    if (!removed)
+        return;
+    QJsonArray deleted = m_doc.value(QStringLiteral("deletedChatIds")).toArray();
+    deleted.append(trimmed);
+    auto next = m_doc;
+    next.insert(QStringLiteral("chats"), kept);
+    next.insert(QStringLiteral("deletedChatIds"), deleted);
+    if (m_detailId == trimmed) {
+        m_detailId.clear();
+        m_newChatDraft = false;
+    }
+    mutate(touchExported(next, QDateTime::currentMSecsSinceEpoch()));
+}
+
+void Backend::copyText(const QString &text) {
+    if (text.isEmpty())
+        return;
+    if (QClipboard *cb = QGuiApplication::clipboard())
+        cb->setText(text);
+    setStatus(tr("Copied."));
 }
 
 void Backend::setHermesUrls(const QString &webUrl, const QString &apiBase) {
@@ -412,10 +587,11 @@ void Backend::probeHermesDirectApi(const QString &apiBase, const QString &apiKey
 }
 
 void Backend::askHermesDirectApi(const QString &apiBase, const QString &model, const QString &apiKey,
-                                 const QJsonArray &turns, const std::function<void(const QString &)> &finishReply) {
+                                 const QJsonArray &turns,
+                                 const std::function<void(const QString &, const QString &)> &finishReply) {
     const QString root = hermesChatRoot(apiBase);
     if (root.isEmpty()) {
-        finishReply(tr("Set a Hermes Web UI or API URL first."));
+        finishReply({}, tr("Set a base URL first."));
         return;
     }
     QJsonObject payload;
@@ -429,27 +605,34 @@ void Backend::askHermesDirectApi(const QString &apiBase, const QString &model, c
         kAiChatTimeoutMs, nullptr,
         [finishReply](int status, const QString &, const QByteArray &body, const QString &transport) {
             if (status == 0 && !transport.isEmpty()) {
-                finishReply(transport);
+                finishReply({}, transport);
                 return;
             }
             if (status == 401 || status == 403) {
-                finishReply(tr("Unauthorized"));
+                finishReply({}, tr("Unauthorized"));
                 return;
             }
             if (status < 200 || status >= 300) {
-                const QString err = parseOpenAiChatReply(body);
-                finishReply(!err.isEmpty() ? err
-                                           : (status == 0 ? tr("Could not reach Hermes.")
-                                                          : QStringLiteral("HTTP %1").arg(status)));
+                QString err;
+                parseOpenAiChatReply(body, &err);
+                finishReply({}, !err.isEmpty() ? err
+                                               : (status == 0 ? tr("Could not reach the model.")
+                                                              : QStringLiteral("HTTP %1").arg(status)));
                 return;
             }
-            finishReply(parseOpenAiChatReply(body));
+            QString apiErr;
+            const QString reply = parseOpenAiChatReply(body, &apiErr);
+            if (!apiErr.isEmpty()) {
+                finishReply({}, apiErr);
+                return;
+            }
+            finishReply(reply, {});
         });
 }
 
 void Backend::askHermesDirect(const QString &webUrl, const QString &apiBase, const QString &model,
                               const QString &apiKey, const QJsonArray &turns, bool preferApi,
-                              const std::function<void(const QString &)> &finishReply) {
+                              const std::function<void(const QString &, const QString &)> &finishReply) {
     if (preferApi && !apiBase.isEmpty()) {
         askHermesDirectApi(apiBase, model, apiKey, turns, finishReply);
         return;
@@ -480,7 +663,7 @@ void Backend::askHermesDirect(const QString &webUrl, const QString &apiBase, con
                         askHermesDirectApi(apiBase, model, apiKey, turns, finishReply);
                         return;
                     }
-                    finishReply(status == 401 || status == 403 ? tr("Unauthorized") : tr("Could not reach Hermes."));
+                    finishReply({}, status == 401 || status == 403 ? tr("Unauthorized") : tr("Could not reach Hermes."));
                     return;
                 }
                 const QString sessionId = jsonStringField(body, QStringLiteral("session_id"));
@@ -489,7 +672,7 @@ void Backend::askHermesDirect(const QString &webUrl, const QString &apiBase, con
                         askHermesDirectApi(apiBase, model, apiKey, turns, finishReply);
                         return;
                     }
-                    finishReply(tr("Could not reach Hermes."));
+                    finishReply({}, tr("Could not reach Hermes."));
                     return;
                 }
                 QString prompt;
@@ -516,12 +699,12 @@ void Backend::askHermesDirect(const QString &webUrl, const QString &apiBase, con
                     [this, root, apiKey, finishReply](int sCode, const QString &, const QByteArray &sBody,
                                                       const QString &sErr) {
                         if (sCode < 200 || sCode >= 300) {
-                            finishReply(!sErr.isEmpty() ? sErr : QStringLiteral("HTTP %1").arg(sCode));
+                            finishReply({}, !sErr.isEmpty() ? sErr : QStringLiteral("HTTP %1").arg(sCode));
                             return;
                         }
                         const QString streamId = jsonStringField(sBody, QStringLiteral("stream_id"));
                         if (streamId.isEmpty()) {
-                            finishReply(tr("Could not reach Hermes."));
+                            finishReply({}, tr("Could not reach Hermes."));
                             return;
                         }
                         const QUrl streamUrl(root + QStringLiteral("/api/chat/stream?stream_id=") +
@@ -531,10 +714,16 @@ void Backend::askHermesDirect(const QString &webUrl, const QString &apiBase, con
                             kAiChatTimeoutMs, nullptr,
                             [finishReply](int stCode, const QString &, const QByteArray &stBody, const QString &stErr) {
                                 if (stCode < 200 || stCode >= 300) {
-                                    finishReply(!stErr.isEmpty() ? stErr : QStringLiteral("HTTP %1").arg(stCode));
+                                    finishReply({}, !stErr.isEmpty() ? stErr : QStringLiteral("HTTP %1").arg(stCode));
                                     return;
                                 }
-                                finishReply(parseHermesSseReply(stBody));
+                                QString sseErr;
+                                const QString reply = parseHermesSseReply(stBody, &sseErr);
+                                if (!sseErr.isEmpty()) {
+                                    finishReply({}, sseErr);
+                                    return;
+                                }
+                                finishReply(reply, {});
                             });
                     });
             });
@@ -551,7 +740,7 @@ void Backend::askHermesDirect(const QString &webUrl, const QString &apiBase, con
                     askHermesDirectApi(apiBase, model, apiKey, turns, finishReply);
                     return;
                 }
-                finishReply(tr("Could not reach Hermes."));
+                finishReply({}, tr("Could not reach Hermes."));
                 return;
             }
             const QString bodyStr = QString::fromUtf8(payload);
@@ -562,7 +751,7 @@ void Backend::askHermesDirect(const QString &webUrl, const QString &apiBase, con
                 !authed && (status == 401 || status == 403 || pwReqRe.match(bodyStr).hasMatch());
             if (needsLogin) {
                 if (apiKey.isEmpty()) {
-                    finishReply(tr("Unauthorized"));
+                    finishReply({}, tr("Unauthorized"));
                     return;
                 }
                 QJsonObject loginBody;
@@ -575,9 +764,9 @@ void Backend::askHermesDirect(const QString &webUrl, const QString &apiBase, con
                         if (code >= 200 && code < 300)
                             startSession();
                         else if (code == 401 || code == 403)
-                            finishReply(tr("Unauthorized"));
+                            finishReply({}, tr("Unauthorized"));
                         else
-                            finishReply(!err.isEmpty() ? err : tr("Could not reach Hermes."));
+                            finishReply({}, !err.isEmpty() ? err : tr("Could not reach Hermes."));
                     });
                 return;
             }
@@ -596,30 +785,36 @@ void Backend::ask(const QString &question) {
     const QString rawHermesBase = settings.value(QStringLiteral("hermesBaseUrl")).toString().trimmed();
     const auto hermesUrls = hermesResolvedUrls(rawHermesWeb, rawHermesBase);
     const bool isHermes = (provider == QLatin1String("HERMES"));
+    const bool isCustomOpenAi = (provider == QLatin1String("OLLAMA") || provider == QLatin1String("LMSTUDIO") ||
+                                 provider == QLatin1String("GENERIC"));
+    const QString base = providerBase(provider, settings);
     const bool hermesDirect =
         isHermes && (!hermesUrls.webUrl.isEmpty() || !hermesUrls.apiBase.isEmpty()) &&
         (isLocalOrLanUrl(hermesUrls.webUrl) || isLocalOrLanUrl(hermesUrls.apiBase) ||
          (!isPublicHttpsUrl(hermesUrls.webUrl) && !isPublicHttpsUrl(hermesUrls.apiBase)) || m_token.isEmpty());
+    const bool openAiDirect =
+        isCustomOpenAi && !base.isEmpty() &&
+        (isLocalOrLanUrl(base) || !isPublicHttpsUrl(base) || m_token.isEmpty());
 
-    if (!m_includeAi && !hermesDirect) {
+    if (!m_includeAi && !hermesDirect && !openAiDirect) {
         go(QStringLiteral("settings"));
         setStatus(tr("Turn on Include AI credentials in settings. The key stays out of sync until then."));
         return;
     }
 
-    const QString base = providerBase(provider, settings);
     if (base.isEmpty()) {
-        setStatus(isHermes ? tr("Set a Hermes Web UI or API URL first.")
-                           : tr("The web app can only reach a public HTTPS host. A LAN box stays on the phone."));
+        setStatus(isHermes ? tr("Set a Hermes Web UI or API URL first.") : tr("Set a base URL first."));
         return;
     }
     const bool willRefresh = needsOauthRefresh(settings, provider, now);
     bool usedOauth = false;
     const QString bearer = chatBearer(settings, now, &usedOauth);
-    if (!providerKeyOptional(provider) && bearer.isEmpty() && !willRefresh) {
+    if (!providerKeyOptional(provider) && !openAiDirect && bearer.isEmpty() && !willRefresh) {
         setStatus(tr("Sign in to the provider on the phone, or save an API key here."));
         return;
     }
+    const int auth = m_authGen;
+    m_newChatDraft = false;
     QString threadId = m_detailId;
     auto chats = m_doc.value(QStringLiteral("chats")).toArray();
     QJsonObject thread = findById(chats, threadId);
@@ -657,8 +852,17 @@ void Backend::ask(const QString &question) {
         turn.insert(QStringLiteral("content"), message.value(QStringLiteral("content")).toString());
         turns.append(turn);
     }
-    const auto finishReply = [this, threadId](const QString &text) {
+    const auto finishReply = [this, threadId, auth](const QString &text, const QString &error) {
         m_asking = false;
+        if (auth != m_authGen) {
+            emit changed();
+            return;
+        }
+        if (!error.isEmpty()) {
+            setStatus(error);
+            emit changed();
+            return;
+        }
         const qint64 replyNow = QDateTime::currentMSecsSinceEpoch();
         auto chats = m_doc.value(QStringLiteral("chats")).toArray();
         QJsonObject target;
@@ -697,12 +901,23 @@ void Backend::ask(const QString &question) {
         return;
     }
 
+    if (openAiDirect) {
+        askHermesDirectApi(base, settings.value(QStringLiteral("model")).toString(), bearer, turns, finishReply);
+        return;
+    }
+
     auto sendChat = std::make_shared<std::function<void(const QJsonObject &, bool)>>();
-    *sendChat = [this, provider, base, turns, finishReply, sendChat](const QJsonObject &activeSettings, bool allowAuthRetry) {
+    std::weak_ptr<std::function<void(const QJsonObject &, bool)>> weakSendChat = sendChat;
+    *sendChat = [this, provider, base, turns, auth, finishReply, weakSendChat](const QJsonObject &activeSettings,
+                                                                               bool allowAuthRetry) {
+        if (auth != m_authGen) {
+            finishReply({}, {});
+            return;
+        }
         bool oauth = false;
         const QString tok = chatBearer(activeSettings, QDateTime::currentMSecsSinceEpoch(), &oauth);
         if (!providerKeyOptional(provider) && tok.isEmpty()) {
-            finishReply(tr("Sign in to the provider on the phone, or save an API key here."));
+            finishReply({}, tr("Sign in to the provider on the phone, or save an API key here."));
             return;
         }
         QJsonObject plan;
@@ -728,8 +943,9 @@ void Backend::ask(const QString &question) {
             plan.insert(QStringLiteral("extraHeaders"), extra);
         }
         auto parser = std::make_shared<ChatSseParser>();
-        const auto onSearch = [this](const QString &progress) {
-            if (m_asking && !progress.isEmpty())
+        auto retrySend = allowAuthRetry ? weakSendChat.lock() : nullptr;
+        const auto onSearch = [this, auth](const QString &progress) {
+            if (auth == m_authGen && m_asking && !progress.isEmpty())
                 setStatus(progress);
         };
         m_http.request(
@@ -737,47 +953,60 @@ void Backend::ask(const QString &question) {
             QJsonDocument(plan).toJson(QJsonDocument::Compact), m_token,
             QByteArrayLiteral("text/event-stream, application/json"), kAiChatTimeoutMs,
             [parser, onSearch](const QByteArray &chunk) { parser->feed(chunk, onSearch); },
-            [this, activeSettings, allowAuthRetry, sendChat, parser, onSearch, finishReply](
+            [this, activeSettings, allowAuthRetry, auth, retrySend, parser, onSearch, finishReply](
                 int status, const QString &contentType, const QByteArray &body, const QString &transport) {
                 parser->finish(onSearch);
-                if (status == 401 && allowAuthRetry && !m_refresh.isEmpty()) {
-                    refreshAuth([sendChat, activeSettings, finishReply](const QString &refreshError) {
+                if (auth != m_authGen) {
+                    finishReply({}, {});
+                    return;
+                }
+                if (status == 401 && allowAuthRetry && retrySend && !m_refresh.isEmpty()) {
+                    refreshAuth([retrySend, activeSettings, finishReply](const QString &refreshError) {
                         if (!refreshError.isEmpty()) {
-                            finishReply(refreshError);
+                            finishReply({}, refreshError);
                             return;
                         }
-                        (*sendChat)(activeSettings, false);
+                        (*retrySend)(activeSettings, false);
                     });
                     return;
                 }
                 if (status == 0 && !transport.isEmpty()) {
-                    finishReply(transport);
+                    finishReply({}, transport);
                     return;
                 }
                 const bool isSse = contentType.contains(QLatin1String("text/event-stream"), Qt::CaseInsensitive) ||
                                    parser->sawSse;
                 if (isSse && status >= 200 && status < 300) {
-                    finishReply(parser->sawDone ? parser->doneText : QString());
+                    if (parser->sawError) {
+                        finishReply({}, parser->errorText.isEmpty() ? tr("Could not reach the model.") : parser->errorText);
+                        return;
+                    }
+                    finishReply(parser->sawDone ? parser->doneText : QString(), {});
                     return;
                 }
                 const auto obj = QJsonDocument::fromJson(body).object();
                 if (status < 200 || status >= 300) {
                     const QString err = obj.value(QStringLiteral("error")).toString();
                     if (!err.isEmpty())
-                        finishReply(err);
+                        finishReply({}, err);
                     else if (!transport.isEmpty())
-                        finishReply(transport);
+                        finishReply({}, transport);
                     else
-                        finishReply(status == 0 ? tr("Could not reach the model.") : QStringLiteral("HTTP %1").arg(status));
+                        finishReply({}, status == 0 ? tr("Could not reach the model.")
+                                                    : QStringLiteral("HTTP %1").arg(status));
                     return;
                 }
                 const QString text = obj.value(QStringLiteral("text")).toString();
                 if (!text.isEmpty()) {
-                    finishReply(text);
+                    finishReply(text, {});
                     return;
                 }
                 const QString err = obj.value(QStringLiteral("error")).toString();
-                finishReply(err);
+                if (!err.isEmpty()) {
+                    finishReply({}, err);
+                    return;
+                }
+                finishReply({}, {});
             });
     };
     if (willRefresh) {
@@ -785,7 +1014,11 @@ void Backend::ask(const QString &question) {
         refreshBody.insert(QStringLiteral("provider"), provider);
         refreshBody.insert(QStringLiteral("refreshToken"), settings.value(QStringLiteral("oauthRefresh")).toString());
         api(QStringLiteral("POST"), QStringLiteral("/api/ai/refresh"), refreshBody, true,
-            [this, settings, sendChat, finishReply](QJsonObject tokens, QString error) {
+            [this, settings, auth, sendChat, finishReply](QJsonObject tokens, QString error) {
+                if (auth != m_authGen) {
+                    finishReply({}, {});
+                    return;
+                }
                 const QString access = tokens.value(QStringLiteral("accessToken")).toString().trimmed();
                 if (error.isEmpty() && !access.isEmpty()) {
                     auto nextSettings = m_doc.value(QStringLiteral("settings")).toObject();
@@ -813,7 +1046,7 @@ void Backend::ask(const QString &question) {
                     (*sendChat)(settings, true);
                     return;
                 }
-                finishReply(!error.isEmpty() ? error : tr("OAuth refresh failed"));
+                finishReply({}, !error.isEmpty() ? error : tr("OAuth refresh failed"));
             });
         return;
     }

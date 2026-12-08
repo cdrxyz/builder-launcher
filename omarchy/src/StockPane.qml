@@ -10,6 +10,8 @@ Flickable {
     boundsBehavior: Flickable.StopAtBounds
 
     property string seenSymbol: ""
+    property var skinRef: win.skin
+    onSkinRefChanged: chart.requestPaint()
 
     function clampedContentY(y) {
         const top = originY
@@ -30,10 +32,10 @@ Flickable {
 
     function toneColor(tone) {
         if (tone === "down")
-            return "#FF5F57"
+            return win.skin.down
         if (tone === "flat")
-            return "#9a9aa3"
-        return "#3DDC97"
+            return win.skin.muted
+        return win.skin.up
     }
 
     Connections {
@@ -88,14 +90,14 @@ Flickable {
 
         Label {
             text: backend.stockSymbol
-            color: "#f4f4f5"
+            color: win.skin.fg
             font.pixelSize: 28
             font.bold: true
             Layout.fillWidth: true
         }
         Label {
             text: backend.stockName
-            color: "#9a9aa3"
+            color: win.skin.muted
             font.pixelSize: 14
             wrapMode: Text.WordWrap
             Layout.fillWidth: true
@@ -103,7 +105,7 @@ Flickable {
         }
         Label {
             text: backend.stockPrice
-            color: "#f4f4f5"
+            color: win.skin.fg
             font.pixelSize: 28
             font.bold: true
             Layout.fillWidth: true
@@ -118,7 +120,7 @@ Flickable {
         }
         Label {
             text: backend.stockDate
-            color: "#9a9aa3"
+            color: win.skin.muted
             font.pixelSize: 14
             Layout.fillWidth: true
             visible: text.length > 0
@@ -160,9 +162,6 @@ Flickable {
                     const span = max - min > 0 ? max - min : 1
                     const tone = backend.stockChartTone
                     const color = pane.toneColor(tone)
-                    const fill = tone === "down" ? "rgba(255,95,87,0.18)"
-                                 : tone === "flat" ? "rgba(154,154,163,0.18)"
-                                 : "rgba(61,220,151,0.18)"
                     function xOf(i) { return i * width / (closes.length - 1) }
                     function yOf(close) { return height - (close - min) / span * height }
                     ctx.beginPath()
@@ -172,8 +171,11 @@ Flickable {
                     ctx.lineTo(width, height)
                     ctx.lineTo(0, height)
                     ctx.closePath()
-                    ctx.fillStyle = fill
+                    ctx.save()
+                    ctx.globalAlpha = 0.18
+                    ctx.fillStyle = color
                     ctx.fill()
+                    ctx.restore()
                     ctx.beginPath()
                     ctx.moveTo(xOf(0), yOf(Number(closes[0])))
                     for (let i = 1; i < closes.length; ++i)
@@ -188,13 +190,13 @@ Flickable {
                         const x = xOf(mark)
                         const y = yOf(Number(closes[mark]))
                         ctx.beginPath()
-                        ctx.strokeStyle = "#f4f4f5"
+                        ctx.strokeStyle = win.skin.fg
                         ctx.lineWidth = 1
                         ctx.moveTo(x, 0)
                         ctx.lineTo(x, height)
                         ctx.stroke()
                         ctx.beginPath()
-                        ctx.fillStyle = "#f4f4f5"
+                        ctx.fillStyle = win.skin.fg
                         ctx.arc(x, y, 3.5, 0, Math.PI * 2)
                         ctx.fill()
                     }
@@ -203,7 +205,7 @@ Flickable {
             Label {
                 anchors.centerIn: parent
                 text: backend.stockChartNote
-                color: "#9a9aa3"
+                color: win.skin.muted
                 font.pixelSize: 14
                 visible: backend.stockCloses.length < 2 && text.length > 0
             }
@@ -235,7 +237,7 @@ Flickable {
                     onClicked: backend.setStockRange(modelData)
                     contentItem: Text {
                         text: modelData
-                        color: modelData === backend.stockRange ? theme.accent : "#9a9aa3"
+                        color: modelData === backend.stockRange ? win.skin.accent : win.skin.muted
                         font.pixelSize: 14
                         horizontalAlignment: Text.AlignHCenter
                         verticalAlignment: Text.AlignVCenter
@@ -259,12 +261,12 @@ Flickable {
                     spacing: 0
                     Label {
                         text: modelData.leftLabel
-                        color: "#9a9aa3"
+                        color: win.skin.muted
                         font.pixelSize: 12
                     }
                     Label {
                         text: modelData.leftValue
-                        color: "#f4f4f5"
+                        color: win.skin.fg
                         font.pixelSize: 14
                     }
                 }
@@ -273,14 +275,14 @@ Flickable {
                     spacing: 0
                     Label {
                         text: modelData.rightLabel
-                        color: "#9a9aa3"
+                        color: win.skin.muted
                         font.pixelSize: 12
                         horizontalAlignment: Text.AlignRight
                         Layout.fillWidth: true
                     }
                     Label {
                         text: modelData.rightValue
-                        color: "#f4f4f5"
+                        color: win.skin.fg
                         font.pixelSize: 14
                         horizontalAlignment: Text.AlignRight
                         Layout.fillWidth: true
@@ -291,7 +293,7 @@ Flickable {
 
         Label {
             text: qsTr("CAGR")
-            color: "#9a9aa3"
+            color: win.skin.muted
             font.pixelSize: 12
             Layout.topMargin: 12
             Layout.fillWidth: true
@@ -308,12 +310,12 @@ Flickable {
                     spacing: 0
                     Label {
                         text: modelData.leftLabel
-                        color: "#9a9aa3"
+                        color: win.skin.muted
                         font.pixelSize: 12
                     }
                     Label {
                         text: modelData.leftValue
-                        color: "#f4f4f5"
+                        color: win.skin.fg
                         font.pixelSize: 14
                     }
                 }
@@ -322,14 +324,14 @@ Flickable {
                     spacing: 0
                     Label {
                         text: modelData.rightLabel
-                        color: "#9a9aa3"
+                        color: win.skin.muted
                         font.pixelSize: 12
                         horizontalAlignment: Text.AlignRight
                         Layout.fillWidth: true
                     }
                     Label {
                         text: modelData.rightValue
-                        color: "#f4f4f5"
+                        color: win.skin.fg
                         font.pixelSize: 14
                         horizontalAlignment: Text.AlignRight
                         Layout.fillWidth: true

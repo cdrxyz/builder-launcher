@@ -16,12 +16,15 @@
 class Translator : public QTranslator {
     Q_OBJECT
     Q_PROPERTY(QString language READ language NOTIFY changed)
+    Q_PROPERTY(QString languageOverride READ languageOverride NOTIFY changed)
 
 public:
     explicit Translator(const QString &languageFile = {}, const QString &catalogDirectory = ":/i18n",
                         QObject *parent = nullptr);
 
     QString language() const { return m_language; }
+    QString languageOverride() const { return m_override; }
+    Q_INVOKABLE void setLanguageOverride(const QString &code);
     bool isEmpty() const override { return m_strings.isEmpty(); }
     QString translate(const char *context, const char *sourceText, const char *disambiguation = nullptr,
                       int n = -1) const override;
@@ -37,8 +40,10 @@ private:
     void reload();
 
     QString m_languageFile;
+    QString m_overrideFile;
     QString m_catalogDirectory;
     QString m_language;
+    QString m_override;
     QHash<QString, QJsonValue> m_strings;
     QFileSystemWatcher m_watcher;
     QTimer m_debounce;

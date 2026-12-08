@@ -8,17 +8,67 @@
 #include <QJsonObject>
 #include <QLocale>
 #include <QRegularExpression>
+#include <QSaveFile>
+#include <QStandardPaths>
+
+namespace {
+
+bool validLanguageCode(const QString &code) {
+    static const QRegularExpression valid(QStringLiteral("^[a-z]{2,3}(-[A-Za-z]{2})?$"));
+    return valid.match(code).hasMatch();
+}
+
+} // namespace
 
 Translator::Translator(const QString &languageFile, const QString &catalogDirectory, QObject *parent)
     : QTranslator(parent),
       m_languageFile(languageFile.isEmpty() ? QDir::homePath() + "/.config/omarchy/language" : languageFile),
+      m_overrideFile(languageFile.isEmpty()
+                         ? QStandardPaths::writableLocation(QStandardPaths::AppDataLocation) + "/language"
+                         : QString()),
       m_catalogDirectory(catalogDirectory) {
+    if (!m_overrideFile.isEmpty()) {
+        QFile file(m_overrideFile);
+        if (file.open(QIODevice::ReadOnly)) {
+            const QString saved = QString::fromUtf8(file.readLine()).trimmed();
+            if (validLanguageCode(saved))
+                m_override = saved;
+        }
+    }
     m_debounce.setSingleShot(true);
     m_debounce.setInterval(80);
     connect(&m_watcher, &QFileSystemWatcher::directoryChanged, this, [this] { m_debounce.start(); });
     connect(&m_watcher, &QFileSystemWatcher::fileChanged, this, [this] { m_debounce.start(); });
     connect(&m_debounce, &QTimer::timeout, this, &Translator::reload);
     reload();
+}
+
+void Translator::setLanguageOverride(const QString &code) {
+    QString clean = code.trimmed();
+    if (clean.compare(QLatin1String("system"), Qt::CaseInsensitive) == 0)
+        clean.clear();
+    if (!clean.isEmpty() && !validLanguageCode(clean))
+        return;
+    if (clean == m_override)
+        return;
+    m_override = clean;
+    if (!m_overrideFile.isEmpty()) {
+        if (clean.isEmpty()) {
+            QFile::remove(m_overrideFile);
+        } else {
+            QDir().mkpath(QFileInfo(m_overrideFile).absolutePath());
+            QSaveFile file(m_overrideFile);
+            if (file.open(QIODevice::WriteOnly)) {
+                const QByteArray bytes = clean.toUtf8() + '\n';
+                if (file.write(bytes) == bytes.size())
+                    file.commit();
+            }
+        }
+    }
+    const QString prevLanguage = m_language;
+    reload();
+    if (m_language == prevLanguage)
+        emit changed();
 }
 
 // One registry code on the first line; anything else, or no file, is English.
@@ -106,7 +156,7 @@ void Translator::reload() {
         m_watcher.addPath(m_languageFile);
 
     // Catalogs are compiled in, so only a different language needs a reload.
-    const QString language = readLanguage(m_languageFile);
+    const QString language = !m_override.isEmpty() ? m_override : readLanguage(m_languageFile);
     if (language == m_language)
         return;
 

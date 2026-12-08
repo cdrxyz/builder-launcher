@@ -124,14 +124,14 @@ Window {
             anchors.horizontalCenter: parent.horizontalCenter
             anchors.bottom: parent.bottom
             anchors.bottomMargin: (rootHover.hovered || !backend.playing) ? 44 : 12
-            width: Math.min(parent.width - 24, popupCaptionText.implicitWidth + 18)
-            height: popupCaptionText.implicitHeight + 10
+            width: Math.min(Math.max(24, root.width - 24), popupCaptionText.contentWidth + 18)
+            height: popupCaptionText.contentHeight + 10
             radius: 5
             color: "#d9000000"
             Text {
                 id: popupCaptionText
                 anchors.centerIn: parent
-                width: Math.min(root.width - 42, implicitWidth)
+                width: Math.max(1, root.width - 42)
                 text: backend.activeCaptionText
                 color: "#ffffff"
                 font.pixelSize: 13

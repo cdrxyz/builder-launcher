@@ -28,6 +28,32 @@ Flickable {
         return wheel.pixelDelta.y * 4
     }
 
+    function themeDescription(id) {
+        if (id === "PLAIN")
+            return qsTr("Minimal OS (Minimal Phone 2). Peek widget, 24-dot activity bar, coral accent.")
+        if (id === "MATERIAL")
+            return qsTr("Android Material 3. Tonal cards, pill search, segmented buttons.")
+        if (id === "IOS")
+            return qsTr("Apple iOS. Large titles, inset grouped cards, segmented controls.")
+        return qsTr("Terminal UI. Monospace, green on black.")
+    }
+
+    function speedLabel(rate) {
+        const s = Number(rate).toFixed(2).replace(/0+$/, "").replace(/\.$/, "")
+        return s + "×"
+    }
+
+    Timer {
+        id: weatherSearchDebounce
+        interval: 350
+        repeat: false
+        onTriggered: {
+            const q = place.text.trim()
+            if (q.length === 0 || q.length >= 2)
+                backend.searchWeatherPlaces(q)
+        }
+    }
+
     WheelHandler {
         blocking: true
         onWheel: wheel => {
@@ -58,10 +84,10 @@ Flickable {
                 spacing: 6
                 Repeater {
                     model: [
-                        { id: "CYBERPUNK", label: "Cyberpunk" },
-                        { id: "PLAIN", label: "Minimal" },
-                        { id: "MATERIAL", label: "Material" },
-                        { id: "IOS", label: "iOS" }
+                        { id: "CYBERPUNK", label: qsTr("Cyberpunk") },
+                        { id: "PLAIN", label: qsTr("Minimal") },
+                        { id: "MATERIAL", label: qsTr("Material") },
+                        { id: "IOS", label: qsTr("iOS") }
                     ]
                     Button {
                         required property var modelData
@@ -72,6 +98,12 @@ Flickable {
                     }
                 }
             }
+        }
+        Label {
+            text: scroller.themeDescription(backend.uiTheme)
+            wrapMode: Text.WordWrap
+            color: win.skin.muted
+            Layout.fillWidth: true
         }
         RowLayout {
             Layout.fillWidth: true
@@ -90,13 +122,150 @@ Flickable {
                 onClicked: backend.setUiTone("LIGHT")
             }
         }
+        RowLayout {
+            Layout.fillWidth: true
+            spacing: 8
+            Label { text: qsTr("Accent color"); color: win.skin.muted }
+            TextField {
+                id: accentField
+                property string savedVal: backend.accentHex
+                placeholderText: qsTr("#RRGGBB (blank for theme default)")
+                text: savedVal
+                Material.accent: win.skin.accent
+                Layout.fillWidth: true
+                onSavedValChanged: if (!activeFocus) text = savedVal
+                onAccepted: backend.setAccentHex(text)
+            }
+            Button {
+                text: qsTr("Save")
+                Material.accent: win.skin.accent
+                onClicked: backend.setAccentHex(accentField.text)
+            }
+            Button {
+                text: qsTr("Reset")
+                visible: backend.accentHex.length > 0
+                onClicked: {
+                    accentField.text = ""
+                    backend.setAccentHex("")
+                }
+            }
+        }
+        Flow {
+            Layout.fillWidth: true
+            spacing: 6
+            Button {
+                text: qsTr("Default")
+                highlighted: backend.accentHex.length === 0
+                Material.accent: win.skin.accent
+                onClicked: {
+                    accentField.text = ""
+                    backend.setAccentHex("")
+                }
+            }
+            Repeater {
+                model: ["#00FF66", "#F05232", "#B7C9A8", "#6750A4", "#0A84FF", "#F59E0B", "#EC4899"]
+                AbstractButton {
+                    id: swatchBtn
+                    required property string modelData
+                    readonly property bool active: backend.accentHex.toUpperCase() === modelData
+                    implicitWidth: 28
+                    implicitHeight: 28
+                    hoverEnabled: true
+                    Accessible.name: modelData
+                    onClicked: {
+                        accentField.text = modelData
+                        backend.setAccentHex(modelData)
+                    }
+                    contentItem: Item {
+                        Rectangle {
+                            anchors.centerIn: parent
+                            width: swatchBtn.active ? 26 : 22
+                            height: swatchBtn.active ? 26 : 22
+                            radius: width / 2
+                            color: swatchBtn.modelData
+                            border.width: swatchBtn.active ? 2 : 1
+                            border.color: swatchBtn.active ? win.skin.fg : win.skin.line
+                        }
+                    }
+                    ToolTip.visible: swatchBtn.hovered
+                    ToolTip.text: swatchBtn.modelData
+                    ToolTip.delay: 300
+                }
+            }
+        }
+        RowLayout {
+            Layout.fillWidth: true
+            spacing: 8
+            Label { text: qsTr("Clock face"); color: win.skin.muted }
+            Button {
+                text: qsTr("Analog")
+                highlighted: backend.clockFace !== "DIGITAL"
+                Material.accent: win.skin.accent
+                onClicked: backend.setClockFace("ANALOG")
+            }
+            Button {
+                text: qsTr("Digital")
+                highlighted: backend.clockFace === "DIGITAL"
+                Material.accent: win.skin.accent
+                onClicked: backend.setClockFace("DIGITAL")
+            }
+        }
+        RowLayout {
+            Layout.fillWidth: true
+            spacing: 8
+            Label { text: qsTr("Home tasks"); color: win.skin.muted }
+            Flow {
+                Layout.fillWidth: true
+                spacing: 6
+                Repeater {
+                    model: [0, 1, 2, 3, 4, 5]
+                    Button {
+                        required property int modelData
+                        text: modelData.toString()
+                        highlighted: backend.homeTodoCount === modelData
+                        Material.accent: win.skin.accent
+                        onClicked: backend.setHomeTodoCount(modelData)
+                    }
+                }
+            }
+        }
+        RowLayout {
+            Layout.fillWidth: true
+            spacing: 8
+            Label { text: qsTr("Language"); color: win.skin.muted }
+            Flow {
+                Layout.fillWidth: true
+                spacing: 6
+                Repeater {
+                    model: [
+                        { id: "", label: qsTr("System") },
+                        { id: "en", label: qsTr("English") },
+                        { id: "da", label: qsTr("Dansk") }
+                    ]
+                    Button {
+                        required property var modelData
+                        text: modelData.label
+                        highlighted: translator.languageOverride === modelData.id
+                        Material.accent: win.skin.accent
+                        onClicked: translator.setLanguageOverride(modelData.id)
+                    }
+                }
+            }
+        }
+
         Label { text: qsTr("Account"); color: win.skin.muted; Layout.topMargin: 4 }
+        Label {
+            text: backend.syncLabel
+            color: win.skin.muted
+            wrapMode: Text.WordWrap
+            Layout.fillWidth: true
+        }
         TextField {
             id: email
             property string accountEmail: backend.email
             placeholderText: qsTr("Email")
             text: accountEmail
-            Material.accent: theme.accent
+            Material.accent: win.skin.accent
             Layout.fillWidth: true
             onAccountEmailChanged: if (!activeFocus) text = accountEmail
         }
@@ -104,14 +273,14 @@ Flickable {
             id: password
             placeholderText: qsTr("Password")
             echoMode: TextInput.Password
-            Material.accent: theme.accent
+            Material.accent: win.skin.accent
             Layout.fillWidth: true
             onAccepted: if (!backend.syncing) backend.signIn(email.text, password.text)
         }
         TextField {
             id: code
             placeholderText: qsTr("Invite code")
-            Material.accent: theme.accent
+            Material.accent: win.skin.accent
             Layout.fillWidth: true
             onAccepted: if (!backend.syncing) (backend.signupOpens(code.text) ? backend.signUp(email.text, password.text, code.text) : backend.joinWaitlist(email.text))
         }
@@ -121,7 +290,7 @@ Flickable {
             Button {
                 text: qsTr("Sign in")
                 enabled: !backend.syncing
-                Material.accent: theme.accent
+                Material.accent: win.skin.accent
                 onClicked: backend.signIn(email.text, password.text)
             }
             Button {
@@ -147,17 +316,48 @@ Flickable {
                 onClicked: backend.push()
             }
         }
-        Label { text: qsTr("AI"); color: "#9a9aa3"; Layout.topMargin: 4 }
         RowLayout {
             Layout.fillWidth: true
             spacing: 8
-            Label { text: qsTr("Provider"); color: "#9a9aa3" }
+            Label { text: qsTr("Auto-sync"); color: win.skin.muted }
+            Flow {
+                Layout.fillWidth: true
+                spacing: 6
+                Repeater {
+                    model: [
+                        { id: "off", label: qsTr("Off") },
+                        { id: "save", label: qsTr("On save") },
+                        { id: "5m", label: qsTr("5 min") },
+                        { id: "30s", label: qsTr("30 sec") }
+                    ]
+                    Button {
+                        required property var modelData
+                        text: modelData.label
+                        highlighted: backend.autoSyncMode === modelData.id
+                        Material.accent: win.skin.accent
+                        onClicked: backend.setAutoSyncMode(modelData.id)
+                    }
+                }
+            }
+        }
+
+        Label { text: qsTr("AI"); color: win.skin.muted; Layout.topMargin: 4 }
+        Label {
+            text: backend.aiAccessStatus
+            color: win.skin.muted
+            wrapMode: Text.WordWrap
+            Layout.fillWidth: true
+        }
+        RowLayout {
+            Layout.fillWidth: true
+            spacing: 8
+            Label { text: qsTr("Provider"); color: win.skin.muted }
             ComboBox {
                 id: providerCombo
                 property string savedProvider: backend.aiProvider
-                model: ["XAI", "OPENAI", "ANTHROPIC", "GEMINI", "GROQ", "OPENROUTER", "DEEPSEEK", "MISTRAL", "HERMES"]
+                model: ["XAI", "OPENAI", "ANTHROPIC", "GEMINI", "GROQ", "OPENROUTER", "DEEPSEEK", "MISTRAL", "HERMES", "OLLAMA", "LMSTUDIO", "GENERIC"]
                 currentIndex: Math.max(0, model.indexOf(savedProvider))
-                Material.accent: theme.accent
+                Material.accent: win.skin.accent
                 Layout.fillWidth: true
                 onActivated: backend.setAiProvider(currentText)
                 onSavedProviderChanged: {
@@ -165,6 +365,49 @@ Flickable {
                     if (idx >= 0 && currentIndex !== idx)
                         currentIndex = idx
                 }
+            }
+        }
+        RowLayout {
+            Layout.fillWidth: true
+            spacing: 8
+            TextField {
+                id: aiModelField
+                property string savedVal: backend.aiModel
+                placeholderText: qsTr("Model (optional)")
+                text: savedVal
+                Material.accent: win.skin.accent
+                Layout.fillWidth: true
+                onSavedValChanged: if (!activeFocus) text = savedVal
+                onAccepted: backend.setAiModel(text)
+            }
+            Button {
+                text: qsTr("Save")
+                Material.accent: win.skin.accent
+                onClicked: backend.setAiModel(aiModelField.text)
+            }
+        }
+        RowLayout {
+            visible: backend.aiProvider === "OLLAMA" || backend.aiProvider === "LMSTUDIO" || backend.aiProvider === "GENERIC"
+            Layout.fillWidth: true
+            spacing: 8
+            TextField {
+                id: aiBaseUrlField
+                property string savedVal: backend.aiBaseUrl
+                placeholderText: backend.aiProvider === "OLLAMA"
+                                 ? qsTr("Base URL (default http://localhost:11434/v1)")
+                                 : backend.aiProvider === "LMSTUDIO"
+                                   ? qsTr("Base URL (default http://localhost:1234/v1)")
+                                   : qsTr("Base URL (e.g. http://localhost:8080/v1)")
+                text: savedVal
+                Material.accent: win.skin.accent
+                Layout.fillWidth: true
+                onSavedValChanged: if (!activeFocus) text = savedVal
+                onAccepted: backend.setAiBaseUrl(text)
+            }
+            Button {
+                text: qsTr("Save")
+                Material.accent: win.skin.accent
+                onClicked: backend.setAiBaseUrl(aiBaseUrlField.text)
             }
         }
         CheckBox {
@@ -181,7 +424,7 @@ Flickable {
                 property string savedVal: backend.hermesWebUrl
                 placeholderText: qsTr("Hermes Web UI URL (e.g. http://192.168.1.50:9119)")
                 text: savedVal
-                Material.accent: theme.accent
+                Material.accent: win.skin.accent
                 Layout.fillWidth: true
                 onSavedValChanged: if (!activeFocus) text = savedVal
                 onAccepted: backend.setHermesUrls(hermesWebField.text, hermesBaseField.text)
@@ -191,7 +434,7 @@ Flickable {
                 property string savedVal: backend.hermesBaseUrl
                 placeholderText: qsTr("Hermes API Base URL (optional, e.g. :8642)")
                 text: savedVal
-                Material.accent: theme.accent
+                Material.accent: win.skin.accent
                 Layout.fillWidth: true
                 onSavedValChanged: if (!activeFocus) text = savedVal
                 onAccepted: backend.setHermesUrls(hermesWebField.text, hermesBaseField.text)
@@ -201,7 +444,7 @@ Flickable {
                 spacing: 8
                 Button {
                     text: qsTr("Save Hermes")
-                    Material.accent: theme.accent
+                    Material.accent: win.skin.accent
                     onClicked: backend.setHermesUrls(hermesWebField.text, hermesBaseField.text)
                 }
                 Button {
@@ -223,7 +466,7 @@ Flickable {
             Label {
                 visible: backend.hermesProbeStatus.length > 0
                 text: backend.hermesProbeStatus
-                color: backend.hermesProbeStatus === qsTr("Hermes connected") ? "#3DDC97" : theme.accent
+                color: backend.hermesProbeStatus === qsTr("Hermes connected") ? win.skin.up : win.skin.accent
                 wrapMode: Text.WordWrap
                 Layout.fillWidth: true
             }
@@ -235,29 +478,266 @@ Flickable {
                 id: apiKey
                 placeholderText: qsTr("API key")
                 echoMode: TextInput.Password
-                Material.accent: theme.accent
+                Material.accent: win.skin.accent
                 Layout.fillWidth: true
                 onAccepted: backend.saveApiKey(text)
             }
             Button {
                 text: qsTr("Save")
-                Material.accent: theme.accent
+                Material.accent: win.skin.accent
                 onClicked: backend.saveApiKey(apiKey.text)
+            }
+            Button {
+                text: qsTr("Clear key")
+                onClicked: {
+                    apiKey.text = ""
+                    backend.clearApiKey()
+                }
             }
         }
         Label {
-            text: qsTr("The Worker forwards the key and does not store it. Local, LAN, and Tailscale Hermes boxes connect directly from this desk.")
+            text: qsTr("The Worker forwards the key and does not store it. Local, LAN, and Tailscale Hermes, Ollama, and LM Studio boxes connect directly from this desk.")
             wrapMode: Text.WordWrap
-            color: "#9a9aa3"
+            color: win.skin.muted
             Layout.fillWidth: true
         }
-        Label { text: qsTr("Videos"); color: "#9a9aa3"; Layout.topMargin: 4 }
+
+        Label { text: qsTr("Videos"); color: win.skin.muted; Layout.topMargin: 4 }
         CheckBox {
             text: qsTr("Skip sponsors (SponsorBlock)")
             checked: backend.sponsorBlockEnabled
             onToggled: backend.setSponsorBlockEnabled(checked)
         }
-        Label { text: qsTr("Weather"); color: "#9a9aa3"; Layout.topMargin: 4 }
+        CheckBox {
+            text: qsTr("Captions (CC)")
+            checked: backend.captionsEnabled
+            onToggled: backend.setCaptionsEnabled(checked)
+        }
+        RowLayout {
+            Layout.fillWidth: true
+            spacing: 8
+            TextField {
+                id: videoResolverField
+                property string savedVal: backend.videoResolverUrl
+                placeholderText: qsTr("Video resolver URL (optional)")
+                text: savedVal
+                Material.accent: win.skin.accent
+                Layout.fillWidth: true
+                onSavedValChanged: if (!activeFocus) text = savedVal
+                onAccepted: backend.setVideoResolverUrl(text)
+            }
+            Button {
+                text: qsTr("Save")
+                Material.accent: win.skin.accent
+                onClicked: backend.setVideoResolverUrl(videoResolverField.text)
+            }
+            Button {
+                text: qsTr("Clear")
+                enabled: backend.videoResolverUrl.length > 0 || videoResolverField.text.length > 0
+                onClicked: {
+                    videoResolverField.text = ""
+                    backend.setVideoResolverUrl("")
+                }
+            }
+        }
+
+        Label { text: qsTr("Podcasts"); color: win.skin.muted; Layout.topMargin: 4 }
+        RowLayout {
+            Layout.fillWidth: true
+            spacing: 8
+            Label { text: qsTr("Playback speed"); color: win.skin.muted }
+            Flow {
+                Layout.fillWidth: true
+                spacing: 6
+                Repeater {
+                    model: [1.0, 1.25, 1.5, 1.75, 2.0, 2.5, 3.0]
+                    Button {
+                        required property real modelData
+                        text: scroller.speedLabel(modelData)
+                        highlighted: Math.abs(backend.podcastPlaybackSpeed - modelData) < 0.01
+                        Material.accent: win.skin.accent
+                        onClicked: backend.setPodcastPlaybackSpeed(modelData)
+                    }
+                }
+            }
+        }
+        CheckBox {
+            text: qsTr("Skip silence")
+            checked: backend.podcastSkipSilence
+            onToggled: backend.setPodcastSkipSilence(checked)
+        }
+        Flow {
+            Layout.fillWidth: true
+            spacing: 8
+            Button {
+                text: qsTr("Import OPML")
+                onClicked: backend.importPodcastOpml()
+            }
+            Button {
+                text: qsTr("Export OPML")
+                onClicked: backend.exportPodcastOpml()
+            }
+        }
+
+        Label { text: qsTr("Articles"); color: win.skin.muted; Layout.topMargin: 4 }
+        RowLayout {
+            Layout.fillWidth: true
+            spacing: 8
+            Label { text: qsTr("Voice"); color: win.skin.muted }
+            Flow {
+                Layout.fillWidth: true
+                spacing: 6
+                Repeater {
+                    model: backend.articleVoices
+                    Button {
+                        required property string modelData
+                        text: modelData
+                        highlighted: backend.articleVoice === modelData
+                        Material.accent: win.skin.accent
+                        onClicked: backend.setArticleVoice(modelData)
+                    }
+                }
+            }
+        }
+        RowLayout {
+            Layout.fillWidth: true
+            spacing: 8
+            Label { text: qsTr("Reading speed"); color: win.skin.muted }
+            Flow {
+                Layout.fillWidth: true
+                spacing: 6
+                Repeater {
+                    model: [0.8, 1.0, 1.25, 1.5, 1.75, 2.0]
+                    Button {
+                        required property real modelData
+                        text: scroller.speedLabel(modelData)
+                        highlighted: Math.abs(backend.articleSpeed - modelData) < 0.01
+                        Material.accent: win.skin.accent
+                        onClicked: backend.setArticleSpeed(modelData)
+                    }
+                }
+            }
+        }
+
+        Label { text: qsTr("Stocks"); color: win.skin.muted; Layout.topMargin: 4 }
+        RowLayout {
+            Layout.fillWidth: true
+            spacing: 8
+            Label { text: qsTr("New tickers"); color: win.skin.muted }
+            Button {
+                text: qsTr("Top")
+                highlighted: backend.stockInsert !== "BOTTOM"
+                Material.accent: win.skin.accent
+                onClicked: backend.setStockInsert("TOP")
+            }
+            Button {
+                text: qsTr("Bottom")
+                highlighted: backend.stockInsert === "BOTTOM"
+                Material.accent: win.skin.accent
+                onClicked: backend.setStockInsert("BOTTOM")
+            }
+        }
+        Flow {
+            Layout.fillWidth: true
+            spacing: 8
+            Button {
+                text: qsTr("Copy watchlist CSV")
+                onClicked: backend.copyWatchlistCsv()
+            }
+            Button {
+                text: qsTr("Import CSV")
+                onClicked: backend.importWatchlistCsv()
+            }
+            Button {
+                text: qsTr("Paste CSV")
+                onClicked: backend.pasteWatchlistCsv()
+            }
+        }
+
+        Label { text: qsTr("Clock & Habits"); color: win.skin.muted; Layout.topMargin: 4 }
+        RowLayout {
+            Layout.fillWidth: true
+            spacing: 8
+            Label { text: qsTr("Alarm & timer sound"); color: win.skin.muted }
+            Flow {
+                Layout.fillWidth: true
+                spacing: 6
+                Repeater {
+                    model: [
+                        { id: "PULSE", label: qsTr("Pulse") },
+                        { id: "CHIME", label: qsTr("Chime") },
+                        { id: "BELL", label: qsTr("Bell") },
+                        { id: "SOFT", label: qsTr("Soft") },
+                        { id: "CHIRP", label: qsTr("Chirp") },
+                        { id: "TONE", label: qsTr("Tone") }
+                    ]
+                    Button {
+                        required property var modelData
+                        text: modelData.label
+                        highlighted: backend.clockSound === modelData.id
+                        Material.accent: win.skin.accent
+                        onClicked: backend.setClockSound(modelData.id)
+                    }
+                }
+            }
+        }
+        RowLayout {
+            Layout.fillWidth: true
+            spacing: 8
+            Label { text: qsTr("Alarm volume"); color: win.skin.muted }
+            Slider {
+                id: alarmVolumeSlider
+                from: 0
+                to: 100
+                stepSize: 5
+                value: backend.clockVolume
+                Material.accent: win.skin.accent
+                Layout.fillWidth: true
+                onMoved: backend.setClockVolume(Math.round(value))
+            }
+            Label {
+                text: Math.round(alarmVolumeSlider.value) + "%"
+                color: win.skin.muted
+                Layout.minimumWidth: 36
+            }
+            Button {
+                text: qsTr("Test sound")
+                onClicked: backend.testAlarmSound()
+            }
+        }
+        CheckBox {
+            text: qsTr("Habit reminders")
+            checked: backend.habitReminders
+            onToggled: backend.setHabitReminders(checked)
+        }
+        RowLayout {
+            Layout.fillWidth: true
+            spacing: 8
+            Label { text: qsTr("Habit sound"); color: win.skin.muted }
+            Flow {
+                Layout.fillWidth: true
+                spacing: 6
+                Repeater {
+                    model: [
+                        { id: "PULSE", label: qsTr("Pulse") },
+                        { id: "CHIME", label: qsTr("Chime") },
+                        { id: "BELL", label: qsTr("Bell") },
+                        { id: "SOFT", label: qsTr("Soft") },
+                        { id: "CHIRP", label: qsTr("Chirp") },
+                        { id: "TONE", label: qsTr("Tone") }
+                    ]
+                    Button {
+                        required property var modelData
+                        text: modelData.label
+                        highlighted: backend.habitSound === modelData.id
+                        Material.accent: win.skin.accent
+                        onClicked: backend.setHabitSound(modelData.id)
+                    }
+                }
+            }
+        }
+
+        Label { text: qsTr("Weather"); color: win.skin.muted; Layout.topMargin: 4 }
         RowLayout {
             Layout.fillWidth: true
             spacing: 8
@@ -266,35 +746,61 @@ Flickable {
                 property string savedPlace: backend.weatherPlace
                 placeholderText: qsTr("Place")
                 text: savedPlace
-                Material.accent: theme.accent
+                Material.accent: win.skin.accent
                 Layout.fillWidth: true
                 onSavedPlaceChanged: if (!activeFocus) text = savedPlace
+                onTextEdited: weatherSearchDebounce.restart()
                 onAccepted: backend.setWeatherPlace(text)
             }
             Button {
                 text: qsTr("Save")
-                Material.accent: theme.accent
+                Material.accent: win.skin.accent
                 onClicked: backend.setWeatherPlace(place.text)
+            }
+            Button {
+                text: qsTr("Search city")
+                onClicked: backend.searchWeatherPlaces(place.text)
+            }
+        }
+        ColumnLayout {
+            visible: backend.weatherPlaceHits.length > 0
+            Layout.fillWidth: true
+            spacing: 4
+            Repeater {
+                model: backend.weatherPlaceHits
+                Button {
+                    required property int index
+                    required property var modelData
+                    text: modelData.label
+                    flat: true
+                    Layout.fillWidth: true
+                    onClicked: {
+                        weatherSearchDebounce.stop()
+                        place.text = modelData.name
+                        backend.pickWeatherPlace(index)
+                    }
+                }
             }
         }
         RowLayout {
             Layout.fillWidth: true
             spacing: 8
-            Label { text: qsTr("Temperature units"); color: "#9a9aa3" }
+            Label { text: qsTr("Temperature units"); color: win.skin.muted }
             Button {
                 text: "°C"
                 highlighted: backend.weatherUnits !== "IMPERIAL"
-                Material.accent: theme.accent
+                Material.accent: win.skin.accent
                 onClicked: backend.setWeatherUnits("METRIC")
             }
             Button {
                 text: "°F"
                 highlighted: backend.weatherUnits === "IMPERIAL"
-                Material.accent: theme.accent
+                Material.accent: win.skin.accent
                 onClicked: backend.setWeatherUnits("IMPERIAL")
             }
         }
-        Label { text: qsTr("Backup"); color: "#9a9aa3"; Layout.topMargin: 4 }
+
+        Label { text: qsTr("Backup"); color: win.skin.muted; Layout.topMargin: 4 }
         Flow {
             Layout.fillWidth: true
             spacing: 8
@@ -302,14 +808,18 @@ Flickable {
                 text: qsTr("Export JSON")
                 onClicked: backend.exportBackup()
             }
+            Button {
+                text: qsTr("Import JSON")
+                onClicked: backend.importBackup()
+            }
         }
-        Label { text: qsTr("Encrypted S3 backup"); color: "#9a9aa3"; Layout.topMargin: 4 }
+        Label { text: qsTr("Encrypted S3 backup"); color: win.skin.muted; Layout.topMargin: 4 }
         TextField {
             id: s3Endpoint
             property string savedVal: backend.s3Endpoint
             placeholderText: qsTr("S3 endpoint URL")
             text: savedVal
-            Material.accent: theme.accent
+            Material.accent: win.skin.accent
             Layout.fillWidth: true
             onSavedValChanged: if (!activeFocus) text = savedVal
         }
@@ -318,7 +828,7 @@ Flickable {
             property string savedVal: backend.s3Bucket
             placeholderText: qsTr("Bucket")
             text: savedVal
-            Material.accent: theme.accent
+            Material.accent: win.skin.accent
             Layout.fillWidth: true
             onSavedValChanged: if (!activeFocus) text = savedVal
         }
@@ -327,7 +837,7 @@ Flickable {
             property string savedVal: backend.s3AccessKey
             placeholderText: qsTr("Access key")
             text: savedVal
-            Material.accent: theme.accent
+            Material.accent: win.skin.accent
             Layout.fillWidth: true
             onSavedValChanged: if (!activeFocus) text = savedVal
         }
@@ -337,7 +847,7 @@ Flickable {
             placeholderText: qsTr("Secret key")
             echoMode: TextInput.Password
             text: savedVal
-            Material.accent: theme.accent
+            Material.accent: win.skin.accent
             Layout.fillWidth: true
             onSavedValChanged: if (!activeFocus) text = savedVal
         }
@@ -347,7 +857,7 @@ Flickable {
             placeholderText: qsTr("Encryption key")
             echoMode: TextInput.Password
             text: savedVal
-            Material.accent: theme.accent
+            Material.accent: win.skin.accent
             Layout.fillWidth: true
             onSavedValChanged: if (!activeFocus) text = savedVal
         }
@@ -357,7 +867,7 @@ Flickable {
             Button {
                 text: qsTr("Save S3")
                 enabled: !backend.syncing
-                Material.accent: theme.accent
+                Material.accent: win.skin.accent
                 onClicked: backend.saveS3Config(s3Endpoint.text, s3Bucket.text, s3AccessKey.text, s3SecretKey.text, s3EncryptionKey.text)
             }
             Button {
@@ -376,11 +886,23 @@ Flickable {
                     backend.s3Push()
                 }
             }
+            Button {
+                text: qsTr("Forget S3")
+                enabled: !backend.syncing
+                onClicked: {
+                    s3Endpoint.text = ""
+                    s3Bucket.text = ""
+                    s3AccessKey.text = ""
+                    s3SecretKey.text = ""
+                    s3EncryptionKey.text = ""
+                    backend.forgetS3Config()
+                }
+            }
         }
         Label {
-            text: qsTr("S3 credentials stay on this desk and are never synced into the vault.")
+            text: qsTr("S3 credentials stay on this desk, talk directly to your bucket, and are never synced into the vault.")
             wrapMode: Text.WordWrap
-            color: "#9a9aa3"
+            color: win.skin.muted
             Layout.fillWidth: true
         }
     }

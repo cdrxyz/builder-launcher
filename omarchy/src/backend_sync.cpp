@@ -5,6 +5,7 @@
 #include "merge.h"
 #include "s3.h"
 
+#include <QClipboard>
 #include <QCoreApplication>
 #include <QDate>
 #include <QDateTime>
@@ -18,13 +19,17 @@
 #include <QStandardPaths>
 #include <QTextDocument>
 #include <QJsonDocument>
-#include <QSet>
+#include <QMetaObject>
 #include <QProcess>
+#include <QRegularExpression>
+#include <QSet>
+#include <QThread>
 #include <QUrl>
 #include <QUrlQuery>
 #include <QWindow>
 #include <QXmlStreamReader>
 #include <algorithm>
+#include <cmath>
 
 namespace {
 
@@ -127,17 +132,17 @@ void Backend::refreshAuth(std::function<void(const QString &)> done) {
 }
 
 void Backend::api(const QString &method, const QString &path, const QJsonObject &body, bool refresh,
-                  const std::function<void(QJsonObject, QString)> &done) {
+                  const std::function<void(QJsonObject, QString)> &done, int timeoutMs) {
     const QByteArray payload = body.isEmpty() && method == QLatin1String("GET") ? QByteArray() : QJsonDocument(body).toJson(QJsonDocument::Compact);
     m_http.request(method, QUrl(m_api + path), method == QLatin1String("GET") ? QByteArray() : payload, m_token,
-                   [this, method, path, body, refresh, done](int status, const QByteArray &bytes, const QString &transport) {
+                   [this, method, path, body, refresh, done, timeoutMs](int status, const QByteArray &bytes, const QString &transport) {
                        if (status == 401 && refresh && !m_refresh.isEmpty()) {
-                           refreshAuth([this, method, path, body, done](const QString &refreshError) {
+                           refreshAuth([this, method, path, body, done, timeoutMs](const QString &refreshError) {
                                if (!refreshError.isEmpty()) {
                                    done({}, refreshError);
                                    return;
                                }
-                               api(method, path, body, false, done);
+                               api(method, path, body, false, done, timeoutMs);
                            });
                            return;
                        }
@@ -146,23 +151,24 @@ void Backend::api(const QString &method, const QString &path, const QJsonObject 
                            return;
                        }
                        done(objectOf(bytes), {});
-                   });
+                   },
+                   timeoutMs);
 }
 
 void Backend::apiBytes(const QString &method, const QString &path, const QJsonObject &body, const QByteArray &accept,
-                       bool refresh, const std::function<void(QByteArray, QString)> &done) {
+                       bool refresh, const std::function<void(QByteArray, QString)> &done, int timeoutMs) {
     const QByteArray payload = body.isEmpty() && method == QLatin1String("GET") ? QByteArray() : QJsonDocument(body).toJson(QJsonDocument::Compact);
     m_http.request(method, QUrl(m_api + path), method == QLatin1String("GET") ? QByteArray() : payload, m_token, accept,
-                   30000, nullptr,
-                   [this, method, path, body, accept, refresh, done](int status, const QString &, const QByteArray &bytes,
-                                                                     const QString &transport) {
+                   timeoutMs, nullptr,
+                   [this, method, path, body, accept, refresh, done, timeoutMs](int status, const QString &, const QByteArray &bytes,
+                                                                                const QString &transport) {
                        if (status == 401 && refresh && !m_refresh.isEmpty()) {
-                           refreshAuth([this, method, path, body, accept, done](const QString &refreshError) {
+                           refreshAuth([this, method, path, body, accept, done, timeoutMs](const QString &refreshError) {
                                if (!refreshError.isEmpty()) {
                                    done({}, refreshError);
                                    return;
                                }
-                               apiBytes(method, path, body, accept, false, done);
+                               apiBytes(method, path, body, accept, false, done, timeoutMs);
                            });
                            return;
                        }
@@ -237,6 +243,7 @@ void Backend::joinWaitlist(const QString &email) {
 
 void Backend::signOut() {
     ++m_authGen;
+    cancelQuoteRefresh();
     m_sendIsPush = false;
     QJsonObject body{{QStringLiteral("refreshToken"), m_refresh}};
     const QString token = m_token;
@@ -260,6 +267,30 @@ void Backend::setIncludeAi(bool on) {
     emit changed();
 }
 
+void Backend::setAutoSyncMode(const QString &mode) {
+    const QString raw = mode.trimmed().toLower();
+    const QString next = (raw == QLatin1String("off") || raw == QLatin1String("5m") || raw == QLatin1String("30s") ||
+                          raw == QLatin1String("save"))
+                             ? raw
+                             : QStringLiteral("save");
+    if (m_autoSyncMode == next)
+        return;
+    m_autoSyncMode = next;
+    saveSession();
+    if (m_autoSyncMode == QLatin1String("off")) {
+        m_syncTimer.stop();
+        m_backgroundSync.stop();
+    } else if (m_autoSyncMode == QLatin1String("save")) {
+        armBackgroundSync();
+        if (m_dirty && signedIn())
+            scheduleSync({});
+    } else {
+        m_syncTimer.stop();
+        armBackgroundSync();
+    }
+    emit changed();
+}
+
 void Backend::saveApiKey(const QString &key) {
     if (!m_includeAi) {
         setStatus(tr("Turn on Include AI credentials to sync the key."));
@@ -271,6 +302,301 @@ void Backend::saveApiKey(const QString &key) {
     next.insert(QStringLiteral("settings"), settings);
     mutate(touchExported(next, QDateTime::currentMSecsSinceEpoch()));
     setStatus(key.trimmed().isEmpty() ? tr("Cleared the API key.") : tr("Saved the API key."));
+}
+
+void Backend::clearApiKey() {
+    auto settings = m_doc.value(QStringLiteral("settings")).toObject();
+    settings.insert(QStringLiteral("apiKey"), QString());
+    auto next = m_doc;
+    next.insert(QStringLiteral("settings"), settings);
+    mutate(touchExported(next, QDateTime::currentMSecsSinceEpoch()));
+    setStatus(tr("Cleared the API key."));
+}
+
+void Backend::setPodcastPlaybackSpeed(double speed) {
+    if (!std::isfinite(speed))
+        return;
+    const double clamped = std::round(std::clamp(speed, 0.5, 3.0) * 100.0) / 100.0;
+    auto pods = m_doc.value(QStringLiteral("podcasts")).toObject();
+    if (!qFuzzyCompare(podcastPlaybackSpeed(), clamped) || !pods.contains(QStringLiteral("playbackSpeed"))) {
+        pods.insert(QStringLiteral("playbackSpeed"), clamped);
+        auto next = m_doc;
+        next.insert(QStringLiteral("podcasts"), pods);
+        mutate(touchExported(next, QDateTime::currentMSecsSinceEpoch()));
+    }
+    if (!m_episodeId.isEmpty())
+        setPlaybackRate(clamped);
+}
+
+void Backend::setPodcastSkipSilence(bool on) {
+    auto pods = m_doc.value(QStringLiteral("podcasts")).toObject();
+    if (podcastSkipSilence() == on && pods.contains(QStringLiteral("skipSilence")))
+        return;
+    pods.insert(QStringLiteral("skipSilence"), on);
+    auto next = m_doc;
+    next.insert(QStringLiteral("podcasts"), pods);
+    mutate(touchExported(next, QDateTime::currentMSecsSinceEpoch()));
+}
+
+QString Backend::exportPodcastOpmlText() const {
+    return ::exportPodcastOpml(m_doc);
+}
+
+bool Backend::exportPodcastOpmlToPath(const QString &path) {
+    if (path.trimmed().isEmpty())
+        return false;
+    QSaveFile file(path);
+    if (!file.open(QIODevice::WriteOnly)) {
+        setStatus(tr("Could not export OPML."));
+        return false;
+    }
+    file.setPermissions(QFileDevice::ReadOwner | QFileDevice::WriteOwner);
+    const QByteArray bytes = exportPodcastOpmlText().toUtf8();
+    if (file.write(bytes) != bytes.size() || !file.commit()) {
+        setStatus(tr("Could not export OPML."));
+        return false;
+    }
+    setStatus(tr("OPML exported."));
+    return true;
+}
+
+void Backend::exportPodcastOpml() {
+    QString dir = QStandardPaths::writableLocation(QStandardPaths::DownloadLocation);
+    if (dir.isEmpty())
+        dir = QDir::homePath();
+    const QString suggested = dir + QStringLiteral("/builder-launcher-podcasts-") +
+                              QDate::currentDate().toString(Qt::ISODate) + QStringLiteral(".opml");
+    QFileDialog dialog;
+    dialog.setAcceptMode(QFileDialog::AcceptSave);
+    dialog.setWindowTitle(tr("Export OPML"));
+    dialog.setNameFilter(tr("OPML files (*.opml *.xml)"));
+    dialog.selectFile(suggested);
+    if (!dialog.windowHandle())
+        dialog.winId();
+    if (QWindow *window = dialog.windowHandle())
+        window->setTransientParent(QGuiApplication::focusWindow());
+    if (dialog.exec() != QDialog::Accepted)
+        return;
+    const QStringList files = dialog.selectedFiles();
+    if (!files.isEmpty())
+        exportPodcastOpmlToPath(files.first());
+}
+
+int Backend::importPodcastOpmlText(const QString &xml) {
+    const auto parsed = parsePodcastOpml(xml);
+    if (parsed.isEmpty()) {
+        setStatus(tr("No podcasts found in OPML."));
+        return 0;
+    }
+    const qint64 now = QDateTime::currentMSecsSinceEpoch();
+    auto pods = m_doc.value(QStringLiteral("podcasts")).toObject();
+    auto shows = pods.value(QStringLiteral("shows")).toArray();
+    QSet<QString> existing;
+    for (const auto &value : shows) {
+        const QString url = value.toObject().value(QStringLiteral("feedUrl")).toString().trimmed().toLower();
+        if (!url.isEmpty())
+            existing.insert(url);
+    }
+    auto deletedShowAt = pods.value(QStringLiteral("deletedShowAt")).toObject();
+    int added = 0;
+    for (const auto &entry : parsed) {
+        const QString key = entry.feedUrl.trimmed().toLower();
+        if (key.isEmpty() || existing.contains(key))
+            continue;
+        existing.insert(key);
+        QJsonObject show;
+        show.insert(QStringLiteral("feedUrl"), entry.feedUrl);
+        show.insert(QStringLiteral("title"), entry.title);
+        show.insert(QStringLiteral("author"), QString());
+        show.insert(QStringLiteral("episodeOrder"), QStringLiteral("NEWEST"));
+        show.insert(QStringLiteral("subscribedAt"), double(now + added));
+        shows.append(show);
+        deletedShowAt.remove(key);
+        ++added;
+    }
+    if (added == 0) {
+        setStatus(tr("All podcasts are already subscribed."));
+        return 0;
+    }
+    pods.insert(QStringLiteral("shows"), shows);
+    pods.insert(QStringLiteral("deletedShowAt"), deletedShowAt);
+    auto next = m_doc;
+    next.insert(QStringLiteral("podcasts"), pods);
+    mutate(touchExported(next, now));
+    setStatus(tr("Imported %n podcasts.", "", added));
+    refreshPodcastFeeds();
+    return added;
+}
+
+bool Backend::importPodcastOpmlFromPath(const QString &path) {
+    if (path.trimmed().isEmpty())
+        return false;
+    QFile file(path);
+    if (!file.open(QIODevice::ReadOnly)) {
+        setStatus(tr("Could not read OPML file."));
+        return false;
+    }
+    return importPodcastOpmlText(QString::fromUtf8(file.readAll())) > 0;
+}
+
+void Backend::importPodcastOpml() {
+    QString dir = QStandardPaths::writableLocation(QStandardPaths::DownloadLocation);
+    if (dir.isEmpty())
+        dir = QDir::homePath();
+    QFileDialog dialog;
+    dialog.setAcceptMode(QFileDialog::AcceptOpen);
+    dialog.setFileMode(QFileDialog::ExistingFile);
+    dialog.setWindowTitle(tr("Import OPML"));
+    dialog.setNameFilter(tr("OPML files (*.opml *.xml)"));
+    dialog.setDirectory(dir);
+    if (!dialog.windowHandle())
+        dialog.winId();
+    if (QWindow *window = dialog.windowHandle())
+        window->setTransientParent(QGuiApplication::focusWindow());
+    if (dialog.exec() != QDialog::Accepted)
+        return;
+    const QStringList files = dialog.selectedFiles();
+    if (!files.isEmpty())
+        importPodcastOpmlFromPath(files.first());
+}
+
+void Backend::setArticleSpeed(double speed) {
+    if (!std::isfinite(speed))
+        return;
+    const double clamped = std::round(std::clamp(speed, 0.5, 2.5) * 100.0) / 100.0;
+    auto reads = m_doc.value(QStringLiteral("reads")).toObject();
+    if (!qFuzzyCompare(articleSpeed(), clamped) || !reads.contains(QStringLiteral("speed"))) {
+        reads.insert(QStringLiteral("speed"), clamped);
+        auto next = m_doc;
+        next.insert(QStringLiteral("reads"), reads);
+        mutate(touchExported(next, QDateTime::currentMSecsSinceEpoch()));
+    }
+    if (!m_articleAudioId.isEmpty())
+        setPlaybackRate(clamped);
+}
+
+void Backend::setStockInsert(const QString &position) {
+    const QString nextPos = position.trimmed().toUpper() == QLatin1String("BOTTOM")
+                                ? QStringLiteral("BOTTOM")
+                                : QStringLiteral("TOP");
+    auto settings = m_doc.value(QStringLiteral("settings")).toObject();
+    if (stockInsert() == nextPos && settings.contains(QStringLiteral("stockInsert")))
+        return;
+    settings.insert(QStringLiteral("stockInsert"), nextPos);
+    auto next = m_doc;
+    next.insert(QStringLiteral("settings"), settings);
+    mutate(touchExported(next, QDateTime::currentMSecsSinceEpoch()));
+}
+
+QString Backend::watchlistCsv() const {
+    return exportWatchlistCsv(m_doc);
+}
+
+void Backend::copyWatchlistCsv() {
+    if (auto *clip = QGuiApplication::clipboard())
+        clip->setText(watchlistCsv());
+    setStatus(tr("Copied watchlist CSV."));
+}
+
+int Backend::importWatchlistCsvText(const QString &csv) {
+    const auto parsed = parseWatchlistCsv(csv);
+    if (parsed.isEmpty()) {
+        setStatus(tr("No tickers found in CSV."));
+        return 0;
+    }
+    const qint64 now = QDateTime::currentMSecsSinceEpoch();
+    QJsonObject next = m_doc;
+    int added = 0;
+    const int beforeSize = next.value(QStringLiteral("watchlist")).toArray().size();
+    int prevSize = beforeSize;
+    for (const auto &hit : parsed) {
+        next = addTicker(next, hit.symbol, hit.name, hit.exchange, now + added);
+        const int curSize = next.value(QStringLiteral("watchlist")).toArray().size();
+        if (curSize > prevSize) {
+            ++added;
+            prevSize = curSize;
+        }
+    }
+    if (added == 0) {
+        setStatus(beforeSize >= 100 ? tr("The watchlist is full.") : tr("No new tickers to import."));
+        return 0;
+    }
+    mutate(next);
+    setStatus(tr("Imported %n tickers.", "", added));
+    refreshQuotes();
+    return added;
+}
+
+bool Backend::importWatchlistCsvFromPath(const QString &path) {
+    if (path.trimmed().isEmpty())
+        return false;
+    QFile file(path);
+    if (!file.open(QIODevice::ReadOnly)) {
+        setStatus(tr("Could not read CSV file."));
+        return false;
+    }
+    return importWatchlistCsvText(QString::fromUtf8(file.readAll())) > 0;
+}
+
+void Backend::importWatchlistCsv() {
+    QString dir = QStandardPaths::writableLocation(QStandardPaths::DownloadLocation);
+    if (dir.isEmpty())
+        dir = QDir::homePath();
+    QFileDialog dialog;
+    dialog.setAcceptMode(QFileDialog::AcceptOpen);
+    dialog.setFileMode(QFileDialog::ExistingFile);
+    dialog.setWindowTitle(tr("Import watchlist CSV"));
+    dialog.setNameFilter(tr("CSV files (*.csv *.txt)"));
+    dialog.setDirectory(dir);
+    if (!dialog.windowHandle())
+        dialog.winId();
+    if (QWindow *window = dialog.windowHandle())
+        window->setTransientParent(QGuiApplication::focusWindow());
+    if (dialog.exec() != QDialog::Accepted)
+        return;
+    const QStringList files = dialog.selectedFiles();
+    if (!files.isEmpty())
+        importWatchlistCsvFromPath(files.first());
+}
+
+void Backend::pasteWatchlistCsv() {
+    const QString text = QGuiApplication::clipboard() ? QGuiApplication::clipboard()->text() : QString();
+    if (text.trimmed().isEmpty()) {
+        setStatus(tr("Clipboard is empty."));
+        return;
+    }
+    importWatchlistCsvText(text);
+}
+
+void Backend::setClockSound(const QString &sound) {
+    const QString upper = sound.trimmed().toUpper();
+    static const QStringList valid = {QStringLiteral("PULSE"),    QStringLiteral("CHIME"),   QStringLiteral("BELL"),
+                                      QStringLiteral("SOFT"),     QStringLiteral("CHIRP"),   QStringLiteral("TONE"),
+                                      QStringLiteral("ORTHODOX"), QStringLiteral("HUM"),     QStringLiteral("OFF")};
+    const QString name = valid.contains(upper) ? upper : QStringLiteral("PULSE");
+    auto settings = m_doc.value(QStringLiteral("settings")).toObject();
+    if (settings.value(QStringLiteral("clockSound")).toString() != name) {
+        settings.insert(QStringLiteral("clockSound"), name);
+        auto next = m_doc;
+        next.insert(QStringLiteral("settings"), settings);
+        mutate(touchExported(next, QDateTime::currentMSecsSinceEpoch()));
+    }
+}
+
+void Backend::setClockVolume(int percent) {
+    const int clamped = qBound(0, percent, 100);
+    auto settings = m_doc.value(QStringLiteral("settings")).toObject();
+    if (clockVolume() == clamped && settings.contains(QStringLiteral("clockVolume")))
+        return;
+    settings.insert(QStringLiteral("clockVolume"), clamped);
+    auto next = m_doc;
+    next.insert(QStringLiteral("settings"), settings);
+    mutate(touchExported(next, QDateTime::currentMSecsSinceEpoch()));
+}
+
+void Backend::testAlarmSound() {
+    playAlarmChime();
+    setStatus(tr("Testing alarm sound."));
 }
 
 void Backend::setWeatherUnits(const QString &units) {
@@ -316,6 +642,75 @@ void Backend::setUiTone(const QString &tone) {
     auto next = m_doc;
     next.insert(QStringLiteral("settings"), settings);
     mutate(touchExported(next, QDateTime::currentMSecsSinceEpoch()));
+}
+
+void Backend::setAccentHex(const QString &hex) {
+    QString clean = hex.trimmed();
+    if (!clean.isEmpty()) {
+        if (!clean.startsWith(QLatin1Char('#')))
+            clean.prepend(QLatin1Char('#'));
+        static const QRegularExpression hexRe(QStringLiteral("^#[0-9A-Fa-f]{6}$"));
+        if (!hexRe.match(clean).hasMatch()) {
+            setStatus(tr("Enter a 6-digit hex color like #E04828."));
+            return;
+        }
+        clean = clean.toUpper();
+    }
+    if (clean == accentHex())
+        return;
+    auto settings = m_doc.value(QStringLiteral("settings")).toObject();
+    settings.insert(QStringLiteral("accentHex"), clean);
+    auto next = m_doc;
+    next.insert(QStringLiteral("settings"), settings);
+    mutate(touchExported(next, QDateTime::currentMSecsSinceEpoch()));
+    setStatus(clean.isEmpty() ? tr("Reset accent color.") : tr("Saved accent color."));
+}
+
+void Backend::setClockFace(const QString &face) {
+    const QString nextFace = face.trimmed().toUpper() == QLatin1String("DIGITAL")
+        ? QStringLiteral("DIGITAL")
+        : QStringLiteral("ANALOG");
+    if (nextFace == clockFace())
+        return;
+    auto settings = m_doc.value(QStringLiteral("settings")).toObject();
+    settings.insert(QStringLiteral("clockFace"), nextFace);
+    auto next = m_doc;
+    next.insert(QStringLiteral("settings"), settings);
+    mutate(touchExported(next, QDateTime::currentMSecsSinceEpoch()));
+}
+
+void Backend::setHomeTodoCount(int count) {
+    const int clamped = qBound(0, count, 5);
+    if (clamped == homeTodoCount())
+        return;
+    auto settings = m_doc.value(QStringLiteral("settings")).toObject();
+    settings.insert(QStringLiteral("homeTodoCount"), clamped);
+    auto next = m_doc;
+    next.insert(QStringLiteral("settings"), settings);
+    mutate(touchExported(next, QDateTime::currentMSecsSinceEpoch()));
+}
+
+void Backend::setVideoResolverUrl(const QString &url) {
+    QString clean = url.trimmed();
+    while (clean.endsWith(QLatin1Char('/')))
+        clean.chop(1);
+    if (!clean.isEmpty()) {
+        const QUrl parsed(clean);
+        const QString scheme = parsed.scheme().toLower();
+        if (!parsed.isValid() || (scheme != QLatin1String("http") && scheme != QLatin1String("https")) ||
+            parsed.host().trimmed().isEmpty()) {
+            setStatus(tr("Enter a valid http:// or https:// URL."));
+            return;
+        }
+    }
+    if (clean == videoResolverUrl())
+        return;
+    auto settings = m_doc.value(QStringLiteral("settings")).toObject();
+    settings.insert(QStringLiteral("videoResolverUrl"), clean);
+    auto next = m_doc;
+    next.insert(QStringLiteral("settings"), settings);
+    mutate(touchExported(next, QDateTime::currentMSecsSinceEpoch()));
+    setStatus(clean.isEmpty() ? tr("Cleared video resolver.") : tr("Saved video resolver."));
 }
 
 bool Backend::exportBackupToPath(const QString &path) {
@@ -371,6 +766,51 @@ void Backend::exportBackup() {
         exportBackupToPath(files.first());
 }
 
+bool Backend::importBackupFromPath(const QString &path) {
+    if (path.trimmed().isEmpty())
+        return false;
+    QFile file(path);
+    if (!file.open(QIODevice::ReadOnly)) {
+        setStatus(tr("Could not read backup."));
+        return false;
+    }
+    QJsonParseError parseErr;
+    const auto parsed = QJsonDocument::fromJson(file.readAll(), &parseErr);
+    if (parseErr.error != QJsonParseError::NoError || !parsed.isObject()) {
+        setStatus(tr("Backup file is not valid JSON."));
+        return false;
+    }
+    flushNoteSave();
+    const auto local = m_doc;
+    auto merged = restoreLocalMedia(mergeDocs(local, parsed.object()), local);
+    copyLocalShowChecks(merged, local);
+    mutate(touchExported(merged, QDateTime::currentMSecsSinceEpoch()));
+    setStatus(tr("Backup imported."));
+    hydrate();
+    return true;
+}
+
+void Backend::importBackup() {
+    QString dir = QStandardPaths::writableLocation(QStandardPaths::DownloadLocation);
+    if (dir.isEmpty())
+        dir = QDir::homePath();
+    QFileDialog dialog;
+    dialog.setAcceptMode(QFileDialog::AcceptOpen);
+    dialog.setFileMode(QFileDialog::ExistingFile);
+    dialog.setWindowTitle(tr("Import backup"));
+    dialog.setNameFilter(tr("JSON files (*.json)"));
+    dialog.setDirectory(dir);
+    if (!dialog.windowHandle())
+        dialog.winId();
+    if (QWindow *window = dialog.windowHandle())
+        window->setTransientParent(QGuiApplication::focusWindow());
+    if (dialog.exec() != QDialog::Accepted)
+        return;
+    const QStringList files = dialog.selectedFiles();
+    if (!files.isEmpty())
+        importBackupFromPath(files.first());
+}
+
 void Backend::saveS3Config(const QString &endpoint, const QString &bucket, const QString &accessKey,
                            const QString &secretKey, const QString &encryptionKey) {
     m_s3.endpoint = endpoint.trimmed();
@@ -386,14 +826,19 @@ void Backend::saveS3Config(const QString &endpoint, const QString &bucket, const
     emit changed();
 }
 
+void Backend::forgetS3Config() {
+    ++m_s3Gen;
+    m_s3Syncing = false;
+    m_s3 = {};
+    deleteS3Config(deskDataDir() + QStringLiteral("/s3.json"));
+    setStatus(tr("Forgot S3 settings."));
+    emit changed();
+}
+
 void Backend::s3Push() {
-    if (m_syncing)
+    if (m_s3Syncing)
         return;
     flushNoteSave();
-    if (!signedIn()) {
-        setStatus(tr("Sign in to sync."));
-        return;
-    }
     if (!m_s3.ready()) {
         setStatus(tr("Fill in all S3 fields and the encryption key."));
         return;
@@ -411,91 +856,157 @@ void Backend::s3Push() {
         }
     }
     const QByteArray plain = QJsonDocument(outgoing).toJson(QJsonDocument::Compact);
-    QString cryptoErr;
-    const QByteArray encrypted = encryptBackup(plain, m_s3.encryptionKey, &cryptoErr);
-    if (encrypted.isEmpty()) {
-        setStatus(cryptoErr.isEmpty() ? tr("Encryption failed.") : cryptoErr);
-        return;
-    }
-    const int auth = m_authGen;
-    m_syncing = true;
-    m_quietSync = false;
+    const S3Config cfg = m_s3;
+    const int s3Gen = ++m_s3Gen;
+    m_s3Syncing = true;
     setStatus(tr("Uploading S3 backup…"));
     emit changed();
-    api(QStringLiteral("POST"), QStringLiteral("/api/s3/put"), s3PutPayload(m_s3, encrypted), true,
-        [this, auth](QJsonObject, QString error) {
-            m_syncing = false;
-            if (auth != m_authGen) {
-                emit changed();
-                return;
-            }
-            if (!error.isEmpty()) {
-                setStatus(error);
-                emit changed();
-                return;
-            }
-            setStatus(tr("S3 backup uploaded."));
-            emit changed();
-        });
+
+    QPointer<Backend> self(this);
+    QThread *worker = QThread::create([self, plain, cfg, s3Gen]() {
+        QString cryptoErr;
+        const QByteArray encrypted = encryptBackup(plain, cfg.encryptionKey, &cryptoErr);
+        if (!self)
+            return;
+        QMetaObject::invokeMethod(
+            self,
+            [self, encrypted, cryptoErr, cfg, s3Gen]() {
+                if (!self || s3Gen != self->m_s3Gen)
+                    return;
+                if (encrypted.isEmpty()) {
+                    self->m_s3Syncing = false;
+                    self->setStatus(cryptoErr.isEmpty() ? tr("Encryption failed.") : cryptoErr);
+                    emit self->changed();
+                    return;
+                }
+                const QString url = s3ObjectUrl(cfg.endpoint, cfg.bucket);
+                const QString region = s3RegionFor(cfg.endpoint);
+                const QString amzDate = s3AmzDateUtc(QDateTime::currentDateTimeUtc());
+                const auto signedHeaders =
+                    s3SignRequest(QStringLiteral("PUT"), url, cfg.accessKey, cfg.secretKey, region, encrypted, amzDate,
+                                  {{QStringLiteral("content-type"), QStringLiteral("application/octet-stream")}});
+                Http::HeaderList headers;
+                for (auto it = signedHeaders.constBegin(); it != signedHeaders.constEnd(); ++it) {
+                    if (it.key() == QLatin1String("host"))
+                        continue;
+                    const QByteArray name = it.key() == QLatin1String("authorization") ? QByteArrayLiteral("Authorization")
+                        : it.key() == QLatin1String("content-type")                    ? QByteArrayLiteral("Content-Type")
+                                                                                       : it.key().toUtf8();
+                    headers.append({name, it.value().toUtf8()});
+                }
+                self->m_http.request(
+                    QStringLiteral("PUT"), QUrl(url), encrypted, {}, QByteArrayLiteral("*/*"), 60000, nullptr,
+                    [self, s3Gen](int status, const QString &, const QByteArray &body, const QString &transport) {
+                        if (!self || s3Gen != self->m_s3Gen)
+                            return;
+                        self->m_s3Syncing = false;
+                        if (status < 200 || status >= 300) {
+                            self->setStatus(!transport.isEmpty() && status == 0 ? transport
+                                                                                : s3HttpError(status, body, true));
+                            emit self->changed();
+                            return;
+                        }
+                        self->setStatus(tr("S3 backup uploaded."));
+                        emit self->changed();
+                    },
+                    {}, headers);
+            },
+            Qt::QueuedConnection);
+    });
+    connect(worker, &QThread::finished, worker, &QObject::deleteLater);
+    worker->start();
 }
 
 void Backend::s3Pull() {
-    if (m_syncing)
+    if (m_s3Syncing)
         return;
     flushNoteSave();
-    if (!signedIn()) {
-        setStatus(tr("Sign in to sync."));
-        return;
-    }
     if (!m_s3.ready()) {
         setStatus(tr("Fill in all S3 fields and the encryption key."));
         return;
     }
     const int auth = m_authGen;
-    const QString key = m_s3.encryptionKey;
-    m_syncing = true;
-    m_quietSync = false;
+    const int s3Gen = ++m_s3Gen;
+    const S3Config cfg = m_s3;
+    m_s3Syncing = true;
     setStatus(tr("Downloading S3 backup…"));
     emit changed();
-    apiBytes(QStringLiteral("POST"), QStringLiteral("/api/s3/get"), s3GetPayload(m_s3),
-             QByteArrayLiteral("application/octet-stream, application/json"), true,
-             [this, auth, key](QByteArray blob, QString error) {
-                 m_syncing = false;
-                 if (auth != m_authGen) {
-                     emit changed();
-                     return;
-                 }
-                 if (!error.isEmpty()) {
-                     setStatus(error);
-                     emit changed();
-                     return;
-                 }
-                 QString cryptoErr;
-                 const QByteArray plain = decryptBackup(blob, key, &cryptoErr);
-                 if (!cryptoErr.isEmpty()) {
-                     setStatus(cryptoErr);
-                     emit changed();
-                     return;
-                 }
-                 QJsonParseError parseErr;
-                 const auto parsed = QJsonDocument::fromJson(plain, &parseErr);
-                 if (parseErr.error != QJsonParseError::NoError || !parsed.isObject()) {
-                     setStatus(tr("Decrypted backup is not valid JSON."));
-                     emit changed();
-                     return;
-                 }
-                 const auto local = m_doc;
-                 auto merged = restoreLocalMedia(mergeDocs(local, parsed.object()), local);
-                 copyLocalShowChecks(merged, local);
-                 m_doc = merged;
-                 ++m_editGen;
-                 m_dirty = true;
-                 saveVault();
-                 setStatus(tr("S3 backup restored."));
-                 rebuild();
-                 scheduleSync({});
-                 hydrate();
-             });
+
+    const QString url = s3ObjectUrl(cfg.endpoint, cfg.bucket);
+    const QString region = s3RegionFor(cfg.endpoint);
+    const QString amzDate = s3AmzDateUtc(QDateTime::currentDateTimeUtc());
+    const auto signedHeaders =
+        s3SignRequest(QStringLiteral("GET"), url, cfg.accessKey, cfg.secretKey, region, QByteArray(), amzDate);
+    Http::HeaderList headers;
+    for (auto it = signedHeaders.constBegin(); it != signedHeaders.constEnd(); ++it) {
+        if (it.key() == QLatin1String("host"))
+            continue;
+        const QByteArray name =
+            it.key() == QLatin1String("authorization") ? QByteArrayLiteral("Authorization") : it.key().toUtf8();
+        headers.append({name, it.value().toUtf8()});
+    }
+    m_http.request(
+        QStringLiteral("GET"), QUrl(url), {}, {}, QByteArrayLiteral("application/octet-stream, */*"), 60000, nullptr,
+        [this, auth, s3Gen, cfg](int status, const QString &, const QByteArray &blob, const QString &transport) {
+            if (s3Gen != m_s3Gen)
+                return;
+            if (auth != m_authGen) {
+                m_s3Syncing = false;
+                emit changed();
+                return;
+            }
+            if (status < 200 || status >= 300) {
+                m_s3Syncing = false;
+                setStatus(!transport.isEmpty() && status == 0 ? transport : s3HttpError(status, blob, false));
+                emit changed();
+                return;
+            }
+            QPointer<Backend> self(this);
+            QThread *worker = QThread::create([self, blob, key = cfg.encryptionKey, auth, s3Gen]() {
+                QString cryptoErr;
+                const QByteArray plain = decryptBackup(blob, key, &cryptoErr);
+                if (!self)
+                    return;
+                QMetaObject::invokeMethod(
+                    self,
+                    [self, plain, cryptoErr, auth, s3Gen]() {
+                        if (!self || s3Gen != self->m_s3Gen)
+                            return;
+                        self->m_s3Syncing = false;
+                        if (auth != self->m_authGen) {
+                            emit self->changed();
+                            return;
+                        }
+                        if (!cryptoErr.isEmpty()) {
+                            self->setStatus(cryptoErr);
+                            emit self->changed();
+                            return;
+                        }
+                        QJsonParseError parseErr;
+                        const auto parsed = QJsonDocument::fromJson(plain, &parseErr);
+                        if (parseErr.error != QJsonParseError::NoError || !parsed.isObject()) {
+                            self->setStatus(tr("Decrypted backup is not valid JSON."));
+                            emit self->changed();
+                            return;
+                        }
+                        const auto local = self->m_doc;
+                        auto merged = restoreLocalMedia(mergeDocs(local, parsed.object()), local);
+                        copyLocalShowChecks(merged, local);
+                        self->m_doc = merged;
+                        ++self->m_editGen;
+                        self->m_dirty = true;
+                        self->saveVault();
+                        self->setStatus(tr("S3 backup restored."));
+                        self->rebuild();
+                        self->scheduleSync({});
+                        self->hydrate();
+                    },
+                    Qt::QueuedConnection);
+            });
+            connect(worker, &QThread::finished, worker, &QObject::deleteLater);
+            worker->start();
+        },
+        {}, headers);
 }
 
 void Backend::pull() { pull(false); }
@@ -551,7 +1062,8 @@ void Backend::pull(bool quiet) {
         // applyRemote may have started a push, which is now the newest send.
         if (send == m_sendId)
             m_sendIsPush = false;
-    });
+    },
+    60000);
 }
 
 void Backend::push(bool quiet) {
@@ -624,7 +1136,8 @@ void Backend::push(bool quiet) {
                 setStatus(tr("Synced."));
             rebuild();
             hydrate();
-        });
+        },
+        60000);
 }
 
 void Backend::applyRemote(const QJsonObject &remote, bool existed, bool quiet) {
@@ -1131,6 +1644,44 @@ void Backend::deleteSelection() {
     else if (kind == QLatin1String("channel"))
         unsubscribeChannel(id);
     else if (kind == QLatin1String("article") || kind == QLatin1String("video")) {
+        if (kind == QLatin1String("video")) {
+            const QString cachedVideo = localVideoPath(id);
+            const QString yt = youtubeIdOf(id);
+            if (m_videoDownloading && (m_downloadingVideoId == id || (!yt.isEmpty() && m_downloadingVideoId == yt)))
+                cancelVideoDownload();
+            if (!cachedVideo.isEmpty()) {
+                QFile::remove(cachedVideo);
+                QFile::remove(cachedVideo + QStringLiteral(".part"));
+                QFile::remove(cachedVideo + QStringLiteral(".part.mp4"));
+            }
+            if (m_videoId == id)
+                closeFloatingVideo();
+        } else {
+            const QString audioDir = deskDataDir() + QStringLiteral("/article-audio");
+            QDir dir(audioDir);
+            if (dir.exists()) {
+                const QString safeId = sanitizeArticleCacheId(id);
+                const QStringList filters = {safeId + QStringLiteral("-*.mp3")};
+                for (const QString &fileName : dir.entryList(filters, QDir::Files))
+                    dir.remove(fileName);
+            }
+            if (m_articleAudioId == id) {
+                ++m_articleAudioGen;
+                m_player.stop();
+                m_player.setSource(QUrl());
+                m_articleAudioId.clear();
+                m_articleAudioStatus.clear();
+                m_articleAudioError.clear();
+                m_articleReadyPieces.clear();
+                m_nowPlaying.clear();
+                emit playbackChanged();
+                scheduleBar();
+            }
+            if (m_page == QLatin1String("article") && m_detailId == id) {
+                m_detailId.clear();
+                m_detail.clear();
+            }
+        }
         const QString bagName = kind == QLatin1String("article") ? QStringLiteral("reads") : QStringLiteral("videos");
         const QString listName = kind == QLatin1String("article") ? QStringLiteral("articles") : QStringLiteral("videos");
         const QString progressKey = kind == QLatin1String("article") ? QStringLiteral("articleId") : QStringLiteral("videoId");
@@ -1472,6 +2023,8 @@ void Backend::playUrl(const QString &url, const QString &title, const QString &s
     m_lastVideoFloating = videoFloatingActive();
     m_player.setVideoSink(hasVideo ? m_activeVideoSink : nullptr);
     m_player.setSource(QUrl(url));
+    if (!episodeId.isEmpty())
+        m_playbackRate = podcastPlaybackSpeed();
     m_player.setPlaybackRate(m_playbackRate);
     m_player.play();
     m_nowPlaying = title + QStringLiteral(" — ") + show;
@@ -1567,7 +2120,21 @@ void Backend::checkpointPlayback(bool force, bool ended) {
 }
 
 void Backend::playAlarmChime() {
-    QProcess::startDetached(QStringLiteral("canberra-gtk-play"), {QStringLiteral("-i"), QStringLiteral("alarm-clock-elapsed")});
+    const QString name = clockSound();
+    const int vol = clockVolume();
+    if (name == QLatin1String("OFF") || vol <= 0)
+        return;
+    const QString event = name == QLatin1String("CHIME")  ? QStringLiteral("complete")
+        : name == QLatin1String("BELL")                   ? QStringLiteral("bell")
+        : name == QLatin1String("SOFT")                   ? QStringLiteral("message-new-instant")
+        : name == QLatin1String("CHIRP")                  ? QStringLiteral("phone-incoming-call")
+        : name == QLatin1String("TONE")                   ? QStringLiteral("audio-volume-change")
+        : name == QLatin1String("ORTHODOX")               ? QStringLiteral("dialog-information")
+        : name == QLatin1String("HUM")                    ? QStringLiteral("audio-volume-change")
+                                                          : QStringLiteral("alarm-clock-elapsed");
+    const double db = 20.0 * std::log10(std::max(0.01, double(vol) / 100.0));
+    QProcess::startDetached(QStringLiteral("canberra-gtk-play"),
+                            {QStringLiteral("-i"), event, QStringLiteral("-V"), QString::number(db, 'f', 1)});
 }
 
 void Backend::startAlarmSound() {
@@ -1595,6 +2162,62 @@ void Backend::showNextAlert() {
     emit raiseRequested();
 }
 
+void Backend::saveTimers() {
+    if (m_token == QLatin1String("demo"))
+        return;
+    QJsonArray arr;
+    for (const auto &t : m_timers) {
+        QJsonObject obj;
+        obj.insert(QStringLiteral("id"), t.id);
+        obj.insert(QStringLiteral("label"), t.label);
+        obj.insert(QStringLiteral("durationMs"), double(t.durationMs));
+        obj.insert(QStringLiteral("remainingMs"), double(t.remainingMs));
+        obj.insert(QStringLiteral("endAtMs"), double(t.endAtMs));
+        obj.insert(QStringLiteral("running"), t.running);
+        arr.append(obj);
+    }
+    const QString dir = deskDataDir();
+    QDir().mkpath(dir);
+    QSaveFile file(dir + QStringLiteral("/timers.json"));
+    if (!file.open(QIODevice::WriteOnly))
+        return;
+    file.setPermissions(QFileDevice::ReadOwner | QFileDevice::WriteOwner);
+    const QByteArray bytes = QJsonDocument(arr).toJson(QJsonDocument::Compact);
+    if (file.write(bytes) == bytes.size())
+        file.commit();
+}
+
+void Backend::loadTimers() {
+    m_timers.clear();
+    QFile file(deskDataDir() + QStringLiteral("/timers.json"));
+    if (!file.open(QIODevice::ReadOnly))
+        return;
+    const auto arr = QJsonDocument::fromJson(file.readAll()).array();
+    const qint64 now = QDateTime::currentMSecsSinceEpoch();
+    for (const auto &value : arr) {
+        const auto obj = value.toObject();
+        CountdownTimer t;
+        t.id = obj.value(QStringLiteral("id")).toString();
+        t.label = obj.value(QStringLiteral("label")).toString();
+        t.durationMs = qint64(obj.value(QStringLiteral("durationMs")).toDouble());
+        t.remainingMs = qint64(obj.value(QStringLiteral("remainingMs")).toDouble());
+        t.endAtMs = qint64(obj.value(QStringLiteral("endAtMs")).toDouble());
+        t.running = obj.value(QStringLiteral("running")).toBool();
+        if (t.id.isEmpty() || t.durationMs <= 0)
+            continue;
+        if (t.running) {
+            const qint64 left = t.endAtMs - now;
+            if (left <= 0)
+                continue;
+            t.remainingMs = left;
+        } else if (t.remainingMs <= 0) {
+            t.remainingMs = t.durationMs;
+        }
+        m_timers.append(t);
+    }
+    updateSecondTimer();
+}
+
 void Backend::startTimer(int seconds, const QString &label) {
     if (seconds <= 0)
         return;
@@ -1608,6 +2231,7 @@ void Backend::startTimer(int seconds, const QString &label) {
     timer.endAtMs = now + ms;
     timer.running = true;
     m_timers.prepend(timer);
+    saveTimers();
     updateSecondTimer();
     if (m_page == QLatin1String("clock"))
         rebuild();
@@ -1631,6 +2255,26 @@ void Backend::toggleTimer(const QString &id) {
     }
     if (!found)
         return;
+    saveTimers();
+    updateSecondTimer();
+    if (m_page == QLatin1String("clock"))
+        rebuild();
+}
+
+void Backend::resetTimer(const QString &id) {
+    bool found = false;
+    for (auto &timer : m_timers) {
+        if (timer.id != id)
+            continue;
+        found = true;
+        timer.running = false;
+        timer.remainingMs = timer.durationMs;
+        timer.endAtMs = 0;
+        break;
+    }
+    if (!found)
+        return;
+    saveTimers();
     updateSecondTimer();
     if (m_page == QLatin1String("clock"))
         rebuild();
@@ -1646,6 +2290,7 @@ void Backend::deleteTimer(const QString &id) {
     }
     if (!removed)
         return;
+    saveTimers();
     updateSecondTimer();
     if (m_page == QLatin1String("clock"))
         rebuild();
@@ -1713,6 +2358,8 @@ void Backend::tickTimers() {
             m_pendingAlerts.append(PendingAlert{id, title, QStringLiteral("0:00"), true});
         }
     }
+    if (fired)
+        saveTimers();
     updateSecondTimer();
     if (m_page == QLatin1String("clock") || fired)
         rebuild();
@@ -1791,6 +2438,9 @@ void Backend::checkAlarms() {
                 m_pendingAlerts.append(PendingAlert{id, label, timeText, false});
         }
     }
+    const QString nowMinute = QDateTime::currentDateTime().toString(QStringLiteral("yyyy-MM-dd HH:mm"));
+    const bool minuteChanged = (nowMinute != m_lastHomeClockMinute);
+    m_lastHomeClockMinute = nowMinute;
     if (alarmFired) {
         saveVault();
         rebuild();
@@ -1798,6 +2448,8 @@ void Backend::checkAlarms() {
         emit changed();
     } else if (m_page == QLatin1String("clock")) {
         rebuild();
+    } else if (m_page == QLatin1String("home") && minuteChanged) {
+        emit changed();
     }
     const auto settings = m_doc.value(QStringLiteral("settings")).toObject();
     const bool reminders = !settings.contains(QStringLiteral("habitReminders")) || settings.value(QStringLiteral("habitReminders")).toBool();
@@ -1825,6 +2477,9 @@ void Backend::playHabitSound(const QString &sound) {
         return;
     const QString event = name == QLatin1String("CHIME") ? QStringLiteral("complete")
         : name == QLatin1String("BELL")                  ? QStringLiteral("bell")
+        : name == QLatin1String("SOFT")                  ? QStringLiteral("message-new-instant")
+        : name == QLatin1String("CHIRP")                 ? QStringLiteral("phone-incoming-call")
+        : name == QLatin1String("TONE")                  ? QStringLiteral("audio-volume-change")
         : name == QLatin1String("ORTHODOX")              ? QStringLiteral("dialog-information")
         : name == QLatin1String("HUM")                   ? QStringLiteral("audio-volume-change")
                                                          : QStringLiteral("message");
@@ -1832,7 +2487,11 @@ void Backend::playHabitSound(const QString &sound) {
 }
 
 void Backend::setHabitSound(const QString &sound) {
-    const QString name = sound.toUpper();
+    const QString upper = sound.trimmed().toUpper();
+    static const QStringList valid = {QStringLiteral("PULSE"),    QStringLiteral("CHIME"),   QStringLiteral("BELL"),
+                                      QStringLiteral("SOFT"),     QStringLiteral("CHIRP"),   QStringLiteral("TONE"),
+                                      QStringLiteral("ORTHODOX"), QStringLiteral("HUM"),     QStringLiteral("OFF")};
+    const QString name = valid.contains(upper) ? upper : QStringLiteral("PULSE");
     auto settings = m_doc.value(QStringLiteral("settings")).toObject();
     if (settings.value(QStringLiteral("habitSound")).toString() != name) {
         settings.insert(QStringLiteral("habitSound"), name);

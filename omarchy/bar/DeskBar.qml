@@ -456,15 +456,25 @@ WidgetButton {
                     MouseArea {
                         width: parent.width
                         height: mediaTextCol.implicitHeight
-                        hoverEnabled: root.status.media && root.status.media.kind === "article"
+                        hoverEnabled: root.hasMedia
                         cursorShape: hoverEnabled ? Qt.PointingHandCursor : Qt.ArrowCursor
                         onClicked: {
-                            if (root.status.media && root.status.media.kind === "article") {
-                                var id = root.status.media.id ? String(root.status.media.id) : ""
+                            if (!root.status.media)
+                                return
+                            var kind = String(root.status.media.kind || "")
+                            var id = root.status.media.id ? String(root.status.media.id) : ""
+                            if (kind === "article") {
                                 if (id)
                                     root.openPage("article", id)
                                 else
                                     root.openPage("articles")
+                            } else if (kind === "video") {
+                                if (id)
+                                    root.openPage("video", id)
+                                else
+                                    root.openPage("videos")
+                            } else {
+                                root.openPage("podcasts")
                             }
                         }
                         Column {
@@ -643,12 +653,17 @@ WidgetButton {
 
                     Rectangle { width: parent.width; height: 1; color: Qt.alpha(root.ink, 0.16) }
                     Row {
+                        id: footRow
                         width: parent.width
                         spacing: Style.space(12)
+                        readonly property bool bothVisible: root.weatherText.length > 0 && root.alarmText.length > 0
+                        readonly property real availHalf: Math.max(0, (footRow.width - Style.space(12)) / 2)
 
                         MouseArea {
                             visible: root.weatherText.length > 0
-                            width: weatherFootLabel.implicitWidth
+                            width: footRow.bothVisible
+                                ? Math.min(weatherFootLabel.implicitWidth, footRow.availHalf)
+                                : Math.min(weatherFootLabel.implicitWidth, footRow.width)
                             height: Math.max(weatherFootLabel.implicitHeight, Style.space(22))
                             hoverEnabled: true
                             cursorShape: Qt.PointingHandCursor
@@ -656,6 +671,7 @@ WidgetButton {
 
                             Plain {
                                 id: weatherFootLabel
+                                width: parent.width
                                 anchors.verticalCenter: parent.verticalCenter
                                 text: root.plain(root.weatherPlace.length > 0 ? root.weatherPlace + "  " + root.weatherText : root.weatherText)
                                 color: root.dim
@@ -663,7 +679,9 @@ WidgetButton {
                         }
                         MouseArea {
                             visible: root.alarmText.length > 0
-                            width: alarmFootLabel.implicitWidth
+                            width: footRow.bothVisible
+                                ? Math.min(alarmFootLabel.implicitWidth, footRow.availHalf)
+                                : Math.min(alarmFootLabel.implicitWidth, footRow.width)
                             height: Math.max(alarmFootLabel.implicitHeight, Style.space(22))
                             hoverEnabled: true
                             cursorShape: Qt.PointingHandCursor
@@ -671,6 +689,7 @@ WidgetButton {
 
                             Plain {
                                 id: alarmFootLabel
+                                width: parent.width
                                 anchors.verticalCenter: parent.verticalCenter
                                 text: root.plain(root.alarmLabel.length > 0 ? root.alarmText + "  " + root.alarmLabel : root.alarmText)
                                 color: root.dim

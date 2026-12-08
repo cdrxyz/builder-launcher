@@ -5,12 +5,45 @@
 #include <QTimer>
 #include <memory>
 
+namespace {
+
+constexpr int kMaxRedirects = 5;
+
+int effectivePort(const QUrl &url) {
+    if (url.port() > 0)
+        return url.port();
+    const QString scheme = url.scheme().toLower();
+    if (scheme == QLatin1String("https"))
+        return 443;
+    if (scheme == QLatin1String("http"))
+        return 80;
+    return -1;
+}
+
+bool sameOrigin(const QUrl &a, const QUrl &b) {
+    return a.scheme().compare(b.scheme(), Qt::CaseInsensitive) == 0 &&
+           a.host().compare(b.host(), Qt::CaseInsensitive) == 0 &&
+           effectivePort(a) == effectivePort(b);
+}
+
+bool isRedirectStatus(int status) {
+    return status == 301 || status == 302 || status == 303 || status == 307 || status == 308;
+}
+
+bool isSensitiveHeader(const QByteArray &name) {
+    const QByteArray lower = name.trimmed().toLower();
+    return lower == "authorization" || lower == "cookie";
+}
+
+} // namespace
+
 Http::Http(QObject *parent) : QObject(parent) {}
 
 Http::~Http() {
     m_destroying = true;
     const auto replies = m_replies;
     m_replies.clear();
+    m_byId.clear();
     for (QNetworkReply *reply : replies) {
         reply->disconnect(this);
         reply->abort();
@@ -18,28 +51,63 @@ Http::~Http() {
     }
 }
 
-void Http::request(const QString &method, const QUrl &url, const QByteArray &body, const QString &token, Done done,
-                   int timeoutMs) {
-    request(method, url, body, token, QByteArrayLiteral("application/json"), timeoutMs, nullptr,
-            [done](int status, const QString &, const QByteArray &payload, const QString &message) {
-                if (done)
-                    done(status, payload, message);
-            });
+void Http::cancel(quint64 requestId) {
+    if (requestId == 0)
+        return;
+    QNetworkReply *reply = m_byId.take(requestId);
+    if (!reply)
+        return;
+    reply->abort();
 }
 
-void Http::request(const QString &method, const QUrl &url, const QByteArray &body, const QString &token,
-                   const QByteArray &accept, int timeoutMs, Chunk onChunk, StreamDone done,
-                   const QString &userAgent) {
+quint64 Http::request(const QString &method, const QUrl &url, const QByteArray &body, const QString &token, Done done,
+                      int timeoutMs) {
+    return request(method, url, body, token, QByteArrayLiteral("application/json"), timeoutMs, nullptr,
+                   [done](int status, const QString &, const QByteArray &payload, const QString &message) {
+                       if (done)
+                           done(status, payload, message);
+                   });
+}
+
+quint64 Http::request(const QString &method, const QUrl &url, const QByteArray &body, const QString &token,
+                      const QByteArray &accept, int timeoutMs, Chunk onChunk, StreamDone done,
+                      const QString &userAgent, const HeaderList &extraHeaders, bool bufferChunks) {
+    if (m_destroying)
+        return 0;
+    const quint64 requestId = m_nextId++;
+    dispatch(requestId, method, url, body, token, accept, timeoutMs, std::move(onChunk), std::move(done),
+             userAgent, extraHeaders, bufferChunks, kMaxRedirects);
+    return requestId;
+}
+
+void Http::dispatch(quint64 requestId, const QString &method, const QUrl &url, const QByteArray &body,
+                    const QString &token, const QByteArray &accept, int timeoutMs, Chunk onChunk, StreamDone done,
+                    const QString &userAgent, const HeaderList &extraHeaders, bool bufferChunks, int redirectsLeft) {
     if (m_destroying)
         return;
     QNetworkRequest request(url);
+    request.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::ManualRedirectPolicy);
     request.setHeader(QNetworkRequest::UserAgentHeader,
                       userAgent.isEmpty() ? QStringLiteral("BuilderLauncher/0.1.0") : userAgent);
     request.setRawHeader("accept", accept.isEmpty() ? QByteArrayLiteral("application/json") : accept);
-    if (!body.isEmpty())
+
+    bool hasContentType = false;
+    bool hasAuthorization = false;
+    for (const auto &header : extraHeaders) {
+        const QByteArray lower = header.first.trimmed().toLower();
+        if (lower.isEmpty() || lower == "host")
+            continue;
+        if (lower == "content-type")
+            hasContentType = true;
+        else if (lower == "authorization")
+            hasAuthorization = true;
+        request.setRawHeader(header.first, header.second);
+    }
+    if (!body.isEmpty() && !hasContentType)
         request.setHeader(QNetworkRequest::ContentTypeHeader, QStringLiteral("application/json"));
-    if (!token.isEmpty())
+    if (!token.isEmpty() && !hasAuthorization)
         request.setRawHeader("authorization", QByteArray("Bearer ") + token.toUtf8());
+
     QNetworkReply *reply = nullptr;
     if (method == QLatin1String("GET"))
         reply = m_network.get(request);
@@ -48,43 +116,114 @@ void Http::request(const QString &method, const QUrl &url, const QByteArray &bod
     else
         reply = m_network.sendCustomRequest(request, method.toUtf8(), body);
     m_replies.insert(reply);
-    QObject::connect(reply, &QObject::destroyed, this, [this, reply] { m_replies.remove(reply); });
+    m_byId.insert(requestId, reply);
+    QObject::connect(reply, &QObject::destroyed, this, [this, reply, requestId] {
+        m_replies.remove(reply);
+        if (m_byId.value(requestId) == reply)
+            m_byId.remove(requestId);
+    });
+
     auto *timer = new QTimer(reply);
     timer->setSingleShot(true);
-    QObject::connect(timer, &QTimer::timeout, reply, [reply] { reply->abort(); });
-    timer->start(timeoutMs);
-    auto buffer = std::make_shared<QByteArray>();
-    if (onChunk) {
-        QObject::connect(reply, &QNetworkReply::readyRead, this, [this, reply, buffer, onChunk] {
-            if (m_destroying)
-                return;
-            const QByteArray chunk = reply->readAll();
-            if (chunk.isEmpty())
-                return;
-            buffer->append(chunk);
-            onChunk(chunk);
-        });
-    }
-    QObject::connect(reply, &QNetworkReply::finished, this, [this, reply, buffer, done] {
-        m_replies.remove(reply);
-        if (m_destroying) {
-            reply->deleteLater();
-            return;
-        }
-        const auto error = reply->error();
-        const int status = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
-        const QString contentType = reply->header(QNetworkRequest::ContentTypeHeader).toString();
-        const QByteArray tail = reply->readAll();
-        if (!tail.isEmpty())
-            buffer->append(tail);
-        QString message;
-        if (error == QNetworkReply::OperationCanceledError)
-            message = QCoreApplication::translate("Backend", "Request timed out. Try again.");
-        else if (error != QNetworkReply::NoError && status == 0)
-            message = reply->errorString();
-        const QByteArray payload = *buffer;
-        reply->deleteLater();
-        if (done)
-            done(status, contentType, payload, message);
+    auto timedOut = std::make_shared<bool>(false);
+    QObject::connect(timer, &QTimer::timeout, reply, [reply, timedOut] {
+        *timedOut = true;
+        reply->abort();
     });
+    const auto resetTimer = [timer, timeoutMs] {
+        if (timeoutMs > 0)
+            timer->start(timeoutMs);
+    };
+    resetTimer();
+
+    QObject::connect(reply, &QNetworkReply::downloadProgress, reply, [resetTimer](qint64, qint64) { resetTimer(); });
+    QObject::connect(reply, &QNetworkReply::uploadProgress, reply, [resetTimer](qint64, qint64) { resetTimer(); });
+
+    auto buffer = std::make_shared<QByteArray>();
+    QObject::connect(reply, &QNetworkReply::readyRead, this,
+                     [this, reply, buffer, onChunk, bufferChunks, resetTimer] {
+                         resetTimer();
+                         if (m_destroying)
+                             return;
+                         const int status = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+                         if (isRedirectStatus(status) && reply->hasRawHeader("Location"))
+                             return;
+                         if (!onChunk)
+                             return;
+                         const QByteArray chunk = reply->readAll();
+                         if (chunk.isEmpty())
+                             return;
+                         if (bufferChunks)
+                             buffer->append(chunk);
+                         onChunk(chunk);
+                     });
+
+    QObject::connect(reply, &QNetworkReply::finished, this,
+                     [this, reply, timer, timedOut, requestId, method, url, body, token, accept, timeoutMs,
+                      onChunk, done, userAgent, extraHeaders, bufferChunks, redirectsLeft, buffer] {
+                         timer->stop();
+                         m_replies.remove(reply);
+                         if (m_byId.value(requestId) == reply)
+                             m_byId.remove(requestId);
+                         if (m_destroying) {
+                             reply->deleteLater();
+                             return;
+                         }
+                         const auto error = reply->error();
+                         const int status = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+                         const QUrl redirectTarget =
+                             reply->attribute(QNetworkRequest::RedirectionTargetAttribute).toUrl();
+                         if (error == QNetworkReply::NoError && isRedirectStatus(status) && !redirectTarget.isEmpty() &&
+                             redirectsLeft > 0) {
+                             const QUrl nextUrl = url.resolved(redirectTarget);
+                             const QString scheme = nextUrl.scheme().toLower();
+                             if (nextUrl.isValid() &&
+                                 (scheme == QLatin1String("http") || scheme == QLatin1String("https"))) {
+                                 const bool keepCreds = sameOrigin(url, nextUrl);
+                                 QString nextToken = keepCreds ? token : QString();
+                                 HeaderList nextHeaders;
+                                 for (const auto &h : extraHeaders) {
+                                     if (!keepCreds && isSensitiveHeader(h.first))
+                                         continue;
+                                     nextHeaders.append(h);
+                                 }
+                                 QString nextMethod = method;
+                                 QByteArray nextBody = body;
+                                 if (status == 303 ||
+                                     ((status == 301 || status == 302) &&
+                                      method.compare(QLatin1String("POST"), Qt::CaseInsensitive) == 0)) {
+                                     nextMethod = QStringLiteral("GET");
+                                     nextBody.clear();
+                                 }
+                                 reply->deleteLater();
+                                 dispatch(requestId, nextMethod, nextUrl, nextBody, nextToken, accept, timeoutMs,
+                                          onChunk, done, userAgent, nextHeaders, bufferChunks, redirectsLeft - 1);
+                                 return;
+                             }
+                         }
+
+                         const QString contentType = reply->header(QNetworkRequest::ContentTypeHeader).toString();
+                         const QByteArray tail = reply->readAll();
+                         if (!tail.isEmpty()) {
+                             if (onChunk && !bufferChunks) {
+                                 onChunk(tail);
+                             } else {
+                                 buffer->append(tail);
+                                 if (onChunk)
+                                     onChunk(tail);
+                             }
+                         }
+                         QString message;
+                         if (error == QNetworkReply::OperationCanceledError) {
+                             message = *timedOut
+                                           ? QCoreApplication::translate("Backend", "Request timed out. Try again.")
+                                           : QCoreApplication::translate("Backend", "Request canceled.");
+                         } else if (error != QNetworkReply::NoError && status == 0) {
+                             message = reply->errorString();
+                         }
+                         const QByteArray payload = *buffer;
+                         reply->deleteLater();
+                         if (done)
+                             done(status, contentType, payload, message);
+                     });
 }

@@ -36,6 +36,7 @@ class Backend : public QObject {
     Q_PROPERTY(QString email READ email NOTIFY changed)
     Q_PROPERTY(bool syncing READ syncing NOTIFY changed)
     Q_PROPERTY(QString syncLabel READ syncLabel NOTIFY changed)
+    Q_PROPERTY(QString autoSyncMode READ autoSyncMode NOTIFY changed)
     Q_PROPERTY(QVariantList rows READ rows NOTIFY rowsChanged)
     Q_PROPERTY(int selected READ selected NOTIFY changed)
     Q_PROPERTY(QString detail READ detail NOTIFY changed)
@@ -67,6 +68,11 @@ class Backend : public QObject {
     Q_PROPERTY(bool videoDownloaded READ videoDownloaded NOTIFY playbackChanged)
     Q_PROPERTY(bool videoDownloading READ videoDownloading NOTIFY playbackChanged)
     Q_PROPERTY(QString aiProvider READ aiProvider NOTIFY changed)
+    Q_PROPERTY(QString aiModel READ aiModel NOTIFY changed)
+    Q_PROPERTY(QString aiBaseUrl READ aiBaseUrl NOTIFY changed)
+    Q_PROPERTY(QString aiAccessStatus READ aiAccessStatus NOTIFY changed)
+    Q_PROPERTY(QVariantList chatThreads READ chatThreads NOTIFY rowsChanged)
+    Q_PROPERTY(QString activeChatId READ activeChatId NOTIFY changed)
     Q_PROPERTY(QString hermesWebUrl READ hermesWebUrl NOTIFY changed)
     Q_PROPERTY(QString hermesBaseUrl READ hermesBaseUrl NOTIFY changed)
     Q_PROPERTY(QString hermesProbeStatus READ hermesProbeStatus NOTIFY changed)
@@ -75,6 +81,15 @@ class Backend : public QObject {
     Q_PROPERTY(QString articleAudioError READ articleAudioError NOTIFY playbackChanged)
     Q_PROPERTY(QString articleVoice READ articleVoice NOTIFY changed)
     Q_PROPERTY(QStringList articleVoices READ articleVoices CONSTANT)
+    Q_PROPERTY(double articleSpeed READ articleSpeed NOTIFY changed)
+    Q_PROPERTY(double podcastPlaybackSpeed READ podcastPlaybackSpeed NOTIFY changed)
+    Q_PROPERTY(bool podcastSkipSilence READ podcastSkipSilence NOTIFY changed)
+    Q_PROPERTY(QString stockInsert READ stockInsert NOTIFY changed)
+    Q_PROPERTY(QString clockSound READ clockSound NOTIFY changed)
+    Q_PROPERTY(int clockVolume READ clockVolume NOTIFY changed)
+    Q_PROPERTY(bool habitReminders READ habitReminders NOTIFY changed)
+    Q_PROPERTY(QString habitSound READ habitSound NOTIFY changed)
+    Q_PROPERTY(QVariantList weatherPlaceHits READ weatherPlaceHits NOTIFY changed)
     Q_PROPERTY(bool articlePlaying READ articlePlaying NOTIFY playbackChanged)
     Q_PROPERTY(bool notePreview READ notePreview NOTIFY changed)
     Q_PROPERTY(QString s3Endpoint READ s3Endpoint NOTIFY changed)
@@ -92,6 +107,10 @@ class Backend : public QObject {
     Q_PROPERTY(QString weatherUnits READ weatherUnits NOTIFY changed)
     Q_PROPERTY(QString uiTheme READ uiTheme NOTIFY changed)
     Q_PROPERTY(QString uiTone READ uiTone NOTIFY changed)
+    Q_PROPERTY(QString accentHex READ accentHex NOTIFY changed)
+    Q_PROPERTY(QString clockFace READ clockFace NOTIFY changed)
+    Q_PROPERTY(int homeTodoCount READ homeTodoCount NOTIFY changed)
+    Q_PROPERTY(QString videoResolverUrl READ videoResolverUrl NOTIFY changed)
     Q_PROPERTY(int openTaskCount READ openTaskCount NOTIFY rowsChanged)
     Q_PROPERTY(QString homeWeather READ homeWeather NOTIFY rowsChanged)
     Q_PROPERTY(QString peekDate READ peekDate NOTIFY changed)
@@ -134,8 +153,9 @@ public:
     QString title() const;
     bool signedIn() const { return !m_token.isEmpty() && m_token != QLatin1String("demo"); }
     QString email() const { return m_email; }
-    bool syncing() const { return m_syncing; }
+    bool syncing() const { return m_syncing || m_s3Syncing; }
     QString syncLabel() const;
+    QString autoSyncMode() const { return m_autoSyncMode; }
     QVariantList rows() const { return m_rows; }
     int selected() const { return m_selected; }
     QString detail() const { return m_detail; }
@@ -172,6 +192,11 @@ public:
     bool videoDownloaded() const;
     bool videoDownloading() const { return m_videoDownloading; }
     QString aiProvider() const;
+    QString aiModel() const;
+    QString aiBaseUrl() const;
+    QString aiAccessStatus() const;
+    QVariantList chatThreads() const;
+    QString activeChatId() const { return m_page == QLatin1String("chat") ? m_detailId : QString(); }
     QString hermesWebUrl() const;
     QString hermesBaseUrl() const;
     QString hermesProbeStatus() const { return m_hermesProbeStatus; }
@@ -180,6 +205,15 @@ public:
     QString articleAudioError() const { return m_articleAudioError; }
     QString articleVoice() const;
     QStringList articleVoices() const { return articleVoiceIds(); }
+    double articleSpeed() const;
+    double podcastPlaybackSpeed() const;
+    bool podcastSkipSilence() const;
+    QString stockInsert() const;
+    QString clockSound() const;
+    int clockVolume() const;
+    bool habitReminders() const;
+    QString habitSound() const;
+    QVariantList weatherPlaceHits() const { return m_weatherPlaceHits; }
     bool articlePlaying() const {
         return !m_articleAudioId.isEmpty() && m_articleAudioId == m_detailId && playing();
     }
@@ -199,6 +233,10 @@ public:
     QString weatherUnits() const;
     QString uiTheme() const;
     QString uiTone() const;
+    QString accentHex() const;
+    QString clockFace() const;
+    int homeTodoCount() const;
+    QString videoResolverUrl() const;
     int openTaskCount() const;
     QString homeWeather() const;
     QString peekDate() const;
@@ -266,7 +304,9 @@ public:
     Q_INVOKABLE void joinWaitlist(const QString &email);
     Q_INVOKABLE void signOut();
     Q_INVOKABLE void setIncludeAi(bool on);
+    Q_INVOKABLE void setAutoSyncMode(const QString &mode);
     Q_INVOKABLE void saveApiKey(const QString &key);
+    Q_INVOKABLE void clearApiKey();
     Q_INVOKABLE void playPause();
     Q_INVOKABLE void seekPlayback(double fraction);
     Q_INVOKABLE void skipPlayback(int deltaMs);
@@ -278,6 +318,7 @@ public:
     Q_INVOKABLE void dockVideo();
     Q_INVOKABLE void closeFloatingVideo();
     Q_INVOKABLE void toggleCaptions();
+    Q_INVOKABLE void setCaptionsEnabled(bool on);
     Q_INVOKABLE void selectCaptionTrack(const QString &lang);
     Q_INVOKABLE void setSponsorBlockEnabled(bool on);
     Q_INVOKABLE void subscribeCurrentChannel();
@@ -285,8 +326,15 @@ public:
     Q_INVOKABLE void refreshChannelFeed();
     Q_INVOKABLE void subscribeChannelUrl(const QString &raw);
     Q_INVOKABLE void downloadCurrentVideo();
+    Q_INVOKABLE void cancelVideoDownload();
     Q_INVOKABLE void deleteDownloadedVideo(const QString &videoId);
     Q_INVOKABLE void setAiProvider(const QString &provider);
+    Q_INVOKABLE void setAiModel(const QString &model);
+    Q_INVOKABLE void setAiBaseUrl(const QString &url);
+    Q_INVOKABLE void newChat();
+    Q_INVOKABLE void selectChat(const QString &id);
+    Q_INVOKABLE void deleteChat(const QString &id);
+    Q_INVOKABLE void copyText(const QString &text);
     Q_INVOKABLE void setHermesUrls(const QString &webUrl, const QString &apiBase);
     Q_INVOKABLE void probeHermesAccess();
     Q_INVOKABLE void openInHermes(const QString &prompt = {});
@@ -294,10 +342,32 @@ public:
     Q_INVOKABLE void prepareArticleAudio();
     Q_INVOKABLE void retryArticleAudio();
     Q_INVOKABLE void setArticleVoice(const QString &voice);
+    Q_INVOKABLE void setArticleSpeed(double speed);
+    Q_INVOKABLE void setPodcastPlaybackSpeed(double speed);
+    Q_INVOKABLE void setPodcastSkipSilence(bool on);
+    Q_INVOKABLE void importPodcastOpml();
+    Q_INVOKABLE bool importPodcastOpmlFromPath(const QString &path);
+    Q_INVOKABLE int importPodcastOpmlText(const QString &xml);
+    Q_INVOKABLE void exportPodcastOpml();
+    Q_INVOKABLE bool exportPodcastOpmlToPath(const QString &path);
+    Q_INVOKABLE QString exportPodcastOpmlText() const;
+    Q_INVOKABLE void setStockInsert(const QString &position);
+    Q_INVOKABLE QString watchlistCsv() const;
+    Q_INVOKABLE void copyWatchlistCsv();
+    Q_INVOKABLE void importWatchlistCsv();
+    Q_INVOKABLE bool importWatchlistCsvFromPath(const QString &path);
+    Q_INVOKABLE int importWatchlistCsvText(const QString &csv);
+    Q_INVOKABLE void pasteWatchlistCsv();
+    Q_INVOKABLE void setClockSound(const QString &sound);
+    Q_INVOKABLE void setClockVolume(int percent);
+    Q_INVOKABLE void testAlarmSound();
+    Q_INVOKABLE void setHabitReminders(bool on);
+    Q_INVOKABLE void setHabitSound(const QString &sound);
     Q_INVOKABLE void toggleNotePreview();
     Q_INVOKABLE void setNotePreview(bool on);
     Q_INVOKABLE void saveS3Config(const QString &endpoint, const QString &bucket, const QString &accessKey,
                                   const QString &secretKey, const QString &encryptionKey);
+    Q_INVOKABLE void forgetS3Config();
     Q_INVOKABLE void s3Pull();
     Q_INVOKABLE void s3Push();
     Q_INVOKABLE void toggleShowEpisodeOrder();
@@ -308,15 +378,24 @@ public:
     Q_INVOKABLE void saveDetail(const QString &text);
     Q_INVOKABLE void saveReadingProgress(double fraction);
     Q_INVOKABLE void setWeatherPlace(const QString &query);
+    Q_INVOKABLE void searchWeatherPlaces(const QString &query);
+    Q_INVOKABLE void pickWeatherPlace(int index);
     Q_INVOKABLE void setWeatherUnits(const QString &units);
     Q_INVOKABLE void setUiTheme(const QString &theme);
     Q_INVOKABLE void setUiTone(const QString &tone);
+    Q_INVOKABLE void setAccentHex(const QString &hex);
+    Q_INVOKABLE void setClockFace(const QString &face);
+    Q_INVOKABLE void setHomeTodoCount(int count);
+    Q_INVOKABLE void setVideoResolverUrl(const QString &url);
     Q_INVOKABLE void startTimer(int seconds, const QString &label = {});
     Q_INVOKABLE void toggleTimer(const QString &id);
+    Q_INVOKABLE void resetTimer(const QString &id);
     Q_INVOKABLE void deleteTimer(const QString &id);
     Q_INVOKABLE bool addWorldClock(const QString &query);
     Q_INVOKABLE void exportBackup();
     Q_INVOKABLE bool exportBackupToPath(const QString &path);
+    Q_INVOKABLE void importBackup();
+    Q_INVOKABLE bool importBackupFromPath(const QString &path);
     Q_INVOKABLE void navigateUp();
     Q_INVOKABLE bool signupOpens(const QString &code) const;
     Q_INVOKABLE QStringList shortcutRows() const;
@@ -395,9 +474,9 @@ private:
     void armBackgroundSync();
     void syncInBackground();
     void api(const QString &method, const QString &path, const QJsonObject &body, bool refresh,
-             const std::function<void(QJsonObject, QString)> &done);
+             const std::function<void(QJsonObject, QString)> &done, int timeoutMs = 20000);
     void apiBytes(const QString &method, const QString &path, const QJsonObject &body, const QByteArray &accept,
-                  bool refresh, const std::function<void(QByteArray, QString)> &done);
+                  bool refresh, const std::function<void(QByteArray, QString)> &done, int timeoutMs = 30000);
     void refreshAuth(std::function<void(const QString &)> done);
     void afterAuth(const QJsonObject &body);
     void pull(bool quiet);
@@ -416,9 +495,9 @@ private:
     void showNextAlert();
     void tickTimers();
     void updateSecondTimer();
+    void saveTimers();
+    void loadTimers();
     void notify(const QString &title, const QString &body);
-    void setHabitReminders(bool on);
-    void setHabitSound(const QString &sound);
     void playHabitSound(const QString &sound);
     void searchStock(const QString &query);
     void scheduleStockSearch();
@@ -455,9 +534,11 @@ private:
     void fetchChannelFeedForId(const QString &channelId, const QString &fallbackTitle, bool subscribeOnLoad, int gen);
     void rebuildChannelFeedList();
     void askHermesDirect(const QString &webUrl, const QString &apiBase, const QString &model, const QString &apiKey,
-                         const QJsonArray &turns, bool preferApi, const std::function<void(const QString &)> &finishReply);
+                         const QJsonArray &turns, bool preferApi,
+                         const std::function<void(const QString &, const QString &)> &finishReply);
     void askHermesDirectApi(const QString &apiBase, const QString &model, const QString &apiKey,
-                            const QJsonArray &turns, const std::function<void(const QString &)> &finishReply);
+                            const QJsonArray &turns,
+                            const std::function<void(const QString &, const QString &)> &finishReply);
     void probeHermesDirect(const QString &webUrl, const QString &apiBase, const QString &apiKey, bool apiFirst, int gen);
     void probeHermesDirectWebUi(const QString &webUrl, const QString &apiKey, const std::function<void(bool, const QString &)> &done);
     void probeHermesDirectApi(const QString &apiBase, const QString &apiKey, const std::function<void(bool, const QString &)> &done);
@@ -470,6 +551,8 @@ private:
     void ask(const QString &question);
     void refreshWeather(bool quiet = false);
     void refreshQuotes();
+    void pumpQuotes(int gen);
+    void cancelQuoteRefresh();
     void openStock(const QString &symbol);
     void beginStockLoad();
     void fetchStockChart();
@@ -535,11 +618,18 @@ private:
     bool m_sendIsPush = false;
     bool m_dirty = false;
     bool m_syncing = false;
+    bool m_s3Syncing = false;
+    int m_s3Gen = 0;
+    bool m_newChatDraft = false;
+    QString m_lastHomeClockMinute;
     // A background pull is in flight. The header stays quiet while this is set.
     bool m_quietSync = false;
     // A background sync failed. The header must not say Synced until a later one works.
     bool m_quietFailed = false;
     bool m_includeAi = false;
+    QString m_autoSyncMode = QStringLiteral("save");
+    QVariantList m_weatherPlaceHits;
+    int m_weatherSearchGen = 0;
     bool m_asking = false;
     bool m_composing = false;
     bool m_refreshing = false;
@@ -594,6 +684,7 @@ private:
     bool m_videoDownloading = false;
     QString m_downloadingVideoId;
     int m_videoDownloadGen = 0;
+    quint64 m_videoDownloadHttpId = 0;
     QString m_hermesProbeStatus;
     bool m_hermesProbing = false;
     int m_hermesProbeGen = 0;
@@ -611,7 +702,6 @@ private:
     int m_articlePieceIndex = 0;
     int m_articleAudioGen = 0;
     bool m_articleAutoPlay = false;
-    qint64 m_articlePendingSeekMs = 0;
     bool m_notePreview = false;
     S3Config m_s3;
     QJsonObject m_forecast;
@@ -621,6 +711,8 @@ private:
     QLocalServer m_barServer;
     QTimer m_barTimer;
     QByteArray m_lastBarPayload;
+    QByteArray m_lastBarStructuralPayload;
+    qint64 m_lastBarWriteMs = 0;
     QTimer m_settleTimer;
     TaskSettleMap m_settling;
     TaskSettleMap m_removing;
@@ -639,6 +731,9 @@ private:
     QVariantList m_stockHits;
     int m_stockSearchGen = 0;
     bool m_showStockHits = false;
+    int m_quotesGen = 0;
+    QStringList m_quoteQueue;
+    int m_quotesInFlight = 0;
     qint64 m_resumeMs = 0;
     qint64 m_playSavedAt = 0;
     qint64 m_playSavedPos = 0;
