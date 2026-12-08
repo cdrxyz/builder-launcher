@@ -98,8 +98,8 @@ Item {
             id: editor
             wrapMode: TextArea.Wrap
             readOnly: backend.page === "article"
-            color: "#f4f4f5"
-            Material.accent: theme.accent
+            color: win.skin.fg
+            Material.accent: win.skin.accent
             placeholderText: backend.page === "note" ? qsTr("Write the note") : ""
             // Typing breaks a text: binding, so the next note would keep this text and
             // saveDetail would write it onto that note. The field is filled only when
@@ -206,8 +206,8 @@ Item {
             wrapMode: TextArea.Wrap
             textFormat: TextEdit.MarkdownText
             text: pane.showingPreview ? backend.detail : ""
-            color: "#f4f4f5"
-            Material.accent: theme.accent
+            color: win.skin.fg
+            Material.accent: win.skin.accent
             background: Item {}
             onLinkActivated: link => Qt.openUrlExternally(link)
         }

@@ -58,7 +58,7 @@ import {
 	resolveZoneInput,
 	startTimerState,
 } from './clock.js';
-import { resolveThemeSettings } from './theme.js';
+import { resolveThemeSettings, themeMetaColor } from './theme.js';
 import {
 	HINT as HABIT_HINT,
 	dueReminder,
@@ -1063,8 +1063,7 @@ function applyTheme() {
 	else root.style.removeProperty('--accent');
 	const meta = document.querySelector('meta[name="theme-color"]');
 	if (meta) {
-		const bg = resolved.tone === 'LIGHT' ? '#f4f1e8' : '#0b0b0b';
-		meta.setAttribute('content', bg);
+		meta.setAttribute('content', themeMetaColor(resolved.theme, resolved.tone));
 	}
 }
 

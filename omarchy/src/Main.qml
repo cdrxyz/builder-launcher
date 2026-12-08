@@ -13,14 +13,77 @@ ApplicationWindow {
     // A binding would pin a resident window hidden after the bar asks it to open.
     visible: false
     title: "Builder Launcher"
-    color: "#0e0e10"
+    color: skin.bg
 
-    Material.theme: Material.Dark
-    Material.accent: theme.accent
-    Material.roundedScale: theme.radius
+    readonly property var skin: {
+        const t = backend.uiTheme
+        const light = backend.uiTone === "LIGHT"
+        if (t === "PLAIN") {
+            return light ? ({
+                isLight: true, isTui: false, isPlain: true, isMaterial: false, isIos: false,
+                bg: "#faf9f6", surface: "#ffffff", surfaceAlt: "#f0efea", fg: "#111111", muted: "#636360",
+                line: "#dad9d4", accent: "#111111", onAccent: "#faf9f6",
+                selectedBg: "#f0efea", selectedBorder: "#111111", hoverBg: "#ecebe6", downBg: "#e2e1dc",
+                up: "#2e6b3e", down: "#a63e3a", cardRadius: 14, commandRadius: 24, fontFamily: "sans-serif"
+            }) : ({
+                isLight: false, isTui: false, isPlain: true, isMaterial: false, isIos: false,
+                bg: "#000000", surface: "#090909", surfaceAlt: "#0e0e0e", fg: "#f7f7f7", muted: "#8a8a8a",
+                line: "#262626", accent: "#f5f5f5", onAccent: "#000000",
+                selectedBg: "#141414", selectedBorder: "#f5f5f5", hoverBg: "#161616", downBg: "#222222",
+                up: "#72b07e", down: "#c9706b", cardRadius: 14, commandRadius: 24, fontFamily: "sans-serif"
+            })
+        }
+        if (t === "MATERIAL") {
+            return light ? ({
+                isLight: true, isTui: false, isPlain: false, isMaterial: true, isIos: false,
+                bg: "#fef7ff", surface: "#f3edf7", surfaceAlt: "#ece6f0", fg: "#1d1b20", muted: "#49454f",
+                line: "#cac4d0", accent: "#6750a4", onAccent: "#ffffff",
+                selectedBg: "#e8def8", selectedBorder: "transparent", hoverBg: "#ebe4f0", downBg: "#dfd6e8",
+                up: "#146c2e", down: "#b3261e", cardRadius: 16, commandRadius: 24, fontFamily: "sans-serif"
+            }) : ({
+                isLight: false, isTui: false, isPlain: false, isMaterial: true, isIos: false,
+                bg: "#141218", surface: "#211f26", surfaceAlt: "#2b2930", fg: "#e6e0e9", muted: "#cac4d0",
+                line: "#49454f", accent: "#d0bcff", onAccent: "#381e72",
+                selectedBg: "#4a4458", selectedBorder: "transparent", hoverBg: "#2b2930", downBg: "#36343b",
+                up: "#6dd58c", down: "#f2b8b5", cardRadius: 16, commandRadius: 24, fontFamily: "sans-serif"
+            })
+        }
+        if (t === "IOS") {
+            return light ? ({
+                isLight: true, isTui: false, isPlain: false, isMaterial: false, isIos: true,
+                bg: "#f2f2f7", surface: "#ffffff", surfaceAlt: "#e3e3e8", fg: "#000000", muted: "#6c6c70",
+                line: "#c6c6c8", accent: "#007aff", onAccent: "#ffffff",
+                selectedBg: "#ffffff", selectedBorder: "#007aff", hoverBg: "#e5e5ea", downBg: "#d8d8de",
+                up: "#34c759", down: "#ff3b30", cardRadius: 12, commandRadius: 12, fontFamily: "sans-serif"
+            }) : ({
+                isLight: false, isTui: false, isPlain: false, isMaterial: false, isIos: true,
+                bg: "#000000", surface: "#1c1c1e", surfaceAlt: "#2c2c2e", fg: "#ffffff", muted: "#98989f",
+                line: "#38383a", accent: "#0a84ff", onAccent: "#ffffff",
+                selectedBg: "#1c1c1e", selectedBorder: "#0a84ff", hoverBg: "#2c2c2e", downBg: "#3a3a3c",
+                up: "#30d158", down: "#ff453a", cardRadius: 12, commandRadius: 12, fontFamily: "sans-serif"
+            })
+        }
+        return light ? ({
+            isLight: true, isTui: true, isPlain: false, isMaterial: false, isIos: false,
+            bg: "#f4f1e8", surface: "#ebe6da", surfaceAlt: "#ffffff", fg: "#1a1a1a", muted: "#6a665c",
+            line: "#d4cfc4", accent: "#008c28", onAccent: "#f4f1e8",
+            selectedBg: "#e6e0d2", selectedBorder: "#008c28", hoverBg: "#eae4d6", downBg: "#ddd7c8",
+            up: "#1e8e3e", down: "#c5221f", cardRadius: Math.min(8, theme.radius), commandRadius: Math.min(6, theme.radius), fontFamily: "monospace"
+        }) : ({
+            isLight: false, isTui: true, isPlain: false, isMaterial: false, isIos: false,
+            bg: "#0e0e10", surface: "#16161a", surfaceAlt: "#1c1c22", fg: "#f4f4f5", muted: "#9a9aa3",
+            line: "#2a2a30", accent: theme.accent, onAccent: theme.accentForeground,
+            selectedBg: "#1c1c22", selectedBorder: theme.accent, hoverBg: "#1c1c22", downBg: "#2a2a30",
+            up: "#3DDC97", down: "#FF5F57", cardRadius: Math.min(8, theme.radius), commandRadius: Math.min(6, theme.radius), fontFamily: "monospace"
+        })
+    }
+
+    Material.theme: skin.isLight ? Material.Light : Material.Dark
+    Material.accent: skin.accent
+    Material.roundedScale: skin.cardRadius
 
     property bool helpVisible: false
-    property int pad: Math.min(8, theme.radius)
+    property int pad: skin.cardRadius
 
     property bool quitForReal: false
 
@@ -135,14 +198,14 @@ ApplicationWindow {
                     Accessible.name: qsTr("Back")
                     contentItem: Text {
                         text: Qt.application.layoutDirection === Qt.RightToLeft ? "→" : "←"
-                        color: backButton.enabled ? "#f4f4f5" : "#3a3a40"
+                        color: backButton.enabled ? (win.skin.isIos ? win.skin.accent : win.skin.fg) : win.skin.line
                         font.pixelSize: 20
                         horizontalAlignment: Text.AlignHCenter
                         verticalAlignment: Text.AlignVCenter
                     }
                     background: Rectangle {
-                        color: backButton.down ? "#2a2a30" : (backButton.hovered ? "#1c1c22" : "transparent")
-                        radius: Math.min(4, theme.radius)
+                        color: backButton.down ? win.skin.downBg : (backButton.hovered ? win.skin.hoverBg : "transparent")
+                        radius: Math.min(6, win.skin.cardRadius)
                     }
                     ToolTip.visible: backButton.hovered && backButton.enabled
                     ToolTip.text: qsTr("Back")
@@ -159,20 +222,27 @@ ApplicationWindow {
                     Accessible.name: qsTr("Forward")
                     contentItem: Text {
                         text: Qt.application.layoutDirection === Qt.RightToLeft ? "←" : "→"
-                        color: forwardButton.enabled ? "#f4f4f5" : "#3a3a40"
+                        color: forwardButton.enabled ? (win.skin.isIos ? win.skin.accent : win.skin.fg) : win.skin.line
                         font.pixelSize: 20
                         horizontalAlignment: Text.AlignHCenter
                         verticalAlignment: Text.AlignVCenter
                     }
                     background: Rectangle {
-                        color: forwardButton.down ? "#2a2a30" : (forwardButton.hovered ? "#1c1c22" : "transparent")
-                        radius: Math.min(4, theme.radius)
+                        color: forwardButton.down ? win.skin.downBg : (forwardButton.hovered ? win.skin.hoverBg : "transparent")
+                        radius: Math.min(6, win.skin.cardRadius)
                     }
                     ToolTip.visible: forwardButton.hovered && forwardButton.enabled
                     ToolTip.text: qsTr("Forward")
                     ToolTip.delay: 500
                 }
-                Label { text: backend.title; font.pixelSize: 22; font.bold: true; Layout.leftMargin: 6 }
+                Label {
+                    text: backend.title
+                    color: win.skin.fg
+                    font.pixelSize: win.skin.isIos ? 28 : 22
+                    font.bold: win.skin.isIos || win.skin.isTui
+                    font.family: win.skin.fontFamily
+                    Layout.leftMargin: 6
+                }
                 RowLayout {
                     visible: backend.page === "home"
                     spacing: 4
@@ -182,42 +252,54 @@ ApplicationWindow {
                         id: homeTasksTab
                         hoverEnabled: true
                         onClicked: backend.nudgeHomePane(80)
-                        Layout.preferredWidth: homeTasksLabel.implicitWidth + 16
+                        Layout.preferredWidth: homeTasksLabel.implicitWidth + 18
                         Layout.preferredHeight: 28
                         Accessible.name: qsTr("Tasks")
                         contentItem: Text {
                             id: homeTasksLabel
                             text: qsTr("Tasks")
-                            color: backend.homePane === 0 ? theme.accent : "#9a9aa3"
+                            color: backend.homePane === 0
+                                ? (win.skin.isPlain ? win.skin.onAccent : (win.skin.isIos ? win.skin.fg : win.skin.accent))
+                                : win.skin.muted
                             font.pixelSize: 13
                             font.bold: backend.homePane === 0
                             horizontalAlignment: Text.AlignHCenter
                             verticalAlignment: Text.AlignVCenter
                         }
                         background: Rectangle {
-                            color: homeTasksTab.down ? "#2a2a30" : (homeTasksTab.hovered ? "#1c1c22" : "transparent")
-                            radius: Math.min(4, theme.radius)
+                            color: backend.homePane === 0 && !win.skin.isTui
+                                ? (win.skin.isPlain ? win.skin.accent : (win.skin.isMaterial ? win.skin.selectedBg : win.skin.surface))
+                                : (homeTasksTab.down ? win.skin.downBg : (homeTasksTab.hovered ? win.skin.hoverBg : "transparent"))
+                            border.color: win.skin.isPlain && backend.homePane !== 0 ? win.skin.line : "transparent"
+                            border.width: win.skin.isPlain ? 1 : 0
+                            radius: win.skin.isPlain || win.skin.isMaterial ? 14 : (win.skin.isIos ? 7 : Math.min(4, theme.radius))
                         }
                     }
                     AbstractButton {
                         id: homeHabitsTab
                         hoverEnabled: true
                         onClicked: backend.nudgeHomePane(-80)
-                        Layout.preferredWidth: homeHabitsLabel.implicitWidth + 16
+                        Layout.preferredWidth: homeHabitsLabel.implicitWidth + 18
                         Layout.preferredHeight: 28
                         Accessible.name: qsTr("Habits")
                         contentItem: Text {
                             id: homeHabitsLabel
                             text: qsTr("Habits")
-                            color: backend.homePane === 1 ? theme.accent : "#9a9aa3"
+                            color: backend.homePane === 1
+                                ? (win.skin.isPlain ? win.skin.onAccent : (win.skin.isIos ? win.skin.fg : win.skin.accent))
+                                : win.skin.muted
                             font.pixelSize: 13
                             font.bold: backend.homePane === 1
                             horizontalAlignment: Text.AlignHCenter
                             verticalAlignment: Text.AlignVCenter
                         }
                         background: Rectangle {
-                            color: homeHabitsTab.down ? "#2a2a30" : (homeHabitsTab.hovered ? "#1c1c22" : "transparent")
-                            radius: Math.min(4, theme.radius)
+                            color: backend.homePane === 1 && !win.skin.isTui
+                                ? (win.skin.isPlain ? win.skin.accent : (win.skin.isMaterial ? win.skin.selectedBg : win.skin.surface))
+                                : (homeHabitsTab.down ? win.skin.downBg : (homeHabitsTab.hovered ? win.skin.hoverBg : "transparent"))
+                            border.color: win.skin.isPlain && backend.homePane !== 1 ? win.skin.line : "transparent"
+                            border.width: win.skin.isPlain ? 1 : 0
+                            radius: win.skin.isPlain || win.skin.isMaterial ? 14 : (win.skin.isIos ? 7 : Math.min(4, theme.radius))
                         }
                     }
                 }
@@ -754,9 +836,16 @@ ApplicationWindow {
                         }
                         Rectangle {
                             anchors.fill: parent
-                            radius: win.pad
-                            color: list.dragging && index === list.dragFrom ? "#24242b" : index === backend.selected ? "#1c1c22" : "transparent"
-                            border.color: index === backend.selected ? theme.accent : "transparent"
+                            radius: win.skin.cardRadius
+                            color: list.dragging && index === list.dragFrom
+                                ? win.skin.downBg
+                                : index === backend.selected
+                                    ? win.skin.selectedBg
+                                    : (win.skin.isTui ? "transparent" : win.skin.surface)
+                            border.color: index === backend.selected
+                                ? win.skin.selectedBorder
+                                : (win.skin.isPlain ? win.skin.line : "transparent")
+                            border.width: index === backend.selected || win.skin.isPlain ? 1 : 0
                             RowLayout {
                                 id: row
                                 anchors.left: parent.left
@@ -774,7 +863,7 @@ ApplicationWindow {
                                     Label {
                                         anchors.centerIn: parent
                                         text: taskRow.marked ? "●" : "○"
-                                        color: theme.accent
+                                        color: win.skin.accent
                                         font.pixelSize: 18
                                     }
                                     HoverHandler {
@@ -797,6 +886,8 @@ ApplicationWindow {
                                         id: titleLabel
                                         visible: modelData.id !== list.editingId
                                         text: modelData.title
+                                        color: win.skin.fg
+                                        font.family: win.skin.fontFamily
                                         font.strikeout: taskRow.phase === "hold" || taskRow.phase === "leave"
                                         wrapMode: modelData.kind === "message" ? Text.Wrap : Text.NoWrap
                                         elide: modelData.kind === "message" ? Text.ElideNone : Text.ElideRight
@@ -861,7 +952,7 @@ ApplicationWindow {
                                     }
                                     Label {
                                         text: modelData.subtitle
-                                        color: "#9a9aa3"
+                                        color: win.skin.muted
                                         font.pixelSize: 12
                                         visible: text.length > 0
                                         wrapMode: modelData.kind === "message" ? Text.Wrap : Text.NoWrap
@@ -871,13 +962,13 @@ ApplicationWindow {
                                 }
                                 Label {
                                     text: modelData.trailing || ""
-                                    color: "#9a9aa3"
+                                    color: win.skin.muted
                                     visible: text.length > 0
                                 }
                                 Label {
                                     id: habitEdit
                                     text: modelData.kind === "habit" && backend.page === "habits" ? qsTr("edit") : ""
-                                    color: theme.accent
+                                    color: win.skin.accent
                                     visible: text.length > 0
                                     z: 2
                                     MouseArea {
@@ -889,10 +980,27 @@ ApplicationWindow {
                                         }
                                     }
                                 }
-                                Label {
-                                    text: modelData.change || ""
-                                    visible: text.length > 0
-                                    color: modelData.tone === "up" ? "#3DDC97" : modelData.tone === "down" ? "#FF5F57" : "#9a9aa3"
+                                Rectangle {
+                                    visible: (modelData.change || "").length > 0
+                                    radius: win.skin.isMaterial ? 8 : 6
+                                    color: win.skin.isIos
+                                        ? (modelData.tone === "up" ? win.skin.up : modelData.tone === "down" ? win.skin.down : "transparent")
+                                        : "transparent"
+                                    border.color: win.skin.isPlain
+                                        ? (modelData.tone === "up" ? win.skin.up : modelData.tone === "down" ? win.skin.down : win.skin.line)
+                                        : "transparent"
+                                    border.width: win.skin.isPlain ? 1 : 0
+                                    implicitWidth: changeLbl.implicitWidth + (win.skin.isTui ? 0 : 14)
+                                    implicitHeight: changeLbl.implicitHeight + (win.skin.isTui ? 0 : 6)
+                                    Label {
+                                        id: changeLbl
+                                        anchors.centerIn: parent
+                                        text: modelData.change || ""
+                                        font.bold: win.skin.isIos || win.skin.isMaterial
+                                        color: win.skin.isIos && (modelData.tone === "up" || modelData.tone === "down")
+                                            ? "#ffffff"
+                                            : (modelData.tone === "up" ? win.skin.up : modelData.tone === "down" ? win.skin.down : win.skin.muted)
+                                    }
                                 }
                                 Item {
                                     id: deleteMark
@@ -1090,8 +1198,10 @@ ApplicationWindow {
                 visible: backend.nowPlaying.length > 0
                 Layout.fillWidth: true
                 implicitHeight: playerCol.implicitHeight + 12
-                radius: win.pad
-                color: "#16161a"
+                radius: win.skin.cardRadius
+                color: win.skin.surface
+                border.color: win.skin.isPlain ? win.skin.line : "transparent"
+                border.width: win.skin.isPlain ? 1 : 0
                 ColumnLayout {
                     id: playerCol
                     anchors.left: parent.left
@@ -1232,27 +1342,48 @@ ApplicationWindow {
                 }
             }
 
-            RowLayout {
+            Rectangle {
                 Layout.fillWidth: true
-                spacing: 8
-                Label {
-                    text: backend.prompt
-                    color: theme.accent
-                    font.pixelSize: 20
-                    font.family: "monospace"
-                    Layout.alignment: Qt.AlignVCenter
-                }
-                Item {
-                    Layout.fillWidth: true
-                    implicitHeight: 48
-                    TextField {
-                        id: command
-                        anchors.fill: parent
-                        placeholderText: ""
-                        font.family: "monospace"
-                        font.pixelSize: 16
-                        leftPadding: 12
-                        Material.accent: theme.accent
+                implicitHeight: 50
+                radius: win.skin.commandRadius
+                color: win.skin.isTui ? "transparent" : win.skin.surfaceAlt
+                border.color: win.skin.isPlain ? win.skin.accent : "transparent"
+                border.width: win.skin.isPlain ? 1 : 0
+                RowLayout {
+                    anchors.fill: parent
+                    anchors.leftMargin: win.skin.isTui ? 0 : 14
+                    anchors.rightMargin: win.skin.isTui ? 0 : 12
+                    spacing: 8
+                    Label {
+                        text: backend.prompt
+                        color: win.skin.accent
+                        font.pixelSize: 20
+                        font.family: win.skin.fontFamily
+                        Layout.alignment: Qt.AlignVCenter
+                    }
+                    Item {
+                        Layout.fillWidth: true
+                        implicitHeight: 48
+                        TextField {
+                            id: command
+                            anchors.fill: parent
+                            placeholderText: ""
+                            color: win.skin.fg
+                            font.family: win.skin.fontFamily
+                            font.pixelSize: 16
+                            leftPadding: win.skin.isTui ? 12 : 4
+                            Material.accent: win.skin.accent
+                            background: Rectangle {
+                                color: "transparent"
+                                Rectangle {
+                                    visible: win.skin.isTui
+                                    anchors.left: parent.left
+                                    anchors.right: parent.right
+                                    anchors.bottom: parent.bottom
+                                    height: command.activeFocus ? 2 : 1
+                                    color: command.activeFocus ? win.skin.accent : win.skin.line
+                                }
+                            }
                         // Typing breaks a text: binding, so user edits go in through
                         // textEdited and the field is filled back only when the draft changes.
                         onTextEdited: if (text !== backend.draft) backend.draft = text
@@ -1315,24 +1446,25 @@ ApplicationWindow {
                     }
                     Label {
                         anchors.left: parent.left
-                        anchors.leftMargin: 14
+                        anchors.leftMargin: win.skin.isTui ? 14 : 6
                         anchors.verticalCenter: parent.verticalCenter
                         text: command.text.length === 0 ? backend.commandHint : ""
-                        color: "#6e6e78"
-                        font.family: "monospace"
+                        color: win.skin.muted
+                        font.family: win.skin.fontFamily
                         font.pixelSize: 16
                         enabled: false
                     }
+                }
                 }
             }
 
             Text {
                 // Material's Label paints links in the accent color. A plain Text
-                // with an explicit font color keeps Cedar Labs light grey and underlined.
-                text: qsTr("Sign-in merges this desk with the account. It does not replace either side. Built by <a href=\"https://cdr.xyz\"><font color=\"#d7d7de\"><u>Cedar Labs</u></font></a>.")
+                // with an explicit font color keeps Cedar Labs legible on both tones.
+                text: qsTr("Sign-in merges this desk with the account. It does not replace either side. Built by <a href=\"https://cdr.xyz\"><font color=\"#d7d7de\"><u>Cedar Labs</u></font></a>.").replace("#d7d7de", win.skin.fg)
                 textFormat: Text.RichText
-                color: "#6e6e78"
-                linkColor: "#d7d7de"
+                color: win.skin.muted
+                linkColor: win.skin.fg
                 font.pixelSize: 11
                 wrapMode: Text.WordWrap
                 Layout.fillWidth: true

@@ -333,42 +333,45 @@ struct SettingsView: View {
     // MARK: - Appearance
 
     private var appearanceSection: some View {
-        let currentTone = store.theme.isLight ? "light" : "dark"
-        let currentFont = store.theme.isMono ? "mono" : "plain"
+        let currentTheme = store.theme.uiTheme
+        let currentTone = store.theme.uiTone
 
         return VStack(alignment: .leading, spacing: 12) {
             sectionTitle("Appearance")
 
-            HStack {
+            VStack(alignment: .leading, spacing: 6) {
                 Text("Theme")
-                    .font(theme.font(14))
-                    .foregroundStyle(theme.fg)
-                Spacer()
+                    .font(theme.font(13, weight: .medium))
+                    .foregroundStyle(theme.muted)
                 Picker("Theme", selection: Binding(
-                    get: { currentTone },
-                    set: { store.updateSetting("tone", value: .string($0)) }
+                    get: { currentTheme },
+                    set: { store.selectUiTheme($0) }
                 )) {
-                    Text("Dark OLED").tag("dark")
-                    Text("Light Warm").tag("light")
+                    ForEach(BuilderUiTheme.allCases, id: \.self) { item in
+                        Text(item.displayName).tag(item)
+                    }
                 }
                 .pickerStyle(.segmented)
-                .frame(maxWidth: 210)
+                Text(currentTheme.blurb)
+                    .font(theme.font(12))
+                    .foregroundStyle(theme.muted)
             }
 
             HStack {
-                Text("Font")
+                Text("Tone")
                     .font(theme.font(14))
                     .foregroundStyle(theme.fg)
                 Spacer()
-                Picker("Font", selection: Binding(
-                    get: { currentFont },
-                    set: { store.updateSetting("font", value: .string($0)) }
+                Picker("Tone", selection: Binding(
+                    get: { currentTone },
+                    set: { store.selectUiTone($0) }
                 )) {
-                    Text("System").tag("plain")
-                    Text("Monospace").tag("mono")
+                    ForEach(BuilderUiTone.allCases, id: \.self) { tone in
+                        Text(tone.displayName).tag(tone)
+                    }
                 }
                 .pickerStyle(.segmented)
-                .frame(maxWidth: 210)
+                .frame(maxWidth: 190)
             }
         }
         .builderCard()
@@ -377,10 +380,9 @@ struct SettingsView: View {
     // MARK: - Helpers
 
     private func sectionTitle(_ title: String) -> some View {
-        Text(title)
-            .font(theme.font(13, weight: .semibold))
-            .foregroundStyle(theme.muted)
-            .textCase(.uppercase)
+        Text(theme.isMaterial ? title : title.uppercased())
+            .font(theme.font(theme.isMaterial ? 14 : 12, weight: theme.isMaterial ? .medium : .semibold))
+            .foregroundStyle(theme.isMaterial ? theme.accent : theme.muted)
     }
 
     private func field(_ placeholder: String, text: Binding<String>, keyboard: UIKeyboardType = .default) -> some View {

@@ -90,6 +90,8 @@ class Backend : public QObject {
     Q_PROPERTY(bool includeAi READ includeAi NOTIFY changed)
     Q_PROPERTY(QString weatherPlace READ weatherPlace NOTIFY changed)
     Q_PROPERTY(QString weatherUnits READ weatherUnits NOTIFY changed)
+    Q_PROPERTY(QString uiTheme READ uiTheme NOTIFY changed)
+    Q_PROPERTY(QString uiTone READ uiTone NOTIFY changed)
     Q_PROPERTY(QVariantList habitGraph READ habitGraph NOTIFY rowsChanged)
     Q_PROPERTY(QString commandHint READ commandHint NOTIFY changed)
     Q_PROPERTY(bool dirty READ dirty NOTIFY changed)
@@ -190,6 +192,8 @@ public:
     bool includeAi() const { return m_includeAi; }
     QString weatherPlace() const;
     QString weatherUnits() const;
+    QString uiTheme() const;
+    QString uiTone() const;
     QVariantList habitGraph() const { return m_habitGraph; }
     QString commandHint() const;
     bool dirty() const { return m_dirty; }
@@ -295,6 +299,8 @@ public:
     Q_INVOKABLE void saveReadingProgress(double fraction);
     Q_INVOKABLE void setWeatherPlace(const QString &query);
     Q_INVOKABLE void setWeatherUnits(const QString &units);
+    Q_INVOKABLE void setUiTheme(const QString &theme);
+    Q_INVOKABLE void setUiTone(const QString &tone);
     Q_INVOKABLE void startTimer(int seconds, const QString &label = {});
     Q_INVOKABLE void toggleTimer(const QString &id);
     Q_INVOKABLE void deleteTimer(const QString &id);

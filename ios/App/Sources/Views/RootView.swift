@@ -52,49 +52,64 @@ struct RootView: View {
     }
 
     private var topBar: some View {
-        HStack(spacing: 12) {
-            if store.route != .home {
-                Button {
-                    store.goBack()
-                } label: {
-                    HStack(spacing: 4) {
-                        Image(systemName: "chevron.left")
-                            .font(.system(size: 14, weight: .semibold))
-                        Text("Back")
-                            .font(theme.font(14, weight: .medium))
+        VStack(alignment: .leading, spacing: theme.isIos ? 4 : 0) {
+            HStack(spacing: 12) {
+                if store.route != .home {
+                    Button {
+                        store.goBack()
+                    } label: {
+                        HStack(spacing: 4) {
+                            Image(systemName: theme.isIos ? "chevron.left" : "arrow.left")
+                                .font(.system(size: 14, weight: .semibold))
+                            if theme.isIos || theme.isTui {
+                                Text("Back")
+                                    .font(theme.font(14, weight: .medium))
+                            }
+                        }
+                        .foregroundStyle(theme.isPlain ? theme.fg : theme.accent)
                     }
-                    .foregroundStyle(theme.accent)
+                }
+
+                if !theme.isIos {
+                    Text(store.route.title)
+                        .font(theme.font(theme.isMaterial ? 21 : 18, weight: theme.isMaterial ? .regular : .semibold))
+                        .foregroundStyle(theme.fg)
+                        .lineLimit(1)
+                }
+
+                Spacer()
+
+                if store.isSyncing {
+                    ProgressView()
+                        .tint(theme.accent)
+                        .scaleEffect(0.8)
+                }
+
+                if store.route != .settings {
+                    Button {
+                        store.navigate(to: .settings)
+                    } label: {
+                        Image(systemName: "gearshape")
+                            .font(.system(size: 16))
+                            .foregroundStyle(theme.isIos ? theme.accent : theme.muted)
+                    }
                 }
             }
 
-            Text(store.route.title)
-                .font(theme.font(18, weight: .semibold))
-                .foregroundStyle(theme.fg)
-                .lineLimit(1)
-
-            Spacer()
-
-            if store.isSyncing {
-                ProgressView()
-                    .tint(theme.accent)
-                    .scaleEffect(0.8)
-            }
-
-            if store.route != .settings {
-                Button {
-                    store.navigate(to: .settings)
-                } label: {
-                    Image(systemName: "gearshape")
-                        .font(.system(size: 16))
-                        .foregroundStyle(theme.muted)
-                }
+            if theme.isIos {
+                Text(store.route.title)
+                    .font(theme.font(30, weight: .bold))
+                    .foregroundStyle(theme.fg)
+                    .lineLimit(1)
             }
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 10)
         .background(theme.bg)
         .overlay(alignment: .bottom) {
-            Rectangle().fill(theme.line).frame(height: 1)
+            if theme.isTui || theme.isPlain {
+                Rectangle().fill(theme.line).frame(height: 1)
+            }
         }
     }
 
@@ -190,12 +205,15 @@ struct RootView: View {
                 .onSubmit {
                     store.submitCommand()
                 }
-                .padding(.horizontal, 10)
+                .padding(.horizontal, theme.isPlain || theme.isMaterial ? 14 : 10)
                 .padding(.vertical, 9)
-                .background(theme.surface, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                .background(theme.field, in: RoundedRectangle(cornerRadius: theme.fieldRadius, style: .continuous))
                 .overlay(
-                    RoundedRectangle(cornerRadius: 10, style: .continuous)
-                        .strokeBorder(theme.line, lineWidth: 1)
+                    RoundedRectangle(cornerRadius: theme.fieldRadius, style: .continuous)
+                        .strokeBorder(
+                            theme.isPlain ? theme.accent.opacity(0.6) : (theme.isTui ? theme.line : Color.clear),
+                            lineWidth: 1
+                        )
                 )
 
             if !store.commandInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
@@ -210,22 +228,25 @@ struct RootView: View {
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 8)
-        .background(theme.surfaceAlt)
+        .background(theme.isTui ? theme.surfaceAlt : theme.bg)
         .overlay(alignment: .top) {
-            Rectangle().fill(theme.line).frame(height: 1)
+            if theme.isTui {
+                Rectangle().fill(theme.line).frame(height: 1)
+            }
         }
     }
 
     private func commandPrefixButton(_ label: String, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
+        let radius: CGFloat = theme.isPlain || theme.isMaterial ? 16 : (theme.isIos ? 10 : 6)
+        return Button(action: action) {
             Text(label)
                 .font(theme.mono(14, weight: .semibold))
                 .foregroundStyle(theme.accent)
                 .frame(width: 30, height: 32)
-                .background(theme.surface, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                .background(theme.field, in: RoundedRectangle(cornerRadius: radius, style: .continuous))
                 .overlay(
-                    RoundedRectangle(cornerRadius: 8, style: .continuous)
-                        .strokeBorder(theme.line, lineWidth: 1)
+                    RoundedRectangle(cornerRadius: radius, style: .continuous)
+                        .strokeBorder(theme.showsCardBorder ? theme.line : Color.clear, lineWidth: 1)
                 )
         }
     }

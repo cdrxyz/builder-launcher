@@ -121,12 +121,18 @@ import xyz.cdr.builderlauncher.ui.theme.Ink
 import xyz.cdr.builderlauncher.ui.theme.Line
 import xyz.cdr.builderlauncher.ui.theme.Paper
 import xyz.cdr.builderlauncher.ui.theme.Accent
+import xyz.cdr.builderlauncher.ui.theme.LocalTokens
+import xyz.cdr.builderlauncher.ui.theme.ThemeChrome
 import xyz.cdr.builderlauncher.ui.theme.ThemedBadge
+import xyz.cdr.builderlauncher.ui.theme.ThemedChip
 import xyz.cdr.builderlauncher.ui.theme.ThemedList
 import xyz.cdr.builderlauncher.ui.theme.ThemedPlayer
 import xyz.cdr.builderlauncher.ui.theme.ThemedPlayWell
 import xyz.cdr.builderlauncher.ui.theme.ThemedRow
 import xyz.cdr.builderlauncher.ui.theme.ThemedSectionLabel
+import xyz.cdr.builderlauncher.ui.theme.ThemedSegmented
+import xyz.cdr.builderlauncher.ui.theme.ThemedSettingsDivider
+import xyz.cdr.builderlauncher.ui.theme.ThemedSettingsGroup
 import xyz.cdr.builderlauncher.ui.theme.CommandBarRule
 import xyz.cdr.builderlauncher.ui.theme.FieldRule
 import xyz.cdr.builderlauncher.ui.theme.commandBarChrome
@@ -291,17 +297,47 @@ fun HomeChrome(
         val filteringApps = apps.isNotEmpty()
         if (!overlayMenus) {
             if (!filteringApps) {
-            Spacer(Modifier.height(8.dp))
-            todos.take(HomeTodos.PREVIEW).forEach { text ->
-                Text(text, color = Paper, modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp))
+            val chrome = LocalTokens.current.chrome
+            if (chrome == ThemeChrome.TUI) {
+                Spacer(Modifier.height(8.dp))
+                todos.take(HomeTodos.PREVIEW).forEach { text ->
+                    Text(text, color = Paper, modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp))
+                }
+                CaretLink(
+                    HomeTodos.MORE_TASKS,
+                    modifier = Modifier.padding(vertical = 4.dp),
+                    color = Dim,
+                    caretColor = Dim,
+                )
+                Spacer(Modifier.height(8.dp))
+            } else {
+                Spacer(Modifier.height(14.dp))
+                val preview = todos.take(HomeTodos.PREVIEW)
+                ThemedList {
+                    preview.forEachIndexed { index, text ->
+                        ThemedRow(last = false) {
+                            Text(
+                                text,
+                                color = Paper,
+                                style = MaterialTheme.typography.bodyLarge,
+                                modifier = Modifier.weight(1f),
+                            )
+                        }
+                    }
+                    ThemedRow(last = true) {
+                        Text(
+                            if (chrome == ThemeChrome.IOS) "More tasks" else HomeTodos.MORE_TASKS,
+                            color = if (chrome == ThemeChrome.IOS) Accent else Dim,
+                            style = MaterialTheme.typography.bodyMedium,
+                            modifier = Modifier.weight(1f),
+                        )
+                        if (chrome == ThemeChrome.IOS) {
+                            Text("›", color = Dim, style = MaterialTheme.typography.bodyLarge)
+                        }
+                    }
+                }
+                Spacer(Modifier.height(10.dp))
             }
-            CaretLink(
-                HomeTodos.MORE_TASKS,
-                modifier = Modifier.padding(vertical = 4.dp),
-                color = Dim,
-                caretColor = Dim,
-            )
-            Spacer(Modifier.height(8.dp))
             }
             if (appIcons && pins.isNotEmpty() && apps.isEmpty()) {
                 Row(
@@ -889,14 +925,23 @@ fun PodcastNowPlayingBar(
             }
         }
         val toggleMod = if (onToggle != null) Modifier.clickable(onClick = onToggle) else Modifier
-        ThemedPlayWell {
-            val tokens = xyz.cdr.builderlauncher.ui.theme.LocalTokens.current
-            PlayPauseIcon(
-                playing = playing,
-                color = if (tokens.chrome == xyz.cdr.builderlauncher.ui.theme.ThemeChrome.MATERIAL) tokens.ink else Accent,
-                modifier = Modifier
+        val tokens = LocalTokens.current
+        ThemedPlayWell(modifier = if (tokens.tui) Modifier else toggleMod) {
+            val iconColor = when (tokens.chrome) {
+                ThemeChrome.PLAIN, ThemeChrome.MATERIAL -> tokens.onAccent
+                ThemeChrome.TUI, ThemeChrome.IOS -> Accent
+            }
+            val iconMod = if (tokens.tui) {
+                Modifier
                     .padding(start = 12.dp, top = 8.dp, bottom = 8.dp)
                     .then(toggleMod)
+            } else {
+                Modifier
+            }
+            PlayPauseIcon(
+                playing = playing,
+                color = iconColor,
+                modifier = iconMod
                     .semantics { contentDescription = if (playing) "pause" else "play" },
             )
         }
@@ -1552,6 +1597,7 @@ fun SettingsChrome(
     weatherPlace: String = "",
     weatherSuggestions: List<String> = emptyList(),
 ) {
+    val chrome = LocalTokens.current.chrome
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -1561,107 +1607,181 @@ fun SettingsChrome(
         ScreenHeader(
             title = "settings",
             leading = {},
-            trailing = { Text("home", color = Dim) },
-        )
-        Spacer(Modifier.height(16.dp))
-        Text("Theme", color = Dim, style = MaterialTheme.typography.labelSmall)
-        Row(horizontalArrangement = Arrangement.spacedBy(16.dp), modifier = Modifier.padding(vertical = 8.dp)) {
-            UiTheme.entries.forEach { theme ->
+            trailing = {
                 Text(
-                    theme.label,
-                    color = if (settings.uiTheme == theme) Accent else Dim,
+                    if (chrome == ThemeChrome.IOS) "Done" else "home",
+                    color = if (chrome == ThemeChrome.IOS) Accent else Dim,
                 )
-            }
-        }
-        Text(settings.uiTheme.blurb, color = Dim, style = MaterialTheme.typography.bodyMedium)
-        Spacer(Modifier.height(16.dp))
-        Text("Tone", color = Dim, style = MaterialTheme.typography.labelSmall)
-        Row(horizontalArrangement = Arrangement.spacedBy(16.dp), modifier = Modifier.padding(vertical = 8.dp)) {
-            UiTone.entries.forEach { tone ->
-                Text(
-                    tone.label,
-                    color = if (settings.uiTone == tone) Accent else Dim,
-                )
-            }
-        }
-        Text(
-            if (settings.uiTone == UiTone.LIGHT) "Light surfaces." else "Dark surfaces.",
-            color = Dim,
-            style = MaterialTheme.typography.bodyMedium,
-        )
-        Spacer(Modifier.height(16.dp))
-        AccentPicker(hex = settings.accentHex)
-        Field("Hex", settings.accentHex, AccentColor.DEFAULT_HEX)
-        Spacer(Modifier.height(16.dp))
-        CaretLink("… AI providers >", modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp))
-        Text(AiPlatforms.of(settings.provider).label, color = Dim, style = MaterialTheme.typography.bodyMedium)
-        Spacer(Modifier.height(16.dp))
-        Text("Keyboard", color = Dim, style = MaterialTheme.typography.labelSmall)
-        Row(horizontalArrangement = Arrangement.spacedBy(16.dp), modifier = Modifier.padding(vertical = 8.dp)) {
-            KeyboardMode.entries.forEach { mode ->
-                Text(
-                    mode.name.lowercase(),
-                    color = if (settings.keyboardMode == mode) Accent else Dim,
-                )
-            }
-        }
-        Text(
-            if (hardware) {
-                "Hardware keyboard detected — command bar sits at the bottom, above the keys."
-            } else {
-                "Slab mode — software keyboard stays open under the command bar."
             },
-            color = Dim,
-            style = MaterialTheme.typography.bodyMedium,
         )
-        Spacer(Modifier.height(16.dp))
-        Text("Home apps", color = Dim, style = MaterialTheme.typography.labelSmall)
-        Row(horizontalArrangement = Arrangement.spacedBy(16.dp), modifier = Modifier.padding(vertical = 8.dp)) {
-            AppIcons.entries.forEach { style ->
-                Text(
-                    style.name.lowercase(),
-                    color = if (settings.appIcons == style) Accent else Dim,
+        if (chrome == ThemeChrome.TUI) {
+            Spacer(Modifier.height(16.dp))
+            Text("Theme", color = Dim, style = MaterialTheme.typography.labelSmall)
+            Row(horizontalArrangement = Arrangement.spacedBy(16.dp), modifier = Modifier.padding(vertical = 8.dp)) {
+                UiTheme.entries.forEach { theme ->
+                    Text(
+                        theme.label,
+                        color = if (settings.uiTheme == theme) Accent else Dim,
+                    )
+                }
+            }
+            Text(settings.uiTheme.blurb, color = Dim, style = MaterialTheme.typography.bodyMedium)
+            Spacer(Modifier.height(16.dp))
+            Text("Tone", color = Dim, style = MaterialTheme.typography.labelSmall)
+            Row(horizontalArrangement = Arrangement.spacedBy(16.dp), modifier = Modifier.padding(vertical = 8.dp)) {
+                UiTone.entries.forEach { tone ->
+                    Text(
+                        tone.label,
+                        color = if (settings.uiTone == tone) Accent else Dim,
+                    )
+                }
+            }
+            Text(
+                if (settings.uiTone == UiTone.LIGHT) "Light surfaces." else "Dark surfaces.",
+                color = Dim,
+                style = MaterialTheme.typography.bodyMedium,
+            )
+            Spacer(Modifier.height(16.dp))
+            AccentPicker(hex = settings.accentHex)
+            Field("Hex", settings.accentHex, AccentColor.DEFAULT_HEX)
+            Spacer(Modifier.height(16.dp))
+            CaretLink("… AI providers >", modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp))
+            Text(AiPlatforms.of(settings.provider).label, color = Dim, style = MaterialTheme.typography.bodyMedium)
+            Spacer(Modifier.height(16.dp))
+            Text("Keyboard", color = Dim, style = MaterialTheme.typography.labelSmall)
+            Row(horizontalArrangement = Arrangement.spacedBy(16.dp), modifier = Modifier.padding(vertical = 8.dp)) {
+                KeyboardMode.entries.forEach { mode ->
+                    Text(
+                        mode.name.lowercase(),
+                        color = if (settings.keyboardMode == mode) Accent else Dim,
+                    )
+                }
+            }
+            Text(
+                if (hardware) {
+                    "Hardware keyboard detected — command bar sits at the bottom, above the keys."
+                } else {
+                    "Slab mode — software keyboard stays open under the command bar."
+                },
+                color = Dim,
+                style = MaterialTheme.typography.bodyMedium,
+            )
+            Spacer(Modifier.height(16.dp))
+            Text("Home apps", color = Dim, style = MaterialTheme.typography.labelSmall)
+            Row(horizontalArrangement = Arrangement.spacedBy(16.dp), modifier = Modifier.padding(vertical = 8.dp)) {
+                AppIcons.entries.forEach { style ->
+                    Text(
+                        style.name.lowercase(),
+                        color = if (settings.appIcons == style) Accent else Dim,
+                    )
+                }
+            }
+            Text(
+                if (settings.appIcons == AppIcons.ICONS) {
+                    "Pinned apps as grayscale icons. Home search shows grayscale icons."
+                } else {
+                    "Pinned apps and home search as names."
+                },
+                color = Dim,
+                style = MaterialTheme.typography.bodyMedium,
+            )
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(16.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.padding(vertical = 8.dp),
+            ) {
+                Text("Pin time", color = Dim, style = MaterialTheme.typography.bodyMedium)
+                Text("off", color = if (!settings.pinUsage) Accent else Dim)
+                Text("on", color = if (settings.pinUsage) Accent else Dim)
+            }
+            Text(
+                "Minutes today. Names: 30m (17%) beside the pin. Icons: 30m then 17% under the icon. Green if productive, red if not.",
+                color = Dim,
+                style = MaterialTheme.typography.bodyMedium,
+            )
+            Spacer(Modifier.height(16.dp))
+            Text(HomeTodos.HOME_SETTING, color = Dim, style = MaterialTheme.typography.labelSmall)
+            Row(horizontalArrangement = Arrangement.spacedBy(16.dp), modifier = Modifier.padding(vertical = 8.dp)) {
+                HomeTodos.previewChoices().forEach { count ->
+                    Text(
+                        count.toString(),
+                        color = if (settings.homeTodoCount == count) Accent else Dim,
+                    )
+                }
+            }
+            Text(
+                HomeTodos.HOME_SETTING_BLURB,
+                color = Dim,
+                style = MaterialTheme.typography.bodyMedium,
+            )
+        } else {
+            ThemedSectionLabel("appearance")
+            ThemedSettingsGroup {
+                Text("Theme", color = Dim, style = MaterialTheme.typography.labelSmall)
+                Spacer(Modifier.height(6.dp))
+                ThemedSegmented(
+                    labels = UiTheme.entries.map { it.label },
+                    selected = UiTheme.entries.indexOf(settings.uiTheme).coerceAtLeast(0),
                 )
+                Spacer(Modifier.height(6.dp))
+                Text(settings.uiTheme.blurb, color = Dim, style = MaterialTheme.typography.bodyMedium)
+                ThemedSettingsDivider()
+                Text("Tone", color = Dim, style = MaterialTheme.typography.labelSmall)
+                Spacer(Modifier.height(6.dp))
+                ThemedSegmented(
+                    labels = UiTone.entries.map { it.label },
+                    selected = UiTone.entries.indexOf(settings.uiTone).coerceAtLeast(0),
+                )
+                ThemedSettingsDivider()
+                AccentPicker(hex = settings.accentHex)
+                Field("Hex", settings.accentHex, AccentColor.DEFAULT_HEX)
+            }
+            ThemedSectionLabel("general")
+            ThemedSettingsGroup {
+                Row(
+                    Modifier.fillMaxWidth().padding(vertical = 2.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(Modifier.weight(1f)) {
+                        Text("AI providers", color = Paper, style = MaterialTheme.typography.bodyLarge)
+                        Text(AiPlatforms.of(settings.provider).label, color = Dim, style = MaterialTheme.typography.bodyMedium)
+                    }
+                    Text("›", color = Dim, style = MaterialTheme.typography.titleLarge)
+                }
+                ThemedSettingsDivider()
+                Text("Keyboard", color = Dim, style = MaterialTheme.typography.labelSmall)
+                Spacer(Modifier.height(6.dp))
+                ThemedSegmented(
+                    labels = KeyboardMode.entries.map { it.name.lowercase() },
+                    selected = KeyboardMode.entries.indexOf(settings.keyboardMode).coerceAtLeast(0),
+                )
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    if (hardware) {
+                        "Hardware keyboard detected — command bar sits at the bottom, above the keys."
+                    } else {
+                        "Slab mode — software keyboard stays open under the command bar."
+                    },
+                    color = Dim,
+                    style = MaterialTheme.typography.bodyMedium,
+                )
+                ThemedSettingsDivider()
+                Text("Home apps", color = Dim, style = MaterialTheme.typography.labelSmall)
+                Spacer(Modifier.height(6.dp))
+                ThemedSegmented(
+                    labels = AppIcons.entries.map { it.name.lowercase() },
+                    selected = AppIcons.entries.indexOf(settings.appIcons).coerceAtLeast(0),
+                )
+                ThemedSettingsDivider()
+                Text(HomeTodos.HOME_SETTING, color = Dim, style = MaterialTheme.typography.labelSmall)
+                Spacer(Modifier.height(6.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    HomeTodos.previewChoices().forEach { count ->
+                        ThemedChip(label = count.toString(), selected = settings.homeTodoCount == count)
+                    }
+                }
             }
         }
-        Text(
-            if (settings.appIcons == AppIcons.ICONS) {
-                "Pinned apps as grayscale icons. Home search shows grayscale icons."
-            } else {
-                "Pinned apps and home search as names."
-            },
-            color = Dim,
-            style = MaterialTheme.typography.bodyMedium,
-        )
-        Row(
-            horizontalArrangement = Arrangement.spacedBy(16.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            modifier = Modifier.padding(vertical = 8.dp),
-        ) {
-            Text("Pin time", color = Dim, style = MaterialTheme.typography.bodyMedium)
-            Text("off", color = if (!settings.pinUsage) Accent else Dim)
-            Text("on", color = if (settings.pinUsage) Accent else Dim)
-        }
-        Text(
-            "Minutes today. Names: 30m (17%) beside the pin. Icons: 30m then 17% under the icon. Green if productive, red if not.",
-            color = Dim,
-            style = MaterialTheme.typography.bodyMedium,
-        )
-        Spacer(Modifier.height(16.dp))
-        Text(HomeTodos.HOME_SETTING, color = Dim, style = MaterialTheme.typography.labelSmall)
-        Row(horizontalArrangement = Arrangement.spacedBy(16.dp), modifier = Modifier.padding(vertical = 8.dp)) {
-            HomeTodos.previewChoices().forEach { count ->
-                Text(
-                    count.toString(),
-                    color = if (settings.homeTodoCount == count) Accent else Dim,
-                )
-            }
-        }
-        Text(
-            HomeTodos.HOME_SETTING_BLURB,
-            color = Dim,
-            style = MaterialTheme.typography.bodyMedium,
-        )
         Spacer(Modifier.height(16.dp))
         Text("Clock face", color = Dim, style = MaterialTheme.typography.labelSmall)
         Row(horizontalArrangement = Arrangement.spacedBy(16.dp), modifier = Modifier.padding(vertical = 8.dp)) {
@@ -2612,23 +2732,60 @@ fun AnalogClock(
     modifier: Modifier = Modifier,
     faceSize: Dp = 72.dp,
 ) {
+    val tokens = LocalTokens.current
     val paper = Paper
     val dim = Dim
     val accent = Accent
+    val line = Line
     Canvas(modifier.size(faceSize)) {
-        val ring = 1.6.dp.toPx()
+        val ring = when (tokens.chrome) {
+            ThemeChrome.TUI -> 1.6.dp.toPx()
+            ThemeChrome.PLAIN -> 1.5.dp.toPx()
+            ThemeChrome.MATERIAL -> 1.2.dp.toPx()
+            ThemeChrome.IOS -> 0.9.dp.toPx()
+        }
         val r = size.minDimension / 2f - ring / 2f
         val c = Offset(size.width / 2f, size.height / 2f)
-        drawCircle(color = dim, radius = r, style = Stroke(width = ring))
+        when (tokens.chrome) {
+            ThemeChrome.TUI -> drawCircle(color = dim, radius = r, style = Stroke(width = ring))
+            ThemeChrome.PLAIN -> {
+                drawCircle(color = tokens.card, radius = r)
+                drawCircle(color = paper.copy(alpha = 0.85f), radius = r, style = Stroke(width = ring))
+            }
+            ThemeChrome.MATERIAL -> {
+                drawCircle(color = tokens.card, radius = r)
+                drawCircle(color = line, radius = r, style = Stroke(width = ring))
+            }
+            ThemeChrome.IOS -> {
+                drawCircle(color = tokens.card, radius = r)
+                drawCircle(color = line.copy(alpha = 0.8f), radius = r, style = Stroke(width = ring))
+            }
+        }
         for (i in 0 until 12) {
             val a = Math.toRadians((i * 30).toDouble() - 90.0)
-            val inner = r * 0.82f
-            val outer = r * 0.94f
+            val cardinal = i % 3 == 0
+            val inner = when {
+                tokens.tui -> r * 0.82f
+                cardinal -> r * 0.76f
+                else -> r * 0.85f
+            }
+            val outer = r * 0.93f
+            val tickColor = when {
+                tokens.tui -> dim
+                tokens.chrome == ThemeChrome.MATERIAL && cardinal -> accent
+                cardinal -> paper
+                else -> dim.copy(alpha = 0.7f)
+            }
+            val tickWidth = when {
+                tokens.tui -> 1.4.dp.toPx()
+                cardinal -> 2.0.dp.toPx()
+                else -> 1.1.dp.toPx()
+            }
             drawLine(
-                color = dim,
+                color = tickColor,
                 start = Offset(c.x + inner * kotlin.math.cos(a).toFloat(), c.y + inner * kotlin.math.sin(a).toFloat()),
                 end = Offset(c.x + outer * kotlin.math.cos(a).toFloat(), c.y + outer * kotlin.math.sin(a).toFloat()),
-                strokeWidth = 1.4.dp.toPx(),
+                strokeWidth = tickWidth,
                 cap = StrokeCap.Round,
             )
         }
@@ -2648,7 +2805,7 @@ fun AnalogClock(
         hand(hourDeg, r * 0.52f, 2.6.dp.toPx(), paper)
         hand(minuteDeg, r * 0.72f, 2.0.dp.toPx(), paper)
         hand(secondDeg, r * 0.78f, 1.2.dp.toPx(), accent)
-        drawCircle(color = paper, radius = 2.2.dp.toPx(), center = c)
+        drawCircle(color = if (tokens.tui) paper else accent, radius = 2.2.dp.toPx(), center = c)
     }
 }
 

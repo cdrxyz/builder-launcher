@@ -1699,7 +1699,15 @@ test('AI settings support provider/model/base URL, /ai command, chat provider na
 });
 
 test('theme, light tone, accent hex, clock face, and homeTodoCount settings work (#276)', async () => {
-	const { resolveThemeSettings, normalizeAccentHex, clampHomeTodoCount } = await import('../public/web/theme.js');
+	const {
+		resolveThemeSettings,
+		normalizeUiTheme,
+		defaultToneForTheme,
+		defaultAccentForTheme,
+		themeMetaColor,
+		normalizeAccentHex,
+		clampHomeTodoCount,
+	} = await import('../public/web/theme.js');
 	assert.deepEqual(resolveThemeSettings({}), {
 		theme: 'CYBERPUNK',
 		tone: 'DARK',
@@ -1711,6 +1719,17 @@ test('theme, light tone, accent hex, clock face, and homeTodoCount settings work
 		resolveThemeSettings({ uiTheme: 'ios', uiTone: 'light', accentHex: '007aff', clockFace: 'digital', homeTodoCount: 5 }),
 		{ theme: 'IOS', tone: 'LIGHT', accentHex: '#007AFF', clockFace: 'DIGITAL', homeTodoCount: 5 },
 	);
+	assert.equal(normalizeUiTheme('minimal'), 'PLAIN');
+	assert.equal(normalizeUiTheme('minimal_os'), 'PLAIN');
+	assert.equal(defaultToneForTheme('MATERIAL'), 'LIGHT');
+	assert.equal(defaultToneForTheme('IOS'), 'LIGHT');
+	assert.equal(defaultToneForTheme('PLAIN'), 'DARK');
+	assert.equal(defaultAccentForTheme('PLAIN', 'DARK'), '#F5F5F5');
+	assert.equal(defaultAccentForTheme('MATERIAL', 'LIGHT'), '#6750A4');
+	assert.equal(defaultAccentForTheme('IOS', 'LIGHT'), '#007AFF');
+	assert.equal(themeMetaColor('MATERIAL', 'LIGHT'), '#fef7ff');
+	assert.equal(themeMetaColor('IOS', 'LIGHT'), '#f2f2f7');
+	assert.equal(themeMetaColor('PLAIN', 'DARK'), '#000000');
 	assert.equal(normalizeAccentHex('not-a-color'), '');
 	assert.equal(clampHomeTodoCount(0), 0);
 	assert.equal(clampHomeTodoCount(99), 5);
@@ -1722,6 +1741,9 @@ test('theme, light tone, accent hex, clock face, and homeTodoCount settings work
 		await readFile(new URL('../public/web/home-ui.js', import.meta.url), 'utf8'),
 	].join('\n');
 	assert.match(css, /:root\[data-tone='light'\]/);
+	assert.match(css, /:root\[data-theme='plain'\]/);
+	assert.match(css, /:root\[data-theme='material'\]/);
+	assert.match(css, /:root\[data-theme='ios'\]/);
 	assert.match(css, /color-scheme:\s*light/);
 	assert.match(js, /function applyTheme\(\)/);
 	assert.match(js, /root\.dataset\.tone = resolved\.tone\.toLowerCase\(\)/);
