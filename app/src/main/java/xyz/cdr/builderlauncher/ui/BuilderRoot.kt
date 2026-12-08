@@ -1403,6 +1403,7 @@ fun BuilderRoot(
                 UsageScreen(
                     snapshot = usageSnapshot,
                     todos = HomeTodos.of(local),
+                    todayDots = usageToday.hourlyDots,
                     modifier = Modifier.weight(1f),
                     onBack = { page = Page.Home },
                     onPeriod = { next -> usagePeriod = next },

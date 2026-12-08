@@ -23,6 +23,12 @@ enum class UsageKind {
     }
 }
 
+enum class ActivityDot {
+    PRODUCTIVE,
+    DISTRACTING,
+    IDLE,
+}
+
 enum class UsagePeriod(val label: String) {
     W1("1W"),
     M1("1M"),
@@ -88,6 +94,7 @@ data class UsageToday(
     val productiveMs: Long = 0L,
     val millisByPackage: Map<String, Long> = emptyMap(),
     val overrides: Map<String, UsageKind> = emptyMap(),
+    val hourlyDots: List<ActivityDot> = emptyList(),
 ) {
     val productiveShare: Int get() = Usage.percent(productiveMs, totalMs)
 
@@ -107,6 +114,7 @@ object Usage {
     const val BACK = "<"
     const val DAYS = 7
     const val MONTH_DAYS = 30
+    const val HOURS_IN_DAY = 24
     const val TOP_APPS = 12
     const val MIN_MS = 1_000L
     const val HOUR_MS = 3_600_000L
@@ -143,6 +151,7 @@ object Usage {
         raw: UsageRawDay,
         overrides: Map<String, UsageKind>,
         granted: Boolean,
+        hourlyDots: List<ActivityDot> = emptyList(),
     ): UsageToday {
         if (!granted) return UsageToday(granted = false)
         val millis = linkedMapOf<String, Long>()
@@ -160,7 +169,53 @@ object Usage {
             productiveMs = productive,
             millisByPackage = millis,
             overrides = overrides,
+            hourlyDots = hourlyDots,
         )
+    }
+
+    fun hourlyDotsFromTotals(
+        currentHour: Int,
+        productiveByHour: LongArray,
+        distractingByHour: LongArray,
+    ): List<ActivityDot> {
+        val capped = currentHour.coerceIn(0, HOURS_IN_DAY - 1)
+        return List(HOURS_IN_DAY) { hour ->
+            when {
+                hour > capped -> ActivityDot.IDLE
+                distractingByHour.getOrElse(hour) { 0L } >= MIN_MS &&
+                    distractingByHour.getOrElse(hour) { 0L } > productiveByHour.getOrElse(hour) { 0L } ->
+                    ActivityDot.DISTRACTING
+                else -> ActivityDot.PRODUCTIVE
+            }
+        }
+    }
+
+    fun activityDots(
+        currentHour: Int,
+        productiveShare: Int?,
+        hourlyDots: List<ActivityDot> = emptyList(),
+    ): List<ActivityDot> {
+        if (hourlyDots.size == HOURS_IN_DAY) return hourlyDots
+        val capped = currentHour.coerceIn(0, HOURS_IN_DAY - 1)
+        val activeCount = capped + 1
+        val distractingCount = if (productiveShare == null) {
+            0
+        } else {
+            (((100 - productiveShare.coerceIn(0, 100)) / 100.0) * activeCount)
+                .roundToInt()
+                .coerceIn(0, activeCount)
+        }
+        return List(HOURS_IN_DAY) { hour ->
+            when {
+                hour > capped -> ActivityDot.IDLE
+                distractingCount == 0 -> ActivityDot.PRODUCTIVE
+                else -> {
+                    val prevBucket = (hour * distractingCount) / activeCount
+                    val nextBucket = ((hour + 1) * distractingCount) / activeCount
+                    if (nextBucket > prevBucket) ActivityDot.DISTRACTING else ActivityDot.PRODUCTIVE
+                }
+            }
+        }
     }
 
     fun vsLabel(deltaMs: Long?): String {

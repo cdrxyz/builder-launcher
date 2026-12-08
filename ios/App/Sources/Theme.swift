@@ -84,27 +84,27 @@ public struct BuilderTheme: Equatable {
         showsCardBorder: true
     )
 
-    // Minimal OS (Minimal Phone 2): stark OLED / e-ink white, monochrome hairlines, pill bar.
+    // Minimal OS (Minimal Phone 2): pure OLED black / warm e-ink paper, 1pt outlined 12pt cards, vermilion coral accent.
     public static let plainDark = BuilderTheme(
         uiTheme: .plain,
         uiTone: .dark,
         isLight: false,
         isMono: false,
         bg: Color(hex: 0x000000),
-        surface: Color(hex: 0x090909),
-        surfaceAlt: Color(hex: 0x0E0E0E),
-        field: Color(hex: 0x0E0E0E),
-        fg: Color(hex: 0xF7F7F7),
-        muted: Color(hex: 0x8A8A8A),
-        line: Color(hex: 0x262626),
-        accent: Color(hex: 0xF5F5F5),
-        onAccent: Color(hex: 0x000000),
+        surface: Color(hex: 0x050505),
+        surfaceAlt: Color(hex: 0x0A0A0A),
+        field: Color(hex: 0x0A0A0A),
+        fg: Color(hex: 0xF5F5F5),
+        muted: Color(hex: 0x888888),
+        line: Color(hex: 0x2E2E2E),
+        accent: Color(hex: 0xF05232),
+        onAccent: Color(hex: 0xFFFFFF),
         secondaryContainer: Color(hex: 0x1A1A1A),
-        onSecondaryContainer: Color(hex: 0xF7F7F7),
-        up: Color(hex: 0x72B07E),
-        danger: Color(hex: 0xC9706B),
-        cardRadius: 14,
-        fieldRadius: 24,
+        onSecondaryContainer: Color(hex: 0xF5F5F5),
+        up: Color(hex: 0x4CAF6A),
+        danger: Color(hex: 0xF05232),
+        cardRadius: 12,
+        fieldRadius: 18,
         showsCardBorder: true
     )
 
@@ -115,19 +115,19 @@ public struct BuilderTheme: Equatable {
         isMono: false,
         bg: Color(hex: 0xFAF9F6),
         surface: Color(hex: 0xFFFFFF),
-        surfaceAlt: Color(hex: 0xF0EFEA),
-        field: Color(hex: 0xF0EFEA),
+        surfaceAlt: Color(hex: 0xF2F1EC),
+        field: Color(hex: 0xF2F1EC),
         fg: Color(hex: 0x111111),
         muted: Color(hex: 0x636360),
-        line: Color(hex: 0xDAD9D4),
-        accent: Color(hex: 0x111111),
-        onAccent: Color(hex: 0xFAF9F6),
+        line: Color(hex: 0xD6D5CF),
+        accent: Color(hex: 0xE04828),
+        onAccent: Color(hex: 0xFFFFFF),
         secondaryContainer: Color(hex: 0xEBEAE4),
         onSecondaryContainer: Color(hex: 0x111111),
-        up: Color(hex: 0x2E6B3E),
-        danger: Color(hex: 0xA63E3A),
-        cardRadius: 14,
-        fieldRadius: 24,
+        up: Color(hex: 0x2E7D45),
+        danger: Color(hex: 0xE04828),
+        cardRadius: 12,
+        fieldRadius: 18,
         showsCardBorder: true
     )
 

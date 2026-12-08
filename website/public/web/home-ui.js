@@ -4,7 +4,7 @@ import { button, empty, title } from './dom-ui.js';
 import { isDone, openSlot, pageAfterSwipe } from './habits.js';
 import { displayOpenTodos } from './items.js';
 import { HOME_MARK_IDLE_MS, formatPercent, homePodcastMark, podcastsOf, watchlist } from './media.js';
-import { resolveThemeSettings } from './theme.js';
+import { dayActivityDots, resolveThemeSettings } from './theme.js';
 import { homeTemperature, kindOfCode, podcastMarkSvg, weatherGlyphSvg, weatherLabel } from './weather.js';
 
 // iOS enterkeyhint=done is a check that dismisses the keyboard without adding the task.
@@ -265,6 +265,17 @@ export function buildHomeScreen({
 	wrap.append(hero);
 	if (!menu) {
 		const theme = resolveThemeSettings(doc?.settings);
+		if (theme.theme === 'PLAIN') {
+			const dots = document.createElement('div');
+			dots.className = 'minimal-dots';
+			dots.setAttribute('aria-label', 'daily activity dots');
+			for (const state of dayActivityDots()) {
+				const dot = document.createElement('span');
+				dot.className = `minimal-dot ${state}`;
+				dots.append(dot);
+			}
+			wrap.append(dots);
+		}
 		const limit = theme.homeTodoCount;
 		const switcher = document.createElement('div');
 		switcher.className = 'home-pane-toggle';

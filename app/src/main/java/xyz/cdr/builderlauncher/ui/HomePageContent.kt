@@ -229,6 +229,9 @@ import xyz.cdr.builderlauncher.ui.theme.Ink
 import xyz.cdr.builderlauncher.ui.theme.Line
 import xyz.cdr.builderlauncher.ui.theme.Paper
 import xyz.cdr.builderlauncher.ui.theme.Accent
+import xyz.cdr.builderlauncher.ui.theme.LocalTokens
+import xyz.cdr.builderlauncher.ui.theme.MinimalQuickTiles
+import xyz.cdr.builderlauncher.ui.theme.ThemeChrome
 import xyz.cdr.builderlauncher.usage.PinUsageMark
 import xyz.cdr.builderlauncher.usage.Usage
 import xyz.cdr.builderlauncher.usage.UsagePeriod
@@ -407,6 +410,7 @@ ClockHeader(
         !HomeStrip.coversPager(page),
     todosToday = HomeTodos.completedToday(HomeTodos.of(local)),
     productiveShare = if (usageToday.granted) usageToday.productiveShare else null,
+    hourlyDots = usageToday.hourlyDots,
     onOpenClock = {
         val snap = clock.snapshot()
         val tab = if (!Clock.anyTimerRunning(snap.timers.ifEmpty { listOf(snap.timer) }) && Clock.activeSnooze(snap.alarms, System.currentTimeMillis()) != null) {
@@ -475,6 +479,7 @@ HomeLists(
         taskMode()
         setPage(Page.Habits)
     },
+    openTodoCount = HomeTodos.of(local).count { !it.done },
 )
 Spacer(Modifier.height(8.dp))
 }
@@ -659,11 +664,22 @@ if (filtering) {
                 )
             }
             if (shown.isEmpty() && pinned.isEmpty() && input.isBlank()) {
-                item {
-                    Text("Type to work. help for commands. Then put it down.", color = Dim)
+                if (LocalTokens.current.chrome != ThemeChrome.PLAIN) {
+                    item {
+                        Text("Type to work. help for commands. Then put it down.", color = Dim)
+                    }
                 }
             }
         }
+    }
+    if (LocalTokens.current.chrome == ThemeChrome.PLAIN && people.isEmpty() && shown.isEmpty() && pinned.isEmpty()) {
+        MinimalQuickTiles(
+            onOpenNotes = { openNotesList() },
+            onOpenClock = { openClock(null) },
+            onOpenPodcasts = { openPodcastsList() },
+            onOpenHub = { openHub() },
+        )
+        Spacer(Modifier.height(4.dp))
     }
     }
 }

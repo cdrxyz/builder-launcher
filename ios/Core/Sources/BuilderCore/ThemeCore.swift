@@ -18,7 +18,7 @@ public enum BuilderUiTheme: String, CaseIterable, Equatable, Sendable {
     public var blurb: String {
         switch self {
         case .cyberpunk: return "Terminal UI. Monospace, green on black."
-        case .plain: return "Minimal OS (Minimal Phone 2). Monochrome hairline lists and pill bar."
+        case .plain: return "Minimal OS (Minimal Phone 2). Peek widget, 24-dot activity bar, coral accent."
         case .material: return "Android Material 3. Tonal cards, pill search, segmented buttons."
         case .ios: return "Apple iOS. Large titles, inset grouped cards, segmented controls."
         }
@@ -34,7 +34,7 @@ public enum BuilderUiTheme: String, CaseIterable, Equatable, Sendable {
     public func defaultAccentHex(tone: BuilderUiTone) -> String {
         switch self {
         case .cyberpunk: return tone == .light ? "#008C28" : "#00FF41"
-        case .plain: return tone == .light ? "#111111" : "#F5F5F5"
+        case .plain: return tone == .light ? "#E04828" : "#F05232"
         case .material: return tone == .light ? "#6750A4" : "#D0BCFF"
         case .ios: return tone == .light ? "#007AFF" : "#0A84FF"
         }

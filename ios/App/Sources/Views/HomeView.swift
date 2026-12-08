@@ -42,29 +42,63 @@ struct HomeView: View {
 
     private var clockHeader: some View {
         TimelineView(.periodic(from: .now, by: 30)) { context in
-            VStack(alignment: .leading, spacing: 4) {
-                Text(timeString(context.date))
-                    .font(
-                        theme.isTui
-                            ? theme.mono(38, weight: .semibold)
-                            : theme.font(40, weight: theme.isPlain ? .light : (theme.isIos ? .bold : .regular))
-                    )
-                    .foregroundStyle(theme.fg)
-                HStack(spacing: 8) {
-                    Text(dateString(context.date))
-                        .font(theme.font(14))
+            if theme.isPlain {
+                VStack(alignment: .leading, spacing: 10) {
+                    Text(timeString(context.date))
+                        .font(theme.font(14, weight: .medium))
                         .foregroundStyle(theme.muted)
-                    if let email = store.session?.email, !email.isEmpty {
-                        Text("·")
+                    Text(minimalPeekDateString(context.date))
+                        .font(theme.font(28, weight: .regular))
+                        .foregroundStyle(theme.fg)
+                        .lineSpacing(2)
+                    minimalActivityDots(for: context.date)
+                }
+            } else {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(timeString(context.date))
+                        .font(
+                            theme.isTui
+                                ? theme.mono(38, weight: .semibold)
+                                : theme.font(40, weight: theme.isIos ? .bold : .regular)
+                        )
+                        .foregroundStyle(theme.fg)
+                    HStack(spacing: 8) {
+                        Text(dateString(context.date))
+                            .font(theme.font(14))
                             .foregroundStyle(theme.muted)
-                        Text(email)
-                            .font(theme.font(12))
-                            .foregroundStyle(theme.muted)
-                            .lineLimit(1)
+                        if let email = store.session?.email, !email.isEmpty {
+                            Text("·")
+                                .foregroundStyle(theme.muted)
+                            Text(email)
+                                .font(theme.font(12))
+                                .foregroundStyle(theme.muted)
+                                .lineLimit(1)
+                        }
                     }
                 }
             }
         }
+    }
+
+    private func minimalActivityDots(for date: Date) -> some View {
+        let currentHour = Calendar.current.component(.hour, from: date)
+        return HStack(spacing: 0) {
+            ForEach(0..<24, id: \.self) { hour in
+                Circle()
+                    .fill(hour < currentHour ? theme.fg : (hour == currentHour ? theme.accent : theme.line))
+                    .frame(width: 6, height: 6)
+                if hour < 23 {
+                    Spacer(minLength: 2)
+                }
+            }
+        }
+        .padding(.top, 4)
+    }
+
+    private func minimalPeekDateString(_ date: Date) -> String {
+        let fmt = DateFormatter()
+        fmt.dateFormat = "EEEE,\nMMMM d"
+        return fmt.string(from: date).lowercased()
     }
 
     private var summaryPills: some View {
@@ -192,11 +226,24 @@ struct HomeView: View {
                     .foregroundStyle(theme.muted)
                     .textCase(.uppercase)
                 Spacer()
-                Button("All (\(open.count))") {
-                    store.navigate(to: .tasks)
+                if theme.isPlain {
+                    Button {
+                        store.navigate(to: .tasks)
+                    } label: {
+                        Text("\(open.count)")
+                            .font(theme.font(12, weight: .semibold))
+                            .foregroundStyle(theme.onAccent)
+                            .padding(.horizontal, 9)
+                            .padding(.vertical, 2)
+                            .background(theme.accent, in: Capsule())
+                    }
+                } else {
+                    Button("All (\(open.count))") {
+                        store.navigate(to: .tasks)
+                    }
+                    .font(theme.font(13, weight: .medium))
+                    .foregroundStyle(theme.accent)
                 }
-                .font(theme.font(13, weight: .medium))
-                .foregroundStyle(theme.accent)
             }
 
             if open.isEmpty {

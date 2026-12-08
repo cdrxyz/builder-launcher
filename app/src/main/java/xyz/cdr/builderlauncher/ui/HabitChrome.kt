@@ -53,6 +53,7 @@ internal fun HomeLists(
     onOpenTodos: () -> Unit,
     onToggleHabit: (String, Long) -> Unit,
     onOpenHabits: () -> Unit,
+    openTodoCount: Int = previewTodos.size,
 ) {
     val zone = java.time.ZoneId.systemDefault()
     val now = System.currentTimeMillis()
@@ -63,6 +64,7 @@ internal fun HomeLists(
                 onToggle = onToggleTodo,
                 leavingIds = leavingIds,
                 onMore = onOpenTodos,
+                openCount = openTodoCount,
             )
         },
         habits = {

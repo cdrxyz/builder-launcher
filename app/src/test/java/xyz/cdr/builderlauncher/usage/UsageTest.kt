@@ -194,4 +194,30 @@ class UsageTest {
         assertTrue(Usage.axisLabel(1, 30, UsagePeriod.M1) == false)
         assertTrue(Usage.axisLabel(0, 30, UsagePeriod.M1))
     }
+
+    @Test
+    fun activityDotsSpan24HoursAndReflectDistractingShare() {
+        val dots = Usage.activityDots(currentHour = 15, productiveShare = 62)
+        assertEquals(24, dots.size)
+        assertEquals(8, dots.count { it == ActivityDot.IDLE })
+        assertEquals(6, dots.count { it == ActivityDot.DISTRACTING })
+        assertEquals(10, dots.count { it == ActivityDot.PRODUCTIVE })
+        assertTrue(dots.drop(16).all { it == ActivityDot.IDLE })
+
+        val noUsage = Usage.activityDots(currentHour = 9, productiveShare = null)
+        assertEquals(10, noUsage.count { it == ActivityDot.PRODUCTIVE })
+        assertEquals(0, noUsage.count { it == ActivityDot.DISTRACTING })
+        assertEquals(14, noUsage.count { it == ActivityDot.IDLE })
+
+        val productive = LongArray(24)
+        val distracting = LongArray(24)
+        productive[8] = 20 * 60_000L
+        distracting[12] = 15 * 60_000L
+        productive[12] = 2 * 60_000L
+        val fromTotals = Usage.hourlyDotsFromTotals(14, productive, distracting)
+        assertEquals(ActivityDot.PRODUCTIVE, fromTotals[8])
+        assertEquals(ActivityDot.DISTRACTING, fromTotals[12])
+        assertEquals(ActivityDot.IDLE, fromTotals[15])
+        assertEquals(fromTotals, Usage.activityDots(currentHour = 3, productiveShare = 10, hourlyDots = fromTotals))
+    }
 }

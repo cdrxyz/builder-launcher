@@ -38,8 +38,13 @@ fun AccentPicker(
     val chrome = LocalTokens.current.chrome
     val swatchShape = when (chrome) {
         ThemeChrome.TUI -> RectangleShape
-        ThemeChrome.PLAIN -> RoundedCornerShape(6.dp)
-        ThemeChrome.MATERIAL, ThemeChrome.IOS -> CircleShape
+        ThemeChrome.PLAIN, ThemeChrome.MATERIAL, ThemeChrome.IOS -> CircleShape
+    }
+    val swatches = if (chrome == ThemeChrome.PLAIN) {
+        listOf(AccentColor.Swatch("coral", if (LocalTokens.current.light) "#E04828" else "#F05232")) +
+            AccentColor.presets.take(5)
+    } else {
+        AccentColor.presets
     }
     Column {
         Text("Accent", color = Dim, style = MaterialTheme.typography.labelSmall)
@@ -48,7 +53,7 @@ fun AccentPicker(
             verticalAlignment = Alignment.CenterVertically,
             modifier = Modifier.padding(vertical = 8.dp),
         ) {
-            AccentColor.presets.forEach { swatch ->
+            swatches.forEach { swatch ->
                 val selected = AccentColor.same(hex, swatch.hex)
                 Box(
                     modifier = Modifier
@@ -71,8 +76,10 @@ fun AccentPicker(
                 )
             }
         }
+        val labelName = AccentColor.nameOf(hex)
+            ?: if (AccentColor.same(hex, "#F05232") || AccentColor.same(hex, "#E04828")) "coral" else "custom"
         Text(
-            AccentColor.nameOf(hex) ?: "custom",
+            labelName,
             color = Accent,
             style = MaterialTheme.typography.bodyMedium,
         )

@@ -1,5 +1,6 @@
 package xyz.cdr.builderlauncher.ui.theme
 
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -10,6 +11,7 @@ import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -25,12 +27,23 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import xyz.cdr.builderlauncher.usage.ActivityDot
 
 @Composable
 fun ThemedList(
@@ -41,11 +54,8 @@ fun ThemedList(
     val shape = RoundedCornerShape(tokens.radius)
     when (tokens.chrome) {
         ThemeChrome.PLAIN -> Column(
-            modifier
-                .fillMaxWidth()
-                .clip(shape)
-                .background(tokens.card)
-                .border(1.dp, tokens.line, shape),
+            modifier.fillMaxWidth(),
+            verticalArrangement = Arrangement.spacedBy(tokens.listGap),
             content = content,
         )
         ThemeChrome.IOS -> Column(
@@ -75,7 +85,10 @@ fun ThemedRow(
         ThemeChrome.TUI -> Modifier.fillMaxWidth()
         ThemeChrome.PLAIN -> Modifier
             .fillMaxWidth()
-            .padding(horizontal = 16.dp, vertical = 12.dp)
+            .clip(shape)
+            .background(tokens.card)
+            .border(1.dp, tokens.line, shape)
+            .padding(horizontal = 14.dp, vertical = 12.dp)
         ThemeChrome.MATERIAL -> Modifier
             .fillMaxWidth()
             .clip(shape)
@@ -88,13 +101,6 @@ fun ThemedRow(
     Column(modifier.fillMaxWidth()) {
         Row(rowMod, verticalAlignment = Alignment.CenterVertically, content = content)
         when (tokens.chrome) {
-            ThemeChrome.PLAIN -> if (!last) {
-                HorizontalDivider(
-                    thickness = 0.75.dp,
-                    color = Line,
-                    modifier = Modifier.padding(horizontal = 16.dp),
-                )
-            }
             ThemeChrome.IOS -> if (!last) {
                 HorizontalDivider(
                     thickness = 0.5.dp,
@@ -130,6 +136,7 @@ fun ThemedChip(
                 label,
                 color = if (selected) tokens.onAccent else Dim,
                 style = MaterialTheme.typography.bodyMedium.copy(
+                    fontSize = 13.sp,
                     fontWeight = if (selected) FontWeight.Medium else FontWeight.Normal,
                 ),
                 textAlign = TextAlign.Center,
@@ -140,7 +147,7 @@ fun ThemedChip(
                     .then(click)
                     .background(if (selected) accent else Color.Transparent)
                     .then(if (!selected) Modifier.border(1.dp, Line, pill) else Modifier)
-                    .padding(horizontal = 13.dp, vertical = 6.dp),
+                    .padding(horizontal = 12.dp, vertical = 5.dp),
             )
         }
         ThemeChrome.MATERIAL -> {
@@ -198,40 +205,38 @@ fun ThemedSegmented(
                 ThemedChip(label = label, selected = index == selected, onClick = { onSelect(index) })
             }
         }
-        ThemeChrome.PLAIN -> {
-            val track = RoundedCornerShape(999.dp)
-            Row(
-                modifier
-                    .fillMaxWidth()
-                    .clip(track)
-                    .background(tokens.field)
-                    .border(1.dp, Line, track)
-                    .padding(3.dp),
-                horizontalArrangement = Arrangement.spacedBy(2.dp),
-            ) {
+        ThemeChrome.PLAIN -> Column(modifier.fillMaxWidth()) {
+            Row(Modifier.fillMaxWidth()) {
                 labels.forEachIndexed { index, label ->
                     val active = index == selected
-                    Box(
+                    Column(
                         modifier = Modifier
                             .weight(1f)
-                            .clip(track)
-                            .background(if (active) accent else Color.Transparent)
-                            .clickable { onSelect(index) }
-                            .padding(vertical = 7.dp, horizontal = 6.dp),
-                        contentAlignment = Alignment.Center,
+                            .clickable { onSelect(index) },
+                        horizontalAlignment = Alignment.CenterHorizontally,
                     ) {
                         Text(
-                            label,
-                            color = if (active) tokens.onAccent else Dim,
-                            style = MaterialTheme.typography.bodyMedium.copy(
-                                fontWeight = if (active) FontWeight.Medium else FontWeight.Normal,
+                            label.uppercase(),
+                            color = if (active) Paper else Dim,
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontSize = 12.sp,
+                                letterSpacing = 1.2.sp,
+                                fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
                             ),
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.padding(vertical = 10.dp, horizontal = 4.dp),
+                        )
+                        Box(
+                            Modifier
+                                .fillMaxWidth()
+                                .height(2.dp)
+                                .background(if (active) accent else Color.Transparent),
                         )
                     }
                 }
             }
+            HorizontalDivider(thickness = 0.75.dp, color = Line)
         }
         ThemeChrome.MATERIAL -> {
             val pill = RoundedCornerShape(24.dp)
@@ -336,7 +341,7 @@ fun ThemedBadge(text: String, tone: Color, modifier: Modifier = Modifier) {
             modifier = modifier,
         )
         ThemeChrome.PLAIN -> {
-            val shape = RoundedCornerShape(6.dp)
+            val shape = RoundedCornerShape(999.dp)
             Text(
                 text,
                 color = tone,
@@ -347,9 +352,9 @@ fun ThemedBadge(text: String, tone: Color, modifier: Modifier = Modifier) {
                 ),
                 modifier = modifier
                     .clip(shape)
-                    .background(tone.copy(alpha = 0.12f))
-                    .border(0.75.dp, tone.copy(alpha = 0.55f), shape)
-                    .padding(horizontal = 8.dp, vertical = 2.dp),
+                    .background(tone.copy(alpha = 0.14f))
+                    .border(1.dp, tone.copy(alpha = 0.65f), shape)
+                    .padding(horizontal = 9.dp, vertical = 2.dp),
             )
         }
         ThemeChrome.MATERIAL -> {
@@ -393,13 +398,13 @@ fun ThemedPlayer(modifier: Modifier = Modifier, content: @Composable RowScope.()
     val chrome = when (tokens.chrome) {
         ThemeChrome.TUI -> Modifier.fillMaxWidth().padding(vertical = 6.dp)
         ThemeChrome.PLAIN -> {
-            val shape = RoundedCornerShape(16.dp)
+            val shape = RoundedCornerShape(12.dp)
             Modifier
                 .fillMaxWidth()
                 .clip(shape)
                 .background(tokens.card)
                 .border(1.dp, Line, shape)
-                .padding(horizontal = 16.dp, vertical = 12.dp)
+                .padding(horizontal = 14.dp, vertical = 12.dp)
         }
         ThemeChrome.MATERIAL -> {
             val shape = RoundedCornerShape(20.dp)
@@ -508,18 +513,11 @@ fun ThemedSettingsGroup(
     val tokens = LocalTokens.current
     when (tokens.chrome) {
         ThemeChrome.TUI -> Column(modifier.fillMaxWidth(), content = content)
-        ThemeChrome.PLAIN -> {
-            val shape = RoundedCornerShape(14.dp)
-            Column(
-                modifier
-                    .fillMaxWidth()
-                    .clip(shape)
-                    .background(tokens.card)
-                    .border(1.dp, Line, shape)
-                    .padding(horizontal = 16.dp, vertical = 14.dp),
-                content = content,
-            )
-        }
+        ThemeChrome.PLAIN -> Column(
+            modifier.fillMaxWidth(),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+            content = content,
+        )
         ThemeChrome.MATERIAL -> {
             val shape = RoundedCornerShape(20.dp)
             Column(
@@ -566,4 +564,291 @@ fun ThemedSettingsDivider() {
             modifier = Modifier.padding(vertical = 10.dp),
         )
     }
+}
+
+enum class MinimalGlyph {
+    CALENDAR,
+    CHECKLIST,
+    NOTE,
+    CLOCK,
+    PODCASTS,
+    HUB,
+}
+
+@Composable
+fun MinimalCard(
+    modifier: Modifier = Modifier,
+    content: @Composable RowScope.() -> Unit,
+) {
+    val tokens = LocalTokens.current
+    val shape = RoundedCornerShape(tokens.radius)
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .clip(shape)
+            .background(tokens.card)
+            .border(1.dp, tokens.line, shape)
+            .padding(horizontal = 14.dp, vertical = 11.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        content = content,
+    )
+}
+
+@Composable
+fun MinimalSettingCard(
+    modifier: Modifier = Modifier,
+    content: @Composable ColumnScope.() -> Unit,
+) {
+    val tokens = LocalTokens.current
+    val shape = RoundedCornerShape(tokens.radius)
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .clip(shape)
+            .background(tokens.card)
+            .border(1.dp, tokens.line, shape)
+            .padding(horizontal = 14.dp, vertical = 12.dp),
+        content = content,
+    )
+}
+
+@Composable
+fun MinimalCountPill(
+    count: Int,
+    modifier: Modifier = Modifier,
+) {
+    val tokens = LocalTokens.current
+    val pill = RoundedCornerShape(999.dp)
+    Box(
+        modifier = modifier
+            .clip(pill)
+            .background(Accent)
+            .padding(horizontal = 9.dp, vertical = 2.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            count.toString(),
+            color = tokens.onAccent,
+            style = MaterialTheme.typography.labelSmall.copy(
+                fontSize = 12.sp,
+                letterSpacing = 0.sp,
+                fontWeight = FontWeight.SemiBold,
+            ),
+        )
+    }
+}
+
+@Composable
+fun MinimalActivityDots(
+    dots: List<ActivityDot>,
+    modifier: Modifier = Modifier,
+) {
+    val paper = Paper
+    val accent = Accent
+    val idle = Line
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .semantics { contentDescription = "daily activity dots" },
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        dots.forEach { state ->
+            val color = when (state) {
+                ActivityDot.PRODUCTIVE -> paper
+                ActivityDot.DISTRACTING -> accent
+                ActivityDot.IDLE -> idle
+            }
+            Box(
+                Modifier
+                    .size(6.dp)
+                    .clip(CircleShape)
+                    .background(color),
+            )
+        }
+    }
+}
+
+@Composable
+fun MinimalGlyphIcon(
+    kind: MinimalGlyph,
+    color: Color,
+    size: Dp = 18.dp,
+    modifier: Modifier = Modifier,
+) {
+    Canvas(modifier.size(size)) {
+        val w = this.size.width
+        val h = this.size.height
+        val strokeW = (this.size.minDimension * 0.085f).coerceAtLeast(1.3.dp.toPx())
+        val stroke = Stroke(width = strokeW, cap = StrokeCap.Round, join = StrokeJoin.Round)
+        when (kind) {
+            MinimalGlyph.CALENDAR -> {
+                val top = h * 0.22f
+                drawRoundRect(
+                    color = color,
+                    topLeft = Offset(w * 0.14f, top),
+                    size = Size(w * 0.72f, h * 0.66f),
+                    cornerRadius = CornerRadius(w * 0.14f),
+                    style = stroke,
+                )
+                drawLine(color, Offset(w * 0.34f, h * 0.12f), Offset(w * 0.34f, top + h * 0.08f), strokeW, StrokeCap.Round)
+                drawLine(color, Offset(w * 0.66f, h * 0.12f), Offset(w * 0.66f, top + h * 0.08f), strokeW, StrokeCap.Round)
+                drawLine(color, Offset(w * 0.16f, h * 0.44f), Offset(w * 0.84f, h * 0.44f), strokeW)
+            }
+            MinimalGlyph.CHECKLIST -> {
+                drawCircle(
+                    color = color,
+                    radius = w * 0.36f,
+                    center = Offset(w / 2f, h / 2f),
+                    style = stroke,
+                )
+                val check = Path().apply {
+                    moveTo(w * 0.34f, h * 0.51f)
+                    lineTo(w * 0.46f, h * 0.63f)
+                    lineTo(w * 0.68f, h * 0.38f)
+                }
+                drawPath(check, color = color, style = stroke)
+            }
+            MinimalGlyph.NOTE -> {
+                drawRoundRect(
+                    color = color,
+                    topLeft = Offset(w * 0.20f, h * 0.12f),
+                    size = Size(w * 0.60f, h * 0.76f),
+                    cornerRadius = CornerRadius(w * 0.12f),
+                    style = stroke,
+                )
+                drawLine(color, Offset(w * 0.34f, h * 0.36f), Offset(w * 0.66f, h * 0.36f), strokeW, StrokeCap.Round)
+                drawLine(color, Offset(w * 0.34f, h * 0.52f), Offset(w * 0.66f, h * 0.52f), strokeW, StrokeCap.Round)
+                drawLine(color, Offset(w * 0.34f, h * 0.68f), Offset(w * 0.54f, h * 0.68f), strokeW, StrokeCap.Round)
+            }
+            MinimalGlyph.CLOCK -> {
+                val c = Offset(w / 2f, h / 2f)
+                drawCircle(color = color, radius = w * 0.38f, center = c, style = stroke)
+                drawLine(color, c, Offset(w * 0.50f, h * 0.28f), strokeW, StrokeCap.Round)
+                drawLine(color, c, Offset(w * 0.66f, h * 0.56f), strokeW, StrokeCap.Round)
+            }
+            MinimalGlyph.PODCASTS -> {
+                val band = Path().apply {
+                    moveTo(w * 0.20f, h * 0.56f)
+                    cubicTo(w * 0.20f, h * 0.14f, w * 0.80f, h * 0.14f, w * 0.80f, h * 0.56f)
+                }
+                drawPath(band, color = color, style = stroke)
+                drawRoundRect(
+                    color = color,
+                    topLeft = Offset(w * 0.14f, h * 0.52f),
+                    size = Size(w * 0.18f, h * 0.32f),
+                    cornerRadius = CornerRadius(w * 0.08f),
+                    style = stroke,
+                )
+                drawRoundRect(
+                    color = color,
+                    topLeft = Offset(w * 0.68f, h * 0.52f),
+                    size = Size(w * 0.18f, h * 0.32f),
+                    cornerRadius = CornerRadius(w * 0.08f),
+                    style = stroke,
+                )
+            }
+            MinimalGlyph.HUB -> {
+                drawRoundRect(
+                    color = color,
+                    topLeft = Offset(w * 0.14f, h * 0.18f),
+                    size = Size(w * 0.72f, h * 0.54f),
+                    cornerRadius = CornerRadius(w * 0.16f),
+                    style = stroke,
+                )
+                val tail = Path().apply {
+                    moveTo(w * 0.34f, h * 0.72f)
+                    lineTo(w * 0.24f, h * 0.86f)
+                    lineTo(w * 0.50f, h * 0.72f)
+                }
+                drawPath(tail, color = color, style = stroke)
+            }
+        }
+    }
+}
+
+@Composable
+fun MinimalQuickTiles(
+    onOpenNotes: () -> Unit = {},
+    onOpenClock: () -> Unit = {},
+    onOpenPodcasts: () -> Unit = {},
+    onOpenHub: () -> Unit = {},
+    modifier: Modifier = Modifier,
+) {
+    val tokens = LocalTokens.current
+    val shape = RoundedCornerShape(tokens.radius)
+    val tiles = listOf(
+        Triple(MinimalGlyph.NOTE, "Note", onOpenNotes),
+        Triple(MinimalGlyph.CLOCK, "Clock", onOpenClock),
+        Triple(MinimalGlyph.PODCASTS, "Podcasts", onOpenPodcasts),
+        Triple(MinimalGlyph.HUB, "Hub", onOpenHub),
+    )
+    Row(
+        modifier = modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        tiles.forEach { (glyph, label, action) ->
+            Column(
+                modifier = Modifier
+                    .weight(1f)
+                    .clickable(onClick = action),
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(54.dp)
+                        .clip(shape)
+                        .background(tokens.card)
+                        .border(1.dp, tokens.line, shape),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    MinimalGlyphIcon(kind = glyph, color = Paper, size = 22.dp)
+                }
+                Spacer(Modifier.height(5.dp))
+                Text(
+                    label,
+                    color = Dim,
+                    style = MaterialTheme.typography.labelSmall.copy(
+                        fontSize = 11.sp,
+                        letterSpacing = 0.sp,
+                        fontWeight = FontWeight.Normal,
+                    ),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+    }
+}
+
+fun minimalPeekDate(raw: String): String {
+    val parts = raw.trim().split(Regex("\\s+"))
+    if (parts.size < 3) return raw.lowercase()
+    val dayName = when (parts[0].lowercase().removeSuffix(",")) {
+        "mon" -> "monday"
+        "tue" -> "tuesday"
+        "wed" -> "wednesday"
+        "thu" -> "thursday"
+        "fri" -> "friday"
+        "sat" -> "saturday"
+        "sun" -> "sunday"
+        else -> parts[0].lowercase().removeSuffix(",")
+    }
+    val monthName = when (parts[2].lowercase()) {
+        "jan" -> "january"
+        "feb" -> "february"
+        "mar" -> "march"
+        "apr" -> "april"
+        "may" -> "may"
+        "jun" -> "june"
+        "jul" -> "july"
+        "aug" -> "august"
+        "sep" -> "september"
+        "oct" -> "october"
+        "nov" -> "november"
+        "dec" -> "december"
+        else -> parts[2].lowercase()
+    }
+    return "$dayName,\n$monthName ${parts[1]}"
 }

@@ -16,12 +16,12 @@ class UiThemeTest {
         assertEquals(UiTheme.PLAIN, UiTheme.parse("minimal_os"))
         assertEquals(UiTheme.CYBERPUNK, UiTheme.parse("nope"))
         assertEquals(AccentColor.DEFAULT_HEX, UiTheme.CYBERPUNK.defaultAccentHex)
-        assertEquals("#F5F5F5", UiTheme.PLAIN.defaultAccentHex)
+        assertEquals("#F05232", UiTheme.PLAIN.defaultAccentHex)
         assertEquals("#007AFF", UiTheme.IOS.defaultAccentHex)
         assertEquals("#6750A4", UiTheme.MATERIAL.defaultAccentHex)
         assertEquals(UiTone.DARK, UiTheme.CYBERPUNK.defaultTone)
         assertEquals(UiTone.LIGHT, UiTheme.MATERIAL.defaultTone)
-        assertEquals("#111111", UiTheme.PLAIN.defaultAccentHex(UiTone.LIGHT))
+        assertEquals("#E04828", UiTheme.PLAIN.defaultAccentHex(UiTone.LIGHT))
         assertEquals("#D0BCFF", UiTheme.MATERIAL.defaultAccentHex(UiTone.DARK))
     }
 
