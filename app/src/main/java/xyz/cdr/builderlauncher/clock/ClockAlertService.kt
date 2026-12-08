@@ -14,7 +14,7 @@ import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
 import xyz.cdr.builderlauncher.R
-import xyz.cdr.builderlauncher.data.SettingsRepository
+import xyz.cdr.builderlauncher.backup.AccountSync
 
 class ClockAlertService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
@@ -101,7 +101,7 @@ class ClockAlertService : Service() {
     }
 
     private fun startTone() {
-        ClockSoundPlayer.startAlert(this, SettingsRepository(this).settings.value.clockSound)
+        ClockSoundPlayer.startAlert(this, AccountSync.stores(this).settings.settings.value.clockSound)
     }
 
     companion object {
@@ -130,7 +130,7 @@ class ClockAlertService : Service() {
         private fun minimalNotification(context: Context): Notification {
             ensureChannel(context)
             return NotificationCompat.Builder(context, CHANNEL)
-                .setSmallIcon(R.mipmap.ic_launcher)
+                .setSmallIcon(R.drawable.ic_launcher_fg)
                 .setContentTitle("Clock")
                 .setSilent(true)
                 .build()
@@ -159,7 +159,7 @@ class ClockAlertService : Service() {
                 ClockAlertKind.ALARM -> Clock.formatAlarm(alert.hour, alert.minute)
             }
             val builder = NotificationCompat.Builder(context, CHANNEL)
-                .setSmallIcon(R.mipmap.ic_launcher)
+                .setSmallIcon(R.drawable.ic_launcher_fg)
                 .setContentTitle(title)
                 .setContentText(body)
                 .setOngoing(true)

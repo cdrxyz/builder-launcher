@@ -8,6 +8,7 @@ import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import java.io.File
+import java.util.concurrent.Executors
 
 @Serializable
 data class LocalItem(
@@ -33,6 +34,9 @@ class LocalLists internal constructor(
     constructor(context: Context) : this(File(context.filesDir, "lists.json"))
 
     private val json = Json { ignoreUnknownKeys = true; prettyPrint = true }
+    private val writer = Executors.newSingleThreadExecutor { runnable ->
+        Thread(runnable, "lists-store").apply { isDaemon = true }
+    }
     private val _deleted = MutableStateFlow(loadDeleted())
     val deletedIds: StateFlow<List<String>> = _deleted.asStateFlow()
     private val _items = MutableStateFlow(load())
@@ -89,12 +93,20 @@ class LocalLists internal constructor(
 
     private fun persist(next: List<LocalItem>) {
         _items.value = next
-        AtomicFileWrite.writeText(file, json.encodeToString(next))
+        val task = {
+            runCatching { AtomicFileWrite.writeText(file, json.encodeToString(next)) }
+            Unit
+        }
+        if (AtomicFileWrite.isMainThread()) writer.execute(task) else writer.submit(task).get()
     }
 
     private fun persistDeleted(next: List<String>) {
         _deleted.value = next
-        AtomicFileWrite.writeText(deletedFile, json.encodeToString(next))
+        val task = {
+            runCatching { AtomicFileWrite.writeText(deletedFile, json.encodeToString(next)) }
+            Unit
+        }
+        if (AtomicFileWrite.isMainThread()) writer.execute(task) else writer.submit(task).get()
     }
 
     private fun loadDeleted(): List<String> {

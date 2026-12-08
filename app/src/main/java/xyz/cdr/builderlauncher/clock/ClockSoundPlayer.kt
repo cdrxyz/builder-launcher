@@ -13,7 +13,7 @@ import android.os.VibrationEffect
 import android.os.Vibrator
 import android.os.VibratorManager
 import xyz.cdr.builderlauncher.R
-import xyz.cdr.builderlauncher.data.SettingsRepository
+import xyz.cdr.builderlauncher.backup.AccountSync
 
 object ClockSoundPlayer {
     private const val PREVIEW_MS = 5_000L
@@ -172,7 +172,7 @@ object ClockSoundPlayer {
     }
 
     private fun configuredGain(context: Context): Float {
-        val percent = runCatching { SettingsRepository(context).settings.value.clockVolume }
+        val percent = runCatching { AccountSync.stores(context).settings.settings.value.clockVolume }
             .getOrDefault(Clock.DEFAULT_VOLUME)
         return Clock.volumeGain(percent)
     }

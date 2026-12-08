@@ -6,6 +6,7 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.doubleOrNull
 import kotlinx.serialization.json.longOrNull
+import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.OkHttpClient
 import okhttp3.Protocol
 import okhttp3.Response
@@ -18,6 +19,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import xyz.cdr.builderlauncher.clock.ClockAlarm
 import xyz.cdr.builderlauncher.clock.WorldClock
+import xyz.cdr.builderlauncher.data.ChatMessage
 import xyz.cdr.builderlauncher.data.ChatThread
 import xyz.cdr.builderlauncher.data.LlmProvider
 import xyz.cdr.builderlauncher.data.LocalItem
@@ -1229,5 +1231,52 @@ class BackupMergeTest {
             restored = local.settings,
         )
         assertEquals("https://piped.example.com", applied.videoResolverUrl)
+    }
+
+    @Test
+    fun mergeTieBreakersPreferFirstDocumentForItemsChatsAlarmsAndZones() {
+        val a = BackupDocument(
+            exportedAt = 500L,
+            items = listOf(LocalItem(id = "i1", kind = "todo", text = "from A", createdAt = 100L, updatedAt = 200L)),
+            chats = listOf(ChatThread(id = "c1", createdAt = 100L, updatedAt = 200L, messages = listOf(ChatMessage("user", "A")))),
+            alarms = listOf(ClockAlarm(id = "a1", hour = 7, minute = 0, label = "from A", enabled = true, updatedAt = 200L)),
+            zones = listOf(WorldClock(id = "z1", label = "NYC A", zoneId = "America/New_York")),
+        )
+        val b = BackupDocument(
+            exportedAt = 500L,
+            items = listOf(LocalItem(id = "i1", kind = "todo", text = "from B", createdAt = 100L, updatedAt = 200L)),
+            chats = listOf(ChatThread(id = "c1", createdAt = 100L, updatedAt = 200L, messages = listOf(ChatMessage("user", "B")))),
+            alarms = listOf(ClockAlarm(id = "a1", hour = 8, minute = 30, label = "from B", enabled = true, updatedAt = 200L)),
+            zones = listOf(WorldClock(id = "z1", label = "NYC B", zoneId = "America/New_York")),
+        )
+        val mergedTie = BackupMerge.merge(a, b)
+        assertEquals("from A", mergedTie.items.single().text)
+        assertEquals("A", mergedTie.chats.single().messages.single().content)
+        assertEquals("from A", mergedTie.alarms.single().label)
+        assertEquals("NYC A", mergedTie.zones.single().label)
+
+        val newerB = b.copy(exportedAt = 900L)
+        val mergedNewerB = BackupMerge.merge(a, newerB)
+        assertEquals("NYC B", mergedNewerB.zones.single().label)
+    }
+
+    @Test
+    fun accountClientStoreArticleAudioEncodesQueryParams() {
+        val url = AccountClient.storeArticleAudioUrl(
+            origin = "https://builder.cdr.xyz",
+            articleId = "r1&admin=true",
+            voice = "leo/v2?x=1",
+            hash = "abc#def 123",
+            index = 3,
+        )
+        val parsed = url.toHttpUrl()
+        assertEquals("https", parsed.scheme)
+        assertEquals("builder.cdr.xyz", parsed.host)
+        assertEquals("/api/articles/audio", parsed.encodedPath)
+        assertEquals("r1&admin=true", parsed.queryParameter("id"))
+        assertEquals("leo/v2?x=1", parsed.queryParameter("voice"))
+        assertEquals("abc#def 123", parsed.queryParameter("hash"))
+        assertEquals("3", parsed.queryParameter("index"))
+        assertNull(parsed.queryParameter("admin"))
     }
 }

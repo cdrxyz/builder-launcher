@@ -45,24 +45,23 @@ class UsageReader(private val context: Context) {
         }
         val usm = context.getSystemService(UsageStatsManager::class.java)
             ?: return Usage.build(emptyList(), emptyMap(), period, granted = false, zone = zone)
-        val today = InstantDay.start(nowMs, zone)
         val overrides = store.overrides()
+        val labels = HashMap<String, String>()
         return when (period) {
             UsagePeriod.W1 -> {
-                val previous = Usage.previousRange(today, period)?.let { (start, end) ->
-                    readBucket(usm, start, end)
-                }
+                val (prevStart, prevEnd) = previousWeekRange(nowMs, zone)
+                val previous = readBucket(usm, prevStart, prevEnd, labels)
                 Usage.build(
-                    rawDays = buckets(usm, today, Usage.DAYS, Usage.DAY_MS, nowMs),
+                    rawDays = buckets(usm, nowMs, Usage.DAYS, zone, labels),
                     overrides = overrides,
                     period = period,
                     granted = true,
                     zone = zone,
-                    previousMs = previous?.let { Usage.totalOf(it) },
+                    previousMs = Usage.totalOf(previous),
                 )
             }
             UsagePeriod.M1 -> Usage.build(
-                rawDays = buckets(usm, today, Usage.MONTH_DAYS, Usage.DAY_MS, nowMs),
+                rawDays = buckets(usm, nowMs, Usage.MONTH_DAYS, zone, labels),
                 overrides = overrides,
                 period = period,
                 granted = true,
@@ -84,7 +83,7 @@ class UsageReader(private val context: Context) {
         val overrides = store.overrides()
         val currentHour = Instant.ofEpochMilli(end).atZone(zone).hour
         val dots = hourlyDots(usm, start, end, currentHour, overrides)
-        return Usage.todayOf(readBucket(usm, start, end), overrides, granted = true, hourlyDots = dots)
+        return Usage.todayOf(readBucket(usm, start, end, HashMap()), overrides, granted = true, hourlyDots = dots)
     }
 
     private fun hourlyDots(
@@ -141,26 +140,29 @@ class UsageReader(private val context: Context) {
 
     private fun buckets(
         usm: UsageStatsManager,
-        todayStart: Long,
-        count: Int,
-        stepMs: Long,
         nowMs: Long,
+        count: Int,
+        zone: ZoneId,
+        labels: MutableMap<String, String>,
     ): List<UsageRawDay> {
-        return (count - 1 downTo 0).map { offset ->
-            val start = todayStart - offset * stepMs
-            val end = (start + stepMs - 1).coerceAtMost(nowMs)
-            if (start > nowMs) UsageRawDay(start, emptyList()) else readBucket(usm, start, end)
+        return dayRanges(nowMs, count, zone).map { (start, end) ->
+            if (start > nowMs) UsageRawDay(start, emptyList()) else readBucket(usm, start, end, labels)
         }
     }
 
-    private fun readBucket(usm: UsageStatsManager, start: Long, end: Long): UsageRawDay {
+    private fun readBucket(
+        usm: UsageStatsManager,
+        start: Long,
+        end: Long,
+        labels: MutableMap<String, String>,
+    ): UsageRawDay {
         if (end < start) return UsageRawDay(start, emptyList())
         val stats = runCatching { usm.queryAndAggregateUsageStats(start, end) }.getOrDefault(emptyMap())
         val apps = stats.values.mapNotNull { row ->
             val pkg = row.packageName ?: return@mapNotNull null
             val ms = row.totalTimeInForeground
             if (ms < Usage.MIN_MS) return@mapNotNull null
-            UsageRawApp(packageName = pkg, label = labelOf(pkg), millis = ms)
+            UsageRawApp(packageName = pkg, label = labelOf(pkg, labels), millis = ms)
         }
         return UsageRawDay(startMs = start, apps = apps, pickups = pickups(usm, start, end))
     }
@@ -176,12 +178,14 @@ class UsageReader(private val context: Context) {
         return n
     }
 
-    private fun labelOf(packageName: String): String {
-        return runCatching {
-            val pm = context.packageManager
-            val info = pm.getApplicationInfo(packageName, 0)
-            pm.getApplicationLabel(info).toString()
-        }.getOrElse { packageName.substringAfterLast('.') }
+    private fun labelOf(packageName: String, cache: MutableMap<String, String>): String {
+        return cache.getOrPut(packageName) {
+            runCatching {
+                val pm = context.packageManager
+                val info = pm.getApplicationInfo(packageName, 0)
+                pm.getApplicationLabel(info).toString()
+            }.getOrElse { packageName.substringAfterLast('.') }
+        }
     }
 
     private object InstantDay {
@@ -192,6 +196,27 @@ class UsageReader(private val context: Context) {
                 .atStartOfDay(zone)
                 .toInstant()
                 .toEpochMilli()
+        }
+    }
+
+    companion object {
+        internal fun dayRanges(nowMs: Long, count: Int, zone: ZoneId): List<Pair<Long, Long>> {
+            val todayDate = Instant.ofEpochMilli(nowMs).atZone(zone).toLocalDate()
+            return (count - 1 downTo 0).map { offset ->
+                val date = todayDate.minusDays(offset.toLong())
+                val start = date.atStartOfDay(zone).toInstant().toEpochMilli()
+                val nextStart = date.plusDays(1).atStartOfDay(zone).toInstant().toEpochMilli()
+                val end = (nextStart - 1).coerceAtMost(nowMs)
+                start to end
+            }
+        }
+
+        internal fun previousWeekRange(nowMs: Long, zone: ZoneId): Pair<Long, Long> {
+            val todayDate = Instant.ofEpochMilli(nowMs).atZone(zone).toLocalDate()
+            val currentWeekStartDate = todayDate.minusDays((Usage.DAYS - 1).toLong())
+            val prevWeekStart = currentWeekStartDate.minusDays(Usage.DAYS.toLong()).atStartOfDay(zone).toInstant().toEpochMilli()
+            val prevWeekEnd = currentWeekStartDate.atStartOfDay(zone).toInstant().toEpochMilli() - 1
+            return prevWeekStart to prevWeekEnd
         }
     }
 }

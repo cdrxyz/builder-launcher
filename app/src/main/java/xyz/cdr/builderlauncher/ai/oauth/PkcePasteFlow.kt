@@ -65,7 +65,7 @@ object PkcePasteFlow {
             "client_id" to spec.clientId,
             "code_verifier" to session.verifier,
         )
-        val state = extracted.state ?: session.state
+        val state = pastedState ?: session.state
         if (state.isNotBlank()) fields["state"] = state
         fields.putAll(spec.extraToken)
         val resp = poster.post(spec.tokenUrl, fields, spec.headers)

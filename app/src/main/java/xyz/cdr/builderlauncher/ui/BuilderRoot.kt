@@ -88,6 +88,7 @@ import xyz.cdr.builderlauncher.home.BackResult
 import xyz.cdr.builderlauncher.hub.HubAppSelection
 import xyz.cdr.builderlauncher.hub.HubFilter
 import xyz.cdr.builderlauncher.hub.HubStore
+import xyz.cdr.builderlauncher.media.MediaKind
 import xyz.cdr.builderlauncher.podcasts.PodcastHit
 import xyz.cdr.builderlauncher.podcasts.PodcastPlayer
 import xyz.cdr.builderlauncher.podcasts.Podcasts
@@ -143,6 +144,7 @@ fun BuilderRoot(
     backup: BackupService,
     homePresses: StateFlow<Int> = MutableStateFlow(0),
     nowPlayingRequests: StateFlow<Int> = MutableStateFlow(0),
+    nowPlayingKind: StateFlow<MediaKind?> = MutableStateFlow(null),
     inPictureInPicture: StateFlow<Boolean> = MutableStateFlow(false),
     onEnterPip: () -> Boolean = { false },
     onRequestHome: () -> Unit = {},
@@ -194,7 +196,9 @@ fun BuilderRoot(
     var choices by remember { mutableStateOf<List<LaunchableApp>>(emptyList()) }
     var appQuery by remember { mutableStateOf(false) }
     var appMiss by remember { mutableStateOf(AppTaskFallback.State()) }
+    val appsVersion by apps.version.collectAsState()
     var appsEpoch by remember { mutableIntStateOf(0) }
+    val effectiveAppsEpoch = appsEpoch + appsVersion
     var people by remember { mutableStateOf<List<PhoneContact>>(emptyList()) }
     var contactAction by remember { mutableStateOf<ContactAction?>(null) }
     var contactBody by remember { mutableStateOf("") }
@@ -259,7 +263,10 @@ fun BuilderRoot(
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_STOP && page == Page.NoteEditor) persistOpenNote()
-            if (event == Lifecycle.Event.ON_RESUME) appsEpoch++
+            if (event == Lifecycle.Event.ON_RESUME) {
+                apps.refreshAsync()
+                appsEpoch++
+            }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
@@ -1081,20 +1088,28 @@ fun BuilderRoot(
     }
     LaunchedEffect(nowPlayingRequestCount) {
         if (nowPlayingRequestCount > 0) {
-            when (
-                val target = HomeStrip.nowPlayingTarget(
-                    episodeId = playback.episodeId,
-                    episodePlaying = playback.playing,
-                    articleId = readPlayback.articleId,
-                    articlePlaying = readPlayback.playing,
-                    videoId = videoPlayback.videoId,
-                    videoPlaying = videoPlayback.playing,
-                )
-            ) {
-                is NowPlayingTarget.Podcast -> openPodcastEpisode(target.episodeId)
-                is NowPlayingTarget.Article -> openReadArticle(target.articleId)
-                is NowPlayingTarget.Video -> openVideo(target.videoId)
-                null -> Unit
+            val openedExplicit = when (nowPlayingKind.value) {
+                MediaKind.PODCAST -> playback.episodeId?.let { openPodcastEpisode(it); true } ?: false
+                MediaKind.ARTICLE -> readPlayback.articleId?.let { openReadArticle(it); true } ?: false
+                MediaKind.VIDEO -> videoPlayback.videoId?.let { openVideo(it); true } ?: false
+                null -> false
+            }
+            if (!openedExplicit) {
+                when (
+                    val target = HomeStrip.nowPlayingTarget(
+                        episodeId = playback.episodeId,
+                        episodePlaying = playback.playing,
+                        articleId = readPlayback.articleId,
+                        articlePlaying = readPlayback.playing,
+                        videoId = videoPlayback.videoId,
+                        videoPlaying = videoPlayback.playing,
+                    )
+                ) {
+                    is NowPlayingTarget.Podcast -> openPodcastEpisode(target.episodeId)
+                    is NowPlayingTarget.Article -> openReadArticle(target.articleId)
+                    is NowPlayingTarget.Video -> openVideo(target.videoId)
+                    null -> Unit
+                }
             }
         }
     }
@@ -1164,7 +1179,7 @@ fun BuilderRoot(
                         setSmsDraft = { smsDraft = it },
                         help = help,
                         pinPkgs = pinPkgs,
-                        appsEpoch = appsEpoch,
+                        appsEpoch = effectiveAppsEpoch,
                         apps = apps,
                         choices = choices,
                         setChoices = { choices = it },
@@ -1353,7 +1368,7 @@ fun BuilderRoot(
             )
             Page.Apps -> AppsListScreen(
                 apps = apps,
-                appsEpoch = appsEpoch,
+                appsEpoch = effectiveAppsEpoch,
                 prompt = prompt,
                 input = input,
                 hardware = hardware,

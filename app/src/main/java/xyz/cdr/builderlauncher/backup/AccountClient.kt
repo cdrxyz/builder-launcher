@@ -4,6 +4,7 @@ import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
+import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -87,7 +88,7 @@ class AccountClient(
     }
 
     fun storeArticleAudio(token: String, articleId: String, voice: String, hash: String, index: Int, audio: ByteArray) {
-        val url = "$origin/api/articles/audio?id=$articleId&voice=$voice&hash=$hash&index=$index"
+        val url = storeArticleAudioUrl(origin, articleId, voice, hash, index)
         val req = Request.Builder()
             .url(url)
             .header("Authorization", "Bearer $token")
@@ -143,6 +144,23 @@ class AccountClient(
     companion object {
         const val ORIGIN = "https://builder.cdr.xyz"
         private val JSON = "application/json; charset=utf-8".toMediaType()
+
+        internal fun storeArticleAudioUrl(
+            origin: String,
+            articleId: String,
+            voice: String,
+            hash: String,
+            index: Int,
+        ): String = origin.trimEnd('/')
+            .toHttpUrl()
+            .newBuilder()
+            .addPathSegments("api/articles/audio")
+            .addQueryParameter("id", articleId)
+            .addQueryParameter("voice", voice)
+            .addQueryParameter("hash", hash)
+            .addQueryParameter("index", index.toString())
+            .build()
+            .toString()
     }
 }
 

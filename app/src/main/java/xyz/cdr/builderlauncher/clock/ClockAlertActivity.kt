@@ -10,7 +10,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.core.view.WindowCompat
 import kotlinx.coroutines.delay
-import xyz.cdr.builderlauncher.data.SettingsRepository
+import xyz.cdr.builderlauncher.backup.AccountSync
 import xyz.cdr.builderlauncher.ui.ClockAlertScreen
 import xyz.cdr.builderlauncher.ui.theme.BuilderTheme
 import xyz.cdr.builderlauncher.ui.theme.accentColor
@@ -27,7 +27,7 @@ class ClockAlertActivity : ComponentActivity() {
             return
         }
         ClockAlertService.start(this)
-        val settings = SettingsRepository(this)
+        val settings = AccountSync.stores(this).settings
         setContent {
             val current by settings.settings.collectAsState()
             val clockState by clock.state.collectAsState()

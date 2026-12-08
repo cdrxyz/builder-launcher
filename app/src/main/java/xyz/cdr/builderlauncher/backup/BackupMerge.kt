@@ -57,7 +57,7 @@ object BackupMerge {
             reads = Reads.mergeBackup(a.reads, b.reads, Reads.restoredIds(newer.reads), preferA),
             videos = Videos.mergeBackup(a.videos, b.videos, restoredVideos, restoredChannels),
             alarms = mergeAlarms(a.alarms, b.alarms).filterNot { it.id in dropAlarms },
-            zones = mergeZones(a.zones, b.zones).filterNot { it.id in dropZones },
+            zones = mergeZones(a.zones, b.zones, preferA).filterNot { it.id in dropZones },
             deletedZoneIds = deletedZones,
             habits = Habits.mergeHabits(a.habits, b.habits).filterNot { it.id in dropHabits },
             habitMarks = Habits.mergeMarks(a.habitMarks, b.habitMarks).filterNot { it.habitId in dropHabits },
@@ -123,7 +123,7 @@ object BackupMerge {
     }
 
     private fun mergeItem(prev: LocalItem, next: LocalItem): LocalItem {
-        val content = if (stamp(next) >= stamp(prev)) next else prev
+        val content = if (stamp(next) > stamp(prev)) next else prev
         val orderSource = when {
             next.orderedAt != prev.orderedAt -> if (next.orderedAt > prev.orderedAt) next else prev
             next.order != 0L && prev.order == 0L -> next
@@ -138,7 +138,7 @@ object BackupMerge {
         val map = LinkedHashMap<String, ChatThread>()
         (a + b).forEach { item ->
             val prev = map[item.id]
-            map[item.id] = if (prev == null || item.updatedAt >= prev.updatedAt) item else prev
+            map[item.id] = if (prev == null || item.updatedAt > prev.updatedAt) item else prev
         }
         return map.values.toList()
     }
@@ -283,7 +283,7 @@ object BackupMerge {
             a.updatedAt != b.updatedAt -> if (a.updatedAt > b.updatedAt) a else b
             !a.enabled && b.enabled -> a
             !b.enabled && a.enabled -> b
-            else -> b
+            else -> a
         }
         val snooze = if (!base.enabled) {
             null
@@ -299,9 +299,12 @@ object BackupMerge {
         )
     }
 
-    private fun mergeZones(a: List<WorldClock>, b: List<WorldClock>): List<WorldClock> {
+    private fun mergeZones(a: List<WorldClock>, b: List<WorldClock>, preferA: Boolean): List<WorldClock> {
         val map = LinkedHashMap<String, WorldClock>()
-        (a + b).forEach { item -> map[item.id] = item }
+        val first = if (preferA) a else b
+        val second = if (preferA) b else a
+        for (item in first) map.putIfAbsent(item.id, item)
+        for (item in second) map.putIfAbsent(item.id, item)
         return map.values.toList()
     }
 }

@@ -75,7 +75,7 @@ object HabitScheduler {
                 .putExtra(EXTRA_HABIT_ID, due.habitId)
                 .putExtra(EXTRA_SLOT, due.slotAt)
             val notification = NotificationCompat.Builder(context, CHANNEL)
-                .setSmallIcon(R.mipmap.ic_launcher)
+                .setSmallIcon(R.drawable.ic_launcher_fg)
                 .setContentTitle(due.name)
                 .setContentText(body)
                 .setAutoCancel(true)
@@ -144,14 +144,17 @@ class HabitReceiver : BroadcastReceiver() {
             HabitScheduler.ACTION_CHECK -> {
                 val id = intent.getStringExtra(HabitScheduler.EXTRA_HABIT_ID) ?: return
                 val slot = intent.getLongExtra(HabitScheduler.EXTRA_SLOT, 0L)
-                if (slot != 0L) {
-                    store.complete(id, slot)
-                    AccountSync.install(context)
-                    AccountSync.pulse()
-                }
                 val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
                 nm.cancel(id.hashCode())
-                HabitScheduler.reconcile(context, store)
+                if (slot != 0L) {
+                    store.complete(id, slot)
+                    HabitScheduler.reconcile(context, store)
+                    val pending = goAsync()
+                    AccountSync.install(context)
+                    AccountSync.pulseAsync { runCatching { pending.finish() } }
+                } else {
+                    HabitScheduler.reconcile(context, store)
+                }
             }
         }
     }

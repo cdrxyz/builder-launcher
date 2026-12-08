@@ -32,4 +32,10 @@ object AtomicFileWrite {
 
     fun newId(now: Long = System.currentTimeMillis()): String =
         "${now.toString(36)}-${UUID.randomUUID().toString().take(8)}"
+
+    fun isMainThread(): Boolean = try {
+        android.os.Looper.getMainLooper()?.thread == Thread.currentThread()
+    } catch (_: Throwable) {
+        false
+    }
 }

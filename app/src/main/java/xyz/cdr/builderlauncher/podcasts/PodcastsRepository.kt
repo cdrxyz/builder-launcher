@@ -20,6 +20,7 @@ import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import xyz.cdr.builderlauncher.backup.PodcastBackup
+import xyz.cdr.builderlauncher.data.AtomicFileWrite
 import xyz.cdr.builderlauncher.net.HttpClients
 import java.io.File
 import java.util.concurrent.Executors
@@ -641,13 +642,7 @@ class PodcastsRepository internal constructor(
     }
 
     private fun writeAtomic(dest: File, text: String) {
-        dest.parentFile?.mkdirs()
-        val tmp = File(dest.parentFile, "${dest.name}.tmp")
-        tmp.writeText(text)
-        if (!tmp.renameTo(dest)) {
-            tmp.copyTo(dest, overwrite = true)
-            tmp.delete()
-        }
+        AtomicFileWrite.writeText(dest, text)
     }
 
     private fun load(): PodcastStore {

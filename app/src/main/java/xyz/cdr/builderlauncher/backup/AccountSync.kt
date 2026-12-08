@@ -14,9 +14,11 @@ import xyz.cdr.builderlauncher.data.PinnedApps
 import xyz.cdr.builderlauncher.data.SettingsRepository
 import xyz.cdr.builderlauncher.podcasts.PodcastPlayer
 import xyz.cdr.builderlauncher.podcasts.PodcastsRepository
+import xyz.cdr.builderlauncher.read.ArticleMedia
 import xyz.cdr.builderlauncher.read.ArticlePlayer
 import xyz.cdr.builderlauncher.read.ReadsRepository
 import xyz.cdr.builderlauncher.stocks.StocksRepository
+import xyz.cdr.builderlauncher.videos.VideoMedia
 import xyz.cdr.builderlauncher.videos.VideosRepository
 
 /**
@@ -83,6 +85,21 @@ object AccountSync {
         scope.launch { run() }
     }
 
+    fun pulseAsync(onComplete: () -> Unit) {
+        val run = upload
+        if (run == null) {
+            onComplete()
+            return
+        }
+        scope.launch {
+            try {
+                run()
+            } finally {
+                onComplete()
+            }
+        }
+    }
+
     /** Idempotent; the activity calls it and so does every playback service's onCreate. */
     fun install(context: Context) {
         val s = stores(context)
@@ -90,7 +107,8 @@ object AccountSync {
         upload = {
             withContext(Dispatchers.Main) {
                 PodcastPlayer.persist()
-                s.articlePlayer?.persist()
+                (s.articlePlayer ?: ArticleMedia.player)?.persist()
+                VideoMedia.player?.persist()
             }
             s.backup.markLocalChange()
             s.backup.tickAuto()

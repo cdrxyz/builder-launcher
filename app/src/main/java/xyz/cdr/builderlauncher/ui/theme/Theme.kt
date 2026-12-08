@@ -506,7 +506,9 @@ fun BuilderTheme(
     if (!view.isInEditMode) {
         SideEffect {
             val window = (view.context as? Activity)?.window ?: return@SideEffect
-            WindowCompat.getInsetsController(window, view).isAppearanceLightStatusBars = tokens.light
+            val controller = WindowCompat.getInsetsController(window, view)
+            controller.isAppearanceLightStatusBars = tokens.light
+            controller.isAppearanceLightNavigationBars = tokens.light
         }
     }
     CompositionLocalProvider(

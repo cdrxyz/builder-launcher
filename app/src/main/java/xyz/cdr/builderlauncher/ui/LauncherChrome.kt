@@ -42,6 +42,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.input.pointer.pointerInput
@@ -260,7 +261,8 @@ fun MinimalHomeHeader(
                     letterSpacing = 0.2.sp,
                 ),
                 modifier = Modifier
-                    .clickable(onClick = onOpenClock)
+                    .semantics { contentDescription = "clock $time" }
+                    .clickable(role = Role.Button, onClick = onOpenClock)
                     .padding(vertical = 4.dp),
             )
             Row(
@@ -276,19 +278,26 @@ fun MinimalHomeHeader(
                         style = MaterialTheme.typography.labelSmall.copy(fontSize = 12.sp, letterSpacing = 0.sp),
                         modifier = Modifier
                             .semantics { contentDescription = "$tickerSymbol $changeText" }
-                            .clickable(onClick = onOpenTicker),
+                            .clickable(role = Role.Button, onClick = onOpenTicker),
                     )
+                }
+                val podcastDesc = when (podcastMark) {
+                    HomePodcastMark.PAUSE -> "pause"
+                    HomePodcastMark.PLAY -> "play"
+                    HomePodcastMark.HEADPHONES -> "podcasts"
                 }
                 HomePodcastMarkIcon(
                     podcastMark,
                     Modifier
                         .size(18.dp)
-                        .clickable(onClick = onOpenPodcasts),
+                        .semantics { contentDescription = podcastDesc }
+                        .clickable(role = Role.Button, onClick = onOpenPodcasts),
                 )
                 MessagesIcon(
                     Modifier
                         .size(18.dp)
-                        .clickable(onClick = onOpenHub),
+                        .semantics { contentDescription = "messages" }
+                        .clickable(role = Role.Button, onClick = onOpenHub),
                 )
             }
         }

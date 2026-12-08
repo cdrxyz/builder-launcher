@@ -1,5 +1,6 @@
 package xyz.cdr.builderlauncher.ai
 
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
@@ -78,6 +79,8 @@ class LlmClient(
                     turns,
                     onDelta,
                 )
+            } catch (e: CancellationException) {
+                throw e
             } catch (_: Throwable) {
                 "Could not reach the Web UI."
             }
@@ -95,6 +98,8 @@ class LlmClient(
                     onSearch,
                     provider = snapshot.provider,
                 )
+            } catch (e: CancellationException) {
+                throw e
             } catch (_: Throwable) {
                 text
             }
@@ -141,6 +146,8 @@ class LlmClient(
                     snapshot.provider,
                 )
             }
+        } catch (e: CancellationException) {
+            throw e
         } catch (_: Throwable) {
             "Could not reach the model."
         }
