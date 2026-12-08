@@ -160,6 +160,30 @@ class PkcePasteFlowTest {
             nowMs = 10L,
         )
     }
+
+    @Test
+    fun completeSendsDecodedPastedState() {
+        val rawState = "state+with/chars=1"
+        val encodedState = "state%2Bwith%2Fchars%3D1"
+        val session = PkceSession(
+            verifier = "verifier-123",
+            state = rawState,
+            authorizeUrl = "https://auth.example.com/oauth/authorize?state=$encodedState",
+        )
+        val poster = ScriptedPoster(
+            FormResponse(200, """{"access_token":"tok-1","refresh_token":"ref-1","expires_in":3600}"""),
+        )
+        val tokens = PkcePasteFlow.complete(
+            poster = poster,
+            spec = spec,
+            session = session,
+            pasted = "http://localhost:1455/auth/callback?code=abc%2B123&state=$encodedState",
+            nowMs = 1_000L,
+        )
+        assertEquals("tok-1", tokens.accessToken)
+        assertEquals("abc+123", poster.lastFields["code"])
+        assertEquals(rawState, poster.lastFields["state"])
+    }
 }
 
 private class ScriptedPoster(vararg responses: FormResponse) : FormPoster {
