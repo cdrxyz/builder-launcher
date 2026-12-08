@@ -91,6 +91,7 @@ import {
 	podcastIndexShowsArticle,
 	sessionPlayStartsArticle,
 	applyCheckedFeeds,
+	isHttpUrl,
 	looksLikeFeedUrl,
 	looksLikeSymbol,
 	MARKET_SYMBOL,
@@ -175,7 +176,7 @@ import {
 import { createVideoController } from './video-controller.js';
 import { buildNoteScreen, buildNotesScreen } from './notes-ui.js';
 import { buildArticleScreen, buildReadScreen } from './reads-ui.js';
-import { buildChatHistoryScreen, buildChatScreen, hermesHandoffHref } from './ai-ui.js';
+import { buildChatHistoryScreen, buildChatScreen, consumeSseChunk, hermesHandoffHref } from './ai-ui.js';
 import {
 	buildEpisodeScreen,
 	buildPodcastCatalogScreen,
@@ -280,6 +281,7 @@ const state = {
 	channelFeedLoading: false,
 	hermesProbeStatus: '',
 	online: typeof navigator !== 'undefined' ? navigator.onLine !== false : true,
+	updateReady: false,
 	lastSyncError: '',
 	autoSync: loadAutoSync(),
 	editTodoId: null,
@@ -344,7 +346,34 @@ const {
 } = videoCtrl;
 
 if ('serviceWorker' in navigator) {
-	navigator.serviceWorker.register('./sw.js').catch(() => {});
+	const hadController = Boolean(navigator.serviceWorker.controller);
+	let swUpdateNotified = false;
+	const notifySwUpdate = () => {
+		if (swUpdateNotified) return;
+		swUpdateNotified = true;
+		state.updateReady = true;
+		noteStatus('Update ready. Reload to use the latest version.');
+		mountUpdateBanner();
+	};
+	navigator.serviceWorker.addEventListener('controllerchange', () => {
+		if (!hadController) return;
+		notifySwUpdate();
+	});
+	navigator.serviceWorker
+		.register('./sw.js')
+		.then((reg) => {
+			if (reg?.waiting && navigator.serviceWorker.controller) notifySwUpdate();
+			reg?.addEventListener?.('updatefound', () => {
+				const worker = reg.installing;
+				if (!worker) return;
+				worker.addEventListener('statechange', () => {
+					if (worker.state === 'installed' && navigator.serviceWorker.controller) {
+						notifySwUpdate();
+					}
+				});
+			});
+		})
+		.catch(() => {});
 }
 
 audio.playbackRate = loadSpeed();
@@ -386,7 +415,10 @@ boot();
 
 async function boot() {
 	pinVisualViewport();
-	state.doc = restoreCatalog(state.doc, await loadCatalog());
+	{
+		const cat = await loadCatalog();
+		state.doc = restoreCatalog(state.doc, cat);
+	}
 	state.api = await probeApi();
 	globalThis.__BL_PROXY = state.api;
 	if (state.api) {
@@ -453,7 +485,8 @@ async function boot() {
 	refreshPodcastFeeds().catch(() => {});
 	(async () => {
 		if (hasSync() && (!state.doc || signedIn())) await pull({ quiet: true, skipHydrate: true });
-		state.doc = restoreCatalog(state.doc, await loadCatalog());
+		const cat = await loadCatalog();
+		state.doc = restoreCatalog(state.doc, cat);
 		await hydrateMedia();
 	})().catch(() => {});
 }
@@ -748,12 +781,18 @@ function clearLocalSnapshot() {
 	state.videoSearchQuery = '';
 	state.videoSearchHits = [];
 	state.videoSearching = false;
+	state.hermesProbeStatus = '';
+	state.timers = [];
 	try {
 		localStorage.removeItem(SNAP_KEY);
 		localStorage.removeItem(LOCAL_OWNER_KEY);
+		localStorage.removeItem(LOCAL_AI_KEY);
+		localStorage.removeItem(CREDS_KEY);
+		localStorage.removeItem(TIMERS_KEY);
 	} catch {
 		/* private mode */
 	}
+	state.creds = loadCreds();
 	writeCatalog([]).catch(() => {});
 }
 
@@ -880,77 +919,121 @@ function noteStatus(message) {
 	});
 }
 
+let syncInFlight = null;
+let queuedSync = null;
+
+function queueFollowUpSync(kind, opts = {}) {
+	if (!queuedSync) {
+		queuedSync = { kind, opts: { ...opts, quiet: opts.quiet ?? true } };
+		return;
+	}
+	if (kind === 'push' || state.dirty) queuedSync.kind = 'push';
+	if (!opts.quiet) queuedSync.opts.quiet = false;
+	if (opts.overwrite) queuedSync.opts.overwrite = true;
+	if (opts.skipHydrate === false || !opts.skipHydrate) queuedSync.opts.skipHydrate = false;
+}
+
+function runQueuedSync() {
+	const next = queuedSync;
+	queuedSync = null;
+	if (!next) return;
+	if (next.kind === 'push') push({ ...next.opts, skipConfirm: true }).catch(() => {});
+	else pull(next.opts).catch(() => {});
+}
+
 async function pull(opts = {}) {
 	if (signedIn()) return pullAccount(opts);
 	if (!readyCreds(state.creds)) {
 		if (!opts.quiet) setStatus('Create a builder.cdr.xyz account, or set S3 fields.');
 		return;
 	}
-	state.busy = true;
-	if (!opts.quiet) setStatus('Pulling…');
-	try {
-		const blob = await s3Get({ ...state.creds, authToken: state.account?.token || '' });
-		const plain = await decrypt(blob, state.creds.encryptionKey);
-		const remote = JSON.parse(decodeUtf8(plain));
-		state.doc = opts.overwrite ? remote : joinDocs(state.doc, remote);
-		state.doc = restoreCatalog(state.doc, await loadCatalog());
-		state.dirty = false;
-		state.lastSyncError = '';
-		state.hits = [];
-		const saved = saveSnapshot(state.doc);
-		armHabitReminders();
-		state.status = saved === false ? statusFromError({ name: 'QuotaExceededError' }) : pulledLabel(state.doc);
-		if (!opts.skipHydrate) hydrateMedia().catch(() => {});
-	} catch (err) {
-		state.lastSyncError = statusFromError(err);
-		if (!opts.quiet) state.status = state.lastSyncError;
-	} finally {
-		state.busy = false;
-		finishSyncPaint();
+	if (syncInFlight) {
+		queueFollowUpSync('pull', opts);
+		return syncInFlight;
 	}
+	const run = (async () => {
+		const gen = editGen;
+		state.busy = true;
+		if (!opts.quiet) setStatus('Pulling…');
+		try {
+			const blob = await s3Get({ ...state.creds, authToken: state.account?.token || '' });
+			const plain = await decrypt(blob, state.creds.encryptionKey);
+			const remote = JSON.parse(decodeUtf8(plain));
+			const cat = await loadCatalog();
+			state.doc = restoreCatalog(opts.overwrite ? remote : joinDocs(state.doc, remote), cat);
+			if (editGen === gen) state.dirty = false;
+			else maybeSyncSave();
+			state.lastSyncError = '';
+			state.hits = [];
+			const saved = saveSnapshot(state.doc);
+			armHabitReminders();
+			state.status = saved === false ? statusFromError({ name: 'QuotaExceededError' }) : pulledLabel(state.doc);
+			if (!opts.skipHydrate) hydrateMedia().catch(() => {});
+		} catch (err) {
+			state.lastSyncError = statusFromError(err);
+			if (!opts.quiet) state.status = state.lastSyncError;
+		} finally {
+			state.busy = false;
+			syncInFlight = null;
+			finishSyncPaint();
+			runQueuedSync();
+		}
+	})();
+	syncInFlight = run;
+	return run;
 }
 
 async function pullAccount(opts = {}) {
-	const startedAt = Date.now();
-	state.busy = true;
-	if (!opts.quiet) setStatus('Syncing…');
-	try {
-		const remote = await apiJson('/api/vault', { token: state.account?.token || '', timeout: VAULT_TIMEOUT_MS });
-		state.revision = remote.revision || 0;
-		if (!remote.document && remote.revision > 0) {
-			throw new Error('Could not read the account snapshot. Nothing was uploaded.');
-		}
-		if (state.account?.email) saveLocalOwner(state.account.email);
-		state.doc = keepFreshArticles(joinDocs(state.doc, remote.document), state.doc, startedAt);
-		state.doc = restoreCatalog(state.doc, await loadCatalog());
-		const saved = saveSnapshot(state.doc);
-		armHabitReminders();
-		const gen = editGen;
-		const needsPush = state.dirty || !remote.document;
-		if (needsPush) {
-			state.dirty = true;
-			const pushed = await pushAccount({
-				quiet: true,
-				skipConfirm: true,
-				skipHydrate: true,
-				nested: true,
-				rethrow: true,
-			});
-			if (!pushed) throw new Error('Could not upload merged snapshot.');
-		}
-		if (editGen === gen) state.dirty = false;
-		else maybeSyncSave();
-		state.lastSyncError = '';
-		state.hits = [];
-		state.status = saved === false ? statusFromError({ name: 'QuotaExceededError' }) : pulledLabel(state.doc);
-		if (!opts.skipHydrate) hydrateMedia().catch(() => {});
-	} catch (err) {
-		state.lastSyncError = statusFromError(err);
-		if (!opts.quiet) state.status = state.lastSyncError;
-	} finally {
-		state.busy = false;
-		finishSyncPaint();
+	if (syncInFlight) {
+		queueFollowUpSync('pull', opts);
+		return syncInFlight;
 	}
+	const run = (async () => {
+		const startedAt = Date.now();
+		state.busy = true;
+		if (!opts.quiet) setStatus('Syncing…');
+		try {
+			const remote = await apiJson('/api/vault', { token: state.account?.token || '', timeout: VAULT_TIMEOUT_MS });
+			state.revision = remote.revision || 0;
+			if (!remote.document && remote.revision > 0) {
+				throw new Error('Could not read the account snapshot. Nothing was uploaded.');
+			}
+			if (state.account?.email) saveLocalOwner(state.account.email);
+			const cat = await loadCatalog();
+			state.doc = restoreCatalog(keepFreshArticles(joinDocs(state.doc, remote.document), state.doc, startedAt), cat);
+			const saved = saveSnapshot(state.doc);
+			armHabitReminders();
+			const gen = editGen;
+			const needsPush = state.dirty || !remote.document;
+			if (needsPush) {
+				state.dirty = true;
+				const pushed = await pushAccount({
+					quiet: true,
+					skipConfirm: true,
+					skipHydrate: true,
+					nested: true,
+					rethrow: true,
+				});
+				if (!pushed) throw new Error('Could not upload merged snapshot.');
+			}
+			if (editGen === gen) state.dirty = false;
+			else maybeSyncSave();
+			state.lastSyncError = '';
+			state.hits = [];
+			state.status = saved === false ? statusFromError({ name: 'QuotaExceededError' }) : pulledLabel(state.doc);
+			if (!opts.skipHydrate) hydrateMedia().catch(() => {});
+		} catch (err) {
+			state.lastSyncError = statusFromError(err);
+			if (!opts.quiet) state.status = state.lastSyncError;
+		} finally {
+			state.busy = false;
+			syncInFlight = null;
+			finishSyncPaint();
+			runQueuedSync();
+		}
+	})();
+	syncInFlight = run;
+	return run;
 }
 
 async function push(opts = {}) {
@@ -968,61 +1051,81 @@ async function push(opts = {}) {
 	) {
 		return;
 	}
-	const gen = editGen;
-	const startedAt = Date.now();
-	const next = { ...state.doc, exportedAt: startedAt };
-	state.busy = true;
-	if (!opts.quiet) setStatus('Pushing…');
-	try {
-		const blob = await encrypt(encodeUtf8(JSON.stringify(outgoingDoc(next))), state.creds.encryptionKey);
-		await s3Put({ ...state.creds, authToken: state.account?.token || '' }, blob);
-		applyPushed(next, next, startedAt, gen);
-		state.lastSyncError = '';
-		state.status = `Pushed ${new Date(state.doc.exportedAt).toLocaleString()}`;
-	} catch (err) {
-		state.lastSyncError = statusFromError(err);
-		if (!opts.quiet) state.status = state.lastSyncError;
-	} finally {
-		state.busy = false;
-		finishSyncPaint();
+	if (syncInFlight) {
+		queueFollowUpSync('push', opts);
+		return syncInFlight;
 	}
+	const run = (async () => {
+		const gen = editGen;
+		const startedAt = Date.now();
+		const next = { ...state.doc, exportedAt: startedAt };
+		state.busy = true;
+		if (!opts.quiet) setStatus('Pushing…');
+		try {
+			const blob = await encrypt(encodeUtf8(JSON.stringify(outgoingDoc(next))), state.creds.encryptionKey);
+			await s3Put({ ...state.creds, authToken: state.account?.token || '' }, blob);
+			applyPushed(next, next, startedAt, gen);
+			state.lastSyncError = '';
+			state.status = `Pushed ${new Date(state.doc.exportedAt).toLocaleString()}`;
+		} catch (err) {
+			state.lastSyncError = statusFromError(err);
+			if (!opts.quiet) state.status = state.lastSyncError;
+		} finally {
+			state.busy = false;
+			syncInFlight = null;
+			finishSyncPaint();
+			runQueuedSync();
+		}
+	})();
+	syncInFlight = run;
+	return run;
 }
 
 async function pushAccount(opts = {}) {
 	ensureDoc();
 	const nested = Boolean(opts.nested);
-	const gen = editGen;
-	const startedAt = Date.now();
-	const next = { ...state.doc, exportedAt: startedAt };
-	if (!nested) {
-		state.busy = true;
-		if (!opts.quiet) setStatus('Syncing…');
+	if (!nested && syncInFlight) {
+		queueFollowUpSync('push', opts);
+		return syncInFlight;
 	}
-	try {
-		const remote = await apiJson('/api/vault', {
-			method: 'PUT',
-			token: state.account?.token || '',
-			body: { document: outgoingDoc(next) },
-			timeout: VAULT_TIMEOUT_MS,
-		});
-		applyPushed(next, remote.document || next, startedAt, gen);
-		state.revision = remote.revision || state.revision;
-		if (state.account?.email) saveLocalOwner(state.account.email);
-		state.lastSyncError = '';
-		if (!nested) state.status = `Synced ${new Date(state.doc.exportedAt).toLocaleString()}`;
-		if (!opts.skipHydrate) hydrateMedia().catch(() => {});
-		return true;
-	} catch (err) {
-		state.lastSyncError = statusFromError(err);
-		if (opts.rethrow) throw err;
-		if (!opts.quiet) state.status = state.lastSyncError;
-		return false;
-	} finally {
+	const run = (async () => {
+		const gen = editGen;
+		const startedAt = Date.now();
+		const next = { ...state.doc, exportedAt: startedAt };
 		if (!nested) {
-			state.busy = false;
-			finishSyncPaint();
+			state.busy = true;
+			if (!opts.quiet) setStatus('Syncing…');
 		}
-	}
+		try {
+			const remote = await apiJson('/api/vault', {
+				method: 'PUT',
+				token: state.account?.token || '',
+				body: { document: outgoingDoc(next) },
+				timeout: VAULT_TIMEOUT_MS,
+			});
+			applyPushed(next, remote.document || next, startedAt, gen);
+			state.revision = remote.revision || state.revision;
+			if (state.account?.email) saveLocalOwner(state.account.email);
+			state.lastSyncError = '';
+			if (!nested) state.status = `Synced ${new Date(state.doc.exportedAt).toLocaleString()}`;
+			if (!opts.skipHydrate) hydrateMedia().catch(() => {});
+			return true;
+		} catch (err) {
+			state.lastSyncError = statusFromError(err);
+			if (opts.rethrow) throw err;
+			if (!opts.quiet) state.status = state.lastSyncError;
+			return false;
+		} finally {
+			if (!nested) {
+				state.busy = false;
+				syncInFlight = null;
+				finishSyncPaint();
+				runQueuedSync();
+			}
+		}
+	})();
+	if (!nested) syncInFlight = run;
+	return run;
 }
 
 function pulledLabel(doc) {
@@ -1257,6 +1360,7 @@ function render() {
 	if (state.tab === 'home') app.append(main(), commandDock());
 	else app.append(header(), statusLine(), main(), commandDock());
 	mountOfflineBanner();
+	mountUpdateBanner();
 	syncFloatingVideo();
 	const next = app.querySelector('main');
 	if (next) next.scrollTop = restore;
@@ -1307,6 +1411,38 @@ function mountOfflineBanner() {
 	if (!banner || banner.parentElement === app) return;
 	const bar = app.querySelector('header.app-bar');
 	if (bar) bar.after(banner);
+	else app.prepend(banner);
+}
+
+function mountUpdateBanner() {
+	if (!app) return;
+	const existing = app.querySelector('#update-banner');
+	if (!state.updateReady) {
+		existing?.remove();
+		return;
+	}
+	if (existing) return;
+	const banner = document.createElement('div');
+	banner.id = 'update-banner';
+	banner.className = 'offline-banner update-banner';
+	banner.setAttribute('role', 'status');
+	const text = document.createElement('span');
+	text.className = 'offline-banner-text';
+	text.textContent = 'Update available';
+	const tools = document.createElement('span');
+	tools.className = 'update-banner-actions';
+	const reloadBtn = button('Reload', () => window.location.reload(), 'ghost offline-retry');
+	const dismissBtn = button('×', () => {
+		state.updateReady = false;
+		banner.remove();
+	}, 'ghost');
+	dismissBtn.setAttribute('aria-label', 'Dismiss update notice');
+	tools.append(reloadBtn, dismissBtn);
+	banner.append(text, tools);
+	const offline = app.querySelector('#offline-banner');
+	const bar = app.querySelector('header.app-bar');
+	if (offline) offline.after(banner);
+	else if (bar) bar.after(banner);
 	else app.prepend(banner);
 }
 
@@ -1406,6 +1542,8 @@ function homeScreen() {
 		pendingComplete,
 		menu: state.menu,
 		homePane: state.homePane,
+		weather: state.weather,
+		units: weatherUnits(),
 		statusEl: statusLine('clock-status'),
 		podcastMarkEl: buildPodcastMark({
 			doc: state.doc,
@@ -2275,8 +2413,8 @@ function saveEpisodeToRecent(episode) {
 }
 
 function downloadEpisode(episode) {
-	const url = episode.enclosureUrl;
-	if (!url) return;
+	const url = episode?.enclosureUrl;
+	if (!isHttpUrl(url)) return;
 	const link = document.createElement('a');
 	link.href = url;
 	link.download = '';
@@ -2618,6 +2756,7 @@ async function copyText(text) {
 }
 
 async function askAi(question) {
+	if (state.asking) return;
 	ensureDoc();
 	const now = Date.now();
 	const user = { role: 'user', content: question, createdAt: now };
@@ -2639,7 +2778,12 @@ async function askAi(question) {
 			const plan = refreshPlan(settings);
 			if (plan) {
 				try {
-					const tokens = await apiJson('/api/ai/refresh', { method: 'POST', body: plan, timeout: 20_000 });
+					const tokens = await apiJson('/api/ai/refresh', {
+						method: 'POST',
+						token: state.account?.token || '',
+						body: plan,
+						timeout: 20_000,
+					});
 					settings = applyRefresh(settings, tokens);
 					writeAiSettings(settings);
 				} catch (err) {
@@ -2660,15 +2804,12 @@ async function askAi(question) {
 }
 
 async function readChat(plan) {
-	const headers = { accept: 'text/event-stream, application/json', 'content-type': 'application/json' };
-	if (state.account?.token) headers.authorization = `Bearer ${state.account.token}`;
-	const res = await fetch('/api/ai/chat', {
+	const res = await apiFetch('/api/ai/chat', {
 		method: 'POST',
-		headers,
+		headers: { accept: 'text/event-stream, application/json', 'content-type': 'application/json' },
 		body: JSON.stringify(plan),
-		credentials: 'include',
-		cache: 'no-store',
-		signal: AbortSignal.timeout(AI_TIMEOUT_MS * 2 + 10_000),
+		token: state.account?.token || '',
+		timeout: AI_TIMEOUT_MS * 2 + 10_000,
 	});
 	const type = res.headers.get('content-type') || '';
 	if (!type.includes('text/event-stream')) {
@@ -2687,34 +2828,25 @@ async function readChat(plan) {
 	const decoder = new TextDecoder();
 	let buf = '';
 	let finalText = '';
+	const handleEvents = (events) => {
+		for (const item of events) {
+			if (item.event === 'search' && Array.isArray(item.data?.lines)) {
+				state.searchLines = item.data.lines;
+				render();
+			} else if (item.event === 'done') {
+				finalText = String(item.data?.text || '');
+			}
+		}
+	};
 	while (true) {
 		const { done, value } = await reader.read();
 		if (done) break;
-		buf += decoder.decode(value, { stream: true });
-		const frames = buf.split('\n\n');
-		buf = frames.pop() || '';
-		for (const frame of frames) {
-			if (!frame.trim()) continue;
-			const event = frame.split('\n').find((line) => line.startsWith('event:'))?.slice(6).trim() || 'message';
-			const data = frame
-				.split('\n')
-				.filter((line) => line.startsWith('data:'))
-				.map((line) => line.slice(5).trim())
-				.join('\n');
-			let parsed = null;
-			try {
-				parsed = JSON.parse(data);
-			} catch {
-				parsed = null;
-			}
-			if (event === 'search' && Array.isArray(parsed?.lines)) {
-				state.searchLines = parsed.lines;
-				render();
-			} else if (event === 'done') {
-				finalText = String(parsed?.text || '');
-			}
-		}
+		const { events, rest } = consumeSseChunk(buf, decoder.decode(value, { stream: true }), false);
+		buf = rest;
+		handleEvents(events);
 	}
+	const { events } = consumeSseChunk(buf, decoder.decode(), true);
+	handleEvents(events);
 	return { text: finalText };
 }
 
@@ -3630,6 +3762,11 @@ function updatePlayerChrome() {
 	const el = document.getElementById('play-pos');
 	if (el) el.textContent = formatPosition(posMs, durMs);
 	setScrub(durMs ? posMs / durMs : 0, document.getElementById('play-scrub-fill'), document.getElementById('play-scrub-knob'));
+	const scrub = document.getElementById('play-scrub');
+	if (scrub) {
+		scrub.setAttribute('aria-valuemax', String(Math.max(0, Math.round(durMs / 1000))));
+		scrub.setAttribute('aria-valuenow', String(Math.max(0, Math.round(posMs / 1000))));
+	}
 }
 
 function openStock(symbol) {
@@ -3847,6 +3984,11 @@ function paintReadPos() {
 	const fill = document.getElementById('play-scrub-fill');
 	const knob = document.getElementById('play-scrub-knob');
 	if (fill && knob) setScrub(readSpeak.durationMs ? readSpeak.positionMs / readSpeak.durationMs : 0, fill, knob);
+	const scrub = document.getElementById('play-scrub');
+	if (scrub) {
+		scrub.setAttribute('aria-valuemax', String(Math.max(0, Math.round((readSpeak.durationMs || 0) / 1000))));
+		scrub.setAttribute('aria-valuenow', String(Math.max(0, Math.round((readSpeak.positionMs || 0) / 1000))));
+	}
 	document.querySelectorAll('.read-sentence').forEach((node) => {
 		node.classList.toggle('read-current', Number(node.dataset.i) === readSpeak.index && readSpeak.playing);
 	});
@@ -4790,7 +4932,9 @@ function articleScreen() {
 			readSeek(article, target);
 		},
 		onTogglePlay: (article) => readToggle(article),
-		onOpenInBrowser: (article) => window.open(article.url, '_blank', 'noopener'),
+		onOpenInBrowser: (article) => {
+			if (isHttpUrl(article?.url)) window.open(article.url, '_blank', 'noopener');
+		},
 		onRemove: (article) => {
 			readStop(false);
 			const current = readsOf(state.doc);

@@ -1,4 +1,5 @@
 {
+	"id": "/",
 	"name": "Builder Launcher",
 	"short_name": "Builder",
 	"description": "Tasks, notes, habits, clock, stocks, podcasts, articles, videos, weather, and AI chat synced with Builder Launcher.",
@@ -12,13 +13,25 @@
 			"src": "./icon-192.png",
 			"sizes": "192x192",
 			"type": "image/png",
-			"purpose": "any maskable"
+			"purpose": "any"
+		},
+		{
+			"src": "./icon-192.png",
+			"sizes": "192x192",
+			"type": "image/png",
+			"purpose": "maskable"
 		},
 		{
 			"src": "./icon-512.png",
 			"sizes": "512x512",
 			"type": "image/png",
-			"purpose": "any maskable"
+			"purpose": "any"
+		},
+		{
+			"src": "./icon-512.png",
+			"sizes": "512x512",
+			"type": "image/png",
+			"purpose": "maskable"
 		}
 	]
 }

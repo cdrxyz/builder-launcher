@@ -848,7 +848,7 @@ test('a saved catalog opens podcast screens without waiting on RSS', async () =>
 	assert.equal(FEED_CACHE_CONTROL, 'public, max-age=900');
 	const js = await readFile(new URL('../public/web/app.js', import.meta.url), 'utf8');
 	const podsUi = await readFile(new URL('../public/web/podcasts-ui.js', import.meta.url), 'utf8');
-	assert.match(js, /restoreCatalog\(state\.doc, await loadCatalog\(\)\)/);
+	assert.match(js, /const cat = await loadCatalog\(\);\s*state\.doc = restoreCatalog\(state\.doc, cat\);/);
 	assert.match(js, /function readCheckpoint\(force\)/);
 	assert.match(js, /function paintReadPos\(\)/);
 	assert.match(js, /fetchOneShow\(open\)/);
@@ -1039,7 +1039,7 @@ test('command dock keeps extra bottom space on iPhone standalone PWA', async () 
 		css,
 		/@media \(display-mode: standalone\) \{\s*\.command-dock \{\s*padding-bottom:\s*max\(3\.5rem, calc\(2\.25rem \+ env\(safe-area-inset-bottom, 0px\)\)\)/s,
 	);
-	assert.match(sw, /builder-launcher-web-v73/);
+	assert.match(sw, /builder-launcher-web-v74/);
 	assert.doesNotMatch(sw, /\/api\/articles\/live/);
 	assert.doesNotMatch(sw, /liveStreams/);
 });
@@ -2088,4 +2088,445 @@ test('Hermes probe helper and chat handoff URL helper work cleanly', async () =>
 		const mod = await import(new URL(name, webDir));
 		assert.ok(mod && typeof mod === 'object', `${name} must export a valid ES module`);
 	}
+});
+
+function createMiniDom() {
+	class MiniElement {
+		constructor(tag) {
+			this.tagName = String(tag || 'div').toUpperCase();
+			this.children = [];
+			this.parentElement = null;
+			this.attributes = new Map();
+			this.dataset = {};
+			this.style = {};
+			this.listeners = new Map();
+			this.className = '';
+			this.id = '';
+			this.type = '';
+			this.value = '';
+			this.title = '';
+			this.tabIndex = -1;
+			this.href = '';
+			this.target = '';
+			this.rel = '';
+			this.textContent = '';
+			this.innerHTML = '';
+			this.classList = {
+				add: (...names) => {
+					const set = new Set(String(this.className || '').split(/\s+/).filter(Boolean));
+					for (const n of names) set.add(n);
+					this.className = [...set].join(' ');
+				},
+				remove: (...names) => {
+					const set = new Set(String(this.className || '').split(/\s+/).filter(Boolean));
+					for (const n of names) set.delete(n);
+					this.className = [...set].join(' ');
+				},
+				contains: (name) => String(this.className || '').split(/\s+/).includes(name),
+				toggle: (name, force) => {
+					const has = this.classList.contains(name);
+					const next = force === undefined ? !has : Boolean(force);
+					if (next) this.classList.add(name);
+					else this.classList.remove(name);
+					return next;
+				},
+			};
+		}
+		append(...nodes) {
+			for (const node of nodes) {
+				if (node == null) continue;
+				if (typeof node === 'object') node.parentElement = this;
+				this.children.push(node);
+			}
+		}
+		insertBefore(node, ref) {
+			if (node && typeof node === 'object') node.parentElement = this;
+			const idx = this.children.indexOf(ref);
+			if (idx >= 0) this.children.splice(idx, 0, node);
+			else this.children.push(node);
+		}
+		remove() {
+			if (!this.parentElement) return;
+			const idx = this.parentElement.children.indexOf(this);
+			if (idx >= 0) this.parentElement.children.splice(idx, 1);
+			this.parentElement = null;
+		}
+		get childElementCount() {
+			return this.children.filter((c) => c instanceof MiniElement).length;
+		}
+		get lastChild() {
+			return this.children[this.children.length - 1] || null;
+		}
+		setAttribute(name, value) {
+			this.attributes.set(name, String(value));
+			if (name === 'class') this.className = String(value);
+			if (name === 'id') this.id = String(value);
+		}
+		getAttribute(name) {
+			return this.attributes.has(name) ? this.attributes.get(name) : null;
+		}
+		addEventListener(name, fn) {
+			const list = this.listeners.get(name) || [];
+			list.push(fn);
+			this.listeners.set(name, list);
+		}
+		dispatch(name, event = {}) {
+			const ev = {
+				target: this,
+				preventDefault() {},
+				stopPropagation() {},
+				...event,
+			};
+			for (const fn of this.listeners.get(name) || []) fn(ev);
+		}
+		closest(selector) {
+			const tags = selector.split(',').map((s) => s.trim().toUpperCase());
+			let cur = this;
+			while (cur) {
+				if (tags.includes(cur.tagName)) return cur;
+				cur = cur.parentElement;
+			}
+			return null;
+		}
+		walk(fn) {
+			fn(this);
+			for (const child of this.children) {
+				if (child instanceof MiniElement) child.walk(fn);
+			}
+		}
+		findAll(predicate) {
+			const out = [];
+			this.walk((el) => {
+				if (predicate(el)) out.push(el);
+			});
+			return out;
+		}
+	}
+	const doc = {
+		createElement: (tag) => new MiniElement(tag),
+		createElementNS: (_ns, tag) => new MiniElement(tag),
+		createTextNode: (text) => String(text),
+	};
+	return { doc, MiniElement };
+}
+
+test('sw.js SHELL covers every index.html asset, revalidates cached assets in background, and never rejects offline', async () => {
+	const webDir = new URL('../public/web/', import.meta.url);
+	const html = await readFile(new URL('index.html', webDir), 'utf8');
+	const sw = await readFile(new URL('sw.js', webDir), 'utf8');
+	const shellMatch = sw.match(/const SHELL = \[([\s\S]*?)\];/);
+	assert.ok(shellMatch, 'SHELL array exists');
+	const shellEntries = new Set([...shellMatch[1].matchAll(/['"]([^'"]+)['"]/g)].map((m) => m[1]));
+
+	// Every asset referenced in index.html must be cached in SHELL
+	const htmlRefs = [...html.matchAll(/(?:href|src)=["'](\.\/[^"']+)["']/g)].map((m) => m[1]);
+	assert.ok(htmlRefs.length >= 4, 'index.html references manifest, icons, css, js');
+	for (const ref of htmlRefs) {
+		assert.ok(shellEntries.has(ref), `sw.js SHELL is missing index.html asset ${ref}`);
+	}
+	assert.ok(shellEntries.has('./index.html'));
+
+	// Execute sw.js fetch handler against an in-memory cache to verify stale-while-revalidate & offline fallback
+	const listeners = new Map();
+	const cacheStore = new Map();
+	const putCalls = [];
+	const cacheObj = {
+		async addAll(items) {
+			for (const item of items) cacheStore.set(item, new Response(`cached:${item}`, { status: 200 }));
+		},
+		async put(req, res) {
+			const key = typeof req === 'string' ? req : req.url;
+			putCalls.push(key);
+			cacheStore.set(key, res);
+		},
+	};
+	const fakeCaches = {
+		async open() { return cacheObj; },
+		async keys() { return []; },
+		async delete() { return true; },
+		async match(req) {
+			const key = typeof req === 'string' ? req : req.url;
+			return cacheStore.get(key) || null;
+		},
+	};
+	const fetchCalls = [];
+	let failNetwork = false;
+	const fakeFetch = async (req) => {
+		const url = typeof req === 'string' ? req : req.url;
+		fetchCalls.push(url);
+		if (failNetwork) throw new Error('offline');
+		return new Response(`fresh:${url}`, { status: 200 });
+	};
+	const fakeSelf = {
+		location: { origin: 'https://builder.cdr.xyz' },
+		addEventListener(name, fn) { listeners.set(name, fn); },
+		skipWaiting: async () => {},
+		clients: { claim: async () => {} },
+	};
+	const runner = new Function('self', 'caches', 'fetch', 'Response', 'URL', sw);
+	runner(fakeSelf, fakeCaches, fakeFetch, Response, URL);
+
+	const onFetch = listeners.get('fetch');
+	assert.equal(typeof onFetch, 'function');
+
+	// Seed a cached asset and verify stale-while-revalidate returns cached immediately + refreshes in background
+	const assetUrl = 'https://builder.cdr.xyz/app.js';
+	cacheStore.set(assetUrl, new Response('stale:app.js', { status: 200 }));
+	let responsePromise = null;
+	const waitPromises = [];
+	onFetch({
+		request: { method: 'GET', url: assetUrl, mode: 'cors' },
+		respondWith(p) { responsePromise = p; },
+		waitUntil(p) { waitPromises.push(p); },
+	});
+	const served = await responsePromise;
+	assert.equal(await served.text(), 'stale:app.js');
+	await Promise.all(waitPromises);
+	assert.ok(fetchCalls.includes(assetUrl), 'background revalidation fetched asset');
+	assert.ok(putCalls.includes(assetUrl), 'background revalidation updated cache');
+	assert.equal(await cacheStore.get(assetUrl).text(), `fresh:${assetUrl}`);
+
+	// Cache miss while offline must resolve cleanly to a 503 Response instead of rejecting
+	failNetwork = true;
+	let offlineResPromise = null;
+	onFetch({
+		request: { method: 'GET', url: 'https://builder.cdr.xyz/missing.js', mode: 'cors' },
+		respondWith(p) { offlineResPromise = p; },
+		waitUntil() {},
+	});
+	const offlineRes = await offlineResPromise;
+	assert.equal(offlineRes.status, 503);
+});
+
+test('signOut clears all local secrets, single-flight sync guards races, and SSE parses CRLF and EOF', async () => {
+	const { consumeSseChunk, hermesHandoffHref } = await import('../public/web/ai-ui.js');
+	const { isHttpUrl } = await import('../public/web/media.js');
+
+	// SSE CRLF + split chunk boundary + trailing EOF frame without blank line
+	const step1 = consumeSseChunk('', 'event: search\r\ndata: {"lines":["query"]}\r\n\r');
+	assert.equal(step1.events.length, 0);
+	const step2 = consumeSseChunk(step1.rest, '\nevent: done\r\ndata: {"text":"Hello world"}');
+	assert.equal(step2.events.length, 1);
+	assert.equal(step2.events[0].event, 'search');
+	assert.deepEqual(step2.events[0].data, { lines: ['query'] });
+	const step3 = consumeSseChunk(step2.rest, '', true);
+	assert.equal(step3.events.length, 1);
+	assert.equal(step3.events[0].event, 'done');
+	assert.deepEqual(step3.events[0].data, { text: 'Hello world' });
+
+	// URL scheme validation in parseRss and hermesHandoffHref
+	assert.equal(isHttpUrl('https://example.com/a.mp3'), true);
+	assert.equal(isHttpUrl('http://example.com/a.mp3'), true);
+	assert.equal(isHttpUrl('javascript:alert(1)'), false);
+	assert.equal(isHttpUrl('data:text/html,hi'), false);
+	assert.equal(
+		hermesHandoffHref({ provider: 'HERMES', hermesWebUrl: 'javascript:alert(1)' }, 'hi', []),
+		'',
+	);
+
+	const badRss = `
+		<rss><channel>
+			<title>Safe Show</title>
+			<itunes:image href="javascript:alert(1)"/>
+			<item>
+				<title>Bad Ep</title>
+				<enclosure url="javascript:alert(1)"/>
+				<link>data:text/html,xss</link>
+			</item>
+			<item>
+				<title>Good Ep</title>
+				<enclosure url="https://cdn.example.com/ep1.mp3"/>
+			</item>
+		</channel></rss>
+	`;
+	const parsed = parseRss(badRss, 'https://example.com/feed.xml');
+	assert.equal(parsed.show.artworkUrl, '');
+	assert.equal(parsed.episodes.length, 1);
+	assert.equal(parsed.episodes[0].title, 'Good Ep');
+	assert.equal(parsed.episodes[0].enclosureUrl, 'https://cdn.example.com/ep1.mp3');
+
+	// Verify app.js security, isolation, SW update handling, single-flight sync, and AI fixes
+	const js = await readFile(new URL('../public/web/app.js', import.meta.url), 'utf8');
+	const clearBody = js.slice(js.indexOf('function clearLocalSnapshot('), js.indexOf('function outgoingDoc('));
+	assert.match(clearBody, /localStorage\.removeItem\(LOCAL_AI_KEY\)/);
+	assert.match(clearBody, /localStorage\.removeItem\(CREDS_KEY\)/);
+	assert.match(clearBody, /localStorage\.removeItem\(TIMERS_KEY\)/);
+
+	assert.doesNotMatch(js, /restoreCatalog\(state\.doc,\s*await loadCatalog\(\)\)/);
+	assert.match(js, /let syncInFlight = null;/);
+	assert.match(js, /function queueFollowUpSync\(/);
+	assert.match(js, /controllerchange/);
+	assert.match(js, /updatefound/);
+
+	const s3PullBody = js.slice(js.indexOf('async function pull('), js.indexOf('async function pullAccount('));
+	assert.match(s3PullBody, /const gen = editGen;/);
+	assert.match(s3PullBody, /if \(editGen === gen\) state\.dirty = false;/);
+
+	const askBody = js.slice(js.indexOf('async function askAi('), js.indexOf('async function readChat('));
+	assert.match(askBody, /if \(state\.asking\) return;/);
+	assert.match(askBody, /token:\s*state\.account\?\.token \|\| ''/);
+
+	const readChatBody = js.slice(js.indexOf('async function readChat('), js.indexOf('function finishAsk('));
+	assert.match(readChatBody, /apiFetch\('\/api\/ai\/chat'/);
+	assert.match(readChatBody, /consumeSseChunk\(/);
+
+	const dlBody = js.slice(js.indexOf('function downloadEpisode('), js.indexOf('function setShowEpisodeOrder('));
+	assert.match(dlBody, /isHttpUrl\(url\)/);
+	assert.match(js, /if \(isHttpUrl\(article\?\.url\)\) window\.open/);
+});
+
+test('podcasts-ui has no nested buttons, Minimal OS renders Peek widget, and a11y + manifest polish hold', async () => {
+	const { buildEpisodeRow, buildPodcastCatalogScreen, buildEpisodeScreen } = await import('../public/web/podcasts-ui.js');
+	const { buildHomeScreen, buildHeader, buildCommandBar } = await import('../public/web/home-ui.js');
+	const { buildChatScreen } = await import('../public/web/ai-ui.js');
+	const { buildArticleScreen } = await import('../public/web/reads-ui.js');
+	const { buildVideoScreen } = await import('../public/web/video-ui.js');
+
+	const prevDoc = globalThis.document;
+	const { doc: miniDoc } = createMiniDom();
+	globalThis.document = miniDoc;
+	try {
+		// No nested <button> inside buildEpisodeRow or buildPodcastCatalogScreen
+		const episode = {
+			id: 'ep1',
+			showId: 'https://example.com/feed.xml',
+			title: 'Episode 1',
+			durationMs: 600_000,
+			enclosureUrl: 'https://cdn.example.com/ep1.mp3',
+			pubDate: 1000,
+		};
+		const show = { feedUrl: 'https://example.com/feed.xml', title: 'Test Show' };
+		const epRow = buildEpisodeRow(episode, show, null, { download: true, dismiss: true });
+		assert.equal(epRow.tagName, 'DIV');
+		const buttonsInEp = epRow.findAll((el) => el.tagName === 'BUTTON');
+		assert.ok(buttonsInEp.length >= 3, 'open + download + dismiss buttons exist');
+		for (const btn of buttonsInEp) {
+			const nested = btn.findAll((el) => el !== btn && el.tagName === 'BUTTON');
+			assert.equal(nested.length, 0, 'button must not contain nested buttons');
+		}
+
+		const catScreen = buildPodcastCatalogScreen({
+			kind: 'next',
+			doc: { podcasts: { shows: [show], episodes: [episode], progress: [] } },
+		});
+		for (const btn of catScreen.findAll((el) => el.tagName === 'BUTTON')) {
+			const nested = btn.findAll((el) => el !== btn && el.tagName === 'BUTTON');
+			assert.equal(nested.length, 0, 'catalog row button must not contain nested buttons');
+		}
+
+		// Minimal OS Peek widget renders on Home with 24 activity dots + weather/alarm summary
+		const home = buildHomeScreen({
+			doc: {
+				settings: { uiTheme: 'PLAIN' },
+				alarms: [{ id: 'a1', hour: 7, minute: 30, label: 'gym', enabled: true }],
+			},
+			weather: { current: { temperatureC: 18, code: 0, isDay: true } },
+			units: 'METRIC',
+			statusEl: miniDoc.createElement('p'),
+			podcastMarkEl: miniDoc.createElement('button'),
+			weatherMarkEl: miniDoc.createElement('div'),
+			renderTodoRow: () => miniDoc.createElement('div'),
+			renderHabitRow: () => miniDoc.createElement('div'),
+		});
+		const peek = home.findAll((el) => el.classList.contains('minimal-peek'));
+		assert.equal(peek.length, 1, 'Minimal OS renders .minimal-peek widget');
+		assert.equal(home.findAll((el) => el.classList.contains('minimal-dot')).length, 24);
+		assert.equal(home.findAll((el) => el.classList.contains('minimal-peek-time')).length, 1);
+		assert.equal(home.findAll((el) => el.classList.contains('minimal-peek-date')).length, 1);
+		assert.equal(home.findAll((el) => el.classList.contains('minimal-peek-weather')).length, 1);
+		assert.equal(home.findAll((el) => el.classList.contains('minimal-peek-event')).length, 1);
+
+		// Header back button & command bar ARIA labels
+		const hdr = buildHeader({ tab: 'tasks' });
+		const backBtn = hdr.findAll((el) => el.tagName === 'BUTTON' && el.textContent === '<')[0];
+		assert.equal(backBtn.getAttribute('aria-label'), 'Back');
+
+		const cmdBar = buildCommandBar({ tab: 'home', prompt: '-', draft: '', menu: null });
+		const glyph = cmdBar.findAll((el) => el.classList.contains('prompt-glyph'))[0];
+		const input = cmdBar.findAll((el) => el.classList.contains('command-input'))[0];
+		assert.ok(glyph.getAttribute('aria-label'));
+		assert.ok(input.getAttribute('aria-label'));
+
+		// Scrubbers have role=slider, tabindex=0, and ArrowLeft/ArrowRight ±10s seek
+		const skipped = [];
+		const epScreen = buildEpisodeScreen({
+			doc: { podcasts: { shows: [show], episodes: [episode], progress: [] } },
+			episodeId: 'ep1',
+			audio: { readyState: 0, paused: true, currentTime: 0 },
+			speed: 1,
+			onSkipMs: (delta) => skipped.push(delta),
+		});
+		const epScrub = epScreen.findAll((el) => el.classList.contains('scrub'))[0];
+		assert.equal(epScrub.getAttribute('role'), 'slider');
+		assert.equal(epScrub.tabIndex, 0);
+		epScrub.dispatch('keydown', { key: 'ArrowRight' });
+		epScrub.dispatch('keydown', { key: 'ArrowLeft' });
+		assert.deepEqual(skipped, [10_000, -10_000]);
+
+		const artSkipped = [];
+		const artScreen = buildArticleScreen({
+			doc: { reads: { articles: [{ id: 'r1', title: 'Read', text: 'Hello world. Second sentence.' }], progress: [] } },
+			articleId: 'r1',
+			readSpeak: { id: null, playing: false, positionMs: 0 },
+			voice: 'ara',
+			speed: 1,
+			renderAudioState: () => miniDoc.createElement('span'),
+			renderDownloadControl: () => miniDoc.createElement('span'),
+			onSkip: (_a, delta) => artSkipped.push(delta),
+		});
+		const artScrub = artScreen.findAll((el) => el.classList.contains('scrub'))[0];
+		assert.equal(artScrub.getAttribute('role'), 'slider');
+		assert.equal(artScrub.tabIndex, 0);
+		artScrub.dispatch('keydown', { key: 'ArrowRight' });
+		assert.deepEqual(artSkipped, [10_000]);
+
+		const vidSkipped = [];
+		const vidScreen = buildVideoScreen({
+			video: { id: 'v1', title: 'Vid', durationMs: 60_000 },
+			videoSpeak: { id: 'v1', playing: false, audioOnly: false, picture: '' },
+			durationMs: 60_000,
+			positionMs: 10_000,
+			onSkipMs: (delta) => vidSkipped.push(delta),
+			title: (t) => { const h = miniDoc.createElement('h1'); h.textContent = t; return h; },
+			empty: (t) => { const p = miniDoc.createElement('p'); p.textContent = t; return p; },
+			button: (t, fn, cls) => { const b = miniDoc.createElement('button'); b.textContent = t; b.className = cls; b.addEventListener('click', fn); return b; },
+		});
+		const vidScrub = vidScreen.findAll((el) => el.classList.contains('scrub'))[0];
+		assert.equal(vidScrub.getAttribute('role'), 'slider');
+		assert.equal(vidScrub.tabIndex, 0);
+		vidScrub.dispatch('keydown', { key: 'ArrowLeft' });
+		assert.deepEqual(vidSkipped, [-10_000]);
+
+		// Chat assistant bubble does NOT hijack clicks on <a> links, and has a keyboard Copy button
+		const copied = [];
+		const chat = buildChatScreen({
+			chats: [{ id: 'c1', messages: [{ role: 'assistant', content: 'See [docs](https://example.com)' }] }],
+			chatId: 'c1',
+			onCopyText: (t) => copied.push(t),
+		});
+		const assistant = chat.findAll((el) => el.classList.contains('chat-assistant'))[0];
+		const fakeAnchor = miniDoc.createElement('a');
+		assistant.append(fakeAnchor);
+		assistant.dispatch('click', { target: fakeAnchor });
+		assert.equal(copied.length, 0, 'clicking a link inside assistant reply must not copy');
+		const copyBtn = chat.findAll((el) => el.classList.contains('chat-copy'))[0];
+		assert.ok(copyBtn, 'assistant reply has explicit copy button');
+		copyBtn.dispatch('click');
+		assert.deepEqual(copied, ['See [docs](https://example.com)']);
+	} finally {
+		globalThis.document = prevDoc;
+	}
+
+	// CSS focus-visible & prefers-reduced-motion + manifest split icons & id
+	const css = await readFile(new URL('../public/web/app.css', import.meta.url), 'utf8');
+	assert.match(css, /\.command-bar input:focus-visible/);
+	assert.match(css, /form\.settings input:focus-visible/);
+	assert.match(css, /\.scrub:focus-visible/);
+	assert.match(css, /@media \(prefers-reduced-motion: reduce\)/);
+
+	const manifest = JSON.parse(await readFile(new URL('../public/web/manifest.webmanifest', import.meta.url), 'utf8'));
+	assert.equal(manifest.id, '/');
+	assert.ok(manifest.icons.every((icon) => icon.purpose === 'any' || icon.purpose === 'maskable'));
+	assert.ok(manifest.icons.some((icon) => icon.purpose === 'any' && icon.sizes === '192x192'));
+	assert.ok(manifest.icons.some((icon) => icon.purpose === 'maskable' && icon.sizes === '512x512'));
 });

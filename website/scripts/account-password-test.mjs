@@ -4,6 +4,7 @@ import test from 'node:test';
 import {
 	accountRecord,
 	applyPasswordManagerAttrs,
+	canSubmitSignupCode,
 	fieldAutocomplete,
 	fillAccountForm,
 	hideFromPasswordManagers,
@@ -18,6 +19,10 @@ test('an invite code opens account creation', () => {
 	assert.equal(signupCodeOpens(' TimeToBuild '), true);
 	assert.equal(signupCodeOpens('nope'), false);
 	assert.equal(signupCodeOpens(''), false);
+	assert.equal(canSubmitSignupCode('timetobuild'), true);
+	assert.equal(canSubmitSignupCode('any-rotated-code'), true);
+	assert.equal(canSubmitSignupCode('   '), false);
+	assert.equal(canSubmitSignupCode(''), false);
 });
 
 test('account login fields prompt the password manager', async () => {
@@ -82,7 +87,7 @@ test('account login fields prompt the password manager', async () => {
 	].join('\n');
 	assert.match(app, /form\.id = 'builder-account-form'/);
 	assert.match(app, /field\('Code', 'code'/);
-	assert.match(app, /signupCodeOpens/);
+	assert.match(app, /canSubmitSignupCode/);
 	assert.match(app, /create account/);
 	assert.match(app, /join waitlist/);
 	assert.match(app, /signIn\.type = 'submit'/);

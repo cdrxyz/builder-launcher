@@ -113,8 +113,36 @@ export function buildShowRow(show, { onOpenShow, onOpenArticles, onOpenVideos, o
 	return row;
 }
 
+function buildActionListRow({ title: titleText, subtitle = '', meta = '', dim = false, trail = null, onClick }) {
+	const row = document.createElement('div');
+	row.className = `row${dim ? ' done' : ''}`;
+	const open = document.createElement('button');
+	open.type = 'button';
+	open.className = 'copy row-open';
+	const body = document.createElement('span');
+	body.className = 'body';
+	body.textContent = titleText;
+	open.append(body);
+	if (subtitle) {
+		const sub = document.createElement('span');
+		sub.className = 'sub';
+		sub.textContent = subtitle;
+		open.append(sub);
+	}
+	if (onClick) open.addEventListener('click', onClick);
+	row.append(open);
+	if (meta) {
+		const side = document.createElement('span');
+		side.className = 'meta';
+		side.textContent = meta;
+		row.append(side);
+	}
+	if (trail) row.append(trail);
+	return row;
+}
+
 export function buildEpisodeRow(episode, show, progress, { download = false, dismiss = false, onDownload, onDismiss, onOpenEpisode } = {}) {
-	return listRow({
+	return buildActionListRow({
 		title: episode.title,
 		subtitle: show?.title || '',
 		meta: formatDuration(progress?.positionMs || episode.durationMs),
@@ -249,7 +277,7 @@ export function buildPodcastCatalogScreen({
 			plus.setAttribute('aria-label', 'add to recent');
 			plus.addEventListener('click', (event) => event.stopPropagation());
 		}
-		return listRow({
+		return buildActionListRow({
 			title: episode.title,
 			subtitle: shows.get(feedKey(episode.showId))?.title || '',
 			trail: buildEpisodeActions(episode, progress, {
@@ -372,6 +400,12 @@ export function buildEpisodeScreen({
 		const scrub = document.createElement('div');
 		scrub.className = 'scrub';
 		scrub.id = 'play-scrub';
+		scrub.setAttribute('role', 'slider');
+		scrub.tabIndex = 0;
+		scrub.setAttribute('aria-label', 'Episode playback position');
+		scrub.setAttribute('aria-valuemin', '0');
+		scrub.setAttribute('aria-valuemax', String(Math.max(0, Math.round(durMs / 1000))));
+		scrub.setAttribute('aria-valuenow', String(Math.max(0, Math.round(posMs / 1000))));
 		const fill = document.createElement('div');
 		fill.className = 'scrub-fill';
 		fill.id = 'play-scrub-fill';
@@ -379,14 +413,31 @@ export function buildEpisodeScreen({
 		knob.className = 'scrub-knob';
 		knob.id = 'play-scrub-knob';
 		scrub.append(fill, knob);
-		bindScrub(scrub, (t) => onSeekMs?.(t * durMs));
+		bindScrub(scrub, (t) => {
+			const nextMs = t * durMs;
+			scrub.setAttribute('aria-valuenow', String(Math.max(0, Math.round(nextMs / 1000))));
+			onSeekMs?.(nextMs);
+		});
+		scrub.addEventListener('keydown', (event) => {
+			if (event.key === 'ArrowLeft') {
+				event.preventDefault();
+				onSkipMs?.(-10_000);
+			} else if (event.key === 'ArrowRight') {
+				event.preventDefault();
+				onSkipMs?.(10_000);
+			}
+		});
 		setScrub(durMs ? posMs / durMs : 0, fill, knob);
 		const controls = document.createElement('div');
 		controls.className = 'player-controls';
+		const back15 = button('−15', () => onSkipMs?.(-15_000), 'ghost');
+		back15.setAttribute('aria-label', 'Back 15 seconds');
+		const fwd15 = button('+15', () => onSkipMs?.(15_000), 'ghost');
+		fwd15.setAttribute('aria-label', 'Forward 15 seconds');
 		controls.append(
-			button('−15', () => onSkipMs?.(-15_000), 'ghost'),
+			back15,
 			playPauseButton(audio ? audio.paused : true, () => onTogglePlay?.(episode)),
-			button('+15', () => onSkipMs?.(15_000), 'ghost'),
+			fwd15,
 		);
 		wrap.append(posRow, scrub, controls);
 	} else {

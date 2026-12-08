@@ -28,6 +28,16 @@ export default defineConfig({
 		viewport: { width: 1024, height: 768 },
 		launchOptions: executablePath ? { executablePath } : {},
 	},
+	projects: [
+		{
+			name: 'desktop',
+			use: { viewport: { width: 1024, height: 768 } },
+		},
+		{
+			name: 'mobile',
+			use: { viewport: { width: 390, height: 844 } },
+		},
+	],
 	webServer: {
 		command: 'node e2e/stub-server.mjs',
 		url: `http://127.0.0.1:${PORT}/api/up`,
