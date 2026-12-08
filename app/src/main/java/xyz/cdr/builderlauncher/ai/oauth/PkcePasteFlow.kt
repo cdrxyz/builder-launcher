@@ -84,7 +84,7 @@ object PkcePasteFlow {
         if (trimmed.startsWith("http://") || trimmed.startsWith("https://")) {
             val uri = runCatching { URI(trimmed) }.getOrNull()
                 ?: throw IllegalArgumentException("Could not parse the pasted URL")
-            val query = uri.query.orEmpty() + "&" + uri.fragment.orEmpty()
+            val query = uri.rawQuery.orEmpty() + "&" + uri.rawFragment.orEmpty()
             val map = query.split("&").mapNotNull { part ->
                 val i = part.indexOf('=')
                 if (i <= 0) null else part.substring(0, i) to part.substring(i + 1)
