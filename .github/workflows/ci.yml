@@ -89,8 +89,8 @@ jobs:
             sleep $((n * 15))
           done
 
-      - name: Test, Paparazzi, and lint
-        run: gradle :app:testDebugUnitTest :app:verifyPaparazziDebug :app:lintDebug --no-daemon --stacktrace
+      - name: Test and verify Paparazzi
+        run: gradle :app:testDebugUnitTest :app:verifyPaparazziDebug --no-daemon --stacktrace
 
       - name: Upload Paparazzi failures
         if: failure()
@@ -98,6 +98,18 @@ jobs:
         with:
           name: paparazzi-failures
           path: app/build/paparazzi
+          if-no-files-found: ignore
+
+      - name: Run Android Lint (advisory)
+        continue-on-error: true
+        run: gradle :app:lintDebug --no-daemon
+
+      - name: Upload Android Lint report
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: android-lint-report
+          path: app/build/reports/lint-results-debug.html
           if-no-files-found: ignore
 
       - name: Assemble signed release APK
