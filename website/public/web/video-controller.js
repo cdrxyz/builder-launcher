@@ -1,5 +1,6 @@
 import { apiFetch } from './account.js';
 import { bindScrub, button, empty, setScrub, title } from './dom-ui.js';
+import { shouldSyncPlayback } from './sync-quiet.js';
 import {
 	VIDEO_SPEED_STEPS,
 	activeChapterIndex,
@@ -105,6 +106,7 @@ export function createVideoController({
 		pendingSeekSec: 0,
 		lastSavedAt: 0,
 		lastSavedPos: -1,
+		lastSyncedAt: 0,
 	};
 	let syncingVideo = false;
 	let floatingVideoCtrl = null;
@@ -334,7 +336,10 @@ export function createVideoController({
 		};
 		state.dirty = true;
 		saveSnapshot(state.doc);
-		maybeSyncSave();
+		if (shouldSyncPlayback(videoSpeak.lastSyncedAt, now, force || ended)) {
+			videoSpeak.lastSyncedAt = now;
+			maybeSyncSave();
+		}
 	}
 
 	function setVideoSpeed(rate) {
@@ -977,6 +982,7 @@ export function createVideoController({
 			videoSpeak.pendingSeekSec = 0;
 			videoSpeak.lastSavedAt = 0;
 			videoSpeak.lastSavedPos = -1;
+			videoSpeak.lastSyncedAt = 0;
 			syncFloatingVideo();
 		}
 		if (state.videoId === id) state.videoId = null;

@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import { DatabaseSync } from 'node:sqlite';
-import { handleVault, r2Key } from '../src/vault.ts';
+import { handleVault, r2Key, VAULT_GET_MAX, VAULT_PUT_MAX } from '../src/vault.ts';
 
 async function sha256Hex(text: string): Promise<string> {
 	const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(text));
@@ -243,4 +243,62 @@ test('putVault rejects oversized Content-Length before reading and checks UTF-8 
 	});
 	const resUtf8 = await handleVault(utf8Req, new URL(utf8Req.url), { DB: d1(db) });
 	assert.equal(resUtf8?.status, 413);
+});
+
+test('vault rate limits export 3600 GET / 2400 PUT ceilings and return 429 with retry-after and sync-busy message', async () => {
+	assert.equal(VAULT_GET_MAX, 3600);
+	assert.equal(VAULT_PUT_MAX, 2400);
+
+	const { db, token } = await setupUser();
+	const { vault } = fakeR2();
+	const env = { DB: d1(db), VAULT: vault };
+
+	// Seed count at VAULT_PUT_MAX - 1: one more PUT still succeeds.
+	db.prepare("INSERT INTO rate_limits (key, count, window_start) VALUES (?, ?, datetime('now'))").run(
+		'vault-put:u1',
+		VAULT_PUT_MAX - 1,
+	);
+	const okReq = putReq(token, {
+		version: 1,
+		exportedAt: 10,
+		items: [{ id: 't1', kind: 'todo', text: 'under cap', createdAt: 10, updatedAt: 10 }],
+	});
+	const okRes = await handleVault(okReq, new URL(okReq.url), env);
+	assert.ok(okRes);
+	assert.equal(okRes.status, 200);
+
+	// Seed count at VAULT_PUT_MAX: the next PUT is rejected with 429 + retry-after + friendly message.
+	db.prepare("UPDATE rate_limits SET count = ?, window_start = datetime('now') WHERE key = ?").run(
+		VAULT_PUT_MAX,
+		'vault-put:u1',
+	);
+	const limitedReq = putReq(token, {
+		version: 1,
+		exportedAt: 20,
+		items: [{ id: 't2', kind: 'todo', text: 'over cap', createdAt: 20, updatedAt: 20 }],
+	});
+	const limitedRes = await handleVault(limitedReq, new URL(limitedReq.url), env);
+	assert.ok(limitedRes);
+	assert.equal(limitedRes.status, 429);
+	const retryAfter = Number(limitedRes.headers.get('retry-after'));
+	assert.ok(Number.isInteger(retryAfter) && retryAfter >= 1 && retryAfter <= 3600, `unexpected retry-after: ${retryAfter}`);
+	const body = (await limitedRes.json()) as { error: string };
+	assert.equal(body.error, 'Sync is busy. It will retry.');
+
+	// Vault GET ceiling also returns 429 + retry-after + friendly message past VAULT_GET_MAX.
+	db.prepare("INSERT INTO rate_limits (key, count, window_start) VALUES (?, ?, datetime('now'))").run(
+		'vault-get:u1',
+		VAULT_GET_MAX,
+	);
+	const getReq = new Request('https://builder.cdr.xyz/api/vault', {
+		method: 'GET',
+		headers: { authorization: `Bearer ${token}` },
+	});
+	const limitedGet = await handleVault(getReq, new URL(getReq.url), env);
+	assert.ok(limitedGet);
+	assert.equal(limitedGet.status, 429);
+	const getRetryAfter = Number(limitedGet.headers.get('retry-after'));
+	assert.ok(Number.isInteger(getRetryAfter) && getRetryAfter >= 1 && getRetryAfter <= 3600);
+	const getBody = (await limitedGet.json()) as { error: string };
+	assert.equal(getBody.error, 'Sync is busy. It will retry.');
 });

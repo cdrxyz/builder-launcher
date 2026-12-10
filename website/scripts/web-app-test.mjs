@@ -1039,7 +1039,7 @@ test('command dock keeps extra bottom space on iPhone standalone PWA', async () 
 		css,
 		/@media \(display-mode: standalone\) \{\s*\.command-dock \{\s*padding-bottom:\s*max\(3\.5rem, calc\(2\.25rem \+ env\(safe-area-inset-bottom, 0px\)\)\)/s,
 	);
-	assert.match(sw, /builder-launcher-web-v74/);
+	assert.match(sw, /builder-launcher-web-v75/);
 	assert.doesNotMatch(sw, /\/api\/articles\/live/);
 	assert.doesNotMatch(sw, /liveStreams/);
 });
@@ -1221,6 +1221,84 @@ test('vault calls ride the longer budget and an abort reads as interrupted', asy
 		assert.equal(syncStatusFromError(err), 'Interrupted. It will retry on its own.');
 	}
 	assert.equal(syncStatusFromError(new Error('HTTP 503')), 'HTTP 503');
+	assert.equal(syncStatusFromError(new Error('Too many attempts. Try again later.')), 'Sync is busy. It will retry.');
+	assert.equal(syncStatusFromError('Too many attempts. Try again later.'), 'Sync is busy. It will retry.');
+	assert.equal(syncStatusFromError({ status: 429 }), 'Sync is busy. It will retry.');
+	assert.equal(syncStatusFromError({ status: 429, message: 'HTTP 429' }), 'Sync is busy. It will retry.');
+	assert.equal(syncStatusFromError(new Error('Sync is busy. It will retry.')), 'Sync is busy. It will retry.');
+});
+
+test('apiJson preserves status and retryAfterSec, backoff gates auto sync, and playback saves respect PLAY_SAVE_MS', async () => {
+	const { apiJson } = await import('../public/web/account.js');
+	const realFetch = globalThis.fetch;
+	try {
+		globalThis.fetch = async () =>
+			new Response(JSON.stringify({ error: 'Sync is busy. It will retry.' }), {
+				status: 429,
+				headers: { 'content-type': 'application/json', 'retry-after': '120' },
+			});
+		await assert.rejects(
+			() => apiJson('/api/vault', { token: 'tok' }),
+			(err) => {
+				assert.equal(err.message, 'Sync is busy. It will retry.');
+				assert.equal(err.status, 429);
+				assert.equal(err.retryAfterSec, 120);
+				return true;
+			},
+		);
+
+		globalThis.fetch = async () =>
+			new Response(JSON.stringify({ error: 'Too many attempts. Try again later.' }), {
+				status: 429,
+				headers: { 'content-type': 'application/json' },
+			});
+		await assert.rejects(
+			() => apiJson('/api/vault', { token: 'tok' }),
+			(err) => {
+				assert.equal(err.message, 'Too many attempts. Try again later.');
+				assert.equal(err.status, 429);
+				assert.equal(err.retryAfterSec, undefined);
+				return true;
+			},
+		);
+
+		globalThis.fetch = async () =>
+			new Response(JSON.stringify({ error: 'Sync is busy. It will retry.' }), {
+				status: 429,
+				headers: { 'content-type': 'application/json', 'retry-after': 'not-a-number' },
+			});
+		await assert.rejects(
+			() => apiJson('/api/vault', { token: 'tok' }),
+			(err) => {
+				assert.equal(err.status, 429);
+				assert.equal(err.retryAfterSec, undefined);
+				return true;
+			},
+		);
+	} finally {
+		globalThis.fetch = realFetch;
+	}
+
+	const app = await readFile(new URL('../public/web/app.js', import.meta.url), 'utf8');
+	const ctrl = await readFile(new URL('../public/web/video-controller.js', import.meta.url), 'utf8');
+	assert.match(app, /syncReadyAt\(now, syncHolds, syncBackoffUntil\)/);
+	assert.match(app, /rateLimitBackoffUntil\(Date\.now\(\), err\)/);
+	assert.match(app, /if \(next\.opts\?\.quiet && syncBackoffUntil > Date\.now\(\)\)/);
+	const pullAccountBody = app.slice(app.indexOf('async function pullAccount('), app.indexOf('async function push('));
+	const pushAccountBody = app.slice(app.indexOf('async function pushAccount('), app.indexOf('function pulledLabel('));
+	assert.match(pullAccountBody, /clearSyncBackoff\(\)/);
+	assert.match(pullAccountBody, /noteSyncBackoff\(err\)/);
+	assert.match(pushAccountBody, /clearSyncBackoff\(\)/);
+	assert.match(pushAccountBody, /noteSyncBackoff\(err\)/);
+
+	// Playback checkpoints must not start a vault request faster than PLAY_SAVE_MS without a user edit.
+	const podcastCheckpoint = app.slice(app.indexOf('function checkpoint('), app.indexOf('function loadVoice('));
+	assert.match(podcastCheckpoint, /shouldSyncPlayback\(lastSavedAt, now, force \|\| ended\)/);
+	const readCheckpointBody = app.slice(app.indexOf('function readCheckpoint('), app.indexOf('function paintReadPos('));
+	assert.match(readCheckpointBody, /shouldSyncPlayback\(readSpeak\.savedAt, now, force\)/);
+	assert.doesNotMatch(readCheckpointBody, /< 5000/);
+	const videoCheckpoint = ctrl.slice(ctrl.indexOf('function checkpointVideo('), ctrl.indexOf('function setVideoSpeed('));
+	assert.match(videoCheckpoint, /shouldSyncPlayback\(videoSpeak\.lastSyncedAt, now, force \|\| ended\)/);
 });
 
 test('a dead session reads as expired and the page drops it once', async () => {

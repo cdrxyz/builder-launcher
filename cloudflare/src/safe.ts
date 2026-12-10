@@ -161,10 +161,14 @@ export function s3EndpointOk(endpoint: string): boolean {
 	return Boolean(url);
 }
 
-export function jsonError(message: string, status = 400): Response {
+export function jsonError(message: string, status = 400, extraHeaders: Record<string, string> = {}): Response {
 	return new Response(JSON.stringify({ error: message }), {
 		status,
-		headers: { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' },
+		headers: {
+			'content-type': 'application/json; charset=utf-8',
+			'cache-control': 'no-store',
+			...extraHeaders,
+		},
 	});
 }
 

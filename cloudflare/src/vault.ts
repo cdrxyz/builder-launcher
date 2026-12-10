@@ -6,6 +6,16 @@ export type VaultEnv = { DB: D1Database; VAULT?: R2Bucket };
 
 /** Uncompressed JSON after dropping podcast show notes. R2 holds the blob. */
 export const MAX_DOC = 25_000_000;
+/**
+ * Per-user hourly vault ceilings (3600s window).
+ * Four playing clients at the 10s save cadence send at most ~1,440 PUTs/hour
+ * (4 * 360), leaving room for edit bursts and sync pulls under the cap while
+ * still stopping a no-delay request loop.
+ */
+export const VAULT_GET_MAX = 3600;
+export const VAULT_PUT_MAX = 2400;
+const VAULT_RATE_WINDOW_SEC = 60 * 60;
+const VAULT_RATE_LIMIT_MESSAGE = 'Sync is busy. It will retry.';
 /** Upper bound on raw HTTP PUT body before compacting to prevent unbounded allocation. */
 const MAX_VAULT_REQUEST_BYTES = MAX_DOC + 5_000_000;
 /** D1 row cap is 2 MB. Used only when R2 is not bound. */
@@ -36,12 +46,24 @@ export async function handleVault(request: Request, url: URL, env: VaultEnv): Pr
 	const user = await currentUser(request, env);
 	if (!user) return jsonError('Not signed in', 401);
 	if (request.method === 'GET') {
-		const limited = await rateLimit(env.DB, `vault-get:${user.id}`, 300, 60 * 60);
+		const limited = await rateLimit(
+			env.DB,
+			`vault-get:${user.id}`,
+			VAULT_GET_MAX,
+			VAULT_RATE_WINDOW_SEC,
+			VAULT_RATE_LIMIT_MESSAGE,
+		);
 		if (limited) return limited;
 		return getVault(env, user.id);
 	}
 	if (request.method === 'PUT') {
-		const limited = await rateLimit(env.DB, `vault-put:${user.id}`, 120, 60 * 60);
+		const limited = await rateLimit(
+			env.DB,
+			`vault-put:${user.id}`,
+			VAULT_PUT_MAX,
+			VAULT_RATE_WINDOW_SEC,
+			VAULT_RATE_LIMIT_MESSAGE,
+		);
 		if (limited) return limited;
 		return putVault(request, env, user.id);
 	}
