@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import { DatabaseSync } from 'node:sqlite';
-import { handleAuth, signupCodeOpens } from '../src/auth.ts';
+import { handleAuth, rateLimit, signupCodeOpens } from '../src/auth.ts';
 import { hashPassword, isValidEmail, isValidPassword, verifyPassword } from '../src/crypto.ts';
 import { canSubmitSignupCode } from '../../website/public/web/account.js';
 
@@ -154,6 +154,35 @@ test('login enforces per-email rate limit across distinct IPs', async () => {
 	});
 	const blocked = await handleAuth(blockedReq, new URL(blockedReq.url), env);
 	assert.equal(blocked.status, 429);
+});
+
+test('rateLimit blocks the call past max with retry-after >= 1 and keeps the default message', async () => {
+	const db = new DatabaseSync(':memory:');
+	db.exec(readFileSync(new URL('../schema.sql', import.meta.url), 'utf8'));
+	const conn = d1(db);
+
+	assert.equal(await rateLimit(conn, 'direct:bucket', 2, 120), null);
+	assert.equal(await rateLimit(conn, 'direct:bucket', 2, 120), null);
+	const blocked = await rateLimit(conn, 'direct:bucket', 2, 120);
+	assert.ok(blocked);
+	assert.equal(blocked.status, 429);
+	const retryAfter = Number(blocked.headers.get('retry-after'));
+	assert.ok(Number.isInteger(retryAfter) && retryAfter >= 1 && retryAfter <= 120, `unexpected retry-after: ${retryAfter}`);
+	const body = (await blocked.json()) as { error: string };
+	assert.equal(body.error, 'Too many attempts. Try again later.');
+
+	// Remaining seconds reflect elapsed window time and custom message overrides default.
+	db.prepare("INSERT INTO rate_limits (key, count, window_start) VALUES (?, ?, datetime('now', '-50 seconds'))").run(
+		'direct:custom',
+		2,
+	);
+	const custom = await rateLimit(conn, 'direct:custom', 2, 60, 'Sync is busy. It will retry.');
+	assert.ok(custom);
+	assert.equal(custom.status, 429);
+	const customRetry = Number(custom.headers.get('retry-after'));
+	assert.ok(Number.isInteger(customRetry) && customRetry >= 1 && customRetry <= 15, `unexpected retry-after: ${customRetry}`);
+	const customBody = (await custom.json()) as { error: string };
+	assert.equal(customBody.error, 'Sync is busy. It will retry.');
 });
 
 function jsonRequest(path, body) {

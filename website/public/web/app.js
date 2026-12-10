@@ -14,7 +14,15 @@ import {
 	VAULT_TIMEOUT_MS,
 } from './account.js';
 import { emptyDoc, joinDocs, keepFreshArticles, mergeDocs, slimDoc, stripAiCredentials, isQuotaError, writeSnapshot } from './merge.js';
-import { PLAY_SAVE_MS, WRITE_QUIET_MS, autoSyncDelay, settlePushedDoc, syncReadyAt } from './sync-quiet.js';
+import {
+	PLAY_SAVE_MS,
+	WRITE_QUIET_MS,
+	autoSyncDelay,
+	rateLimitBackoffUntil,
+	settlePushedDoc,
+	shouldSyncPlayback,
+	syncReadyAt,
+} from './sync-quiet.js';
 import {
 	TASK_COMPLETE_FADE_MS,
 	TASK_COMPLETE_HOLD_MS,
@@ -464,7 +472,8 @@ async function boot() {
 					hasSync: hasSync(),
 				})
 			) {
-				push({ quiet: true, skipHydrate: true, skipConfirm: true }).catch(() => {});
+				if (syncWaitMs() > 0) maybeSyncSave();
+				else push({ quiet: true, skipHydrate: true, skipConfirm: true }).catch(() => {});
 			}
 			mountOfflineBanner();
 		},
@@ -638,6 +647,7 @@ function saveAutoSync(id) {
 let syncTimer = 0;
 let saveTimer = 0;
 let editGen = 0;
+let syncBackoffUntil = 0;
 const syncHolds = [];
 
 function armAutoSync() {
@@ -657,8 +667,20 @@ function holdSync(kind) {
 	if (syncHolds.length > 12) syncHolds.shift();
 }
 
+function clearSyncBackoff() {
+	syncBackoffUntil = 0;
+}
+
+function noteSyncBackoff(err) {
+	const until = rateLimitBackoffUntil(Date.now(), err);
+	if (until > 0) {
+		syncBackoffUntil = Math.max(syncBackoffUntil, until);
+		if (state.dirty && state.autoSync === 'save') maybeSyncSave();
+	}
+}
+
 function syncWaitMs(now = Date.now()) {
-	return Math.max(0, syncReadyAt(now, syncHolds) - now);
+	return Math.max(0, syncReadyAt(now, syncHolds, syncBackoffUntil) - now);
 }
 
 function composing() {
@@ -682,15 +704,13 @@ function maybeSyncSave() {
 
 function flushAutoSync() {
 	saveTimer = 0;
-	if (!state.online) return;
+	if (!state.online || state.autoSync !== 'save' || !hasSync() || !state.dirty) return;
 	const wait = autoSyncDelay(syncWaitMs(), state.busy, composing());
 	if (wait > 0) {
 		saveTimer = setTimeout(flushAutoSync, wait);
 		return;
 	}
-	if (state.autoSync === 'save' && hasSync() && state.dirty) {
-		push({ quiet: true, skipHydrate: true, skipConfirm: true }).catch(() => {});
-	}
+	push({ quiet: true, skipHydrate: true, skipConfirm: true }).catch(() => {});
 }
 
 function finishSyncPaint() {
@@ -761,6 +781,7 @@ function clearLocalSnapshot() {
 		videoSpeak.pendingSeekSec = 0;
 		videoSpeak.lastSavedAt = 0;
 		videoSpeak.lastSavedPos = -1;
+		videoSpeak.lastSyncedAt = 0;
 		syncFloatingVideo();
 	} catch {
 		/* module media players not initialized yet */
@@ -768,6 +789,7 @@ function clearLocalSnapshot() {
 	state.doc = null;
 	state.dirty = false;
 	state.lastSyncError = '';
+	clearSyncBackoff();
 	state.revision = 0;
 	state.hits = [];
 	state.quotes = {};
@@ -937,6 +959,10 @@ function runQueuedSync() {
 	const next = queuedSync;
 	queuedSync = null;
 	if (!next) return;
+	if (next.opts?.quiet && syncBackoffUntil > Date.now()) {
+		if (state.dirty) maybeSyncSave();
+		return;
+	}
 	if (next.kind === 'push') push({ ...next.opts, skipConfirm: true }).catch(() => {});
 	else pull(next.opts).catch(() => {});
 }
@@ -961,6 +987,7 @@ async function pull(opts = {}) {
 			const remote = JSON.parse(decodeUtf8(plain));
 			const cat = await loadCatalog();
 			state.doc = restoreCatalog(opts.overwrite ? remote : joinDocs(state.doc, remote), cat);
+			clearSyncBackoff();
 			if (editGen === gen) state.dirty = false;
 			else maybeSyncSave();
 			state.lastSyncError = '';
@@ -970,6 +997,7 @@ async function pull(opts = {}) {
 			state.status = saved === false ? statusFromError({ name: 'QuotaExceededError' }) : pulledLabel(state.doc);
 			if (!opts.skipHydrate) hydrateMedia().catch(() => {});
 		} catch (err) {
+			noteSyncBackoff(err);
 			state.lastSyncError = statusFromError(err);
 			if (!opts.quiet) state.status = state.lastSyncError;
 		} finally {
@@ -1016,6 +1044,7 @@ async function pullAccount(opts = {}) {
 				});
 				if (!pushed) throw new Error('Could not upload merged snapshot.');
 			}
+			clearSyncBackoff();
 			if (editGen === gen) state.dirty = false;
 			else maybeSyncSave();
 			state.lastSyncError = '';
@@ -1023,6 +1052,7 @@ async function pullAccount(opts = {}) {
 			state.status = saved === false ? statusFromError({ name: 'QuotaExceededError' }) : pulledLabel(state.doc);
 			if (!opts.skipHydrate) hydrateMedia().catch(() => {});
 		} catch (err) {
+			noteSyncBackoff(err);
 			state.lastSyncError = statusFromError(err);
 			if (!opts.quiet) state.status = state.lastSyncError;
 		} finally {
@@ -1064,10 +1094,12 @@ async function push(opts = {}) {
 		try {
 			const blob = await encrypt(encodeUtf8(JSON.stringify(outgoingDoc(next))), state.creds.encryptionKey);
 			await s3Put({ ...state.creds, authToken: state.account?.token || '' }, blob);
+			clearSyncBackoff();
 			applyPushed(next, next, startedAt, gen);
 			state.lastSyncError = '';
 			state.status = `Pushed ${new Date(state.doc.exportedAt).toLocaleString()}`;
 		} catch (err) {
+			noteSyncBackoff(err);
 			state.lastSyncError = statusFromError(err);
 			if (!opts.quiet) state.status = state.lastSyncError;
 		} finally {
@@ -1103,6 +1135,7 @@ async function pushAccount(opts = {}) {
 				body: { document: outgoingDoc(next) },
 				timeout: VAULT_TIMEOUT_MS,
 			});
+			clearSyncBackoff();
 			applyPushed(next, remote.document || next, startedAt, gen);
 			state.revision = remote.revision || state.revision;
 			if (state.account?.email) saveLocalOwner(state.account.email);
@@ -1111,6 +1144,7 @@ async function pushAccount(opts = {}) {
 			if (!opts.skipHydrate) hydrateMedia().catch(() => {});
 			return true;
 		} catch (err) {
+			noteSyncBackoff(err);
 			state.lastSyncError = statusFromError(err);
 			if (opts.rethrow) throw err;
 			if (!opts.quiet) state.status = state.lastSyncError;
@@ -3529,7 +3563,7 @@ function checkpoint(force, ended = false) {
 	if (audio.readyState < 1 && pos === 0 && (prev?.positionMs || 0) > 0 && !ended) return;
 	const dur = Number.isFinite(audio.duration) && audio.duration > 0 ? Math.floor(audio.duration * 1000) : 0;
 	const now = Date.now();
-	if (!force && now - lastSavedAt < PLAY_SAVE_MS && Math.abs(pos - lastSavedPos) < PLAY_SAVE_MS) return;
+	if (!shouldSyncPlayback(lastSavedAt, now, force || ended)) return;
 	lastSavedAt = now;
 	lastSavedPos = pos;
 	const next = {
@@ -3967,7 +4001,7 @@ function readStop(save) {
 function readCheckpoint(force) {
 	if (!readSpeak.id || !state.doc) return;
 	const now = Date.now();
-	if (!force && now - (readSpeak.savedAt || 0) < 5000) return;
+	if (!shouldSyncPlayback(readSpeak.savedAt, now, force)) return;
 	readSpeak.savedAt = now;
 	const bag = readsOf(state.doc);
 	const next = { articleId: readSpeak.id, positionMs: readSpeak.positionMs, updatedAt: now };

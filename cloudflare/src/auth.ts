@@ -256,20 +256,43 @@ function jsonOk(body: unknown): Response {
 	});
 }
 
-export async function rateLimit(db: D1Database, key: string, max: number, windowSec: number): Promise<Response | null> {
-	const cutoff = `-${Math.max(1, Math.floor(windowSec))} seconds`;
+const DEFAULT_RATE_LIMIT_MESSAGE = 'Too many attempts. Try again later.';
+
+function parseSqliteUtcMs(value: string | null | undefined): number {
+	const raw = String(value || '').trim();
+	if (!raw) return Number.NaN;
+	if (/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/.test(raw)) {
+		return Date.parse(`${raw.replace(' ', 'T')}Z`);
+	}
+	return Date.parse(raw);
+}
+
+export async function rateLimit(
+	db: D1Database,
+	key: string,
+	max: number,
+	windowSec: number,
+	message = DEFAULT_RATE_LIMIT_MESSAGE,
+): Promise<Response | null> {
+	const winSec = Math.max(1, Math.floor(windowSec));
+	const cutoff = `-${winSec} seconds`;
 	const row = await db
 		.prepare(
 			`INSERT INTO rate_limits (key, count, window_start) VALUES (?, 1, datetime('now'))
 			 ON CONFLICT(key) DO UPDATE SET
 			   count = CASE WHEN rate_limits.window_start <= datetime('now', ?) THEN 1 ELSE rate_limits.count + 1 END,
 			   window_start = CASE WHEN rate_limits.window_start <= datetime('now', ?) THEN datetime('now') ELSE rate_limits.window_start END
-			 RETURNING count`,
+			 RETURNING count, window_start`,
 		)
 		.bind(key, cutoff, cutoff)
-		.first<{ count: number }>();
+		.first<{ count: number; window_start: string }>();
 	if (row && row.count > max) {
-		return jsonError('Too many attempts. Try again later.', 429);
+		const startMs = parseSqliteUtcMs(row.window_start);
+		const leftSec = Number.isFinite(startMs)
+			? Math.ceil((startMs + winSec * 1000 - Date.now()) / 1000)
+			: winSec;
+		const retryAfter = Math.max(1, Math.min(winSec, leftSec));
+		return jsonError(message || DEFAULT_RATE_LIMIT_MESSAGE, 429, { 'retry-after': String(retryAfter) });
 	}
 	return null;
 }

@@ -26,6 +26,9 @@ export function isAbortError(err) {
 	return name === 'AbortError' || name === 'TimeoutError';
 }
 
+export const SYNC_BUSY_MESSAGE = 'Sync is busy. It will retry.';
+const RATE_LIMIT_MESSAGE = 'Too many attempts. Try again later.';
+
 /**
  * The status line never shows a raw browser exception. An abort is Safari's
  * way of saying a backgrounded fetch or IndexedDB transaction gave up; the
@@ -34,8 +37,12 @@ export function isAbortError(err) {
  */
 export function syncStatusFromError(err) {
 	if (isAbortError(err)) return 'Interrupted. It will retry on its own.';
-	if (err?.message === 'Not signed in') return 'Session expired. Sign in again.';
-	return err?.message || String(err);
+	const message = typeof err === 'string' ? err : err?.message;
+	if (message === 'Not signed in') return 'Session expired. Sign in again.';
+	if (err?.status === 429 || message === RATE_LIMIT_MESSAGE || message === SYNC_BUSY_MESSAGE) {
+		return SYNC_BUSY_MESSAGE;
+	}
+	return message || String(err);
 }
 
 /** Login fields must look like a real account form so iCloud/Bitwarden/Google offer a fill. */
@@ -154,6 +161,27 @@ export async function apiFetch(path, { method = 'GET', headers = {}, body, token
 	return res;
 }
 
+export function parseRetryAfterSec(value, now = Date.now()) {
+	if (value == null) return null;
+	const raw = String(value).trim();
+	if (!raw) return null;
+	const secs = Number(raw);
+	if (Number.isFinite(secs)) return secs >= 0 ? secs : null;
+	if (/[a-z]{3}/i.test(raw)) {
+		const at = Date.parse(raw);
+		if (Number.isFinite(at)) return Math.max(0, Math.ceil((at - now) / 1000));
+	}
+	return null;
+}
+
+function httpError(message, res) {
+	const err = new Error(message);
+	err.status = res.status;
+	const retryAfterSec = parseRetryAfterSec(res.headers?.get?.('retry-after'));
+	if (retryAfterSec != null) err.retryAfterSec = retryAfterSec;
+	return err;
+}
+
 export async function apiJson(path, { method = 'GET', body, token, timeout = API_TIMEOUT_MS, allowRefresh = true } = {}) {
 	const headers = { accept: 'application/json' };
 	if (body !== undefined) headers['content-type'] = 'application/json';
@@ -177,14 +205,14 @@ export async function apiJson(path, { method = 'GET', body, token, timeout = API
 	try {
 		data = text ? JSON.parse(text) : null;
 	} catch {
-		throw new Error(text.slice(0, 180) || `HTTP ${res.status}`);
+		throw httpError(text.slice(0, 180) || `HTTP ${res.status}`, res);
 	}
 	if (!res.ok) {
 		if (res.status === 401 && allowRefresh && accountRefresher && path !== '/api/auth/refresh') {
 			const next = await accountRefresher();
 			if (next) return apiJson(path, { method, body, token: next, timeout, allowRefresh: false });
 		}
-		throw new Error(data?.error || `HTTP ${res.status}`);
+		throw httpError(data?.error || `HTTP ${res.status}`, res);
 	}
 	return data;
 }
