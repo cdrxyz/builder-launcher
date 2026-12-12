@@ -1,6 +1,7 @@
 export const MAX_S3_BYTES = 4_000_000;
 export const MAX_FEED_BYTES = 10_000_000;
 export const UPSTREAM_TIMEOUT_MS = 12_000;
+export const FEED_TIMEOUT_MS = 20_000;
 export const USER_AGENT = 'Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 BuilderLauncher';
 
 function isBlockedHost(rawHost: string): boolean {
@@ -132,6 +133,45 @@ export async function readBoundedBytes(msg: Response | Request, maxBytes: number
 		offset += chunk.byteLength;
 	}
 	return out;
+}
+
+export async function readBoundedPrefix(
+	msg: Response | Request,
+	maxBytes: number,
+): Promise<{ bytes: Uint8Array; truncated: boolean }> {
+	if (!msg.body) return { bytes: new Uint8Array(0), truncated: false };
+	const reader = msg.body.getReader();
+	const chunks: Uint8Array[] = [];
+	let total = 0;
+	let truncated = false;
+	try {
+		while (true) {
+			const { done, value } = await reader.read();
+			if (done) break;
+			if (!value || !value.byteLength) continue;
+			if (total + value.byteLength > maxBytes) {
+				const remaining = maxBytes - total;
+				if (remaining > 0) {
+					chunks.push(value.subarray(0, remaining));
+					total += remaining;
+				}
+				truncated = true;
+				try { await reader.cancel(); } catch { /* ignore */ }
+				break;
+			}
+			chunks.push(value);
+			total += value.byteLength;
+		}
+	} finally {
+		reader.releaseLock();
+	}
+	const out = new Uint8Array(total);
+	let offset = 0;
+	for (const chunk of chunks) {
+		out.set(chunk, offset);
+		offset += chunk.byteLength;
+	}
+	return { bytes: out, truncated };
 }
 
 export async function readBoundedText(res: Response, maxBytes: number): Promise<string | null> {

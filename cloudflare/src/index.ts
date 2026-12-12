@@ -1,6 +1,7 @@
 import { objectUrl, regionFor, sign } from '../../website/public/web/s3.js';
 import { cleanupDatabase, clientIp, currentUser, handleAuth, rateLimit } from './auth.ts';
 import {
+	FEED_TIMEOUT_MS,
 	isFyydHost,
 	isOpenMeteoHost,
 	isSafeHttpsUrl,
@@ -10,6 +11,7 @@ import {
 	MAX_FEED_BYTES,
 	MAX_S3_BYTES,
 	readBoundedBytes,
+	readBoundedPrefix,
 	readBoundedText,
 	safeFetch,
 	UPSTREAM_TIMEOUT_MS,
@@ -18,7 +20,7 @@ import {
 	USER_AGENT,
 } from './safe.ts';
 import { FEED_CACHE_CONTROL } from '../../website/public/web/media.js';
-import { fyydToItunes } from './podcasts.ts';
+import { fyydToItunes, trimOversizedFeed } from './podcasts.ts';
 import { extractArticle, fetchUrl, nextFetchUrl } from '../../website/public/web/reads.js';
 import { handleAi } from './ai.ts';
 import { handleArticleAudio, refreshSpeechSession } from './article-audio.ts';
@@ -440,17 +442,28 @@ async function fetchFeed(raw: string, request: Request, ctx: ExecutionContext): 
 			url.toString(),
 			{
 				headers: { 'user-agent': USER_AGENT, accept: 'application/rss+xml, application/xml, text/xml, */*' },
-				signal: AbortSignal.timeout(UPSTREAM_TIMEOUT_MS),
+				signal: AbortSignal.timeout(FEED_TIMEOUT_MS),
 			},
 			isSafePublicUrl,
 			5,
 		);
-		const buf = await readBoundedBytes(res, MAX_FEED_BYTES);
-		if (!buf) return textError('Feed too large', 413);
-		if (!res.ok) return textError(`Feed HTTP ${res.status}`, 502);
-		const response = new Response(buf, {
-			headers: { 'content-type': 'application/xml; charset=utf-8', 'cache-control': FEED_CACHE_CONTROL },
-		});
+		if (!res.ok) {
+			try { await res.body?.cancel(); } catch { /* ignore */ }
+			return textError(`Feed HTTP ${res.status}`, 502);
+		}
+		const { bytes, truncated } = await readBoundedPrefix(res, MAX_FEED_BYTES);
+		let body: Uint8Array = bytes;
+		const headers: Record<string, string> = {
+			'content-type': 'application/xml; charset=utf-8',
+			'cache-control': FEED_CACHE_CONTROL,
+		};
+		if (truncated) {
+			const trimmed = trimOversizedFeed(bytes);
+			if (!trimmed) return textError('Feed too large', 413);
+			body = trimmed;
+			headers['x-feed-truncated'] = '1';
+		}
+		const response = new Response(body, { headers });
 		if (cache) ctx.waitUntil(cache.put(cacheKey, response.clone()).catch(() => {}));
 		return response;
 	} catch (err) {
