@@ -274,6 +274,7 @@ test('articles fall back to the social crawler and the Wayback Machine when bloc
 	const ctx = { waitUntil() {} } as unknown as ExecutionContext;
 	const page = 'https://www.example.com/story';
 	const lookup = `https://web.archive.org/web/2/${page}`;
+	const cdx = `https://web.archive.org/cdx/search/cdx?url=${encodeURIComponent('www.example.com/story')}&output=json&filter=statuscode:200&filter=mimetype:text/html&limit=-3`;
 	const snapshot = `https://web.archive.org/web/20260101000000/${page}`;
 	const fullHtml =
 		'<!doctype html><html><head><meta property="og:title" content="Full Story">' +
@@ -341,7 +342,34 @@ test('articles fall back to the social crawler and the Wayback Machine when bloc
 		assert.equal(body.url, page);
 		assert.match(body.text, /The full body of the story/);
 		assert.doesNotMatch(body.text, /Wayback toolbar chrome|Subscribe to continue/);
-		assert.deepEqual(calls, [page, page, lookup, snapshot]);
+		assert.deepEqual(calls, [page, page, cdx, lookup, snapshot]);
+
+		// CDX picks the newest usable capture when the latest snapshot is a challenge page.
+		const olderSnapshot = `https://web.archive.org/web/20250601000000/${page}`;
+		const challengeHtml =
+			'<!doctype html><html><head><title>Please hold a moment… – Example</title></head>' +
+			'<body><p>We are just confirming your site connection is secure.</p></body></html>';
+		const cdxRows = JSON.stringify([
+			['urlkey', 'timestamp', 'original', 'mimetype', 'statuscode', 'digest', 'length'],
+			['com,example)/story', '20250601000000', page, 'text/html', '200', 'A', '100'],
+			['com,example)/story', '20260101000000', page, 'text/html', '200', 'B', '100'],
+		]);
+		calls = [];
+		globalThis.fetch = (async (input: RequestInfo | URL) => {
+			const url = String(input);
+			calls.push(url);
+			if (url === page) return new Response('blocked', { status: 403 });
+			if (url === cdx) return new Response(cdxRows, { status: 200, headers: { 'content-type': 'application/json' } });
+			if (url === snapshot) return htmlResponse(challengeHtml);
+			if (url === olderSnapshot) return htmlResponse(snapshotHtml);
+			return new Response('not found', { status: 404 });
+		}) as typeof fetch;
+		res = await ask();
+		assert.equal(res.status, 200);
+		body = (await res.json()) as { url: string; text: string };
+		assert.equal(body.url, page);
+		assert.match(body.text, /The full body of the story/);
+		assert.deepEqual(calls, [page, page, cdx, snapshot, olderSnapshot]);
 
 		// No snapshot anywhere keeps the original block error.
 		globalThis.fetch = (async (input: RequestInfo | URL) => {

@@ -129,6 +129,47 @@ class ReadsTest {
     }
 
     @Test
+    fun cdxSnapshotSelectionAndTextCeiling() {
+        assertEquals(60_000, Reads.MAX_TEXT)
+        assertEquals(
+            "https://web.archive.org/cdx/search/cdx?url=www.theatlantic.com%2Fmagazine%2Farchive%2F2025%2F02%2Famerican-loneliness-personality-politics%2F681091%2F&output=json&filter=statuscode:200&filter=mimetype:text/html&limit=-3",
+            Reads.waybackCdxUrl("https://www.theatlantic.com/magazine/archive/2025/02/american-loneliness-personality-politics/681091/"),
+        )
+        assertNull(Reads.waybackCdxUrl("not a url"))
+        val rows = """
+            [["urlkey","timestamp","original","mimetype","statuscode","digest","length"],
+             ["com,theatlantic)/story","20250108131713","https://www.theatlantic.com/story/","text/html","200","A","1"],
+             ["com,theatlantic)/story","20261104152620","https://www.theatlantic.com/story/","text/html","200","B","1"]]
+        """.trimIndent()
+        assertEquals(
+            listOf(
+                "https://web.archive.org/web/20261104152620/https://www.theatlantic.com/story/",
+                "https://web.archive.org/web/20250108131713/https://www.theatlantic.com/story/",
+            ),
+            Reads.waybackSnapshotsFromCdx(rows),
+        )
+        assertEquals(emptyList<String>(), Reads.waybackSnapshotsFromCdx("not json"))
+        assertEquals(emptyList<String>(), Reads.waybackSnapshotsFromCdx("[]"))
+        assertEquals(
+            emptyList<String>(),
+            Reads.waybackSnapshotsFromCdx("""[["timestamp","original"],["bad","https://e/"]]"""),
+        )
+        assertTrue(
+            ArticleExtract.looksBlocked(
+                "",
+                "We are just confirming your site connection is secure.",
+                "Please hold a moment… – The Atlantic",
+            ),
+        )
+        assertTrue(ArticleExtract.looksBlocked("", "Checking if the site connection is secure. Enable cookies.", "Example"))
+        val longHtml =
+            "<html><head><meta property=\"og:title\" content=\"Long Read\"></head><body><article><p>" +
+                "word ".repeat(13_000) + "</p></article></body></html>"
+        val long = ArticleExtract.extract(longHtml, "https://example.com/long")
+        assertEquals(60_000, long!!.text.length)
+    }
+
+    @Test
     fun durationAndIndex() {
         val words = (1..160).joinToString(" ") { "word" }
         assertEquals(60_000L, Reads.durationMs(words))

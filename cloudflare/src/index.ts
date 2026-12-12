@@ -27,6 +27,8 @@ import {
 	nextFetchUrl,
 	SOCIAL_CRAWLER_UA,
 	waybackLookupUrl,
+	waybackCdxUrl,
+	waybackSnapshotsFromCdx,
 	isWaybackSnapshotUrl,
 	looksBlocked,
 	looksPaywalled,
@@ -428,20 +430,48 @@ async function fetchArticleHtml(start: string, ua: string): Promise<ArticleHtml>
 	return { error: 'Too many redirects', status: 502 };
 }
 
+type ArticleAttempt = { url: string; ua: string; archive: boolean };
+
+async function waybackAttempts(start: string): Promise<ArticleAttempt[]> {
+	const out: ArticleAttempt[] = [];
+	const cdx = waybackCdxUrl(start);
+	if (cdx) {
+		try {
+			const res = await fetch(cdx, {
+				headers: { 'user-agent': USER_AGENT, accept: 'application/json' },
+				signal: AbortSignal.timeout(UPSTREAM_TIMEOUT_MS),
+			});
+			if (res.ok) {
+				const buf = await readBoundedBytes(res, 200_000);
+				if (buf) {
+					for (const url of waybackSnapshotsFromCdx(new TextDecoder().decode(buf))) {
+						out.push({ url, ua: USER_AGENT, archive: true });
+					}
+				}
+			} else {
+				try { await res.body?.cancel(); } catch { /* ignore */ }
+			}
+		} catch { /* CDX is best-effort; fall back to the newest-snapshot lookup */ }
+	}
+	const lookup = waybackLookupUrl(start);
+	if (lookup) out.push({ url: lookup, ua: USER_AGENT, archive: true });
+	return out.slice(0, 4);
+}
+
+async function* articleAttempts(start: string): AsyncGenerator<ArticleAttempt> {
+	yield { url: start, ua: USER_AGENT, archive: false };
+	yield { url: start, ua: SOCIAL_CRAWLER_UA, archive: false };
+	for (const attempt of await waybackAttempts(start)) yield attempt;
+}
+
 async function fetchArticle(raw: string): Promise<Response> {
 	const start = fetchUrl(raw);
 	if (!start) return jsonError('Article URL must be http or https on a public host');
-	const wayback = waybackLookupUrl(start);
-	const attempts = [
-		{ url: start, ua: USER_AGENT, archive: false },
-		{ url: start, ua: SOCIAL_CRAWLER_UA, archive: false },
-		...(wayback ? [{ url: wayback, ua: USER_AGENT, archive: true }] : []),
-	];
 	let firstError: { error: string; status: number } | null = null;
 	let teaser: { url: string; title: string; publication: string; text: string } | null = null;
 	let canonical = start;
 	try {
-		for (const attempt of attempts) {
+		for await (const attempt of articleAttempts(start)) {
 			const res = await fetchArticleHtml(attempt.url, attempt.ua);
 			if ('error' in res) {
 				if (res.error === 'That link is not an article' || res.error === 'Article too large') {

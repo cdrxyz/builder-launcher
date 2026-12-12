@@ -37,7 +37,7 @@ object ArticleExtract {
     }
 
     private val BLOCK_TITLE_START = Regex(
-        """^(?:404|403|error|not found|access denied|attention required|just a moment|wayback machine)\b""",
+        """^(?:404|403|error|not found|access denied|attention required|just a moment|please hold a moment|wayback machine)\b""",
         RegexOption.IGNORE_CASE,
     )
     private val BLOCK_TITLE_ANY = Regex(
@@ -51,10 +51,13 @@ object ArticleExtract {
         "access denied",
         "access has been blocked",
         "just a moment",
+        "please hold a moment",
         "attention required",
         "verify you are human",
         "are you a robot",
         "checking your browser",
+        "confirming your site connection",
+        "checking if the site connection is secure",
         "captcha",
         "page not found",
         "404 not found",

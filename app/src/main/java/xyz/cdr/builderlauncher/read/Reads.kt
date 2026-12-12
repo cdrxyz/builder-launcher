@@ -1,9 +1,15 @@
 package xyz.cdr.builderlauncher.read
 
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonPrimitive
 import xyz.cdr.builderlauncher.podcasts.PodcastShow
 import xyz.cdr.builderlauncher.podcasts.Podcasts
 import java.net.URI
+import java.net.URLEncoder
 import java.util.Locale
 
 @Serializable
@@ -57,7 +63,7 @@ object Reads {
     const val SPEECH_START_BYTES = 16_000
     const val NOT_A_URL = "Paste a URL."
     const val MAX_ARTICLES = 100
-    const val MAX_TEXT = 40_000
+    const val MAX_TEXT = 60_000
     const val SOCIAL_CRAWLER_UA = "facebookexternalhit/1.1 (+http://www.facebook.com/externalhit_uatext.php)"
     const val WPM = 160
     const val SKIP_MS = 15_000L
@@ -155,6 +161,31 @@ object Reads {
         val uri = runCatching { URI(raw) }.getOrNull() ?: return false
         if (uri.host?.lowercase(Locale.ROOT) != "web.archive.org") return false
         return Regex("^/web/\\d{6,14}/").containsMatchIn(uri.rawPath ?: "")
+    }
+
+    fun waybackCdxUrl(raw: String): String? {
+        val uri = publicUri(raw) ?: return null
+        val key = uri.host + (uri.rawPath ?: "") + (uri.rawQuery?.let { "?$it" } ?: "")
+        val encoded = URLEncoder.encode(key, "UTF-8")
+        return "https://web.archive.org/cdx/search/cdx?url=$encoded&output=json&filter=statuscode:200&filter=mimetype:text/html&limit=-3"
+    }
+
+    fun waybackSnapshotsFromCdx(raw: String): List<String> {
+        val rows = runCatching { Json.parseToJsonElement(raw).jsonArray }.getOrNull() ?: return emptyList()
+        if (rows.size < 2) return emptyList()
+        val header = rows[0] as? JsonArray ?: return emptyList()
+        val tsCol = header.indexOfFirst { it.jsonPrimitive.contentOrNull == "timestamp" }
+        val origCol = header.indexOfFirst { it.jsonPrimitive.contentOrNull == "original" }
+        if (tsCol < 0 || origCol < 0) return emptyList()
+        val out = mutableListOf<String>()
+        for (i in 1 until rows.size) {
+            val row = rows[i] as? JsonArray ?: continue
+            val ts = row.getOrNull(tsCol)?.jsonPrimitive?.contentOrNull.orEmpty()
+            val original = row.getOrNull(origCol)?.jsonPrimitive?.contentOrNull.orEmpty()
+            if (!Regex("^\\d{14}$").matches(ts) || !original.startsWith("http")) continue
+            out.add("https://web.archive.org/web/$ts/$original")
+        }
+        return out.reversed()
     }
 
     private fun assemble(raw: String, stripSlash: Boolean): String? {

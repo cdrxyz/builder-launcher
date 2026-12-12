@@ -119,30 +119,31 @@ class ReadsRepository(
         val canonical = Reads.normalizeUrl(raw) ?: return@withContext null
         val id = Reads.articleId(canonical) ?: return@withContext null
         val start = Reads.fetchUrl(raw) ?: return@withContext null
-        val wayback = Reads.waybackLookupUrl(start)
-        val attempts = buildList {
-            add(Triple(start, USER_AGENT, false))
-            add(Triple(start, Reads.SOCIAL_CRAWLER_UA, false))
-            if (wayback != null) add(Triple(wayback, USER_AGENT, true))
-        }
         var teaser: ArticleExtract.Article? = null
-        for ((target, ua, archive) in attempts) {
-            val downloaded = download(target, ua) ?: continue
-            if (archive && !Reads.isWaybackSnapshotUrl(downloaded.url)) continue
+        fun consider(downloaded: Downloaded, archive: Boolean): ReadArticle? {
+            if (archive && !Reads.isWaybackSnapshotUrl(downloaded.url)) return null
             val html = if (archive) ArticleExtract.stripArchiveChrome(downloaded.html) else downloaded.html
-            val extracted = ArticleExtract.extract(html, if (archive) start else downloaded.url) ?: continue
-            if (ArticleExtract.looksBlocked(html, extracted.text, extracted.title)) continue
+            val extracted = ArticleExtract.extract(html, if (archive) start else downloaded.url) ?: return null
+            if (ArticleExtract.looksBlocked(html, extracted.text, extracted.title)) return null
             if (ArticleExtract.looksPaywalled(html, extracted.text)) {
                 if (teaser == null) teaser = extracted
-                continue
+                return null
             }
-            return@withContext ReadArticle(
+            return ReadArticle(
                 id = id,
                 url = canonical,
                 title = extracted.title,
                 publication = extracted.publication,
                 text = extracted.text,
             )
+        }
+        for ((target, ua) in listOf(start to USER_AGENT, start to Reads.SOCIAL_CRAWLER_UA)) {
+            val downloaded = download(target, ua) ?: continue
+            consider(downloaded, archive = false)?.let { return@withContext it }
+        }
+        for (target in waybackCandidates(start)) {
+            val downloaded = download(target, USER_AGENT) ?: continue
+            consider(downloaded, archive = true)?.let { return@withContext it }
         }
         val kept = teaser ?: return@withContext null
         ReadArticle(
@@ -152,6 +153,17 @@ class ReadsRepository(
             publication = kept.publication,
             text = kept.text,
         )
+    }
+
+    private fun waybackCandidates(start: String): List<String> {
+        val out = mutableListOf<String>()
+        val cdx = Reads.waybackCdxUrl(start)
+        if (cdx != null) {
+            val downloaded = runCatching { download(cdx, USER_AGENT) }.getOrNull()
+            if (downloaded != null) out.addAll(Reads.waybackSnapshotsFromCdx(downloaded.html))
+        }
+        Reads.waybackLookupUrl(start)?.let { out.add(it) }
+        return out.take(4)
     }
 
     private data class Downloaded(val html: String, val url: String)

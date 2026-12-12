@@ -609,3 +609,41 @@ test('putAudio returns cache-control: no-store even when already ready', async (
 	assert.equal(res?.headers.get('cache-control'), 'no-store');
 	assert.ok(text.length > 0);
 });
+
+test('putAudio accepts article text up to the 60k store ceiling and rejects beyond it', async () => {
+	const { db, token } = await setupAuthedDb();
+	const vault = fakeVault();
+	const origFetch = globalThis.fetch;
+	const longText = 'The quick brown fox jumps over the lazy dog. '.repeat(1400).slice(0, 60_000);
+	globalThis.fetch = (async (_input: RequestInfo | URL, init?: RequestInit) => {
+		const body = String(init?.body || '');
+		if (body.includes('Prepare article text')) {
+			return new Response(longText, { status: 200, headers: { 'content-type': 'text/plain' } });
+		}
+		return new Response(new Uint8Array(128), {
+			status: 200,
+			headers: { 'content-type': 'audio/mpeg' },
+		});
+	}) as typeof fetch;
+	try {
+		const post = (text: string) =>
+			new Request('https://builder.cdr.xyz/api/articles/audio', {
+				method: 'POST',
+				headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
+				body: JSON.stringify({ id: 'r0123456789abcdef', text, voice: 'leo', index: 0 }),
+			});
+		const okReq = post(longText);
+		const okRes = await handleArticleAudio(okReq, new URL(okReq.url), { DB: db, VAULT: vault, XAI_API_KEY: 'xai-key' });
+		assert.equal(okRes?.status, 200);
+		const tooLongReq = post(longText + 'x');
+		const tooLongRes = await handleArticleAudio(tooLongReq, new URL(tooLongReq.url), {
+			DB: db,
+			VAULT: vault,
+			XAI_API_KEY: 'xai-key',
+		});
+		assert.equal(tooLongRes?.status, 400);
+		assert.deepEqual(await tooLongRes?.json(), { error: 'Nothing to speak' });
+	} finally {
+		globalThis.fetch = origFetch;
+	}
+});

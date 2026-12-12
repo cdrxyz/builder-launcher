@@ -226,7 +226,7 @@ async function spokenText(text: string, bearer: string): Promise<{ text: string;
 						role: 'system',
 						content: 'Prepare article text for speech. Remove advertisements, sponsorships, newsletter plugs, and URLs. Keep the article wording and order. Do not summarize. Return only the spoken text.',
 					},
-					{ role: 'user', content: plain.slice(0, 40_000) },
+					{ role: 'user', content: plain.slice(0, 60_000) },
 				],
 			}),
 			signal: AbortSignal.timeout(60_000),
@@ -326,7 +326,7 @@ async function putAudio(request: Request, env: AudioEnv, userId: string): Promis
 	const supplied = speechBearer('', body.bearer);
 	const voice = voiceId(body.voice);
 	if (!ARTICLE_ID.test(articleId)) return jsonError('Article not found', 404);
-	if (!text || text.length > 40_000) return jsonError('Nothing to speak');
+	if (!text || text.length > 60_000) return jsonError('Nothing to speak');
 	const vault = env.VAULT;
 	if (!vault) return jsonError('Audio storage is not configured', 503);
 	const hasAnyCred =

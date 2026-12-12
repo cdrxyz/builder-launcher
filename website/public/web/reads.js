@@ -1,7 +1,7 @@
 import { formatPosition } from './media.js';
 
 export const MAX_ARTICLES = 100;
-export const MAX_TEXT = 40_000;
+export const MAX_TEXT = 60_000;
 export const WPM = 160;
 const FNV_OFFSET = 0xcbf29ce484222325n;
 const FNV_PRIME = 0x100000001b3n;
@@ -411,6 +411,37 @@ export function waybackLookupUrl(pageUrl) {
 	return url ? `https://web.archive.org/web/2/${url}` : null;
 }
 
+// The newest snapshot is sometimes a captured bot-challenge or paywall page,
+// so ask the CDX index for the newest captures that answered 200 as HTML.
+export function waybackCdxUrl(pageUrl) {
+	const url = publicUrl(pageUrl);
+	if (!url) return null;
+	const key = `${url.hostname}${url.pathname}${url.search}`;
+	return `https://web.archive.org/cdx/search/cdx?url=${encodeURIComponent(key)}&output=json&filter=statuscode:200&filter=mimetype:text/html&limit=-3`;
+}
+
+export function waybackSnapshotsFromCdx(raw) {
+	let rows;
+	try {
+		rows = JSON.parse(String(raw || ''));
+	} catch {
+		return [];
+	}
+	if (!Array.isArray(rows) || rows.length < 2 || !Array.isArray(rows[0])) return [];
+	const tsCol = rows[0].indexOf('timestamp');
+	const origCol = rows[0].indexOf('original');
+	if (tsCol < 0 || origCol < 0) return [];
+	const out = [];
+	for (const row of rows.slice(1)) {
+		if (!Array.isArray(row)) continue;
+		const ts = String(row[tsCol] || '');
+		const original = String(row[origCol] || '');
+		if (!/^\d{14}$/.test(ts) || !/^https?:\/\//.test(original)) continue;
+		out.push(`https://web.archive.org/web/${ts}/${original}`);
+	}
+	return out.reverse();
+}
+
 export function isWaybackSnapshotUrl(raw) {
 	let url;
 	try {
@@ -421,7 +452,7 @@ export function isWaybackSnapshotUrl(raw) {
 	return url.hostname === 'web.archive.org' && /^\/web\/\d{6,14}\//.test(url.pathname);
 }
 
-const BLOCK_TITLE_START = /^(?:404|403|error|not found|access denied|attention required|just a moment|wayback machine)\b/i;
+const BLOCK_TITLE_START = /^(?:404|403|error|not found|access denied|attention required|just a moment|please hold a moment|wayback machine)\b/i;
 const BLOCK_TITLE_ANY = /\b(?:not found|page not found|access denied|access has been blocked)\b/i;
 const BLOCK_HEAD = /cf-chl|challenge-platform|px-captcha|please enable js/i;
 const BLOCK_PHRASES = [
@@ -430,10 +461,13 @@ const BLOCK_PHRASES = [
 	'access denied',
 	'access has been blocked',
 	'just a moment',
+	'please hold a moment',
 	'attention required',
 	'verify you are human',
 	'are you a robot',
 	'checking your browser',
+	'confirming your site connection',
+	'checking if the site connection is secure',
 	'captcha',
 	'page not found',
 	'404 not found',
