@@ -174,7 +174,7 @@ class VideosRepository(
 
     private fun postPlayer(url: String, ua: String, body: String): PickedVideo? {
         val text = postJson(url, ua, body) ?: return null
-        return Videos.pick(text)
+        return Videos.pick(text, ua)
     }
 
     private fun postJson(url: String, ua: String, body: String): String? {

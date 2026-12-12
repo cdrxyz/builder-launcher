@@ -351,19 +351,24 @@ fun VideosHost(
             }
 
             val controlsContent: @Composable () -> Unit = {
+                val isLive = isThis && playback.isLive
                 Slider(
-                    value = if (scrubbing) scrubFraction else liveFraction,
+                    value = when {
+                        isLive -> 1f
+                        scrubbing -> scrubFraction
+                        else -> liveFraction
+                    },
                     onValueChange = {
                         scrubbing = true
                         scrubFraction = it
                     },
                     onValueChangeFinished = {
                         scrubbing = false
-                        if (isThis && durationMs > 0L) {
+                        if (isThis && !isLive && durationMs > 0L) {
                             player.seekTo((scrubFraction * durationMs).toLong())
                         }
                     },
-                    enabled = isThis && durationMs > 0L,
+                    enabled = isThis && !isLive && durationMs > 0L,
                     colors = SliderDefaults.colors(
                         thumbColor = Accent,
                         activeTrackColor = Accent,
@@ -375,8 +380,16 @@ fun VideosHost(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
                 ) {
-                    Text(Videos.formatTime(displayPosMs), color = Dim, style = MaterialTheme.typography.labelSmall)
-                    Text(Videos.formatTime(durationMs), color = Dim, style = MaterialTheme.typography.labelSmall)
+                    Text(
+                        if (isLive) "● LIVE" else Videos.formatTime(displayPosMs),
+                        color = if (isLive) Accent else Dim,
+                        style = MaterialTheme.typography.labelSmall,
+                    )
+                    Text(
+                        if (isLive) "" else Videos.formatTime(durationMs),
+                        color = Dim,
+                        style = MaterialTheme.typography.labelSmall,
+                    )
                 }
                 Spacer(Modifier.height(6.dp))
                 Row(
@@ -495,12 +508,24 @@ fun VideosHost(
                         ) {
                             if (playback.hasPicture) {
                                 item(key = "q-auto") {
-                                    val autoLabel = if (playback.offline) VideoPlayer.LABEL_OFFLINE else VideoPlayer.LABEL_AUTO
+                                    val autoLabel = when {
+                                        playback.offline -> VideoPlayer.LABEL_OFFLINE
+                                        playback.isLive -> VideoPlayer.LABEL_LIVE
+                                        else -> VideoPlayer.LABEL_AUTO
+                                    }
                                     VideoChip(
                                         label = autoLabel,
                                         selected = !playback.audioOnly &&
-                                            (playback.qualityLabel == VideoPlayer.LABEL_AUTO || playback.qualityLabel == VideoPlayer.LABEL_OFFLINE),
-                                        onClick = { player.selectAutoQuality() },
+                                            (playback.qualityLabel == VideoPlayer.LABEL_AUTO ||
+                                                playback.qualityLabel == VideoPlayer.LABEL_OFFLINE ||
+                                                playback.qualityLabel == VideoPlayer.LABEL_LIVE),
+                                        onClick = {
+                                            if (playback.isLive) {
+                                                player.setAudioOnly(false)
+                                            } else {
+                                                player.selectAutoQuality()
+                                            }
+                                        },
                                     )
                                 }
                                 items(playback.qualities, key = { "q-${it.height}" }) { quality ->
@@ -518,7 +543,7 @@ fun VideosHost(
                                     onClick = { player.setAudioOnly(true) },
                                 )
                             }
-                            if (downloads != null && video != null) {
+                            if (downloads != null && video != null && !playback.isLive) {
                                 item(key = "q-download") {
                                     val dlLabel = when {
                                         dlFraction != null -> "Downloading ${(dlFraction * 100f).toInt().coerceIn(0, 100)}%"
@@ -961,7 +986,7 @@ fun submitSavedVideo(
             durationMs = picked.durationMs,
         )
         videos.remember(saved)
-        val startMs = Videos.resumePositionMs(videos.progress.value[saved.id]?.positionMs ?: 0L, saved.durationMs)
+        val startMs = if (picked.isLive) 0L else Videos.resumePositionMs(videos.progress.value[saved.id]?.positionMs ?: 0L, saved.durationMs)
         playSaved(
             context = context,
             videos = videos,
@@ -998,7 +1023,7 @@ fun playSearchHit(
             durationMs = picked.durationMs.takeIf { it > 0L } ?: hit.durationMs,
         )
         videos.remember(saved)
-        val startMs = Videos.resumePositionMs(videos.progress.value[saved.id]?.positionMs ?: 0L, saved.durationMs)
+        val startMs = if (picked.isLive) 0L else Videos.resumePositionMs(videos.progress.value[saved.id]?.positionMs ?: 0L, saved.durationMs)
         playSaved(
             context = context,
             videos = videos,

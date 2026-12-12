@@ -88,6 +88,7 @@ import xyz.cdr.builderlauncher.home.BackResult
 import xyz.cdr.builderlauncher.hub.HubAppSelection
 import xyz.cdr.builderlauncher.hub.HubFilter
 import xyz.cdr.builderlauncher.hub.HubStore
+import xyz.cdr.builderlauncher.media.ActiveMediaRegistry
 import xyz.cdr.builderlauncher.media.MediaKind
 import xyz.cdr.builderlauncher.podcasts.PodcastHit
 import xyz.cdr.builderlauncher.podcasts.PodcastPlayer
@@ -114,7 +115,9 @@ import xyz.cdr.builderlauncher.usage.UsageToday
 import xyz.cdr.builderlauncher.videos.SavedVideo
 import xyz.cdr.builderlauncher.videos.VideoMedia
 import xyz.cdr.builderlauncher.videos.VideoPlayback
+import xyz.cdr.builderlauncher.videos.VideoPlaybackService
 import xyz.cdr.builderlauncher.videos.VideoSearchHit
+import xyz.cdr.builderlauncher.videos.Videos
 import xyz.cdr.builderlauncher.weather.WeatherPlace
 import xyz.cdr.builderlauncher.weather.WeatherRepository
 
@@ -178,6 +181,7 @@ fun BuilderRoot(
     val emptySavedVideos = remember { MutableStateFlow(emptyList<SavedVideo>()) }
     val videoPlayback by (VideoMedia.player?.state ?: emptyVideoPlayback).collectAsState()
     val savedVideos by (VideoMedia.videos?.videos ?: emptySavedVideos).collectAsState()
+    val activeMedia by ActiveMediaRegistry.active.collectAsState()
     val upcoming by calendar.current.collectAsState()
     val homePressCount by homePresses.collectAsState()
     val nowPlayingRequestCount by nowPlayingRequests.collectAsState()
@@ -1157,6 +1161,8 @@ fun BuilderRoot(
                         index = index,
                         grokPlayback = grokPlayback,
                         playback = playback,
+                        videoPlayback = videoPlayback,
+                        activeMediaKind = activeMedia?.kind,
                         podcastProgress = podcastProgress,
                         readArticles = readArticles,
                         readSpeed = readSpeed,
@@ -1205,6 +1211,18 @@ fun BuilderRoot(
                         openNotesList = { openNotesList() },
                         openAppsList = { openAppsList(it) },
                         togglePlayback = { podcastActions.togglePlayback() },
+                        toggleVideoPlayback = {
+                            val player = VideoMedia.player
+                            if (player != null && videoPlayback.videoId != null) {
+                                if (videoPlayback.playing) {
+                                    player.pause()
+                                } else if (player.canResume()) {
+                                    pauseOtherMedia(ctx)
+                                    player.resume()
+                                    VideoPlaybackService.start(ctx, videoPlayback.title.ifBlank { Videos.TITLE })
+                                }
+                            }
+                        },
                         toggleTodoAnimated = { toggleTodoAnimated(it) },
                         clearBar = { clearBar() },
                     )

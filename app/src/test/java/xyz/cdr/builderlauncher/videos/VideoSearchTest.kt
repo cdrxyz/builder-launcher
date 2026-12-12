@@ -158,6 +158,26 @@ class VideoSearchTest {
         assertEquals(120_000L, picked.chapters[1].startMs)
         assertEquals("UC_x5XG1OV2P6uZZ5FSM9Ttw", picked.channelId)
         assertEquals(2, picked.captionTracks.size)
+
+        val liveBody = """
+            {
+              "title": "Live Stream",
+              "uploader": "Live Channel",
+              "duration": -1,
+              "livestream": true,
+              "hls": "https://piped.test/live/index.m3u8",
+              "audioStreams": [],
+              "videoStreams": []
+            }
+        """.trimIndent()
+        val livePicked = VideoSearch.parsePipedStreams("jfKfPfyJRdk", liveBody)
+        assertTrue(livePicked != null)
+        assertTrue(livePicked!!.isLive)
+        assertEquals(0L, livePicked.durationMs)
+        assertEquals("https://piped.test/live/index.m3u8", livePicked.videoUrl)
+        assertEquals("https://piped.test/live/index.m3u8", livePicked.audioUrl)
+        assertEquals("https://piped.test/live/index.m3u8", livePicked.hlsUrl)
+        assertTrue(livePicked.muxed)
         assertEquals("https://piped.test/en.vtt", picked.captionTracks[0].url)
         assertFalse(picked.captionTracks[0].isAuto)
         assertTrue(picked.captionTracks[1].isAuto)

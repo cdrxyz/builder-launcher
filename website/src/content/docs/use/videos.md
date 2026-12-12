@@ -20,7 +20,7 @@ You can also tap **Subscribe / Subscribed** inside the player to add or remove a
 ## Playback, quality, speed, and chapters
 
 - **Controls** — scrub bar with elapsed/total time, `−15s` / play-pause / `+15s`, and playback speed (`0.8×`–`2×`).
-- **Stream quality** — switch between `Auto`, adaptive HD (`1080p`, `720p`, `480p`, `360p`), and `Audio only` while keeping your current playback position.
+- **Stream quality** — switch between `Auto`, adaptive HD (`1080p`, `720p`, `480p`, `360p`), and `Audio only` while keeping your current playback position. YouTube livestreams (`youtube.com/live/...` or live `watch?v=...` links) resolve their HLS/DASH manifests on Android and display a `LIVE` indicator instead of a scrub bar or offline download chip.
 - **Chapters & description** — clickable chapter list parsed from the video and a collapsible description.
 - **Synced resume progress** — playhead checkpoints save about every 10 seconds and sync across Android, Web, iOS, and Omarchy so you can pick up where you left off on another device.
 - **Background audio & Podcasts** — Saved Videos also appear alongside Saved Articles in [Podcasts](../podcasts/). Playing audio in the background keeps lock-screen and AirPods/headphone controls active; tapping the row opens the full video player.

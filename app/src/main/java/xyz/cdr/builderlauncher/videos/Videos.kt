@@ -6,6 +6,7 @@ import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonObject
@@ -115,6 +116,10 @@ data class PickedVideo(
     val thumbnailUrl: String = "",
     val channelId: String = "",
     val captionTracks: List<CaptionTrack> = emptyList(),
+    val isLive: Boolean = false,
+    val hlsUrl: String = "",
+    val dashUrl: String = "",
+    val userAgent: String = Videos.PLAYER_UA,
 )
 
 object Videos {
@@ -305,12 +310,41 @@ object Videos {
         TV_EMBEDDED_UA to tvEmbeddedBody(youtubeId),
     )
 
-    fun pick(body: String): PickedVideo? {
+    fun isHlsUrl(url: String): Boolean {
+        val lower = url.trim().lowercase()
+        if (lower.isEmpty()) return false
+        return lower.contains(".m3u8") ||
+            lower.contains("/hls_variant/") ||
+            lower.contains("/hls_playlist/") ||
+            lower.contains("/manifest/hls")
+    }
+
+    fun isDashUrl(url: String): Boolean {
+        val lower = url.trim().lowercase()
+        if (lower.isEmpty()) return false
+        return lower.contains(".mpd") ||
+            lower.contains("/manifest/dash")
+    }
+
+    fun isManifestUrl(url: String): Boolean = isHlsUrl(url) || isDashUrl(url)
+
+    fun pick(body: String, userAgent: String = PLAYER_UA): PickedVideo? {
         val root = runCatching { json.parseToJsonElement(body).jsonObject }.getOrNull() ?: return null
         val status = root.obj("playabilityStatus")?.str("status").orEmpty()
         if (status != "OK") return null
         val details = root.obj("videoDetails")
         val streaming = root.obj("streamingData") ?: return null
+        val hlsUrl = streaming.str("hlsManifestUrl").orEmpty().trim()
+        val dashUrl = streaming.str("dashManifestUrl").orEmpty().trim()
+        val manifestUrl = hlsUrl.ifBlank { dashUrl }
+        val seconds = details?.str("lengthSeconds")?.toLongOrNull() ?: 0L
+        val isLiveFlag = details?.bool("isLive") == true
+        val isLiveContent = details?.bool("isLiveContent") == true
+        val isLiveNow = root.obj("microformat")
+            ?.obj("playerMicroformatRenderer")
+            ?.obj("liveBroadcastDetails")
+            ?.bool("isLiveNow") == true
+        val isLive = isLiveFlag || isLiveNow || (isLiveContent && seconds <= 0L && manifestUrl.isNotEmpty())
         val formats = (streaming.arr("formats") + streaming.arr("adaptiveFormats")).mapNotNull { it as? JsonObject }
         val audio = best(formats) { mime(it) == "audio/mp4" } ?: best(formats) { mime(it).startsWith("audio/") }
         val isMuxedFormat: (JsonObject) -> Boolean = {
@@ -318,20 +352,20 @@ object Videos {
         }
         val muxed = best(formats, isMuxedFormat)
         val picture = muxed ?: best(formats) { mime(it) == "video/mp4" } ?: best(formats) { mime(it).startsWith("video/") }
-        if (audio == null && picture == null) return null
-        val audioUrl = audio?.str("url") ?: picture?.str("url").orEmpty()
-        val videoUrl = picture?.str("url").orEmpty()
+        val useManifest = (isLive && manifestUrl.isNotEmpty()) || (audio == null && picture == null && manifestUrl.isNotEmpty())
+        if (!useManifest && audio == null && picture == null) return null
+        val audioUrl = if (useManifest) manifestUrl else (audio?.str("url") ?: picture?.str("url").orEmpty())
+        val videoUrl = if (useManifest) manifestUrl else picture?.str("url").orEmpty()
         if (audioUrl.isBlank() && videoUrl.isBlank()) return null
-        val seconds = details?.str("lengthSeconds")?.toLongOrNull() ?: 0L
-        val durationMs = seconds.coerceAtLeast(0L) * 1000L
+        val durationMs = if (isLive) 0L else seconds.coerceAtLeast(0L) * 1000L
         val youtubeId = details?.str("videoId").orEmpty()
         val channelId = extractChannelId(details?.str("channelId").orEmpty())
         val description = details?.str("shortDescription").orEmpty()
         val thumbnailUrl = bestThumbnail(details?.obj("thumbnail")?.arr("thumbnails").orEmpty())
-        val chapters = parseChapters(description, durationMs)
+        val chapters = if (isLive) emptyList() else parseChapters(description, durationMs)
         val captionTracks = extractCaptionTracks(root)
         val videoFormats = playable(formats).filter { mime(it).startsWith("video/") }
-        val qualities = buildQualities(videoFormats, audio, isMuxedFormat)
+        val qualities = if (useManifest) emptyList() else buildQualities(videoFormats, audio, isMuxedFormat)
         return PickedVideo(
             id = savedId(youtubeId),
             title = details?.str("title").orEmpty().ifBlank { "Video" },
@@ -339,13 +373,17 @@ object Videos {
             durationMs = durationMs,
             audioUrl = audioUrl,
             videoUrl = videoUrl,
-            muxed = muxed != null,
+            muxed = useManifest || muxed != null,
             qualities = qualities,
             description = description,
             chapters = chapters,
             thumbnailUrl = thumbnailUrl,
             channelId = channelId,
             captionTracks = captionTracks,
+            isLive = isLive,
+            hlsUrl = hlsUrl,
+            dashUrl = dashUrl,
+            userAgent = userAgent.ifBlank { PLAYER_UA },
         )
     }
 
@@ -740,6 +778,8 @@ object Videos {
     private fun JsonObject.arr(key: String) = (this[key] as? JsonArray)?.toList().orEmpty()
 
     private fun JsonObject.str(key: String): String? = (this[key] as? JsonPrimitive)?.contentOrNull
+
+    private fun JsonObject.bool(key: String): Boolean = (this[key] as? JsonPrimitive)?.booleanOrNull == true
 
     private fun JsonObject.long(key: String): Long = (this[key] as? JsonPrimitive)?.longOrNull
         ?: (this[key] as? JsonPrimitive)?.intOrNull?.toLong()

@@ -11,11 +11,14 @@ import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
+import androidx.media3.common.MimeTypes
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.dash.DashMediaSource
+import androidx.media3.exoplayer.hls.HlsMediaSource
 import androidx.media3.exoplayer.source.MediaSource
 import androidx.media3.exoplayer.source.MergingMediaSource
 import androidx.media3.exoplayer.source.ProgressiveMediaSource
@@ -53,6 +56,7 @@ data class VideoPlayback(
     val captionsEnabled: Boolean = false,
     val activeCaptionText: String = "",
     val lastSkipLabel: String? = null,
+    val isLive: Boolean = false,
 )
 
 class VideoPlayer(context: Context) {
@@ -94,11 +98,12 @@ class VideoPlayer(context: Context) {
             val current = _state.value
             if (current.videoId == null) return
             val pos = currentPos(exo, current.positionMs)
-            val dur = durationOf(exo, current.durationMs)
+            val liveNow = current.isLive || runCatching { exo.isCurrentMediaItemLive }.getOrDefault(false)
+            val dur = if (liveNow) 0L else durationOf(exo, current.durationMs)
             val playingNow = runCatching { exo.isPlaying }.getOrDefault(current.playing)
             var effectivePos = pos
             var skipLabel = current.lastSkipLabel
-            if (sponsorBlockEnabled && playingNow && skipSegments.isNotEmpty()) {
+            if (sponsorBlockEnabled && !liveNow && playingNow && skipSegments.isNotEmpty()) {
                 val hit = SponsorBlock.segmentToSkip(skipSegments, pos, skippedSegmentIndices)
                 if (hit != null) {
                     val (idx, seg) = hit
@@ -122,8 +127,9 @@ class VideoPlayer(context: Context) {
                 durationMs = dur,
                 activeCaptionText = cueText,
                 lastSkipLabel = skipLabel,
+                isLive = liveNow,
             )
-            if (playingNow && dueForCheckpoint(current.videoId, effectivePos)) {
+            if (playingNow && !liveNow && dueForCheckpoint(current.videoId, effectivePos)) {
                 checkpoint(current.videoId, effectivePos, dur)
             }
             if (playingNow || exo.playWhenReady) {
@@ -263,7 +269,8 @@ class VideoPlayer(context: Context) {
             picked.videoUrl.isNotBlank() ||
             picked.qualities.any { it.videoUrl.isNotBlank() }
         val effectiveAudioOnly = audioOnly || !hasPicture
-        val start = startMs.coerceAtLeast(0L)
+        val isLive = downloaded == null && picked.isLive
+        val start = if (isLive) 0L else startMs.coerceAtLeast(0L)
         val metadata = buildMediaMetadata(
             title = video.title.ifBlank { picked.title },
             author = video.author.ifBlank { picked.author },
@@ -281,11 +288,11 @@ class VideoPlayer(context: Context) {
         this.selectedQuality = null
         this.currentMetadata = metadata
         val speed = _state.value.speed.coerceIn(MIN_SPEED, MAX_SPEED)
-        val dur = picked.durationMs.takeIf { it > 0L } ?: video.durationMs.coerceAtLeast(0L)
+        val dur = if (isLive) 0L else (picked.durationMs.takeIf { it > 0L } ?: video.durationMs.coerceAtLeast(0L))
         exo.setMediaSource(mediaSource)
         exo.prepare()
-        if (start > 0L) exo.seekTo(start)
-        runCatching { exo.setPlaybackSpeed(speed) }
+        if (!isLive && start > 0L) exo.seekTo(start)
+        runCatching { exo.setPlaybackSpeed(if (isLive) 1f else speed) }
         exo.playWhenReady = true
         exo.play()
         applySurface(exo, effectiveAudioOnly)
@@ -301,6 +308,7 @@ class VideoPlayer(context: Context) {
             qualityLabel = when {
                 effectiveAudioOnly -> LABEL_AUDIO
                 downloaded != null -> LABEL_OFFLINE
+                isLive -> LABEL_LIVE
                 else -> LABEL_AUTO
             },
             qualities = picked.qualities,
@@ -316,10 +324,13 @@ class VideoPlayer(context: Context) {
             captionsEnabled = defaultCaptionsEnabled,
             activeCaptionText = "",
             lastSkipLabel = null,
+            isLive = isLive,
         )
-        checkpoint(video.id, start, dur)
+        if (!isLive) {
+            checkpoint(video.id, start, dur)
+        }
         scheduleTick()
-        if (sponsorBlockEnabled) {
+        if (sponsorBlockEnabled && !isLive) {
             val ytId = Videos.youtubeId(video.url).ifEmpty { VideoDownloads.storageKey(video.id) }
             loadSponsorBlock(video.id, ytId)
         }
@@ -392,9 +403,9 @@ class VideoPlayer(context: Context) {
         val current = _state.value
         val id = current.videoId ?: return
         val pos = player?.let { currentPos(it, current.positionMs) } ?: current.positionMs
-        val dur = player?.let { durationOf(it, current.durationMs) } ?: current.durationMs
+        val dur = if (current.isLive) 0L else (player?.let { durationOf(it, current.durationMs) } ?: current.durationMs)
         _state.value = current.copy(playing = false, positionMs = pos, durationMs = dur)
-        checkpoint(id, pos, dur)
+        if (!current.isLive) checkpoint(id, pos, dur)
     }
 
     fun canResume(): Boolean = player != null && _state.value.videoId != null
@@ -407,7 +418,7 @@ class VideoPlayer(context: Context) {
         if (!current.audioOnly && surface != null) {
             applySurface(exo, audioOnly = false)
         }
-        runCatching { exo.setPlaybackSpeed(current.speed.coerceIn(MIN_SPEED, MAX_SPEED)) }
+        runCatching { exo.setPlaybackSpeed(if (current.isLive) 1f else current.speed.coerceIn(MIN_SPEED, MAX_SPEED)) }
         exo.playWhenReady = true
         exo.play()
         _state.value = current.copy(playing = true)
@@ -422,7 +433,8 @@ class VideoPlayer(context: Context) {
         val exo = player ?: return
         val current = _state.value
         val id = current.videoId ?: return
-        val dur = durationOf(exo, current.durationMs)
+        if (current.isLive && !runCatching { exo.isCurrentMediaItemSeekable }.getOrDefault(false)) return
+        val dur = if (current.isLive) 0L else durationOf(exo, current.durationMs)
         val target = if (dur > 0L) positionMs.coerceIn(0L, dur) else positionMs.coerceAtLeast(0L)
         exo.seekTo(target)
         val cueText = if (current.captionsEnabled) {
@@ -431,7 +443,7 @@ class VideoPlayer(context: Context) {
             ""
         }
         _state.value = current.copy(positionMs = target, durationMs = dur, activeCaptionText = cueText)
-        checkpoint(id, target, dur)
+        if (!current.isLive) checkpoint(id, target, dur)
     }
 
     fun skip(deltaMs: Long) {
@@ -471,6 +483,15 @@ class VideoPlayer(context: Context) {
         val cached = picked
         val downloaded = localFile
         val quality = selectedQuality
+        if (cached != null && (cached.isLive || (Videos.isManifestUrl(cached.videoUrl) && cached.videoUrl == cached.audioUrl))) {
+            val exo = player ?: return
+            applySurface(exo, audioOnly)
+            _state.value = current.copy(
+                audioOnly = audioOnly,
+                qualityLabel = if (audioOnly) LABEL_AUDIO else if (cached.isLive) LABEL_LIVE else LABEL_AUTO,
+            )
+            return
+        }
         if (cached != null) {
             val useLocal = downloaded != null && quality == null
             val label = when {
@@ -493,6 +514,7 @@ class VideoPlayer(context: Context) {
     fun persist() {
         val current = _state.value
         val id = current.videoId ?: return
+        if (current.isLive) return
         val pos = player?.let { currentPos(it, current.positionMs) } ?: current.positionMs
         val dur = player?.let { durationOf(it, current.durationMs) } ?: current.durationMs
         checkpoint(id, pos, dur)
@@ -591,22 +613,24 @@ class VideoPlayer(context: Context) {
         val dur = durationOf(exo, current.durationMs)
         val wasPlaying = current.playing || exo.playWhenReady
         selectedQuality = quality
+        val isLive = cached.isLive && !(useLocal && downloaded != null)
         exo.setMediaSource(src)
         exo.prepare()
-        if (pos > 0L) exo.seekTo(pos)
-        runCatching { exo.setPlaybackSpeed(current.speed.coerceIn(MIN_SPEED, MAX_SPEED)) }
+        if (!isLive && pos > 0L) exo.seekTo(pos)
+        runCatching { exo.setPlaybackSpeed(if (isLive) 1f else current.speed.coerceIn(MIN_SPEED, MAX_SPEED)) }
         exo.playWhenReady = wasPlaying
         if (wasPlaying) exo.play() else exo.pause()
         applySurface(exo, audioOnly)
         _state.value = current.copy(
             playing = wasPlaying,
             audioOnly = audioOnly,
-            positionMs = pos,
-            durationMs = dur,
+            positionMs = if (isLive) 0L else pos,
+            durationMs = if (isLive) 0L else dur,
             qualityLabel = label,
             offline = useLocal && localFile != null,
+            isLive = isLive,
         )
-        checkpoint(id, pos, dur)
+        if (!isLive) checkpoint(id, pos, dur)
         if (wasPlaying) scheduleTick() else stopTick()
     }
 
@@ -644,33 +668,52 @@ class VideoPlayer(context: Context) {
         quality: VideoQuality?,
         audioOnly: Boolean,
         metadata: MediaMetadata,
-    ): MediaSource? = when {
-        audioOnly -> item(quality?.audioUrl?.ifBlank { picked.audioUrl } ?: picked.audioUrl, metadata)
-        quality != null -> when {
-            quality.muxed -> item(quality.videoUrl, metadata)
+    ): MediaSource? {
+        val ua = picked.userAgent.ifBlank { Videos.PLAYER_UA }
+        return when {
+            audioOnly -> item(quality?.audioUrl?.ifBlank { picked.audioUrl } ?: picked.audioUrl, metadata, ua)
+            quality != null -> when {
+                quality.muxed -> item(quality.videoUrl, metadata, ua)
+                else -> {
+                    val picture = item(quality.videoUrl, metadata, ua)
+                    val audio = item(quality.audioUrl.ifBlank { picked.audioUrl }, metadata, ua)
+                    if (picture != null && audio != null) MergingMediaSource(picture, audio) else picture ?: audio
+                }
+            }
+            picked.muxed -> item(picked.videoUrl, metadata, ua)
             else -> {
-                val picture = item(quality.videoUrl, metadata)
-                val audio = item(quality.audioUrl.ifBlank { picked.audioUrl }, metadata)
+                val picture = item(picked.videoUrl, metadata, ua)
+                val audio = item(picked.audioUrl, metadata, ua)
                 if (picture != null && audio != null) MergingMediaSource(picture, audio) else picture ?: audio
             }
-        }
-        picked.muxed -> item(picked.videoUrl, metadata)
-        else -> {
-            val picture = item(picked.videoUrl, metadata)
-            val audio = item(picked.audioUrl, metadata)
-            if (picture != null && audio != null) MergingMediaSource(picture, audio) else picture ?: audio
         }
     }
 
     @OptIn(UnstableApi::class)
-    private fun item(url: String, metadata: MediaMetadata): ProgressiveMediaSource? {
+    private fun item(
+        url: String,
+        metadata: MediaMetadata,
+        userAgent: String = Videos.PLAYER_UA,
+    ): MediaSource? {
         if (url.isBlank()) return null
-        val factory = DefaultHttpDataSource.Factory().setUserAgent(Videos.PLAYER_UA)
+        val factory = DefaultHttpDataSource.Factory()
+            .setUserAgent(userAgent.ifBlank { Videos.PLAYER_UA })
+            .setAllowCrossProtocolRedirects(true)
         val mediaItem = MediaItem.Builder()
             .setUri(Uri.parse(url))
             .setMediaMetadata(metadata)
+            .apply {
+                when {
+                    Videos.isHlsUrl(url) -> setMimeType(MimeTypes.APPLICATION_M3U8)
+                    Videos.isDashUrl(url) -> setMimeType(MimeTypes.APPLICATION_MPD)
+                }
+            }
             .build()
-        return ProgressiveMediaSource.Factory(factory).createMediaSource(mediaItem)
+        return when {
+            Videos.isHlsUrl(url) -> HlsMediaSource.Factory(factory).createMediaSource(mediaItem)
+            Videos.isDashUrl(url) -> DashMediaSource.Factory(factory).createMediaSource(mediaItem)
+            else -> ProgressiveMediaSource.Factory(factory).createMediaSource(mediaItem)
+        }
     }
 
     private fun scheduleTick() {
@@ -727,14 +770,15 @@ class VideoPlayer(context: Context) {
                             if (player !== created) return
                             val current = _state.value
                             val id = current.videoId ?: return
+                            val liveNow = current.isLive || runCatching { created.isCurrentMediaItemLive }.getOrDefault(false)
                             val pos = currentPos(created, current.positionMs)
-                            val dur = durationOf(created, current.durationMs)
-                            _state.value = current.copy(playing = isPlaying, positionMs = pos, durationMs = dur)
+                            val dur = if (liveNow) 0L else durationOf(created, current.durationMs)
+                            _state.value = current.copy(playing = isPlaying, positionMs = pos, durationMs = dur, isLive = liveNow)
                             if (isPlaying) {
                                 scheduleTick()
                             } else {
                                 stopTick()
-                                checkpoint(id, pos, dur)
+                                if (!liveNow) checkpoint(id, pos, dur)
                             }
                         }
 
@@ -742,17 +786,18 @@ class VideoPlayer(context: Context) {
                             if (player !== created) return
                             val current = _state.value
                             val id = current.videoId ?: return
+                            val liveNow = current.isLive || runCatching { created.isCurrentMediaItemLive }.getOrDefault(false)
                             if (playbackState == Player.STATE_READY) {
-                                val dur = durationOf(created, current.durationMs)
-                                if (dur != current.durationMs) {
-                                    _state.value = current.copy(durationMs = dur)
+                                val dur = if (liveNow) 0L else durationOf(created, current.durationMs)
+                                if (dur != current.durationMs || liveNow != current.isLive) {
+                                    _state.value = current.copy(durationMs = dur, isLive = liveNow)
                                 }
                             } else if (playbackState == Player.STATE_ENDED) {
                                 stopTick()
-                                val dur = durationOf(created, current.durationMs)
+                                val dur = if (liveNow) 0L else durationOf(created, current.durationMs)
                                 val endPos = if (dur > 0L) dur else currentPos(created, current.positionMs)
-                                _state.value = current.copy(playing = false, positionMs = endPos, durationMs = dur)
-                                checkpoint(id, endPos, dur)
+                                _state.value = current.copy(playing = false, positionMs = endPos, durationMs = dur, isLive = liveNow)
+                                if (!liveNow) checkpoint(id, endPos, dur)
                             }
                         }
                     })
@@ -771,6 +816,7 @@ class VideoPlayer(context: Context) {
         const val LABEL_AUTO = "Auto"
         const val LABEL_AUDIO = "Audio"
         const val LABEL_OFFLINE = "Offline"
+        const val LABEL_LIVE = "Live"
     }
 }
 

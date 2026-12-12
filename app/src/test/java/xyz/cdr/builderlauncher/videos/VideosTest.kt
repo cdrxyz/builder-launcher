@@ -11,7 +11,66 @@ class VideosTest {
         assertEquals("dQw4w9WgXcQ", Videos.youtubeId("https://www.youtube.com/watch?v=dQw4w9WgXcQ"))
         assertEquals("dQw4w9WgXcQ", Videos.youtubeId("https://youtu.be/dQw4w9WgXcQ"))
         assertEquals("dQw4w9WgXcQ", Videos.youtubeId("https://www.youtube.com/shorts/dQw4w9WgXcQ"))
+        assertEquals("jfKfPfyJRdk", Videos.youtubeId("https://www.youtube.com/live/jfKfPfyJRdk?si=abc"))
         assertEquals("", Videos.youtubeId("not a video"))
+    }
+
+    @Test
+    fun pickExtractsLiveHlsAndDashManifestsWithoutProgressiveFormats() {
+        val hlsBody = """
+            {
+              "playabilityStatus": {"status": "OK"},
+              "videoDetails": {
+                "videoId": "jfKfPfyJRdk",
+                "channelId": "UCSJ4gkVC6NrvII8umztf0Ow",
+                "title": "lofi hip hop radio",
+                "author": "Lofi Girl",
+                "lengthSeconds": "0",
+                "isLive": true,
+                "isLiveContent": true
+              },
+              "streamingData": {
+                "hlsManifestUrl": "https://manifest.googlevideo.com/api/manifest/hls_variant/expire/123/file/index.m3u8"
+              }
+            }
+        """.trimIndent()
+        val picked = Videos.pick(hlsBody, Videos.IOS_UA)
+        assertTrue(picked != null)
+        assertEquals("vjfKfPfyJRdk", picked!!.id)
+        assertTrue(picked.isLive)
+        assertEquals(0L, picked.durationMs)
+        assertTrue(picked.muxed)
+        assertEquals(Videos.IOS_UA, picked.userAgent)
+        assertTrue(Videos.isHlsUrl(picked.videoUrl))
+        assertEquals(picked.videoUrl, picked.audioUrl)
+        assertEquals(picked.videoUrl, picked.hlsUrl)
+        assertTrue(picked.qualities.isEmpty())
+        assertEquals("", VideoDownloads.bestDownloadUrl(picked))
+        // PoToken must not be appended as query string onto manifest.googlevideo.com HLS URLs
+        val proved = VideoProofs.apply(picked, "tok")
+        assertEquals(picked.videoUrl, proved.videoUrl)
+
+        val dashBody = """
+            {
+              "playabilityStatus": {"status": "OK"},
+              "videoDetails": {
+                "videoId": "jfKfPfyJRdk",
+                "title": "Live News",
+                "author": "News",
+                "lengthSeconds": "0",
+                "isLiveContent": true
+              },
+              "streamingData": {
+                "dashManifestUrl": "https://manifest.googlevideo.com/api/manifest/dash/expire/123"
+              }
+            }
+        """.trimIndent()
+        val pickedDash = Videos.pick(dashBody)
+        assertTrue(pickedDash != null)
+        assertTrue(pickedDash!!.isLive)
+        assertTrue(Videos.isDashUrl(pickedDash.videoUrl))
+        assertEquals(pickedDash.videoUrl, pickedDash.dashUrl)
+        assertEquals("", VideoDownloads.bestDownloadUrl(pickedDash))
     }
 
     @Test

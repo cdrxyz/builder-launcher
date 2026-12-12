@@ -137,9 +137,13 @@ object VideoSearch {
         val root = runCatching { json.parseToJsonElement(body) as? JsonObject }.getOrNull() ?: return null
         val err = root["error"]
         if (err != null && err !is JsonNull) return null
+        val hlsUrl = root.str("hls").orEmpty().trim()
+        val dashUrl = root.str("dash").orEmpty().trim()
+        val manifestUrl = hlsUrl.ifBlank { dashUrl }
+        val isLive = root.bool("livestream")
         val audioArray = root["audioStreams"] as? JsonArray
         val videoArray = root["videoStreams"] as? JsonArray
-        if (audioArray == null && videoArray == null) return null
+        if (audioArray == null && videoArray == null && manifestUrl.isEmpty()) return null
 
         val audioFormats = audioArray.orEmpty().mapNotNull { it as? JsonObject }.filter { !it.str("url").isNullOrBlank() }
         val videoFormats = videoArray.orEmpty().mapNotNull { it as? JsonObject }.filter { !it.str("url").isNullOrBlank() }
@@ -153,18 +157,21 @@ object VideoSearch {
         val picture = muxed
             ?: Videos.best(videoFormats) { Videos.mime(it) == "video/mp4" }
             ?: Videos.best(videoFormats) { true }
-        if (audio == null && picture == null) return null
+        val useManifest = (isLive && manifestUrl.isNotEmpty()) || (audio == null && picture == null && manifestUrl.isNotEmpty())
+        if (!useManifest && audio == null && picture == null) return null
 
-        val audioUrl = audio?.str("url") ?: picture?.str("url").orEmpty()
-        val videoUrl = picture?.str("url").orEmpty()
+        val audioUrl = if (useManifest) manifestUrl else (audio?.str("url") ?: picture?.str("url").orEmpty())
+        val videoUrl = if (useManifest) manifestUrl else picture?.str("url").orEmpty()
         if (audioUrl.isBlank() && videoUrl.isBlank()) return null
 
         val seconds = root.double("duration")
-        val durationMs = if (seconds.isFinite() && seconds > 0.0) (seconds * 1000.0).roundToLong() else 0L
+        val durationMs = if (isLive) 0L else if (seconds.isFinite() && seconds > 0.0) (seconds * 1000.0).roundToLong() else 0L
         val description = root.str("description").orEmpty()
         val thumbnailUrl = root.str("thumbnailUrl").orEmpty()
         val rawChapters = (root["chapters"] as? JsonArray)?.mapNotNull { it as? JsonObject }.orEmpty()
-        val chapters = if (rawChapters.isNotEmpty()) {
+        val chapters = if (isLive) {
+            emptyList()
+        } else if (rawChapters.isNotEmpty()) {
             rawChapters.mapNotNull { ch ->
                 val title = ch.str("title").orEmpty().trim()
                 if (title.isEmpty()) return@mapNotNull null
@@ -175,7 +182,7 @@ object VideoSearch {
         } else {
             Videos.parseChapters(description, durationMs)
         }
-        val qualities = Videos.buildQualities(videoFormats, audio, isMuxedPiped)
+        val qualities = if (useManifest) emptyList() else Videos.buildQualities(videoFormats, audio, isMuxedPiped)
         val channelId = Videos.extractChannelId(
             root.str("uploaderUrl").orEmpty().ifBlank { root.str("channelId").orEmpty() },
         )
@@ -202,13 +209,16 @@ object VideoSearch {
             durationMs = durationMs,
             audioUrl = audioUrl,
             videoUrl = videoUrl,
-            muxed = muxed != null,
+            muxed = useManifest || muxed != null,
             qualities = qualities,
             description = description,
             chapters = chapters,
             thumbnailUrl = thumbnailUrl,
             channelId = channelId,
             captionTracks = captionTracks,
+            isLive = isLive,
+            hlsUrl = hlsUrl,
+            dashUrl = dashUrl,
         )
     }
 

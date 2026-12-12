@@ -33,13 +33,13 @@ import xyz.cdr.builderlauncher.data.HabitScheduler
 import xyz.cdr.builderlauncher.data.HabitSnapshot
 import xyz.cdr.builderlauncher.data.HomeTodos
 import xyz.cdr.builderlauncher.data.Notes
+import xyz.cdr.builderlauncher.media.MediaKind
 import xyz.cdr.builderlauncher.podcasts.EpisodeProgress
 import xyz.cdr.builderlauncher.podcasts.PlaybackState
 import xyz.cdr.builderlauncher.podcasts.Podcasts
 import xyz.cdr.builderlauncher.read.ArticleControls
 import xyz.cdr.builderlauncher.read.ReadArticle
 import xyz.cdr.builderlauncher.read.ReadPlayback
-import xyz.cdr.builderlauncher.read.Reads
 import xyz.cdr.builderlauncher.stocks.HomeTicker
 import xyz.cdr.builderlauncher.stocks.StockQuote
 import xyz.cdr.builderlauncher.stocks.Stocks
@@ -51,6 +51,7 @@ import xyz.cdr.builderlauncher.ui.theme.MinimalQuickTiles
 import xyz.cdr.builderlauncher.ui.theme.Paper
 import xyz.cdr.builderlauncher.ui.theme.ThemeChrome
 import xyz.cdr.builderlauncher.usage.UsageToday
+import xyz.cdr.builderlauncher.videos.VideoPlayback
 import xyz.cdr.builderlauncher.weather.WeatherSnapshot
 
 internal class HomePageArgs(
@@ -72,6 +73,8 @@ internal class HomePageArgs(
     val index: Int,
     val grokPlayback: ReadPlayback,
     val playback: PlaybackState,
+    val videoPlayback: VideoPlayback,
+    val activeMediaKind: MediaKind?,
     val podcastProgress: Map<String, EpisodeProgress>,
     val readArticles: List<ReadArticle>,
     val readSpeed: Float,
@@ -120,6 +123,7 @@ internal class HomePageArgs(
     val openNotesList: () -> Unit,
     val openAppsList: (Boolean) -> Unit,
     val togglePlayback: () -> Unit,
+    val toggleVideoPlayback: () -> Unit,
     val toggleTodoAnimated: (String) -> Unit,
     val clearBar: () -> Unit,
 )
@@ -144,6 +148,8 @@ internal fun ColumnScope.HomePageContent(a: HomePageArgs) {
     val index = a.index
     val grokPlayback = a.grokPlayback
     val playback = a.playback
+    val videoPlayback = a.videoPlayback
+    val activeMediaKind = a.activeMediaKind
     val podcastProgress = a.podcastProgress
     val readArticles = a.readArticles
     val readSpeed = a.readSpeed
@@ -192,10 +198,26 @@ internal fun ColumnScope.HomePageContent(a: HomePageArgs) {
     val openNotesList = a.openNotesList
     val openAppsList = a.openAppsList
     val togglePlayback = a.togglePlayback
+    val toggleVideoPlayback = a.toggleVideoPlayback
     val toggleTodoAnimated = a.toggleTodoAnimated
     val clearBar = a.clearBar
 val previewTodos = HomeTodos.preview(HomeTodos.of(local), settings.homeTodoCount, pendingComplete)
 val ticker = HomeTicker.line(watch, quotes, tickerIndex)
+val podcastLoaded = Podcasts.nowPlayingBarVisible(
+    playback.episodeId,
+    Podcasts.finished(playback.episodeId?.let { podcastProgress[it] }) ||
+        Podcasts.playbackEnded(playback.playing, playback.positionMs, playback.durationMs),
+)
+val homeMedia = HomeStrip.homeMediaControl(
+    episodeId = playback.episodeId,
+    episodePlaying = playback.playing,
+    episodeLoaded = podcastLoaded,
+    articleId = grokPlayback.articleId,
+    articlePlaying = grokPlayback.playing,
+    videoId = videoPlayback.videoId,
+    videoPlaying = videoPlayback.playing,
+    activeKind = activeMediaKind,
+)
 ClockHeader(
     weather = forecast?.line(settings.weatherUnits),
     weatherKind = forecast?.kind(),
@@ -228,23 +250,18 @@ ClockHeader(
         setPage(Page.Todos)
     },
     onOpenUsage = { openUsage() },
-    playing = if (Reads.homeControlsArticle(grokPlayback.playing, grokPlayback.articleId != null, playback.playing)) grokPlayback.playing else playback.playing,
-    episodeLoaded = if (Reads.homeControlsArticle(grokPlayback.playing, grokPlayback.articleId != null, playback.playing)) {
-        grokPlayback.articleId != null
-    } else {
-        Podcasts.nowPlayingBarVisible(
-            playback.episodeId,
-            Podcasts.finished(playback.episodeId?.let { podcastProgress[it] }) ||
-                Podcasts.playbackEnded(playback.playing, playback.positionMs, playback.durationMs),
-        )
-    },
+    playing = homeMedia.playing,
+    episodeLoaded = homeMedia.loaded,
     onOpenPodcasts = { openPodcastsList() },
     onTogglePlayback = {
-        if (Reads.homeControlsArticle(grokPlayback.playing, grokPlayback.articleId != null, playback.playing)) {
-            val article = readArticles.find { it.id == grokPlayback.articleId } ?: return@ClockHeader
-            articleControls.toggle(article, grokPlayback.positionMs, readSpeed)
-        } else {
-            togglePlayback()
+        when (val target = homeMedia.target) {
+            is NowPlayingTarget.Video -> toggleVideoPlayback()
+            is NowPlayingTarget.Article -> {
+                val article = readArticles.find { it.id == target.articleId } ?: return@ClockHeader
+                articleControls.toggle(article, grokPlayback.positionMs, readSpeed)
+            }
+            is NowPlayingTarget.Podcast -> togglePlayback()
+            null -> Unit
         }
     },
     onOpenEvent = {

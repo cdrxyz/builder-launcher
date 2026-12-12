@@ -164,9 +164,14 @@ class BuilderMediaSessionService : MediaSessionService() {
     private var scope: CoroutineScope? = null
 
     private val callbacks = object : BuilderForwardingPlayer.PlaybackCallbacks {
+        override fun onPlay() {
+            syncActivePlayer()
+        }
+
         override fun onPause() {
             persistActivePlayback()
             AccountSync.pulse()
+            mediaSession?.let { onUpdateNotification(it, false) }
         }
 
         override fun onStop(): Boolean {
@@ -257,10 +262,12 @@ class BuilderMediaSessionService : MediaSessionService() {
         val initialKind = ActiveMediaRegistry.activeKind
         attachedDelegate = initial
         sessionActivityKind = initialKind
-        mediaSession = MediaSession.Builder(this, wrap(initial))
+        val session = MediaSession.Builder(this, wrap(initial))
             .setId(SESSION_ID)
             .setSessionActivity(sessionActivityIntent(initialKind))
             .build()
+        mediaSession = session
+        addSession(session)
 
         val serviceScope = CoroutineScope(Dispatchers.Main.immediate + SupervisorJob())
         scope = serviceScope
@@ -315,7 +322,10 @@ class BuilderMediaSessionService : MediaSessionService() {
         scope?.cancel()
         scope = null
         persistActivePlayback()
-        mediaSession?.release()
+        mediaSession?.let { session ->
+            removeSession(session)
+            session.release()
+        }
         mediaSession = null
         fallbackPlayer?.release()
         fallbackPlayer = null
@@ -334,9 +344,13 @@ class BuilderMediaSessionService : MediaSessionService() {
             session.setSessionActivity(sessionActivityIntent(kind))
         }
         val target = resolveActiveExoPlayer() ?: fallbackPlayer ?: return
-        if (attachedDelegate === target) return
-        attachedDelegate = target
-        session.setPlayer(wrap(target))
+        if (attachedDelegate !== target) {
+            attachedDelegate = target
+            session.setPlayer(wrap(target))
+        }
+        if (kind != null) {
+            onUpdateNotification(session, isActivePlayerRunning() || isAnyMediaPlaying())
+        }
     }
 
     private fun sessionActivityIntent(kind: MediaKind?): PendingIntent {

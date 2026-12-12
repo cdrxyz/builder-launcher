@@ -4,6 +4,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import xyz.cdr.builderlauncher.media.MediaKind
 
 class HomeStripTest {
     @Test
@@ -143,6 +144,75 @@ class HomeStripTest {
                 articlePlaying = false,
                 videoId = null,
                 videoPlaying = false,
+            ),
+        )
+    }
+
+    @Test
+    fun homeMediaControlHandlesPodcastArticleAndVideoWithActiveKind() {
+        assertEquals(
+            HomeMediaControl(NowPlayingTarget.Video("v1"), playing = true),
+            HomeStrip.homeMediaControl(
+                episodeId = "ep1",
+                episodePlaying = false,
+                episodeLoaded = true,
+                articleId = "art1",
+                articlePlaying = false,
+                videoId = "v1",
+                videoPlaying = true,
+                activeKind = MediaKind.PODCAST,
+            ),
+        )
+        assertEquals(
+            HomeMediaControl(NowPlayingTarget.Video("v1"), playing = false),
+            HomeStrip.homeMediaControl(
+                episodeId = "ep1",
+                episodePlaying = false,
+                episodeLoaded = true,
+                articleId = "art1",
+                articlePlaying = false,
+                videoId = "v1",
+                videoPlaying = false,
+                activeKind = MediaKind.VIDEO,
+            ),
+        )
+        assertEquals(
+            HomeMediaControl(NowPlayingTarget.Podcast("ep1"), playing = false),
+            HomeStrip.homeMediaControl(
+                episodeId = "ep1",
+                episodePlaying = false,
+                episodeLoaded = true,
+                articleId = "art1",
+                articlePlaying = false,
+                videoId = "v1",
+                videoPlaying = false,
+                activeKind = MediaKind.PODCAST,
+            ),
+        )
+        assertEquals(
+            HomeMediaControl(NowPlayingTarget.Article("art1"), playing = true),
+            HomeStrip.homeMediaControl(
+                episodeId = "ep1",
+                episodePlaying = false,
+                episodeLoaded = true,
+                articleId = "art1",
+                articlePlaying = true,
+                videoId = null,
+                videoPlaying = false,
+                activeKind = MediaKind.ARTICLE,
+            ),
+        )
+        assertEquals(
+            HomeMediaControl(null, playing = false),
+            HomeStrip.homeMediaControl(
+                episodeId = "ep1",
+                episodePlaying = false,
+                episodeLoaded = false,
+                articleId = null,
+                articlePlaying = false,
+                videoId = null,
+                videoPlaying = false,
+                activeKind = MediaKind.PODCAST,
             ),
         )
     }
