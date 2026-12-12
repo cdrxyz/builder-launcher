@@ -108,6 +108,27 @@ bool looksLikeMath(const QString &text);
 QString weatherCode(int code);
 
 QString articleIdForUrl(const QString &raw);
+
+// BPC-style article fetch strategies, mirroring website/public/web/reads.js
+// (SITE_STRATEGIES) and the phone's Reads.kt. The desk fetches article HTML from
+// its own residential IP, then POSTs it to the Worker's /api/articles/extract
+// for shared extraction and block/paywall classification.
+struct ArticleSiteStrategy {
+    QString ua;
+    QString referer;
+};
+struct ArticleFetchAttempt {
+    QString url;
+    QString userAgent;
+    QString referer;
+};
+QString articleAppUserAgent();
+QString articleGooglebotUserAgent();
+QString articleBingbotUserAgent();
+QString articleSocialCrawlerUserAgent();
+QList<ArticleSiteStrategy> articleSiteStrategies(const QString &pageUrl);
+QList<ArticleFetchAttempt> articleFetchAttemptQueue(const QString &pageUrl);
+
 QString youtubeIdOf(const QString &raw);
 QString savedVideoId(const QString &raw);
 QString slashCommand(const QString &query);
