@@ -63,7 +63,7 @@ object Reads {
     const val SPEECH_START_BYTES = 16_000
     const val NOT_A_URL = "Paste a URL."
     const val MAX_ARTICLES = 100
-    const val MAX_TEXT = 60_000
+    const val MAX_TEXT = 200_000
     const val SOCIAL_CRAWLER_UA = "facebookexternalhit/1.1 (+http://www.facebook.com/externalhit_uatext.php)"
     const val WPM = 160
     const val SKIP_MS = 15_000L

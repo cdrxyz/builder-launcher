@@ -610,11 +610,11 @@ test('putAudio returns cache-control: no-store even when already ready', async (
 	assert.ok(text.length > 0);
 });
 
-test('putAudio accepts article text up to the 60k store ceiling and rejects beyond it', async () => {
+test('putAudio chains long article text up to the 200k ceiling and rejects beyond it', async () => {
 	const { db, token } = await setupAuthedDb();
 	const vault = fakeVault();
 	const origFetch = globalThis.fetch;
-	const longText = 'The quick brown fox jumps over the lazy dog. '.repeat(1400).slice(0, 60_000);
+	const longText = 'The quick brown fox jumps over the lazy dog. '.repeat(4500).slice(0, 114_000);
 	globalThis.fetch = (async (_input: RequestInfo | URL, init?: RequestInit) => {
 		const body = String(init?.body || '');
 		if (body.includes('Prepare article text')) {
@@ -626,16 +626,29 @@ test('putAudio accepts article text up to the 60k store ceiling and rejects beyo
 		});
 	}) as typeof fetch;
 	try {
-		const post = (text: string) =>
+		const post = (text: string, index?: number) =>
 			new Request('https://builder.cdr.xyz/api/articles/audio', {
 				method: 'POST',
 				headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
-				body: JSON.stringify({ id: 'r0123456789abcdef', text, voice: 'leo', index: 0 }),
+				body: JSON.stringify({ id: 'r0123456789abcdef', text, voice: 'leo', ...(index == null ? {} : { index }) }),
 			});
-		const okReq = post(longText);
+		const okReq = post(longText, 0);
 		const okRes = await handleArticleAudio(okReq, new URL(okReq.url), { DB: db, VAULT: vault, XAI_API_KEY: 'xai-key' });
 		assert.equal(okRes?.status, 200);
-		const tooLongReq = post(longText + 'x');
+		const okBody = (await okRes?.json()) as { ready: boolean; total: number; hash: string; index: number };
+		assert.equal(okBody.total, 2);
+		assert.equal(okBody.index, 0);
+		assert.equal(okBody.ready, false);
+		assert.match(okBody.hash, /^[0-9a-f]{16}$/);
+		// The second piece synthesizes under the same full-text hash.
+		const nextReq = post(longText, 1);
+		const nextRes = await handleArticleAudio(nextReq, new URL(nextReq.url), { DB: db, VAULT: vault, XAI_API_KEY: 'xai-key' });
+		assert.equal(nextRes?.status, 200);
+		const nextBody = (await nextRes?.json()) as { ready: boolean; total: number; hash: string; index: number };
+		assert.equal(nextBody.hash, okBody.hash);
+		assert.equal(nextBody.index, 1);
+		assert.equal(nextBody.ready, true);
+		const tooLongReq = post(longText + 'x'.repeat(200_001 - longText.length));
 		const tooLongRes = await handleArticleAudio(tooLongReq, new URL(tooLongReq.url), {
 			DB: db,
 			VAULT: vault,

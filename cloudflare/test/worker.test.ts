@@ -394,3 +394,56 @@ test('articles fall back to the social crawler and the Wayback Machine when bloc
 		globalThis.fetch = origFetch;
 	}
 });
+
+test('articles read Substack JavaScript shells from the preloads JSON island', async () => {
+	const origFetch = globalThis.fetch;
+	const env = { ASSETS: { fetch: async () => new Response('ok') } };
+	const ctx = { waitUntil() {} } as unknown as ExecutionContext;
+	const page = 'https://example.substack.com/p/some-post';
+	const bodyHtml =
+		'<p>First paragraph of the post, long enough to stand on its own.</p>' +
+		'<p>Second paragraph carries the argument forward to a proper conclusion.</p>';
+	const shell = (audience: string) =>
+		'<!doctype html><html><head><title>Example | Substack</title></head>' +
+		'<body><div id="app">Example Subscribe Sign in © 2026 Example · Privacy ∙ Terms</div>' +
+		`<script id="preloads-json" type="application/json">${JSON.stringify({
+			post: { title: 'The Post', audience, body_html: bodyHtml },
+			pub: { name: 'Example' },
+		})}</script></body></html>`;
+	const htmlResponse = (html: string) => new Response(html, { status: 200, headers: { 'content-type': 'text/html' } });
+	const ask = () =>
+		worker.fetch(new Request(`https://builder.cdr.xyz/api/articles?url=${encodeURIComponent(page)}`), env, ctx);
+	try {
+		let calls: string[] = [];
+		globalThis.fetch = (async (input: RequestInfo | URL) => {
+			calls.push(String(input));
+			if (String(input) === page) return htmlResponse(shell('everyone'));
+			return new Response('not found', { status: 404 });
+		}) as typeof fetch;
+		let res = await ask();
+		assert.equal(res.status, 200);
+		let body = (await res.json()) as { url: string; title: string; publication: string; text: string };
+		assert.equal(body.url, page);
+		assert.equal(body.title, 'The Post');
+		assert.equal(body.publication, 'Example');
+		assert.match(body.text, /proper conclusion/);
+		assert.doesNotMatch(body.text, /Privacy ∙ Terms/);
+		assert.deepEqual(calls, [page]);
+
+		// A paid-audience shell is a teaser: the chain keeps looking, then keeps the preview.
+		calls = [];
+		globalThis.fetch = (async (input: RequestInfo | URL) => {
+			calls.push(String(input));
+			if (String(input) === page) return htmlResponse(shell('only_paid'));
+			return new Response('not found', { status: 404 });
+		}) as typeof fetch;
+		res = await ask();
+		assert.equal(res.status, 200);
+		body = (await res.json()) as { url: string; title: string; publication: string; text: string };
+		assert.equal(body.title, 'The Post');
+		assert.match(body.text, /First paragraph of the post/);
+		assert.ok(calls.length > 1);
+	} finally {
+		globalThis.fetch = origFetch;
+	}
+});

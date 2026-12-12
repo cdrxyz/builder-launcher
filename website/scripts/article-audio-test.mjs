@@ -201,10 +201,22 @@ test('browser speechSynthesis is pausable, article speed updates live, TTS reque
 	}
 	assert.doesNotMatch(sw, /\/api\/articles\/live/);
 	assert.doesNotMatch(sw, /liveStreams/);
-	assert.match(sw, /builder-launcher-web-v78/);
+	assert.match(sw, /builder-launcher-web-v79/);
 	assert.match(body('onSpeedMenuKey'), /state\.voiceMenu/);
 	assert.match(body('onSpeedMenuPointer'), /state\.voiceMenu/);
 	assert.match(body('onSpeedMenuPointer'), /\.voice-trigger/);
 	assert.match(body('go'), /state\.voiceMenu = false/);
 	assert.match(app, /addEventListener\('resize',[\s\S]*?state\.voiceMenu = false/);
+});
+
+test('long articles chain into ceiling-sized pieces under one full-text hash', () => {
+	const longText = 'The quick brown fox jumps over the lazy dog. '.repeat(4500).slice(0, 114_000);
+	const pieces = storedPieces(longText);
+	assert.equal(pieces.length, 2);
+	assert.ok(pieces.every((piece) => piece.length <= 60_000));
+	assert.equal(pieces.join(' ').replace(/\s+/g, ' ').trim(), longText.replace(/\s+/g, ' ').trim());
+	const hash = speechHash(longText);
+	assert.equal(hash.length, 16);
+	assert.notEqual(hash, speechHash(pieces[0]));
+	assert.equal(storedPieces('A short post. '.repeat(10)).length, 1);
 });

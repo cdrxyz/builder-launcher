@@ -28,6 +28,7 @@ import {
 	looksBlocked,
 	looksPaywalled,
 	stripArchiveChrome,
+	substackPost,
 	SOCIAL_CRAWLER_UA,
 	MAX_TEXT,
 } from '../public/web/reads.js';
@@ -222,8 +223,8 @@ test('paywall fallbacks recognize blocks, teasers, and Wayback snapshots', () =>
 	assert.doesNotMatch(article.text, /toolbar chrome/);
 });
 
-test('CDX snapshot selection and the 60k text ceiling', () => {
-	assert.equal(MAX_TEXT, 60_000);
+test('CDX snapshot selection and the 200k text ceiling', () => {
+	assert.equal(MAX_TEXT, 200_000);
 	assert.equal(
 		waybackCdxUrl('https://www.theatlantic.com/magazine/archive/2025/02/american-loneliness-personality-politics/681091/'),
 		'https://web.archive.org/cdx/search/cdx?url=www.theatlantic.com%2Fmagazine%2Farchive%2F2025%2F02%2Famerican-loneliness-personality-politics%2F681091%2F&output=json&filter=statuscode:200&filter=mimetype:text/html&limit=-3',
@@ -246,8 +247,42 @@ test('CDX snapshot selection and the 60k text ceiling', () => {
 	assert.equal(looksBlocked('', 'We are just confirming your site connection is secure.', 'Please hold a moment… – The Atlantic'), true);
 	assert.equal(looksBlocked('', 'Checking if the site connection is secure. Enable cookies.', 'Example'), true);
 
-	// Long articles keep up to 60k characters instead of cutting at 40k.
-	const longHtml = `<html><head><meta property="og:title" content="Long Read"></head><body><article><p>${'word '.repeat(13_000)}</p></article></body></html>`;
+	// Long articles keep up to 200k characters instead of cutting at 60k.
+	const longHtml = `<html><head><meta property="og:title" content="Long Read"></head><body><article><p>${'word '.repeat(45_000)}</p></article></body></html>`;
 	const long = extractArticle(longHtml, 'https://example.com/long');
-	assert.equal(long.text.length, 60_000);
+	assert.equal(long.text.length, 200_000);
+});
+
+test('Substack JavaScript shells are read from the preloads JSON island', () => {
+	const bodyHtml = '<p>First paragraph of the post, long enough to stand on its own.</p><p>Second paragraph carries the argument forward to a proper conclusion.</p>';
+	const shell = (post, pub = { name: 'Eleutherius' }) =>
+		`<html><head><title>Eleutherius | Substack</title></head><body><div id="app">Eleutherius Subscribe Sign in © 2026 Eleutherius · Privacy ∙ Terms</div>` +
+		`<script nonce="x" id="preloads-json" type="application/json">${JSON.stringify({ post, pub })}</script>` +
+		`<script>window._preloads = JSON.parse(document.querySelector('script#preloads-json').textContent)</script></body></html>`;
+	const url = 'https://junkerjorgai.substack.com/p/1c2af182-a189-4695-b0dc-c51ab72885a9';
+
+	const free = extractArticle(shell({ title: 'The Hope, Cope, and Doom', audience: 'everyone', body_html: bodyHtml }), url);
+	assert.equal(free.title, 'The Hope, Cope, and Doom');
+	assert.equal(free.publication, 'Eleutherius');
+	assert.match(free.text, /First paragraph of the post/);
+	assert.match(free.text, /proper conclusion/);
+	assert.doesNotMatch(free.text, /Privacy ∙ Terms|Subscribe Sign in/);
+	assert.ok(!free.paywalled);
+
+	const paid = extractArticle(shell({ title: 'Paid Post', audience: 'only_paid', body_html: bodyHtml }), url);
+	assert.equal(paid.paywalled, true);
+	assert.match(paid.text, /First paragraph of the post/);
+
+	// Malformed or post-less islands fall back to the DOM extraction.
+	assert.equal(substackPost('<html><body>no island here</body></html>'), null);
+	assert.equal(substackPost(shell({ title: 'x' })), null);
+	const broken = `<html><body><article><p>${'Real DOM article text that is long enough to extract. '.repeat(3)}</p></article><script id="preloads-json" type="application/json">{not json</script></body></html>`;
+	assert.equal(substackPost(broken), null);
+	const dom = extractArticle(broken, url);
+	assert.match(dom.text, /Real DOM article text/);
+
+	// Entities in the title decode, and a missing pub name falls back to the host.
+	const encoded = extractArticle(shell({ title: 'Hope &amp; Cope', audience: 'everyone', body_html: bodyHtml }, {}), url);
+	assert.equal(encoded.title, 'Hope & Cope');
+	assert.equal(encoded.publication, 'junkerjorgai.substack.com');
 });

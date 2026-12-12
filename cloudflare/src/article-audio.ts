@@ -3,6 +3,7 @@ import { jsonError, readBoundedBytes, readBoundedText } from './safe.ts';
 import { SpeechHttpError, scrubSecrets, xaiSpeechBytes } from './ai.ts';
 import { XAI_OAUTH, parseRefresh, voiceId } from '../../website/public/web/ai.js';
 import { audioByteRange, audioContentRange, audioIsFullRead, acceptSpeechScript, speechBearer, speechHash, storedPieces, stripSpeechNoise } from '../../website/public/web/article-audio.js';
+import { MAX_TEXT } from '../../website/public/web/reads.js';
 
 export type SpeechEnv = { VAULT?: R2Bucket; XAI_API_KEY?: string; XAI_REFRESH_TOKEN?: string };
 export type AudioEnv = SpeechEnv & { DB: D1Database };
@@ -326,7 +327,7 @@ async function putAudio(request: Request, env: AudioEnv, userId: string): Promis
 	const supplied = speechBearer('', body.bearer);
 	const voice = voiceId(body.voice);
 	if (!ARTICLE_ID.test(articleId)) return jsonError('Article not found', 404);
-	if (!text || text.length > 60_000) return jsonError('Nothing to speak');
+	if (!text || text.length > MAX_TEXT) return jsonError('Nothing to speak');
 	const vault = env.VAULT;
 	if (!vault) return jsonError('Audio storage is not configured', 503);
 	const hasAnyCred =

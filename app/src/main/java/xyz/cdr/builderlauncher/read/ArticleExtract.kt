@@ -1,9 +1,13 @@
 package xyz.cdr.builderlauncher.read
 
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import java.util.Locale
 
 object ArticleExtract {
-    data class Article(val title: String, val publication: String, val text: String)
+    data class Article(val title: String, val publication: String, val text: String, val paywalled: Boolean = false)
 
     private val META = Regex("""<meta\b[^>]*>""", RegexOption.IGNORE_CASE)
     private val DROP = Regex(
@@ -23,6 +27,18 @@ object ArticleExtract {
             ?: meta(html, "application-name")
             ?: meta(html, "publisher")
             ?: Reads.publicationFromUrl(pageUrl)
+        val substack = substackPost(html)
+        if (substack != null) {
+            val bodyText = plain(substack.bodyHtml).take(Reads.MAX_TEXT)
+            if (bodyText.length >= 40) {
+                return Article(
+                    title = substack.title.ifBlank { title.ifBlank { bodyText.lineSequence().first() } }.trim().take(180),
+                    publication = substack.publication.ifBlank { publication.ifBlank { Reads.publicationFromUrl(pageUrl) } },
+                    text = bodyText,
+                    paywalled = substack.paywalled,
+                )
+            }
+        }
         val region = elementInner(html, "article")
             ?: elementInner(html, "main")
             ?: elementInner(html, "body")
@@ -33,6 +49,33 @@ object ArticleExtract {
             title = title.ifBlank { text.lineSequence().first() }.trim().take(180),
             publication = publication.ifBlank { Reads.publicationFromUrl(pageUrl) },
             text = text,
+        )
+    }
+
+    // Substack serves non-browser clients a JavaScript shell whose only visible
+    // text is the footer. The whole post sits in a JSON island instead.
+    private val SUBSTACK_PRELOADS = Regex(
+        """<script[^>]*id=["']preloads-json["'][^>]*>([\s\S]*?)</script>""",
+        RegexOption.IGNORE_CASE,
+    )
+
+    data class SubstackPost(val title: String, val publication: String, val bodyHtml: String, val paywalled: Boolean)
+
+    private fun clean(raw: String): String = decode(raw).replace(Regex("""\s+"""), " ").trim()
+
+    fun substackPost(html: String): SubstackPost? {
+        val match = SUBSTACK_PRELOADS.find(html) ?: return null
+        val data = runCatching { Json.parseToJsonElement(match.groupValues[1]).jsonObject }.getOrNull() ?: return null
+        val post = data["post"]?.jsonObject ?: return null
+        val bodyHtml = post["body_html"]?.jsonPrimitive?.contentOrNull ?: return null
+        if (bodyHtml.isBlank()) return null
+        val pubName = data["pub"]?.jsonObject?.get("name")?.jsonPrimitive?.contentOrNull ?: ""
+        val audience = post["audience"]?.jsonPrimitive?.contentOrNull ?: ""
+        return SubstackPost(
+            title = clean(post["title"]?.jsonPrimitive?.contentOrNull ?: ""),
+            publication = clean(pubName),
+            bodyHtml = bodyHtml,
+            paywalled = audience.isNotEmpty() && audience != "everyone",
         )
     }
 
