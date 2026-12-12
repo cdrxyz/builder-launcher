@@ -119,25 +119,51 @@ class ReadsRepository(
         val canonical = Reads.normalizeUrl(raw) ?: return@withContext null
         val id = Reads.articleId(canonical) ?: return@withContext null
         val start = Reads.fetchUrl(raw) ?: return@withContext null
-        val html = download(start) ?: return@withContext null
-        val extracted = ArticleExtract.extract(html, canonical) ?: return@withContext null
+        val wayback = Reads.waybackLookupUrl(start)
+        val attempts = buildList {
+            add(Triple(start, USER_AGENT, false))
+            add(Triple(start, Reads.SOCIAL_CRAWLER_UA, false))
+            if (wayback != null) add(Triple(wayback, USER_AGENT, true))
+        }
+        var teaser: ArticleExtract.Article? = null
+        for ((target, ua, archive) in attempts) {
+            val downloaded = download(target, ua) ?: continue
+            if (archive && !Reads.isWaybackSnapshotUrl(downloaded.url)) continue
+            val html = if (archive) ArticleExtract.stripArchiveChrome(downloaded.html) else downloaded.html
+            val extracted = ArticleExtract.extract(html, if (archive) start else downloaded.url) ?: continue
+            if (ArticleExtract.looksBlocked(html, extracted.text, extracted.title)) continue
+            if (ArticleExtract.looksPaywalled(html, extracted.text)) {
+                if (teaser == null) teaser = extracted
+                continue
+            }
+            return@withContext ReadArticle(
+                id = id,
+                url = canonical,
+                title = extracted.title,
+                publication = extracted.publication,
+                text = extracted.text,
+            )
+        }
+        val kept = teaser ?: return@withContext null
         ReadArticle(
             id = id,
             url = canonical,
-            title = extracted.title,
-            publication = extracted.publication,
-            text = extracted.text,
+            title = kept.title,
+            publication = kept.publication,
+            text = kept.text,
         )
     }
 
-    private fun download(start: String): String? {
+    private data class Downloaded(val html: String, val url: String)
+
+    private fun download(start: String, ua: String = USER_AGENT): Downloaded? {
         var current = start
         val seen = mutableSetOf<String>()
         repeat(8) {
             if (!seen.add(current)) return null
             val request = Request.Builder()
                 .url(current)
-                .header("User-Agent", USER_AGENT)
+                .header("User-Agent", ua)
                 .header("Accept", "text/html,application/xhtml+xml")
                 .build()
             noRedirectHttp.newCall(request).execute().use { response ->
@@ -151,7 +177,7 @@ class ReadsRepository(
                 if (type.contains("pdf", ignoreCase = true) || type.startsWith("image/")) return null
                 val body = response.body ?: return null
                 val capped = body.byteStream().use { readBounded(it, MAX_BYTES) }
-                return String(capped, Charsets.UTF_8)
+                return Downloaded(String(capped, Charsets.UTF_8), current)
             }
         }
         return null

@@ -21,6 +21,12 @@ import {
 	readingMoved,
 	readingCharAt,
 	publicationFromUrl,
+	waybackLookupUrl,
+	isWaybackSnapshotUrl,
+	looksBlocked,
+	looksPaywalled,
+	stripArchiveChrome,
+	SOCIAL_CRAWLER_UA,
 } from '../public/web/reads.js';
 
 test('read articles extract, order, and match the phone hash', () => {
@@ -173,4 +179,42 @@ test('reading place uses the same clock as audio and restores from scroll', () =
 	assert.equal(shouldSaveReading(1000, 12000, 0, 5000, true, false), true);
 	assert.equal(readingMoved(100, 140), true);
 	assert.equal(readingMoved(100, 110), false);
+});
+
+test('paywall fallbacks recognize blocks, teasers, and Wayback snapshots', () => {
+	assert.match(SOCIAL_CRAWLER_UA, /^facebookexternalhit\//);
+	assert.equal(
+		waybackLookupUrl('https://www.theatlantic.com/newsletters/archive/2025/01/choices-isolation-america/681293/'),
+		'https://web.archive.org/web/2/https://www.theatlantic.com/newsletters/archive/2025/01/choices-isolation-america/681293/',
+	);
+	assert.equal(waybackLookupUrl('not a url'), null);
+	assert.equal(isWaybackSnapshotUrl('https://web.archive.org/web/20260424040514/https://www.theatlantic.com/story'), true);
+	assert.equal(isWaybackSnapshotUrl('https://web.archive.org/web/2/https://www.theatlantic.com/story'), false);
+	assert.equal(isWaybackSnapshotUrl('https://example.com/web/20260424040514/https://www.theatlantic.com/story'), false);
+
+	// Bot-block and error pages are rejected, real articles are not.
+	assert.equal(looksBlocked('', 'Please enable JS and disable any ad blocker', 'nytimes.com'), true);
+	assert.equal(looksBlocked('', 'Terms of service apply to this content.', 'Not Found - The New York Times'), true);
+	assert.equal(looksBlocked('', 'Your access has been blocked.', 'Your access has been blocked – The Atlantic'), true);
+	assert.equal(looksBlocked('<html><head><script src="/cdn-cgi/challenge-platform/x.js"></script></head></html>', 'A real paragraph.', 'Story'), true);
+	const fullText = 'The full body of the story. '.repeat(60);
+	assert.equal(looksBlocked('', fullText, 'The Choices That Create Isolation'), false);
+	assert.equal(looksBlocked('', 'Keep the news in the Wayback Machine. Sign up.', 'Wayback Machine'), true);
+
+	// Short subscriber teasers trigger the fallback; long articles never do.
+	assert.equal(looksPaywalled('<div>Subscribe to continue reading.</div>', 'A short teaser paragraph.'), true);
+	assert.equal(looksPaywalled('', 'You have reached your article limit for this month.'), true);
+	assert.equal(looksPaywalled('', 'A short story with no markers at all.'), false);
+	assert.equal(looksPaywalled('<div>subscribe to continue</div>', fullText), false);
+
+	// The Wayback toolbar is stripped before extraction.
+	const snapshot =
+		'<!-- BEGIN WAYBACK TOOLBAR INSERT --><div id="wm-ipp-base"><div>toolbar chrome</div></div><!-- END WAYBACK TOOLBAR INSERT -->' +
+		'<article><p>First paragraph of the piece, with enough words to count as an article.</p></article>';
+	const stripped = stripArchiveChrome(snapshot);
+	assert.doesNotMatch(stripped, /toolbar chrome|WAYBACK TOOLBAR/);
+	assert.match(stripped, /First paragraph of the piece/);
+	const article = extractArticle(stripped, 'https://www.theatlantic.com/story');
+	assert.match(article.text, /First paragraph of the piece/);
+	assert.doesNotMatch(article.text, /toolbar chrome/);
 });

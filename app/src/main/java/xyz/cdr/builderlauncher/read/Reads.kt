@@ -58,6 +58,7 @@ object Reads {
     const val NOT_A_URL = "Paste a URL."
     const val MAX_ARTICLES = 100
     const val MAX_TEXT = 40_000
+    const val SOCIAL_CRAWLER_UA = "facebookexternalhit/1.1 (+http://www.facebook.com/externalhit_uatext.php)"
     const val WPM = 160
     const val SKIP_MS = 15_000L
     private const val FNV_OFFSET = 0xcbf29ce484222325UL
@@ -144,6 +145,17 @@ object Reads {
     }
 
     fun normalizeUrl(raw: String): String? = assemble(raw, stripSlash = true)
+
+    fun waybackLookupUrl(raw: String): String? {
+        val url = fetchUrl(raw) ?: return null
+        return "https://web.archive.org/web/2/$url"
+    }
+
+    fun isWaybackSnapshotUrl(raw: String): Boolean {
+        val uri = runCatching { URI(raw) }.getOrNull() ?: return false
+        if (uri.host?.lowercase(Locale.ROOT) != "web.archive.org") return false
+        return Regex("^/web/\\d{6,14}/").containsMatchIn(uri.rawPath ?: "")
+    }
 
     private fun assemble(raw: String, stripSlash: Boolean): String? {
         val uri = publicUri(raw) ?: return null
