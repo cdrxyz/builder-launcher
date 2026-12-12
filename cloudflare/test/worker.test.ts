@@ -211,3 +211,59 @@ test('scheduled cron cleans up expired sessions, refresh tokens, stale rate limi
 	assert.equal((db.prepare('SELECT COUNT(*) AS n FROM rate_limits').get() as { n: number }).n, 1);
 	assert.equal((db.prepare('SELECT COUNT(*) AS n FROM audit_log').get() as { n: number }).n, 1);
 });
+
+test('/api/feed trims oversized RSS feeds instead of failing with 413, and still rejects oversized non-feeds', async () => {
+	const { MAX_FEED_BYTES } = await import('../src/safe.ts');
+	const origFetch = globalThis.fetch;
+	const header = '<?xml version="1.0"?><rss version="2.0"><channel><title>Big Show</title>';
+	const item =
+		'<item><title>Episode</title><guid>g</guid>' +
+		'<enclosure url="https://cdn.example/e.mp3" type="audio/mpeg"/>' +
+		`<description>${'x'.repeat(8000)}</description></item>`;
+	const count = Math.ceil((MAX_FEED_BYTES + 200_000) / item.length);
+	const oversizedXml = `${header}${item.repeat(count)}</channel></rss>`;
+	const oversizedJunk = '0'.repeat(MAX_FEED_BYTES + 200_000);
+
+	globalThis.fetch = (async (input: string | URL | Request) => {
+		const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+		if (url.includes('big-rss.xml')) {
+			return new Response(oversizedXml, {
+				status: 200,
+				headers: { 'content-length': String(oversizedXml.length), 'content-type': 'application/xml' },
+			});
+		}
+		return new Response(oversizedJunk, {
+			status: 200,
+			headers: { 'content-length': String(oversizedJunk.length), 'content-type': 'application/octet-stream' },
+		});
+	}) as typeof fetch;
+
+	try {
+		const env = { ASSETS: { fetch: async () => new Response('ok') } };
+		const ctx = { waitUntil() {} } as unknown as ExecutionContext;
+
+		const okRes = await worker.fetch(
+			new Request('https://builder.cdr.xyz/api/feed?url=https%3A%2F%2Ffeeds.example%2Fbig-rss.xml', {
+				headers: { origin: 'https://builder.cdr.xyz' },
+			}),
+			env,
+			ctx,
+		);
+		assert.equal(okRes.status, 200);
+		assert.equal(okRes.headers.get('x-feed-truncated'), '1');
+		const body = await okRes.text();
+		assert.match(body, /<title>Big Show<\/title>/);
+		assert.match(body, /<\/item>\n<\/channel>\n<\/rss>$/);
+
+		const badRes = await worker.fetch(
+			new Request('https://builder.cdr.xyz/api/feed?url=https%3A%2F%2Ffeeds.example%2Fbig-blob.bin', {
+				headers: { origin: 'https://builder.cdr.xyz' },
+			}),
+			env,
+			ctx,
+		);
+		assert.equal(badRes.status, 413);
+	} finally {
+		globalThis.fetch = origFetch;
+	}
+});

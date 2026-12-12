@@ -157,7 +157,30 @@ test('open-meteo host allowlist', () => {
 });
 
 test('upstream fetch timeout is short enough that a hung RSS host cannot stall pull', async () => {
-	const { UPSTREAM_TIMEOUT_MS } = await import('../src/safe.ts');
+	const { UPSTREAM_TIMEOUT_MS, readBoundedPrefix } = await import('../src/safe.ts');
 	assert.equal(UPSTREAM_TIMEOUT_MS, 12_000);
 	assert.ok(UPSTREAM_TIMEOUT_MS < 30_000);
+
+	const small = new Response('hello world');
+	const resSmall = await readBoundedPrefix(small, 64);
+	assert.equal(resSmall.truncated, false);
+	assert.equal(new TextDecoder().decode(resSmall.bytes), 'hello world');
+
+	let cancelled = false;
+	const stream = new ReadableStream<Uint8Array>({
+		start(controller) {
+			controller.enqueue(new TextEncoder().encode('abcdef'));
+			controller.enqueue(new TextEncoder().encode('ghijkl'));
+			controller.enqueue(new TextEncoder().encode('mnopqr'));
+		},
+		cancel() {
+			cancelled = true;
+		},
+	});
+	const big = new Response(stream, { headers: { 'content-length': '99999999' } });
+	const resBig = await readBoundedPrefix(big, 10);
+	assert.equal(resBig.truncated, true);
+	assert.equal(cancelled, true);
+	assert.equal(resBig.bytes.byteLength, 10);
+	assert.equal(new TextDecoder().decode(resBig.bytes), 'abcdefghij');
 });
