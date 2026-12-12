@@ -130,7 +130,7 @@ class ReadsTest {
 
     @Test
     fun cdxSnapshotSelectionAndTextCeiling() {
-        assertEquals(60_000, Reads.MAX_TEXT)
+        assertEquals(200_000, Reads.MAX_TEXT)
         assertEquals(
             "https://web.archive.org/cdx/search/cdx?url=www.theatlantic.com%2Fmagazine%2Farchive%2F2025%2F02%2Famerican-loneliness-personality-politics%2F681091%2F&output=json&filter=statuscode:200&filter=mimetype:text/html&limit=-3",
             Reads.waybackCdxUrl("https://www.theatlantic.com/magazine/archive/2025/02/american-loneliness-personality-politics/681091/"),
@@ -164,9 +164,50 @@ class ReadsTest {
         assertTrue(ArticleExtract.looksBlocked("", "Checking if the site connection is secure. Enable cookies.", "Example"))
         val longHtml =
             "<html><head><meta property=\"og:title\" content=\"Long Read\"></head><body><article><p>" +
-                "word ".repeat(13_000) + "</p></article></body></html>"
+                "word ".repeat(45_000) + "</p></article></body></html>"
         val long = ArticleExtract.extract(longHtml, "https://example.com/long")
-        assertEquals(60_000, long!!.text.length)
+        assertEquals(200_000, long!!.text.length)
+    }
+
+    @Test
+    fun substackShellsReadFromThePreloadsJsonIsland() {
+        val bodyHtml =
+            "<p>First paragraph of the post, long enough to stand on its own.</p>" +
+                "<p>Second paragraph carries the argument forward to a proper conclusion.</p>"
+        fun shell(postJson: String, pubJson: String = """{"name":"Eleutherius"}"""): String =
+            "<html><head><title>Eleutherius | Substack</title></head>" +
+                "<body><div id=\"app\">Eleutherius Subscribe Sign in © 2026 Eleutherius · Privacy ∙ Terms</div>" +
+                "<script nonce=\"x\" id=\"preloads-json\" type=\"application/json\">{\"post\":$postJson,\"pub\":$pubJson}</script>" +
+                "<script>window._preloads = JSON.parse(document.querySelector('script#preloads-json').textContent)</script></body></html>"
+        val url = "https://junkerjorgai.substack.com/p/1c2af182-a189-4695-b0dc-c51ab72885a9"
+        val bodyJson = """{"title":"The Hope, Cope, and Doom","audience":"everyone","body_html":"$bodyHtml"}"""
+
+        val free = ArticleExtract.extract(shell(bodyJson), url)!!
+        assertEquals("The Hope, Cope, and Doom", free.title)
+        assertEquals("Eleutherius", free.publication)
+        assertTrue(free.text.contains("First paragraph of the post"))
+        assertTrue(free.text.contains("proper conclusion"))
+        assertTrue(!free.text.contains("Privacy ∙ Terms"))
+        assertTrue(!free.paywalled)
+
+        val paidJson = """{"title":"Paid Post","audience":"only_paid","body_html":"$bodyHtml"}"""
+        val paid = ArticleExtract.extract(shell(paidJson), url)!!
+        assertTrue(paid.paywalled)
+        assertTrue(paid.text.contains("First paragraph of the post"))
+
+        assertNull(ArticleExtract.substackPost("<html><body>no island here</body></html>"))
+        assertNull(ArticleExtract.substackPost(shell("""{"title":"x"}""")))
+        val broken =
+            "<html><body><article><p>" + "Real DOM article text that is long enough to extract. ".repeat(3) +
+                "</p></article><script id=\"preloads-json\" type=\"application/json\">{not json</script></body></html>"
+        assertNull(ArticleExtract.substackPost(broken))
+        val dom = ArticleExtract.extract(broken, url)!!
+        assertTrue(dom.text.contains("Real DOM article text"))
+
+        val encodedJson = """{"title":"Hope &amp; Cope","audience":"everyone","body_html":"$bodyHtml"}"""
+        val encoded = ArticleExtract.extract(shell(encodedJson, "{}"), url)!!
+        assertEquals("Hope & Cope", encoded.title)
+        assertEquals("junkerjorgai.substack.com", encoded.publication)
     }
 
     @Test

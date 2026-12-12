@@ -487,7 +487,7 @@ async function fetchArticle(raw: string): Promise<Response> {
 			if (!article) continue;
 			if (looksBlocked(html, article.text, article.title)) continue;
 			const url = attempt.archive ? canonical : res.url;
-			if (looksPaywalled(html, article.text)) {
+			if (article.paywalled || looksPaywalled(html, article.text)) {
 				if (!teaser) teaser = { url, ...article };
 				continue;
 			}

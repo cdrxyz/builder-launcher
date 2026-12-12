@@ -1,7 +1,7 @@
 import { formatPosition } from './media.js';
 
 export const MAX_ARTICLES = 100;
-export const MAX_TEXT = 60_000;
+export const MAX_TEXT = 200_000;
 export const WPM = 160;
 const FNV_OFFSET = 0xcbf29ce484222325n;
 const FNV_PRIME = 0x100000001b3n;
@@ -388,10 +388,50 @@ function mergeReadProgress(prev, row) {
 	return (row.positionMs || 0) >= (prev.positionMs || 0) ? row : prev;
 }
 
+// Substack serves non-browser clients a JavaScript shell whose only visible
+// text is the footer. The whole post sits in a JSON island instead.
+const SUBSTACK_PRELOADS = /<script[^>]*id=["']preloads-json["'][^>]*>([\s\S]*?)<\/script>/i;
+
+function clean(raw) {
+	return decode(String(raw || '')).replace(/\s+/g, ' ').trim();
+}
+
+export function substackPost(html) {
+	const match = SUBSTACK_PRELOADS.exec(String(html || ''));
+	if (!match) return null;
+	let data;
+	try {
+		data = JSON.parse(match[1]);
+	} catch {
+		return null;
+	}
+	const post = data && data.post;
+	if (!post || typeof post.body_html !== 'string' || !post.body_html.trim()) return null;
+	const pub = data.pub || {};
+	return {
+		title: clean(post.title || ''),
+		publication: clean(pub.name || ''),
+		bodyHtml: post.body_html,
+		paywalled: Boolean(post.audience && post.audience !== 'everyone'),
+	};
+}
+
 export function extractArticle(html, pageUrl) {
 	const source = String(html || '');
 	const title = meta(source, 'og:title') || meta(source, 'twitter:title') || elementText(source, 'title') || '';
 	const publication = meta(source, 'og:site_name') || meta(source, 'application-name') || meta(source, 'publisher') || publicationFromUrl(pageUrl);
+	const substack = substackPost(source);
+	if (substack) {
+		const bodyText = plain(substack.bodyHtml).slice(0, MAX_TEXT);
+		if (bodyText.length >= 40) {
+			return {
+				title: (substack.title || title || bodyText.split('\n')[0] || '').trim().slice(0, 180),
+				publication: substack.publication || publication || publicationFromUrl(pageUrl),
+				text: bodyText,
+				paywalled: substack.paywalled,
+			};
+		}
+	}
 	const region = elementInner(source, 'article') || elementInner(source, 'main') || elementInner(source, 'body') || source;
 	const text = plain(region).slice(0, MAX_TEXT);
 	if (text.length < 40) return null;

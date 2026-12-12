@@ -125,7 +125,7 @@ class ReadsRepository(
             val html = if (archive) ArticleExtract.stripArchiveChrome(downloaded.html) else downloaded.html
             val extracted = ArticleExtract.extract(html, if (archive) start else downloaded.url) ?: return null
             if (ArticleExtract.looksBlocked(html, extracted.text, extracted.title)) return null
-            if (ArticleExtract.looksPaywalled(html, extracted.text)) {
+            if (extracted.paywalled || ArticleExtract.looksPaywalled(html, extracted.text)) {
                 if (teaser == null) teaser = extracted
                 return null
             }
