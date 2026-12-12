@@ -450,11 +450,22 @@ export function extractArticle(html, pageUrl) {
 		}
 	}
 	const region = elementInner(source, 'article') || elementInner(source, 'main') || elementInner(source, 'body') || source;
-	const text = plain(region).slice(0, MAX_TEXT);
+	let text = plain(region).slice(0, MAX_TEXT);
+	let ldHeadline = '';
+	let ldPublisher = '';
+	const ld = jsonLdArticle(source);
+	if (ld) {
+		const ldText = plain(ld.body).slice(0, MAX_TEXT);
+		if (ldText.length > text.length) {
+			text = ldText;
+			ldHeadline = ld.headline;
+			ldPublisher = ld.publisher;
+		}
+	}
 	if (text.length < 40) return null;
 	return {
-		title: (title || text.split('\n')[0] || '').trim().slice(0, 180),
-		publication: publication || publicationFromUrl(pageUrl),
+		title: (title || ldHeadline || text.split('\n')[0] || '').trim().slice(0, 180),
+		publication: publication || ldPublisher || publicationFromUrl(pageUrl),
 		text,
 	};
 }
@@ -462,6 +473,118 @@ export function extractArticle(html, pageUrl) {
 // Some sites block datacenter readers but serve the full page to social
 // crawlers, and the Wayback Machine keeps public copies of paywalled pages.
 export const SOCIAL_CRAWLER_UA = 'facebookexternalhit/1.1 (+http://www.facebook.com/externalhit_uatext.php)';
+
+// Site strategies adapted from Bypass Paywalls Clean (gitlab.com/magnolia1234).
+// Crawler UAs and social referers unlock full pages on many sites; from
+// datacenter egress some hosts challenge bot UAs, so these attempts sit
+// between the direct fetch and the archive fallbacks and never replace a
+// page that already reads clean.
+export const GOOGLEBOT_UA = 'Mozilla/5.0 (compatible; Googlebot/2.1; +http://www.google.com/bot.html)';
+export const BINGBOT_UA = 'Mozilla/5.0 (compatible; bingbot/2.0; +http://www.bing.com/bingbot.htm)';
+export const SITE_STRATEGIES = [
+	{ referer: 'https://www.facebook.com/', hosts: [
+		'fd.nl', 'intrafish.com', 'law.com', 'rechargenews.com', 'sloanreview.mit.edu', 'tradewindsnews.com',
+		'upstreamonline.com'
+	] },
+	{ referer: 'https://www.google.com/', hosts: [
+		'investorschronicle.co.uk', 'lecho.be', 'statista.com', 'the-tls.co.uk', 'tijd.be'
+	] },
+	{ referer: 'https://t.co/', hosts: [
+		'law360.com'
+	] },
+	{ ua: BINGBOT_UA, hosts: [
+		'haaretz.co.il', 'haaretz.com', 'nzherald.co.nz', 'stratfor.com', 'themarker.com'
+	] },
+	{ ua: GOOGLEBOT_UA, hosts: [
+		'aamulehti.fi', 'abc.es', 'abendblatt.de', 'adelaidenow.com.au', 'aftonbladet.se', 'aisnenouvelle.fr',
+		'ara.cat', 'arabalears.cat', 'arvopaperi.fi', 'azcentral.com', 'barrons.com', 'berlingske.dk',
+		'blogfolha.uol.com.br', 'bnn.de', 'bonappetit.com', 'braunschweiger-zeitung.de', 'cairnspost.com.au',
+		'cincinnati.com', 'codesports.com.au', 'courier-journal.com', 'couriermail.com.au', 'courrier-picard.fr',
+		'dailytelegraph.com.au', 'dallasnews.com', 'detroitnews.com', 'deutsche-wirtschafts-nachrichten.de',
+		'df.cl', 'di.se', 'dn.se', 'economictimes.com', 'economictimes.indiatimes.com', 'editorialedomani.it',
+		'elmercurio.com', 'euobserver.com', 'eurekareport.com.au', 'fnlondon.com', 'folha.uol.com.br', 'freep.com',
+		'ft.com', 'geelongadvertiser.com.au', 'goldcoastbulletin.com.au', 'gq.com', 'handelsblatt.com',
+		'heraldsun.com.au', 'hilltimes.com', 'hs.fi', 'iltalehti.fi', 'indystar.com', 'intelligentinvestor.com.au',
+		'jsonline.com', 'kauppalehti.fi', 'lalibre.be', 'lardennais.fr', 'lavoixdunord.fr',
+		'lenouveleconomiste.fr', 'leparisien.fr', 'lesoir.be', 'lest-eclair.fr', 'liberation-champagne.fr',
+		'lunion.fr', 'mainichi.jp', 'marmai.fi', 'mediuutiset.fi', 'mikrobitti.fi', 'morgenpost.de',
+		'nationalreview.com', 'newleftreview.org', 'newyorker.com', 'nordeclair.fr', 'nordlittoral.fr',
+		'northjersey.com', 'nouvelobs.com', 'nrz.de', 'ntnews.com.au', 'nzz.ch', 'otz.de', 'paris-normandie.fr',
+		'piqd.de', 'quora.com', 'rhein-zeitung.de', 'rheinpfalz.de', 'statesman.com', 'sudinfo.be',
+		'talouselama.fi', 'tekniikkatalous.fi', 'telerama.fr', 'tennessean.com', 'theaustralian.com.au',
+		'thechronicle.com.au', 'thelawyersdaily.ca', 'themarket.ch', 'themercury.com.au', 'thetimes.co.uk',
+		'thueringer-allgemeine.de', 'timesofindia.com', 'timesofindia.indiatimes.com', 'tivi.fi', 'tlz.de',
+		'townsvillebulletin.com.au', 'usatoday.com', 'usinenouvelle.com', 'uusisuomi.fi', 'vanityfair.com',
+		'vogue.com', 'voguebusiness.com', 'waz.de', 'weeklytimesnow.com.au', 'westfalen-blatt.de', 'wired.com',
+		'wn.de', 'worldpoliticsreview.com', 'wp.de', 'wr.de', 'wsj.com', 'wz.de', 'zeit.de'
+	] },
+];
+
+export function siteStrategies(pageUrl) {
+	let host;
+	try {
+		host = new URL(pageUrl).hostname.toLowerCase();
+	} catch {
+		return [];
+	}
+	const out = [];
+	for (const row of SITE_STRATEGIES) {
+		if (row.hosts.some((h) => host === h || host.endsWith(`.${h}`))) {
+			out.push({ ua: row.ua || '', referer: row.referer || '' });
+		}
+	}
+	return out;
+}
+
+// Many sites embed the full article in a schema.org JSON-LD island even when
+// the visible DOM is a teaser. Pick the longest articleBody across blocks.
+export function jsonLdArticle(html) {
+	const blocks = String(html || '').match(/<script[^>]*application\/ld\+json[^>]*>[\s\S]*?<\/script>/gi) || [];
+	let best = null;
+	const visit = (node) => {
+		if (!node || typeof node !== 'object') return;
+		if (Array.isArray(node)) {
+			node.forEach(visit);
+			return;
+		}
+		const type = String(node['@type'] || '');
+		const body = node.articleBody;
+		if (/Article|BlogPosting/.test(type) && typeof body === 'string' && body.trim()) {
+			if (!best || body.length > best.body.length) {
+				best = {
+					body,
+					headline: typeof node.headline === 'string' ? node.headline : '',
+					publisher: node.publisher && typeof node.publisher === 'object' && typeof node.publisher.name === 'string' ? node.publisher.name : '',
+				};
+			}
+		}
+		if (node['@graph']) visit(node['@graph']);
+	};
+	for (const block of blocks) {
+		const raw = block.replace(/^<script[^>]*>/i, '').replace(/<\/script>$/i, '');
+		try {
+			visit(JSON.parse(raw));
+		} catch {
+			// A malformed island never blocks the DOM extraction.
+		}
+	}
+	return best;
+}
+
+// Some publishers keep a free AMP copy; the page advertises it itself.
+export function ampUrl(html, pageUrl) {
+	const m = /<link[^>]*rel=["']amphtml["'][^>]*>/i.exec(String(html || ''));
+	if (!m) return null;
+	const href = /href=["']([^"']+)["']/i.exec(m[0]);
+	if (!href) return null;
+	try {
+		const url = new URL(href[1], pageUrl);
+		if (url.protocol !== 'http:' && url.protocol !== 'https:') return null;
+		return url.toString();
+	} catch {
+		return null;
+	}
+}
 
 export function waybackLookupUrl(pageUrl) {
 	const url = fetchUrl(pageUrl);
@@ -509,7 +632,7 @@ export function isWaybackSnapshotUrl(raw) {
 	return url.hostname === 'web.archive.org' && /^\/web\/\d{6,14}\//.test(url.pathname);
 }
 
-const BLOCK_TITLE_START = /^(?:404|403|error|not found|access denied|attention required|just a moment|please hold a moment|wayback machine)\b/i;
+const BLOCK_TITLE_START = /^(?:404|403|error|not found|access denied|attention required|just a moment|please hold a moment|wayback machine|client challenge|security verification)\b/i;
 const BLOCK_TITLE_ANY = /\b(?:not found|page not found|access denied|access has been blocked)\b/i;
 const BLOCK_HEAD = /cf-chl|challenge-platform|px-captcha|please enable js/i;
 const BLOCK_PHRASES = [
@@ -528,6 +651,8 @@ const BLOCK_PHRASES = [
 	'captcha',
 	'page not found',
 	'404 not found',
+	'a required part of this site',
+	'disable any ad blockers',
 ];
 
 export function looksBlocked(html, text, title = '') {
@@ -559,9 +684,13 @@ const PAYWALL_PHRASES = [
 ];
 
 export function looksPaywalled(html, text) {
-	if (wordCount(text) >= 250) return false;
 	const body = String(text || '').toLowerCase();
 	const page = String(html || '').toLowerCase();
+	// A paywall sales pitch can run past 250 words; phrases in the opening
+	// lines are a teaser signal at any length.
+	const opening = body.slice(0, 600);
+	if (PAYWALL_PHRASES.some((phrase) => opening.includes(phrase))) return true;
+	if (wordCount(text) >= 250) return false;
 	return PAYWALL_PHRASES.some((phrase) => body.includes(phrase) || page.includes(phrase));
 }
 

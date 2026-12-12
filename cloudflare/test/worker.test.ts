@@ -447,3 +447,99 @@ test('articles read Substack JavaScript shells from the preloads JSON island', a
 		globalThis.fetch = origFetch;
 	}
 });
+
+test('articles try site strategies and AMP copies before archives', async () => {
+	const origFetch = globalThis.fetch;
+	const env = { ASSETS: { fetch: async () => new Response('ok') } };
+	const ctx = { waitUntil() {} } as unknown as ExecutionContext;
+	const fullHtml =
+		'<!doctype html><html><head><meta property="og:title" content="Full Story">' +
+		'<meta property="og:site_name" content="Example"></head><body><article><p>' +
+		'The full body of the story. '.repeat(40) +
+		'</p></article></body></html>';
+	const teaserHtml =
+		'<!doctype html><html><head><meta property="og:title" content="Full Story"></head>' +
+		'<body><article><p>A short teaser paragraph.</p><div>Subscribe to continue reading.</div></article></body></html>';
+	const htmlResponse = (html: string) => new Response(html, { status: 200, headers: { 'content-type': 'text/html' } });
+	const ask = (page: string) =>
+		worker.fetch(new Request(`https://builder.cdr.xyz/api/articles?url=${encodeURIComponent(page)}`), env, ctx);
+	type Call = { url: string; ua: string; referer: string };
+	const recorder = (handler: (url: string, headers: Headers) => Response) => {
+		const calls: Call[] = [];
+		globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+			const headers = new Headers(init?.headers);
+			calls.push({ url: String(input), ua: headers.get('user-agent') || '', referer: headers.get('referer') || '' });
+			return handler(String(input), headers);
+		}) as typeof fetch;
+		return calls;
+	};
+	try {
+		// FT: direct teaser, then the Googlebot strategy attempt reads full.
+		const ft = 'https://www.ft.com/content/abc';
+		let calls = recorder((url, headers) => {
+			if (url === ft && headers.get('user-agent')?.includes('Googlebot')) return htmlResponse(fullHtml);
+			if (url === ft) return htmlResponse(teaserHtml);
+			return new Response('not found', { status: 404 });
+		});
+		let res = await ask(ft);
+		assert.equal(res.status, 200);
+		assert.equal(((await res.json()) as { title: string }).title, 'Full Story');
+		assert.equal(calls.length, 2);
+		assert.match(calls[1].ua, /Googlebot/);
+
+		// fd.nl: the Facebook referer strategy unlocks the page.
+		const fd = 'https://fd.nl/ondernemen/x';
+		calls = recorder((url, headers) => {
+			if (url === fd && headers.get('referer') === 'https://www.facebook.com/') return htmlResponse(fullHtml);
+			if (url === fd) return htmlResponse(teaserHtml);
+			return new Response('not found', { status: 404 });
+		});
+		res = await ask(fd);
+		assert.equal(res.status, 200);
+		assert.equal(calls.length, 2);
+		assert.equal(calls[1].referer, 'https://www.facebook.com/');
+		assert.equal(calls[1].ua, calls[0].ua);
+
+		// A teaser page advertising an AMP copy sends the reader there.
+		const page = 'https://example.com/story';
+		const amp = 'https://example.com/amp/story';
+		const teaserWithAmp =
+			'<!doctype html><html><head><link rel="amphtml" href="/amp/story">' +
+			'<meta property="og:title" content="Full Story"></head>' +
+			'<body><article><p>A short teaser paragraph.</p><div>Subscribe to continue reading.</div></article></body></html>';
+		calls = recorder((url) => {
+			if (url === amp) return htmlResponse(fullHtml);
+			if (url === page) return htmlResponse(teaserWithAmp);
+			return new Response('not found', { status: 404 });
+		});
+		res = await ask(page);
+		assert.equal(res.status, 200);
+		assert.equal(((await res.json()) as { title: string }).title, 'Full Story');
+		assert.deepEqual(calls.map((c) => c.url), [page, page, amp]);
+
+		// A long sales pitch is still a teaser: the chain keeps looking and
+		// takes the Wayback copy instead of the marketing page.
+		const story = 'https://example.com/long-teaser';
+		const lookup = `https://web.archive.org/web/2/${story}`;
+		const snapshot = `https://web.archive.org/web/20260101000000/${story}`;
+		const longTeaser =
+			'<!doctype html><html><head><meta property="og:title" content="Full Story"></head><body><article><p>' +
+			'Subscribe to unlock this article. Then cancel anytime. '.repeat(60) +
+			'</p></article></body></html>';
+		calls = recorder((url) => {
+			if (url === story) return htmlResponse(longTeaser);
+			if (url === lookup) return new Response(null, { status: 302, headers: { location: snapshot } });
+			if (url === snapshot) return htmlResponse(fullHtml);
+			return new Response('not found', { status: 404 });
+		});
+		res = await ask(story);
+		assert.equal(res.status, 200);
+		const saved = (await res.json()) as { title: string; text: string };
+		assert.equal(saved.title, 'Full Story');
+		assert.match(saved.text, /The full body of the story/);
+		assert.doesNotMatch(saved.text, /Subscribe to unlock/);
+		assert.ok(calls.some((c) => c.url === snapshot));
+	} finally {
+		globalThis.fetch = origFetch;
+	}
+});

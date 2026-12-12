@@ -1,6 +1,9 @@
 package xyz.cdr.builderlauncher.read
 
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
@@ -43,13 +46,82 @@ object ArticleExtract {
             ?: elementInner(html, "main")
             ?: elementInner(html, "body")
             ?: html
-        val text = plain(region).take(Reads.MAX_TEXT)
+        var text = plain(region).take(Reads.MAX_TEXT)
+        var ldHeadline = ""
+        var ldPublisher = ""
+        val ld = jsonLdArticle(html)
+        if (ld != null) {
+            val ldText = plain(ld.body).take(Reads.MAX_TEXT)
+            if (ldText.length > text.length) {
+                text = ldText
+                ldHeadline = ld.headline
+                ldPublisher = ld.publisher
+            }
+        }
         if (text.length < 40) return null
         return Article(
-            title = title.ifBlank { text.lineSequence().first() }.trim().take(180),
-            publication = publication.ifBlank { Reads.publicationFromUrl(pageUrl) },
+            title = title.ifBlank { ldHeadline.ifBlank { text.lineSequence().first() } }.trim().take(180),
+            publication = publication.ifBlank { ldPublisher.ifBlank { Reads.publicationFromUrl(pageUrl) } },
             text = text,
         )
+    }
+
+    // Many sites embed the full article in a schema.org JSON-LD island even
+    // when the visible DOM is a teaser. Pick the longest articleBody.
+    data class JsonLdArticle(val body: String, val headline: String, val publisher: String)
+
+    private val LD_JSON = Regex(
+        """<script[^>]*application/ld\+json[^>]*>([\s\S]*?)</script>""",
+        RegexOption.IGNORE_CASE,
+    )
+    private val LD_TYPE = Regex("Article|BlogPosting")
+
+    fun jsonLdArticle(html: String): JsonLdArticle? {
+        var best: JsonLdArticle? = null
+        fun visit(node: JsonElement) {
+            when (node) {
+                is JsonArray -> node.forEach { visit(it) }
+                is JsonObject -> {
+                    val typeEl = node["@type"]
+                    val type = when (typeEl) {
+                        is JsonArray -> typeEl.joinToString(" ") { it.jsonPrimitive.contentOrNull ?: "" }
+                        else -> typeEl?.jsonPrimitive?.contentOrNull ?: ""
+                    }
+                    val body = node["articleBody"]?.jsonPrimitive?.contentOrNull
+                    if (LD_TYPE.containsMatchIn(type) && !body.isNullOrBlank()) {
+                        val current = best
+                        if (current == null || body.length > current.body.length) {
+                            val publisher = (node["publisher"] as? JsonObject)
+                                ?.get("name")?.jsonPrimitive?.contentOrNull ?: ""
+                            best = JsonLdArticle(
+                                body = body,
+                                headline = node["headline"]?.jsonPrimitive?.contentOrNull ?: "",
+                                publisher = publisher,
+                            )
+                        }
+                    }
+                    node["@graph"]?.let { visit(it) }
+                }
+                else -> {}
+            }
+        }
+        for (match in LD_JSON.findAll(html)) {
+            runCatching { visit(Json.parseToJsonElement(match.groupValues[1])) }
+        }
+        return best
+    }
+
+    // Some publishers keep a free AMP copy; the page advertises it itself.
+    private val AMP_LINK = Regex("""<link[^>]*rel=["']amphtml["'][^>]*>""", RegexOption.IGNORE_CASE)
+    private val HREF_ATTR = Regex("""href=["']([^"']+)["']""", RegexOption.IGNORE_CASE)
+
+    fun ampUrl(html: String, pageUrl: String): String? {
+        val tag = AMP_LINK.find(html)?.value ?: return null
+        val href = HREF_ATTR.find(tag)?.groupValues?.get(1) ?: return null
+        return runCatching {
+            val uri = java.net.URI(pageUrl).resolve(href)
+            if (uri.scheme == "http" || uri.scheme == "https") uri.toString() else null
+        }.getOrNull()
     }
 
     // Substack serves non-browser clients a JavaScript shell whose only visible
@@ -80,7 +152,7 @@ object ArticleExtract {
     }
 
     private val BLOCK_TITLE_START = Regex(
-        """^(?:404|403|error|not found|access denied|attention required|just a moment|please hold a moment|wayback machine)\b""",
+        """^(?:404|403|error|not found|access denied|attention required|just a moment|please hold a moment|wayback machine|client challenge|security verification)\b""",
         RegexOption.IGNORE_CASE,
     )
     private val BLOCK_TITLE_ANY = Regex(
@@ -104,6 +176,8 @@ object ArticleExtract {
         "captcha",
         "page not found",
         "404 not found",
+        "a required part of this site",
+        "disable any ad blockers",
     )
 
     fun looksBlocked(html: String, text: String, title: String = ""): Boolean {
@@ -134,9 +208,13 @@ object ArticleExtract {
     )
 
     fun looksPaywalled(html: String, text: String): Boolean {
-        if (Reads.wordCount(text) >= 250) return false
         val body = text.lowercase(Locale.ROOT)
         val page = html.lowercase(Locale.ROOT)
+        // A paywall sales pitch can run past 250 words; phrases in the opening
+        // lines are a teaser signal at any length.
+        val opening = body.take(600)
+        if (PAYWALL_PHRASES.any { opening.contains(it) }) return true
+        if (Reads.wordCount(text) >= 250) return false
         return PAYWALL_PHRASES.any { body.contains(it) || page.contains(it) }
     }
 

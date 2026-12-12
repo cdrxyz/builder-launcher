@@ -137,8 +137,26 @@ class ReadsRepository(
                 text = extracted.text,
             )
         }
-        for ((target, ua) in listOf(start to USER_AGENT, start to Reads.SOCIAL_CRAWLER_UA)) {
-            val downloaded = download(target, ua) ?: continue
+        // Live attempts: the page as itself, then any BPC-style site strategy
+        // (crawler UA or social referer — these work best from the phone's
+        // residential connection), then the social crawler. AMP copies the
+        // page advertises join the queue. Archives come last.
+        data class LiveAttempt(val url: String, val ua: String, val referer: String = "")
+        val live = mutableListOf(LiveAttempt(start, USER_AGENT))
+        for (strategy in Reads.siteStrategies(start)) {
+            live.add(LiveAttempt(start, strategy.ua.ifBlank { USER_AGENT }, strategy.referer))
+        }
+        live.add(LiveAttempt(start, Reads.SOCIAL_CRAWLER_UA))
+        val tried = mutableSetOf<String>()
+        var i = 0
+        while (i < live.size && i < 8) {
+            val attempt = live[i]
+            i += 1
+            val key = "${attempt.url}|${attempt.ua}|${attempt.referer}"
+            if (!tried.add(key)) continue
+            val downloaded = download(attempt.url, attempt.ua, attempt.referer) ?: continue
+            val amp = ArticleExtract.ampUrl(downloaded.html, downloaded.url)
+            if (amp != null && live.none { it.url == amp }) live.add(LiveAttempt(amp, USER_AGENT))
             consider(downloaded, archive = false)?.let { return@withContext it }
         }
         for (target in waybackCandidates(start)) {
@@ -168,16 +186,17 @@ class ReadsRepository(
 
     private data class Downloaded(val html: String, val url: String)
 
-    private fun download(start: String, ua: String = USER_AGENT): Downloaded? {
+    private fun download(start: String, ua: String = USER_AGENT, referer: String = ""): Downloaded? {
         var current = start
         val seen = mutableSetOf<String>()
         repeat(8) {
             if (!seen.add(current)) return null
-            val request = Request.Builder()
+            val builder = Request.Builder()
                 .url(current)
                 .header("User-Agent", ua)
                 .header("Accept", "text/html,application/xhtml+xml")
-                .build()
+            if (referer.isNotBlank()) builder.header("Referer", referer)
+            val request = builder.build()
             noRedirectHttp.newCall(request).execute().use { response ->
                 if (response.code in 300..399) {
                     val loc = response.header("Location") ?: return null

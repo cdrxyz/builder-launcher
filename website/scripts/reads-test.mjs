@@ -30,6 +30,11 @@ import {
 	stripArchiveChrome,
 	substackPost,
 	refreshArticle,
+	siteStrategies,
+	jsonLdArticle,
+	ampUrl,
+	GOOGLEBOT_UA,
+	BINGBOT_UA,
 	SOCIAL_CRAWLER_UA,
 	MAX_TEXT,
 } from '../public/web/reads.js';
@@ -315,4 +320,89 @@ test('refreshArticle heals a bad copy but never degrades a good one', () => {
 	const first = refreshArticle(null, fresh, 102);
 	assert.equal(first.text, fresh.text);
 	assert.equal(first.addedAt, 102);
+});
+
+test('BPC-style site strategies resolve by host and subdomain', () => {
+	const ft = siteStrategies('https://www.ft.com/content/abc');
+	assert.equal(ft.length, 1);
+	assert.equal(ft[0].ua, GOOGLEBOT_UA);
+	assert.equal(ft[0].referer, '');
+	assert.equal(siteStrategies('https://wsj.com/articles/x')[0].ua, GOOGLEBOT_UA);
+	assert.equal(siteStrategies('https://www.haaretz.com/news/x')[0].ua, BINGBOT_UA);
+	const fd = siteStrategies('https://fd.nl/ondernemen/x');
+	assert.equal(fd[0].referer, 'https://www.facebook.com/');
+	assert.equal(fd[0].ua, '');
+	assert.equal(siteStrategies('https://statista.com/x')[0].referer, 'https://www.google.com/');
+	assert.equal(siteStrategies('https://law360.com/x')[0].referer, 'https://t.co/');
+	assert.deepEqual(siteStrategies('https://example.com/story'), []);
+	assert.deepEqual(siteStrategies('not a url'), []);
+	// A lookalike host never inherits a strategy.
+	assert.deepEqual(siteStrategies('https://notft.com/x'), []);
+	assert.deepEqual(siteStrategies('https://ft.com.evil.net/x'), []);
+});
+
+test('JSON-LD articleBody islands recover full text from teaser pages', () => {
+	const body = 'The complete article body. '.repeat(120);
+	const ld = (obj) => `<script type="application/ld+json">${JSON.stringify(obj)}</script>`;
+	const html = `<html><head><title>Teaser</title>${ld({ '@type': 'NewsArticle', headline: 'Real Headline', articleBody: body, publisher: { name: 'Example News' } })}</head><body><article><p>A short teaser paragraph.</p><div>Subscribe to continue reading.</div></article></body></html>`;
+	const found = jsonLdArticle(html);
+	assert.equal(found.headline, 'Real Headline');
+	assert.equal(found.publisher, 'Example News');
+	assert.equal(found.body, body);
+	const article = extractArticle(html, 'https://example.com/story');
+	assert.equal(article.text, body.trim());
+	assert.equal(article.title, 'Teaser');
+	assert.equal(looksPaywalled(html, article.text), false);
+
+	// @graph and arrays are walked; the longest articleBody wins.
+	const graph = ld({ '@graph': [
+		{ '@type': 'WebSite', name: 'x' },
+		{ '@type': 'NewsArticle', articleBody: 'short body that is still long enough to matter here.' },
+		{ '@type': ['BlogPosting'], articleBody: body, headline: 'Graph Headline' },
+	] });
+	assert.equal(jsonLdArticle(`<html><head>${graph}</head><body></body></html>`).body, body);
+
+	// Malformed islands and missing bodies never block DOM extraction.
+	assert.equal(jsonLdArticle('<html><head><script type="application/ld+json">{broken</script></head></html>'), null);
+	assert.equal(jsonLdArticle(ld({ '@type': 'NewsArticle', headline: 'no body' })), null);
+	const domOnly = extractArticle(`<html><head>${ld({ '@type': 'NewsArticle', articleBody: 'tiny' })}</head><body><article><p>${'Real DOM text. '.repeat(20)}</p></article></body></html>`, 'https://example.com/x');
+	assert.match(domOnly.text, /Real DOM text/);
+
+	// Without og:title the JSON-LD headline names the article.
+	const noOg = extractArticle(`<html><head>${ld({ '@type': 'NewsArticle', headline: 'Island Headline', articleBody: body })}</head><body><article><p>teaser</p></article></body></html>`, 'https://example.com/x');
+	assert.equal(noOg.title, 'Island Headline');
+});
+
+test('ampUrl resolves the advertised AMP copy safely', () => {
+	assert.equal(
+		ampUrl('<html><head><link rel="amphtml" href="https://example.com/amp/story"></head></html>', 'https://example.com/story'),
+		'https://example.com/amp/story',
+	);
+	assert.equal(
+		ampUrl('<html><head><link rel="amphtml" href="/amp/story"></head></html>', 'https://example.com/news/story'),
+		'https://example.com/amp/story',
+	);
+	assert.equal(ampUrl('<html><head><link rel="amphtml" href="javascript:alert(1)"></head></html>', 'https://example.com/'), null);
+	assert.equal(ampUrl('<html><head><link rel="stylesheet" href="/x.css"></head></html>', 'https://example.com/'), null);
+	assert.equal(ampUrl('', 'https://example.com/'), null);
+});
+
+test('a long paywall sales pitch is still a teaser', () => {
+	// FT-style marketing pages run past the 250-word exemption.
+	const pitch = 'The bull case for 2026\nSubscribe to unlock this article\nTry unlimited access\nOnly CA$1 for 4 weeks\n' + 'Then cancel anytime. '.repeat(90);
+	assert.ok(pitch.split(/\s+/).length > 250);
+	assert.equal(looksPaywalled('', pitch), true);
+	// A real article that mentions subscribing mid-body is not a teaser.
+	const real = 'A long reported piece about the economy. '.repeat(40) + ' Readers can subscribe to the newsletter for updates.';
+	assert.equal(looksPaywalled('', real), false);
+	// The opening window is bounded: a phrase deep in a long article does not flag it.
+	const deep = 'Intro paragraph. '.repeat(100) + ' subscribe to continue reading ' + 'More reporting. '.repeat(40);
+	assert.equal(looksPaywalled('', deep), false);
+});
+
+test('FT client-challenge and security-verification pages are blocks', () => {
+	const challenge = 'A required part of this site couldn’t load. This may be due to a browser / extension, network issues, or browser settings. Please check your connection, disable any ad blockers, or try using a different browser.';
+	assert.equal(looksBlocked('', challenge, 'Client Challenge'), true);
+	assert.equal(looksBlocked('', challenge, ''), true);
+	assert.equal(looksBlocked('', 'x'.repeat(500), 'Security verification | Financial Times'), true);
 });

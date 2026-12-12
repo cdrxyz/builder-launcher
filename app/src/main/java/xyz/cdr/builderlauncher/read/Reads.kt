@@ -68,6 +68,57 @@ object Reads {
     const val MAX_ARTICLES = 100
     const val MAX_TEXT = 200_000
     const val SOCIAL_CRAWLER_UA = "facebookexternalhit/1.1 (+http://www.facebook.com/externalhit_uatext.php)"
+
+    // Site strategies adapted from Bypass Paywalls Clean (gitlab.com/magnolia1234).
+    const val GOOGLEBOT_UA = "Mozilla/5.0 (compatible; Googlebot/2.1; +http://www.google.com/bot.html)"
+    const val BINGBOT_UA = "Mozilla/5.0 (compatible; bingbot/2.0; +http://www.bing.com/bingbot.htm)"
+    data class SiteStrategy(val ua: String = "", val referer: String = "", val hosts: List<String>)
+    val SITE_STRATEGIES = listOf(
+        SiteStrategy(referer = "https://www.facebook.com/", hosts = listOf(
+            "fd.nl", "intrafish.com", "law.com", "rechargenews.com", "sloanreview.mit.edu",
+            "tradewindsnews.com", "upstreamonline.com"
+        )),
+        SiteStrategy(referer = "https://www.google.com/", hosts = listOf(
+            "investorschronicle.co.uk", "lecho.be", "statista.com", "the-tls.co.uk", "tijd.be"
+        )),
+        SiteStrategy(referer = "https://t.co/", hosts = listOf(
+            "law360.com"
+        )),
+        SiteStrategy(ua = BINGBOT_UA, hosts = listOf(
+            "haaretz.co.il", "haaretz.com", "nzherald.co.nz", "stratfor.com", "themarker.com"
+        )),
+        SiteStrategy(ua = GOOGLEBOT_UA, hosts = listOf(
+            "aamulehti.fi", "abc.es", "abendblatt.de", "adelaidenow.com.au", "aftonbladet.se",
+            "aisnenouvelle.fr", "ara.cat", "arabalears.cat", "arvopaperi.fi", "azcentral.com", "barrons.com",
+            "berlingske.dk", "blogfolha.uol.com.br", "bnn.de", "bonappetit.com", "braunschweiger-zeitung.de",
+            "cairnspost.com.au", "cincinnati.com", "codesports.com.au", "courier-journal.com",
+            "couriermail.com.au", "courrier-picard.fr", "dailytelegraph.com.au", "dallasnews.com",
+            "detroitnews.com", "deutsche-wirtschafts-nachrichten.de", "df.cl", "di.se", "dn.se",
+            "economictimes.com", "economictimes.indiatimes.com", "editorialedomani.it", "elmercurio.com",
+            "euobserver.com", "eurekareport.com.au", "fnlondon.com", "folha.uol.com.br", "freep.com",
+            "ft.com", "geelongadvertiser.com.au", "goldcoastbulletin.com.au", "gq.com", "handelsblatt.com",
+            "heraldsun.com.au", "hilltimes.com", "hs.fi", "iltalehti.fi", "indystar.com",
+            "intelligentinvestor.com.au", "jsonline.com", "kauppalehti.fi", "lalibre.be", "lardennais.fr",
+            "lavoixdunord.fr", "lenouveleconomiste.fr", "leparisien.fr", "lesoir.be", "lest-eclair.fr",
+            "liberation-champagne.fr", "lunion.fr", "mainichi.jp", "marmai.fi", "mediuutiset.fi",
+            "mikrobitti.fi", "morgenpost.de", "nationalreview.com", "newleftreview.org", "newyorker.com",
+            "nordeclair.fr", "nordlittoral.fr", "northjersey.com", "nouvelobs.com", "nrz.de",
+            "ntnews.com.au", "nzz.ch", "otz.de", "paris-normandie.fr", "piqd.de", "quora.com",
+            "rhein-zeitung.de", "rheinpfalz.de", "statesman.com", "sudinfo.be", "talouselama.fi",
+            "tekniikkatalous.fi", "telerama.fr", "tennessean.com", "theaustralian.com.au",
+            "thechronicle.com.au", "thelawyersdaily.ca", "themarket.ch", "themercury.com.au",
+            "thetimes.co.uk", "thueringer-allgemeine.de", "timesofindia.com", "timesofindia.indiatimes.com",
+            "tivi.fi", "tlz.de", "townsvillebulletin.com.au", "usatoday.com", "usinenouvelle.com",
+            "uusisuomi.fi", "vanityfair.com", "vogue.com", "voguebusiness.com", "waz.de",
+            "weeklytimesnow.com.au", "westfalen-blatt.de", "wired.com", "wn.de", "worldpoliticsreview.com",
+            "wp.de", "wr.de", "wsj.com", "wz.de", "zeit.de"
+        )),
+    )
+
+    fun siteStrategies(pageUrl: String): List<SiteStrategy> {
+        val host = runCatching { java.net.URI(pageUrl).host?.lowercase() }.getOrNull() ?: return emptyList()
+        return SITE_STRATEGIES.filter { row -> row.hosts.any { h -> host == h || host.endsWith(".$h") } }
+    }
     const val WPM = 160
     const val SKIP_MS = 15_000L
     private const val FNV_OFFSET = 0xcbf29ce484222325UL
