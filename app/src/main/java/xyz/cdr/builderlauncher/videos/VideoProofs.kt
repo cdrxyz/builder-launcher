@@ -42,6 +42,7 @@ object VideoProofs {
 
     fun withStreamProof(url: String, pot: String): String {
         if (url.isBlank() || pot.isBlank() || url.contains("pot=")) return url
+        if (Videos.isManifestUrl(url) || url.contains("manifest.googlevideo.com", ignoreCase = true)) return url
         val join = if (url.contains("?")) "&" else "?"
         return url + join + "pot=" + URLEncoder.encode(pot, Charsets.UTF_8.name())
     }

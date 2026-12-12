@@ -136,16 +136,25 @@ class VideoDownloads(
         }
 
         fun bestDownloadUrl(picked: PickedVideo): String {
+            if (picked.isLive) return ""
             val muxedMp4 = picked.qualities
-                .filter { it.muxed && it.videoUrl.isNotBlank() && it.videoType.equals("video/mp4", ignoreCase = true) }
+                .filter {
+                    it.muxed &&
+                        it.videoUrl.isNotBlank() &&
+                        !Videos.isManifestUrl(it.videoUrl) &&
+                        it.videoType.equals("video/mp4", ignoreCase = true)
+                }
                 .maxByOrNull { it.height }
             if (muxedMp4 != null) return muxedMp4.videoUrl
             val anyMuxed = picked.qualities
-                .filter { it.muxed && it.videoUrl.isNotBlank() }
+                .filter { it.muxed && it.videoUrl.isNotBlank() && !Videos.isManifestUrl(it.videoUrl) }
                 .maxByOrNull { it.height }
             if (anyMuxed != null) return anyMuxed.videoUrl
-            if (picked.muxed && picked.videoUrl.isNotBlank()) return picked.videoUrl
-            return picked.videoUrl.ifBlank { picked.audioUrl }
+            if (picked.muxed && picked.videoUrl.isNotBlank() && !Videos.isManifestUrl(picked.videoUrl)) {
+                return picked.videoUrl
+            }
+            val fallback = picked.videoUrl.ifBlank { picked.audioUrl }
+            return if (Videos.isManifestUrl(fallback)) "" else fallback
         }
     }
 }
