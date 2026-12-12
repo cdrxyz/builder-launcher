@@ -603,8 +603,8 @@ fun BuilderRoot(
     val articleControls = articlePlayback.controls
     LaunchedEffect(articlePlayback) { articlePlayback.bind() }
 
-    fun prepareArticleSpeech(article: ReadArticle) {
-        articlePlayback.prepare(article)
+    fun prepareArticleSpeech(article: ReadArticle, force: Boolean = false) {
+        articlePlayback.prepare(article, force)
     }
 
     fun submitRead(line: String) {
@@ -1655,7 +1655,7 @@ fun BuilderRoot(
                 speaker = articleControls,
                 audio = articleAudio,
                 setAudio = { articleAudio = it },
-                prepareSpeech = { prepareArticleSpeech(it) },
+                prepareSpeech = { article, force -> prepareArticleSpeech(article, force) },
                 settings = { settings },
                 backup = backup,
                 onEvent = { event ->

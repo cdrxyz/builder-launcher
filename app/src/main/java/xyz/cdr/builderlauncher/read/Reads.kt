@@ -45,10 +45,13 @@ object Reads {
     const val BACK = "<"
     const val TITLE = "articles"
     const val OPEN = "open in browser"
+    const val REPROCESS = "re-process"
     const val REMOVE = "remove"
     const val EMPTY = "Paste a URL."
     const val READING = "Reading…"
     const val FAILED = "Could not read that page."
+    const val REPROCESS_FAILED = "Could not re-process."
+    const val UP_TO_DATE = "Article already up to date."
     const val GROK_VOICE = "leo"
     val VOICES = listOf(
         "leo" to "Leo",
@@ -474,6 +477,18 @@ object Reads {
         val kept = next.take(MAX_ARTICLES)
         return kept to next.drop(MAX_ARTICLES).map { it.id }
     }
+
+    // Re-processing re-fetches the saved URL through the current pipeline. A
+    // longer extraction heals a truncated or footer-only copy; a shorter one
+    // (a new teaser or block page) never degrades the saved body.
+    fun refreshArticle(prev: ReadArticle, fresh: ReadArticle, now: Long): ReadArticle =
+        prev.copy(
+            url = fresh.url.ifBlank { prev.url },
+            title = fresh.title.ifBlank { prev.title },
+            publication = fresh.publication.ifBlank { prev.publication },
+            text = if (fresh.text.length >= prev.text.length) fresh.text else prev.text,
+            addedAt = now,
+        )
 
     fun remove(articles: List<ReadArticle>, id: String): List<ReadArticle> =
         articles.filterNot { it.id == id }

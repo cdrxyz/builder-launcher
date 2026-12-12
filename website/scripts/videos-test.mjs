@@ -731,3 +731,22 @@ test('video-ui power helpers cover captions, SponsorBlock auto-skip, and YouTube
 	});
 	assert.deepEqual(merged.map((v) => v.id), ['c', 'b', 'a']);
 });
+
+test('video re-process drops the cached pick and forces a fresh resolve', async () => {
+	const ctrl = await readFile(new URL('../public/web/video-controller.js', import.meta.url), 'utf8');
+	const ui = await readFile(new URL('../public/web/video-ui.js', import.meta.url), 'utf8');
+	assert.match(ctrl, /async function reprocessVideo\(/);
+	const body = ctrl.slice(ctrl.indexOf('async function reprocessVideo('), ctrl.indexOf('async function playSavedVideo('));
+	assert.match(body, /pauseSavedVideo\(\)/);
+	assert.match(body, /videoSpeak\.picked = null/);
+	assert.match(body, /state\.videoId = video\.id/);
+	assert.match(body, /go\('video'\)/);
+	assert.match(body, /await playSavedVideo\(video, Boolean\(videoSpeak\.audioOnly\)\)/);
+	assert.doesNotMatch(body, /playSavedVideo\(video,[^)]*,/);
+	assert.match(ctrl, /onReprocessVideo: \(video\) => \{\s*void reprocessVideo\(video\);\s*\}/);
+	assert.match(ctrl, /onReprocess: \(video\) => \{\s*void reprocessVideo\(video\);\s*\}/);
+	assert.match(ui, /button\('↻', \(\) => onReprocessVideo\?\.\(video\), 'ghost video-reprocess'\)/);
+	assert.match(ui, /reprocess\.setAttribute\('aria-label', 're-process video'\)/);
+	assert.match(ui, /line\.append\(open, reprocess, del\)/);
+	assert.match(ui, /button\('re-process', \(\) => onReprocess\?\.\(video\), 'ghost video-reprocess'\)/);
+});

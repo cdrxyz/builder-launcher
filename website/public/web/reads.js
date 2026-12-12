@@ -156,6 +156,23 @@ export function addArticle(articles, article, now) {
 	return { articles: next.slice(0, MAX_ARTICLES), droppedIds: next.slice(MAX_ARTICLES).map((item) => item.id) };
 }
 
+// Re-processing a saved article re-fetches its URL through the current
+// pipeline. A longer extraction heals a truncated or footer-only copy; a
+// shorter one (a new teaser or block page) never degrades the saved body.
+export function refreshArticle(prev, fresh, now) {
+	if (!prev) return { ...fresh, addedAt: now };
+	const freshText = String(fresh.text || '');
+	const prevText = String(prev.text || '');
+	return {
+		...prev,
+		url: fresh.url || prev.url,
+		title: fresh.title || prev.title,
+		publication: fresh.publication || prev.publication,
+		text: freshText.length >= prevText.length ? freshText : prevText,
+		addedAt: now,
+	};
+}
+
 export function chunks(text) {
 	const spans = sentenceSpans(text);
 	if (!spans.length) return [];

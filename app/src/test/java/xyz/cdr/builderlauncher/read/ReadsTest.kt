@@ -211,6 +211,29 @@ class ReadsTest {
     }
 
     @Test
+    fun refreshArticleHealsBadCopiesButNeverDegradesGoodOnes() {
+        val prev = ReadArticle("r1", "https://e.com/a", "Footer Junk", "e.com", "© 2026 Example · Privacy", addedAt = 10)
+        val fresh = ReadArticle("r1", "https://e.com/a", "Real Title", "Example", "The full article body, much longer than the footer.")
+        val healed = Reads.refreshArticle(prev, fresh, 99)
+        assertEquals("r1", healed.id)
+        assertEquals("Real Title", healed.title)
+        assertEquals("Example", healed.publication)
+        assertEquals(fresh.text, healed.text)
+        assertEquals(99L, healed.addedAt)
+
+        val good = prev.copy(title = "Real Title", text = "The full article body that was already saved in full.")
+        val teaser = fresh.copy(text = "Subscribe to continue.")
+        val kept = Reads.refreshArticle(good, teaser, 100)
+        assertEquals(good.text, kept.text)
+        assertEquals(100L, kept.addedAt)
+
+        val equal = Reads.refreshArticle(good, fresh.copy(text = "x".repeat(good.text.length), title = "", publication = ""), 101)
+        assertEquals(good.text.length, equal.text.length)
+        assertEquals("Real Title", equal.title)
+        assertEquals(good.publication, equal.publication)
+    }
+
+    @Test
     fun durationAndIndex() {
         val words = (1..160).joinToString(" ") { "word" }
         assertEquals(60_000L, Reads.durationMs(words))

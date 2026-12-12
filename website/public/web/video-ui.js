@@ -371,6 +371,7 @@ export function buildVideosScreen({
 	onPickSearchHit,
 	onOpenVideo,
 	onRemoveVideo,
+	onReprocessVideo,
 	onUnsubscribeChannel,
 	onRefreshChannels,
 	onPickFeedVideo,
@@ -537,9 +538,11 @@ export function buildVideosScreen({
 			open.append(sub);
 		}
 		open.addEventListener('click', () => onOpenVideo?.(video));
+		const reprocess = button('↻', () => onReprocessVideo?.(video), 'ghost video-reprocess');
+		reprocess.setAttribute('aria-label', 're-process video');
 		const del = button('×', () => onRemoveVideo?.(video.id), 'ghost danger');
 		del.setAttribute('aria-label', 'delete video');
-		line.append(open, del);
+		line.append(open, reprocess, del);
 		wrap.append(line);
 	}
 
@@ -570,6 +573,7 @@ export function buildVideoScreen({
 	onFloat,
 	onTogglePip,
 	onFullscreen,
+	onReprocess,
 	onRemove,
 	bindScrub,
 	setScrub,
@@ -776,6 +780,9 @@ export function buildVideoScreen({
 		fsBtn.id = 'video-fs-btn';
 		actions.append(fsBtn);
 	}
+
+	const reprocess = button('re-process', () => onReprocess?.(video), 'ghost video-reprocess');
+	actions.append(reprocess);
 
 	const remove = button('remove', () => onRemove?.(video.id), 'ghost danger');
 	actions.append(remove);

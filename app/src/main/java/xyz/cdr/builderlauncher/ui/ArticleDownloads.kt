@@ -30,7 +30,7 @@ internal class ArticleDownloads(
     private val setTransfers: (Map<String, Pair<Long, Long>>) -> Unit,
     private val downloaded: () -> Set<String>,
     private val setDownloaded: (Set<String>) -> Unit,
-    private val prepare: (ReadArticle) -> Unit,
+    private val prepare: (ReadArticle, Boolean) -> Unit,
     private val voice: () -> String = { Reads.GROK_VOICE },
     private val backup: BackupService? = null,
 ) {
@@ -48,10 +48,10 @@ internal class ArticleDownloads(
 
     fun isDownloaded(id: String): Boolean = id in downloaded()
 
-    fun retry(article: ReadArticle) {
+    fun retry(article: ReadArticle, force: Boolean = false) {
         setTransfers(transfers() - article.id)
         setAudio(audio() - article.id)
-        prepare(article)
+        prepare(article, force)
     }
 
     fun probe(article: ReadArticle) {
@@ -99,7 +99,7 @@ internal class ArticleDownloads(
             if (local.length() < 64L && saver.playableFile(article.id, spoken, hash) == null && !stored) {
                 withContext(Dispatchers.Main) {
                     setTransfers(transfers() - article.id)
-                    prepare(article)
+                    prepare(article, false)
                 }
                 return@launch
             }
@@ -137,7 +137,7 @@ internal fun rememberArticleDownloads(
     articles: List<ReadArticle>,
     audio: Map<String, String>,
     setAudio: (Map<String, String>) -> Unit,
-    prepare: (ReadArticle) -> Unit,
+    prepare: (ReadArticle, Boolean) -> Unit,
     context: Context,
     scope: CoroutineScope,
     settings: () -> BuilderSettings,

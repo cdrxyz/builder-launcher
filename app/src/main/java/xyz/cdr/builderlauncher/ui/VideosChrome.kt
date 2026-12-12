@@ -109,6 +109,7 @@ fun VideosHost(
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
     var loadingVideoId by remember { mutableStateOf<String?>(null) }
+    var forceOpenId by remember { mutableStateOf<String?>(null) }
     var descriptionOpen by remember(openId) { mutableStateOf(false) }
     var scrubbing by remember(openId) { mutableStateOf(false) }
     var scrubFraction by remember(openId) { mutableFloatStateOf(0f) }
@@ -131,6 +132,8 @@ fun VideosHost(
         if (openId == null) return@LaunchedEffect
         val video = saved.find { it.id == openId } ?: return@LaunchedEffect
         if (player.state.value.videoId == openId) return@LaunchedEffect
+        val force = forceOpenId == openId
+        forceOpenId = null
         loadingVideoId = openId
         val startMs = Videos.resumePositionMs(
             repo.progress.value[video.id]?.positionMs ?: 0L,
@@ -144,8 +147,24 @@ fun VideosHost(
             audioOnly = false,
             startMs = startMs,
             resolverUrl = resolverUrl,
+            forceResolve = force,
         )
         if (loadingVideoId == openId) loadingVideoId = null
+    }
+
+    // Re-process forces a fresh resolve, skipping any offline file, so a
+    // failed or stale stream is retried through the current resolver chain.
+    fun reprocess(video: SavedVideo) {
+        if (openId == video.id || player.state.value.videoId == video.id) {
+            scope.launch {
+                loadingVideoId = video.id
+                playSaved(ctx, repo, player, video, audioOnly = false, resolverUrl = resolverUrl, forceResolve = true)
+                if (loadingVideoId == video.id) loadingVideoId = null
+            }
+        } else {
+            forceOpenId = video.id
+            onOpen(video.id)
+        }
     }
 
     if (openId != null) {
@@ -543,6 +562,13 @@ fun VideosHost(
                                     onClick = { player.setAudioOnly(true) },
                                 )
                             }
+                            item(key = "reprocess") {
+                                VideoChip(
+                                    label = "Re-process",
+                                    selected = false,
+                                    onClick = { video?.let { reprocess(it) } },
+                                )
+                            }
                             if (downloads != null && video != null && !playback.isLive) {
                                 item(key = "q-download") {
                                     val dlLabel = when {
@@ -899,6 +925,14 @@ fun VideosHost(
                                 Text(meta, color = Dim, style = MaterialTheme.typography.bodyMedium)
                             }
                         }
+                        Text(
+                            "↻",
+                            color = Dim,
+                            modifier = Modifier
+                                .semantics { contentDescription = "re-process video" }
+                                .clickable { reprocess(video) }
+                                .padding(start = 12.dp, top = 6.dp, bottom = 6.dp),
+                        )
                         DeleteIcon(
                             Modifier
                                 .semantics { contentDescription = "delete video" }
@@ -1069,21 +1103,22 @@ suspend fun playSaved(
     resolved: PickedVideo? = null,
     startMs: Long = 0L,
     resolverUrl: String = "",
+    forceResolve: Boolean = false,
 ) {
     val local = VideoMedia.downloads?.localFile(video.id)
-    if (resolved == null && local != null) {
+    if (!forceResolve && resolved == null && local != null) {
         pauseOtherMedia(context)
         player.playLocal(video, local, audioOnly, startMs)
         VideoPlaybackService.start(context, video.title)
         return
     }
-    val picked = resolved ?: videos.resolve(video.url, resolverUrl)
+    val picked = if (forceResolve) videos.resolve(video.url, resolverUrl) else resolved ?: videos.resolve(video.url, resolverUrl)
     if (picked == null || (local == null && picked.audioUrl.isBlank() && picked.videoUrl.isBlank())) {
         Toast.makeText(context, Videos.FAILED, Toast.LENGTH_SHORT).show()
         return
     }
     pauseOtherMedia(context)
-    player.play(video, picked, audioOnly, startMs, localFile = local)
+    player.play(video, picked, audioOnly, startMs, localFile = if (forceResolve) null else local)
     VideoPlaybackService.start(context, video.title)
 }
 
