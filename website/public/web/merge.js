@@ -1,4 +1,4 @@
-import { alignOpenOrder } from './items.js';
+import { alignOpenOrder, isTodo, itemListId } from './items.js';
 import { mergeHabits, mergeMarks } from './habits.js';
 import { mergeReads } from './reads.js';
 import { mergeVideoProgress, mergeVideos } from './videos.js';
@@ -102,6 +102,61 @@ function mergeItemList(a, b) {
 	const out = [];
 	for (const id of ids) out.push(mergeItem(left.get(id), right.get(id)));
 	return out;
+}
+
+export function mergeTaskLists(a, b) {
+	const left = byId(a);
+	const right = byId(b);
+	const ids = new Set([...left.keys(), ...right.keys()]);
+	const out = [];
+	for (const id of ids) out.push(mergeItem(left.get(id), right.get(id)));
+	return out;
+}
+
+export function mergeSharedListDoc(prev, incoming, resourceId) {
+	const lid = String(resourceId || '');
+	const left = prev && typeof prev === 'object' ? prev : null;
+	const right = incoming && typeof incoming === 'object' ? incoming : null;
+	if (!left && !right) {
+		return {
+			list: { id: lid, name: 'Untitled list', createdAt: 0, updatedAt: 0, order: 0, orderedAt: 0 },
+			items: [],
+			deletedIds: [],
+		};
+	}
+	const prevList = left?.list && typeof left.list === 'object' ? { ...left.list, id: lid } : null;
+	const nextList = right?.list && typeof right.list === 'object' ? { ...right.list, id: lid } : null;
+	const mergedList = prevList && nextList
+		? mergeItem(prevList, nextList)
+		: (prevList || nextList || { id: lid, name: 'Untitled list', createdAt: 0, updatedAt: 0, order: 0, orderedAt: 0 });
+	const deletedIds = unique([...(left?.deletedIds || []), ...(right?.deletedIds || [])]);
+	const deleted = new Set(deletedIds.map(String));
+	const normItems = (list) =>
+		(Array.isArray(list) ? list : [])
+			.filter((item) => item && item.id != null)
+			.map((item) => ({ ...item, id: String(item.id), kind: 'todo', listId: lid }));
+	const leftItems = normItems(left?.items);
+	const rightItems = normItems(right?.items);
+	const mergedItems = mergeItemList(leftItems, rightItems).filter((item) => !deleted.has(String(item.id)));
+	const items = alignOpenOrder(leftItems, rightItems, mergedItems);
+	return roundStamps({
+		list: { ...mergedList, id: lid },
+		items,
+		deletedIds,
+	});
+}
+
+export function mergeSharedNoteDoc(prev, incoming, resourceId) {
+	const nid = String(resourceId || '');
+	const prevNote = prev?.note && typeof prev.note === 'object' ? { ...prev.note, id: nid, kind: 'note' } : null;
+	const nextNote = incoming?.note && typeof incoming.note === 'object' ? { ...incoming.note, id: nid, kind: 'note' } : null;
+	if (!prevNote && !nextNote) {
+		return { note: { id: nid, kind: 'note', text: '', createdAt: 0, updatedAt: 0, order: 0, orderedAt: 0 } };
+	}
+	const merged = prevNote && nextNote ? mergeItem(prevNote, nextNote) : (prevNote || nextNote);
+	return roundStamps({
+		note: { ...merged, id: nid, kind: 'note' },
+	});
 }
 
 function mergeAlarm(x, y) {
@@ -370,6 +425,8 @@ export function slimDoc(doc) {
 	const videos = doc.videos || {};
 	return roundStamps({
 		...doc,
+		taskLists: Array.isArray(doc.taskLists) ? doc.taskLists : [],
+		deletedTaskListIds: Array.isArray(doc.deletedTaskListIds) ? doc.deletedTaskListIds : [],
 		watchlist: slimWatch(doc.watchlist),
 		deletedWatchAt: doc.deletedWatchAt && typeof doc.deletedWatchAt === 'object' ? doc.deletedWatchAt : {},
 		deletedChatIds: Array.isArray(doc.deletedChatIds) ? doc.deletedChatIds : [],
@@ -520,7 +577,17 @@ export function mergeDocs(a, b) {
 	const older = preferA ? b : a;
 	const deletedIds = unique([...(a.deletedIds || []), ...(b.deletedIds || [])]);
 	const deleted = new Set(deletedIds.map(String));
-	const mergedItems = mergeItemList(a.items, b.items).filter((item) => !deleted.has(String(item.id)));
+	const deletedTaskListIds = unique([...(a.deletedTaskListIds || []), ...(b.deletedTaskListIds || [])]);
+	const dropTaskLists = new Set(deletedTaskListIds.map(String));
+	const taskLists = mergeTaskLists(a.taskLists, b.taskLists).filter((list) => !dropTaskLists.has(String(list.id)));
+	const mergedItems = mergeItemList(a.items, b.items).filter((item) => {
+		if (deleted.has(String(item.id))) return false;
+		if (isTodo(item)) {
+			const lid = itemListId(item);
+			if (lid && dropTaskLists.has(lid)) return false;
+		}
+		return true;
+	});
 	const items = alignOpenOrder(a.items, b.items, mergedItems);
 	const deletedAlarmIds = unique([...(a.deletedAlarmIds || []), ...(b.deletedAlarmIds || [])]);
 	const dropAlarms = new Set(deletedAlarmIds.map(String));
@@ -539,6 +606,8 @@ export function mergeDocs(a, b) {
 		exportedAt: Math.max(a.exportedAt || 0, b.exportedAt || 0),
 		items,
 		deletedIds,
+		taskLists,
+		deletedTaskListIds,
 		chats: mergeById(a.chats, b.chats).filter((chat) => !dropChats.has(String(chat.id))),
 		deletedChatIds,
 		pins: pinMerge.pins,
@@ -565,6 +634,8 @@ export function emptyDoc(now = Date.now()) {
 		exportedAt: now,
 		items: [],
 		deletedIds: [],
+		taskLists: [],
+		deletedTaskListIds: [],
 		deletedChatIds: [],
 		deletedWatchAt: {},
 		deletedZoneIds: [],

@@ -10,6 +10,8 @@
 // oracle, regenerated from those modules.
 
 QJsonObject mergeDocs(const QJsonObject &a, const QJsonObject &b);
+QJsonObject mergeSharedListDoc(const QJsonObject &prev, const QJsonObject &incoming, const QString &resourceId);
+QJsonObject mergeSharedNoteDoc(const QJsonObject &prev, const QJsonObject &incoming, const QString &resourceId);
 QJsonObject slimDoc(const QJsonObject &doc);
 QJsonObject emptyDoc(qint64 now);
 

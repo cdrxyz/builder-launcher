@@ -51,6 +51,8 @@
         }
       ],
       "deletedIds": [],
+      "taskLists": [],
+      "deletedTaskListIds": [],
       "chats": [],
       "deletedChatIds": [],
       "pins": [],
@@ -104,6 +106,8 @@
         }
       ],
       "deletedIds": [],
+      "taskLists": [],
+      "deletedTaskListIds": [],
       "chats": [],
       "deletedChatIds": [],
       "pins": [],
@@ -157,6 +161,8 @@
         }
       ],
       "deletedIds": [],
+      "taskLists": [],
+      "deletedTaskListIds": [],
       "watchlist": [],
       "deletedWatchAt": {},
       "deletedChatIds": [],
@@ -235,6 +241,8 @@
         }
       ],
       "deletedIds": [],
+      "taskLists": [],
+      "deletedTaskListIds": [],
       "chats": [],
       "deletedChatIds": [],
       "pins": [],
@@ -288,6 +296,8 @@
         }
       ],
       "deletedIds": [],
+      "taskLists": [],
+      "deletedTaskListIds": [],
       "chats": [],
       "deletedChatIds": [],
       "pins": [],
@@ -340,6 +350,8 @@
         }
       ],
       "deletedIds": [],
+      "taskLists": [],
+      "deletedTaskListIds": [],
       "watchlist": [],
       "deletedWatchAt": {},
       "deletedChatIds": [],
@@ -429,6 +441,8 @@
       "deletedIds": [
         "gone"
       ],
+      "taskLists": [],
+      "deletedTaskListIds": [],
       "chats": [],
       "deletedChatIds": [],
       "pins": [],
@@ -483,6 +497,8 @@
       "deletedIds": [
         "gone"
       ],
+      "taskLists": [],
+      "deletedTaskListIds": [],
       "chats": [],
       "deletedChatIds": [],
       "pins": [],
@@ -546,6 +562,8 @@
       "deletedIds": [
         "gone"
       ],
+      "taskLists": [],
+      "deletedTaskListIds": [],
       "watchlist": [],
       "deletedWatchAt": {},
       "deletedChatIds": [],
@@ -610,6 +628,8 @@
       "version": 1,
       "items": [],
       "deletedIds": [],
+      "taskLists": [],
+      "deletedTaskListIds": [],
       "chats": [],
       "deletedChatIds": [],
       "watchlist": [],
@@ -660,6 +680,8 @@
       "version": 1,
       "items": [],
       "deletedIds": [],
+      "taskLists": [],
+      "deletedTaskListIds": [],
       "chats": [],
       "deletedChatIds": [],
       "watchlist": [],
@@ -707,6 +729,8 @@
           "at": 20
         }
       ],
+      "taskLists": [],
+      "deletedTaskListIds": [],
       "watchlist": [],
       "deletedWatchAt": {},
       "deletedChatIds": [],
@@ -773,6 +797,8 @@
       "version": 1,
       "items": [],
       "deletedIds": [],
+      "taskLists": [],
+      "deletedTaskListIds": [],
       "chats": [],
       "deletedChatIds": [],
       "watchlist": [],
@@ -821,6 +847,8 @@
       "version": 1,
       "items": [],
       "deletedIds": [],
+      "taskLists": [],
+      "deletedTaskListIds": [],
       "chats": [],
       "deletedChatIds": [],
       "watchlist": [],
@@ -868,6 +896,8 @@
           "at": 10
         }
       ],
+      "taskLists": [],
+      "deletedTaskListIds": [],
       "watchlist": [],
       "deletedWatchAt": {},
       "deletedChatIds": [],
@@ -936,6 +966,8 @@
       "version": 1,
       "items": [],
       "deletedIds": [],
+      "taskLists": [],
+      "deletedTaskListIds": [],
       "chats": [],
       "deletedChatIds": [],
       "watchlist": [],
@@ -986,6 +1018,8 @@
       "version": 1,
       "items": [],
       "deletedIds": [],
+      "taskLists": [],
+      "deletedTaskListIds": [],
       "chats": [],
       "deletedChatIds": [],
       "watchlist": [],
@@ -1033,6 +1067,8 @@
           "at": 30
         }
       ],
+      "taskLists": [],
+      "deletedTaskListIds": [],
       "watchlist": [],
       "deletedWatchAt": {},
       "deletedChatIds": [],
@@ -1096,6 +1132,8 @@
       "version": 1,
       "items": [],
       "deletedIds": [],
+      "taskLists": [],
+      "deletedTaskListIds": [],
       "chats": [],
       "deletedChatIds": [],
       "pins": [],
@@ -1140,6 +1178,8 @@
       "version": 1,
       "items": [],
       "deletedIds": [],
+      "taskLists": [],
+      "deletedTaskListIds": [],
       "chats": [],
       "deletedChatIds": [],
       "pins": [],
@@ -1188,6 +1228,8 @@
       "deletedAlarmIds": [
         "a1"
       ],
+      "taskLists": [],
+      "deletedTaskListIds": [],
       "watchlist": [],
       "deletedWatchAt": {},
       "deletedChatIds": [],
@@ -1259,6 +1301,8 @@
       "version": 1,
       "items": [],
       "deletedIds": [],
+      "taskLists": [],
+      "deletedTaskListIds": [],
       "chats": [],
       "deletedChatIds": [],
       "pins": [],
@@ -1311,6 +1355,8 @@
       "version": 1,
       "items": [],
       "deletedIds": [],
+      "taskLists": [],
+      "deletedTaskListIds": [],
       "chats": [],
       "deletedChatIds": [],
       "pins": [],
@@ -1359,6 +1405,8 @@
           "updatedAt": 10
         }
       ],
+      "taskLists": [],
+      "deletedTaskListIds": [],
       "watchlist": [],
       "deletedWatchAt": {},
       "deletedChatIds": [],
@@ -1430,6 +1478,8 @@
       "version": 1,
       "items": [],
       "deletedIds": [],
+      "taskLists": [],
+      "deletedTaskListIds": [],
       "chats": [],
       "deletedChatIds": [],
       "pins": [],
@@ -1482,6 +1532,8 @@
       "version": 1,
       "items": [],
       "deletedIds": [],
+      "taskLists": [],
+      "deletedTaskListIds": [],
       "chats": [],
       "deletedChatIds": [],
       "pins": [],
@@ -1530,6 +1582,8 @@
           "snoozeUntil": 99
         }
       ],
+      "taskLists": [],
+      "deletedTaskListIds": [],
       "watchlist": [],
       "deletedWatchAt": {},
       "deletedChatIds": [],
@@ -1599,6 +1653,8 @@
       "version": 1,
       "items": [],
       "deletedIds": [],
+      "taskLists": [],
+      "deletedTaskListIds": [],
       "chats": [],
       "deletedChatIds": [],
       "pins": [],
@@ -1651,6 +1707,8 @@
       "version": 1,
       "items": [],
       "deletedIds": [],
+      "taskLists": [],
+      "deletedTaskListIds": [],
       "chats": [],
       "deletedChatIds": [],
       "pins": [],
@@ -1698,6 +1756,8 @@
           "updatedAt": 30
         }
       ],
+      "taskLists": [],
+      "deletedTaskListIds": [],
       "watchlist": [],
       "deletedWatchAt": {},
       "deletedChatIds": [],
@@ -1772,6 +1832,8 @@
       "version": 1,
       "items": [],
       "deletedIds": [],
+      "taskLists": [],
+      "deletedTaskListIds": [],
       "chats": [],
       "deletedChatIds": [],
       "pins": [],
@@ -1821,6 +1883,8 @@
       "version": 1,
       "items": [],
       "deletedIds": [],
+      "taskLists": [],
+      "deletedTaskListIds": [],
       "chats": [],
       "deletedChatIds": [],
       "pins": [],
@@ -1866,6 +1930,8 @@
         ],
         "deletedShowAt": {}
       },
+      "taskLists": [],
+      "deletedTaskListIds": [],
       "watchlist": [],
       "deletedWatchAt": {},
       "deletedChatIds": [],
@@ -1916,6 +1982,8 @@
       "version": 1,
       "items": [],
       "deletedIds": [],
+      "taskLists": [],
+      "deletedTaskListIds": [],
       "chats": [],
       "deletedChatIds": [],
       "pins": [],
@@ -1963,6 +2031,8 @@
       "version": 1,
       "items": [],
       "deletedIds": [],
+      "taskLists": [],
+      "deletedTaskListIds": [],
       "chats": [],
       "deletedChatIds": [],
       "pins": [],
@@ -2006,6 +2076,8 @@
         "model": "new",
         "weatherPlace": "Kitchener"
       },
+      "taskLists": [],
+      "deletedTaskListIds": [],
       "watchlist": [],
       "deletedWatchAt": {},
       "deletedChatIds": [],
@@ -2082,6 +2154,8 @@
         }
       ],
       "deletedIds": [],
+      "taskLists": [],
+      "deletedTaskListIds": [],
       "chats": [],
       "deletedChatIds": [],
       "pins": [],
@@ -2134,6 +2208,8 @@
         }
       ],
       "deletedIds": [],
+      "taskLists": [],
+      "deletedTaskListIds": [],
       "chats": [],
       "deletedChatIds": [],
       "pins": [],
@@ -2186,6 +2262,8 @@
         }
       ],
       "deletedIds": [],
+      "taskLists": [],
+      "deletedTaskListIds": [],
       "watchlist": [],
       "deletedWatchAt": {},
       "deletedChatIds": [],
@@ -2270,6 +2348,8 @@
       "version": 1,
       "items": [],
       "deletedIds": [],
+      "taskLists": [],
+      "deletedTaskListIds": [],
       "chats": [],
       "deletedChatIds": [],
       "pins": [],
@@ -2325,6 +2405,8 @@
       "version": 1,
       "items": [],
       "deletedIds": [],
+      "taskLists": [],
+      "deletedTaskListIds": [],
       "chats": [],
       "deletedChatIds": [],
       "pins": [],
@@ -2371,6 +2453,8 @@
         "deletedIds": [],
         "deletedAt": {}
       },
+      "taskLists": [],
+      "deletedTaskListIds": [],
       "watchlist": [],
       "deletedWatchAt": {},
       "deletedChatIds": [],
@@ -2451,6 +2535,8 @@
       "version": 1,
       "items": [],
       "deletedIds": [],
+      "taskLists": [],
+      "deletedTaskListIds": [],
       "chats": [],
       "deletedChatIds": [],
       "pins": [],
@@ -2495,6 +2581,8 @@
       "version": 1,
       "items": [],
       "deletedIds": [],
+      "taskLists": [],
+      "deletedTaskListIds": [],
       "chats": [],
       "deletedChatIds": [],
       "pins": [],
@@ -2553,6 +2641,8 @@
       "deletedHabitIds": [
         "h1"
       ],
+      "taskLists": [],
+      "deletedTaskListIds": [],
       "watchlist": [],
       "deletedWatchAt": {},
       "deletedChatIds": [],
@@ -2662,6 +2752,8 @@
       "version": 1,
       "items": [],
       "deletedIds": [],
+      "taskLists": [],
+      "deletedTaskListIds": [],
       "chats": [],
       "deletedChatIds": [],
       "pins": [],
@@ -2725,6 +2817,8 @@
       "version": 1,
       "items": [],
       "deletedIds": [],
+      "taskLists": [],
+      "deletedTaskListIds": [],
       "chats": [],
       "deletedChatIds": [],
       "pins": [],
@@ -2785,6 +2879,8 @@
           "updatedAt": 30
         }
       ],
+      "taskLists": [],
+      "deletedTaskListIds": [],
       "watchlist": [],
       "deletedWatchAt": {},
       "deletedChatIds": [],
@@ -2862,6 +2958,8 @@
       "exportedAt": 1,
       "items": [],
       "deletedIds": [],
+      "taskLists": [],
+      "deletedTaskListIds": [],
       "deletedChatIds": [],
       "deletedWatchAt": {},
       "deletedZoneIds": [],
@@ -2896,6 +2994,8 @@
       "exportedAt": 1,
       "items": [],
       "deletedIds": [],
+      "taskLists": [],
+      "deletedTaskListIds": [],
       "deletedChatIds": [],
       "deletedWatchAt": {},
       "deletedZoneIds": [],
@@ -3014,6 +3114,8 @@
       "version": 1,
       "items": [],
       "deletedIds": [],
+      "taskLists": [],
+      "deletedTaskListIds": [],
       "deletedChatIds": [],
       "deletedWatchAt": {},
       "deletedZoneIds": [],
@@ -3077,6 +3179,8 @@
         ],
         "deletedShowAt": {}
       },
+      "taskLists": [],
+      "deletedTaskListIds": [],
       "deletedWatchAt": {},
       "deletedChatIds": [],
       "deletedZoneIds": [],
@@ -3136,6 +3240,8 @@
       "version": 1,
       "items": [],
       "deletedIds": [],
+      "taskLists": [],
+      "deletedTaskListIds": [],
       "chats": [],
       "deletedChatIds": [],
       "pins": [],
@@ -3186,6 +3292,8 @@
       "version": 1,
       "items": [],
       "deletedIds": [],
+      "taskLists": [],
+      "deletedTaskListIds": [],
       "chats": [],
       "deletedChatIds": [],
       "pins": [],
@@ -3227,6 +3335,8 @@
       "deletedWatchAt": {
         "AAPL": 200
       },
+      "taskLists": [],
+      "deletedTaskListIds": [],
       "deletedChatIds": [],
       "deletedZoneIds": [],
       "podcasts": {
@@ -3285,6 +3395,8 @@
       "version": 1,
       "items": [],
       "deletedIds": [],
+      "taskLists": [],
+      "deletedTaskListIds": [],
       "chats": [],
       "deletedChatIds": [],
       "pins": [],
@@ -3333,6 +3445,8 @@
       "version": 1,
       "items": [],
       "deletedIds": [],
+      "taskLists": [],
+      "deletedTaskListIds": [],
       "chats": [],
       "deletedChatIds": [],
       "pins": [],
@@ -3379,6 +3493,8 @@
         }
       ],
       "deletedWatchAt": {},
+      "taskLists": [],
+      "deletedTaskListIds": [],
       "deletedChatIds": [],
       "deletedZoneIds": [],
       "podcasts": {
@@ -3451,6 +3567,8 @@
       "version": 1,
       "items": [],
       "deletedIds": [],
+      "taskLists": [],
+      "deletedTaskListIds": [],
       "chats": [],
       "deletedChatIds": [],
       "pins": [],
@@ -3495,6 +3613,8 @@
       "version": 1,
       "items": [],
       "deletedIds": [],
+      "taskLists": [],
+      "deletedTaskListIds": [],
       "chats": [],
       "deletedChatIds": [],
       "pins": [],
@@ -3535,6 +3655,8 @@
           "https://ex.ample/feed": 200
         }
       },
+      "taskLists": [],
+      "deletedTaskListIds": [],
       "watchlist": [],
       "deletedWatchAt": {},
       "deletedChatIds": [],
@@ -3618,6 +3740,8 @@
       "version": 1,
       "items": [],
       "deletedIds": [],
+      "taskLists": [],
+      "deletedTaskListIds": [],
       "pins": [],
       "pinChanges": [],
       "watchlist": [],
@@ -3675,6 +3799,8 @@
       "version": 1,
       "items": [],
       "deletedIds": [],
+      "taskLists": [],
+      "deletedTaskListIds": [],
       "pins": [],
       "pinChanges": [],
       "watchlist": [],
@@ -3718,6 +3844,8 @@
       "deletedZoneIds": [
         "z1"
       ],
+      "taskLists": [],
+      "deletedTaskListIds": [],
       "watchlist": [],
       "deletedWatchAt": {},
       "podcasts": {
@@ -3820,6 +3948,8 @@
       "version": 1,
       "items": [],
       "deletedIds": [],
+      "taskLists": [],
+      "deletedTaskListIds": [],
       "chats": [],
       "deletedChatIds": [],
       "pins": [],
@@ -3870,6 +4000,8 @@
       "version": 1,
       "items": [],
       "deletedIds": [],
+      "taskLists": [],
+      "deletedTaskListIds": [],
       "chats": [],
       "deletedChatIds": [],
       "pins": [],
@@ -3917,6 +4049,8 @@
         "deletedChannelIds": [],
         "deletedChannelsAt": {}
       },
+      "taskLists": [],
+      "deletedTaskListIds": [],
       "watchlist": [],
       "deletedWatchAt": {},
       "deletedChatIds": [],
@@ -3973,6 +4107,8 @@
       "version": 1,
       "items": [],
       "deletedIds": [],
+      "taskLists": [],
+      "deletedTaskListIds": [],
       "chats": [],
       "deletedChatIds": [],
       "pins": [],
@@ -4025,6 +4161,8 @@
       "version": 1,
       "items": [],
       "deletedIds": [],
+      "taskLists": [],
+      "deletedTaskListIds": [],
       "chats": [],
       "deletedChatIds": [],
       "pins": [],
@@ -4073,6 +4211,8 @@
           "updatedAt": 100
         }
       ],
+      "taskLists": [],
+      "deletedTaskListIds": [],
       "watchlist": [],
       "deletedWatchAt": {},
       "deletedChatIds": [],
@@ -4125,6 +4265,8 @@
       "version": 1,
       "items": [],
       "deletedIds": [],
+      "taskLists": [],
+      "deletedTaskListIds": [],
       "chats": [],
       "deletedChatIds": [],
       "pins": [],
@@ -4170,6 +4312,8 @@
       "version": 1,
       "items": [],
       "deletedIds": [],
+      "taskLists": [],
+      "deletedTaskListIds": [],
       "chats": [],
       "deletedChatIds": [],
       "pins": [],
@@ -4212,6 +4356,8 @@
         "oauthAccess": "",
         "oauthExpiresAtEpochMs": 0
       },
+      "taskLists": [],
+      "deletedTaskListIds": [],
       "watchlist": [],
       "deletedWatchAt": {},
       "deletedChatIds": [],
@@ -4287,6 +4433,8 @@
       "exportedAt": 1,
       "items": [],
       "deletedIds": [],
+      "taskLists": [],
+      "deletedTaskListIds": [],
       "deletedChatIds": [],
       "deletedWatchAt": {},
       "deletedZoneIds": [],
@@ -4321,6 +4469,8 @@
       "exportedAt": 100.6,
       "items": [],
       "deletedIds": [],
+      "taskLists": [],
+      "deletedTaskListIds": [],
       "deletedChatIds": [],
       "deletedWatchAt": {
         "AAPL": 200.4
@@ -4375,6 +4525,8 @@
       "exportedAt": 100.6,
       "items": [],
       "deletedIds": [],
+      "taskLists": [],
+      "deletedTaskListIds": [],
       "deletedChatIds": [],
       "deletedWatchAt": {
         "AAPL": 200.4
@@ -4467,6 +4619,8 @@
         "deletedChannelIds": [],
         "deletedChannelsAt": {}
       },
+      "taskLists": [],
+      "deletedTaskListIds": [],
       "watchlist": [],
       "deletedChatIds": [],
       "deletedZoneIds": []
@@ -4629,6 +4783,8 @@
       "version": 1,
       "items": [],
       "deletedIds": [],
+      "taskLists": [],
+      "deletedTaskListIds": [],
       "chats": [],
       "deletedChatIds": [],
       "pins": [],
@@ -4710,6 +4866,8 @@
       "version": 1,
       "items": [],
       "deletedIds": [],
+      "taskLists": [],
+      "deletedTaskListIds": [],
       "chats": [],
       "deletedChatIds": [],
       "pins": [],
@@ -4788,6 +4946,8 @@
         "deletedChannelIds": [],
         "deletedChannelsAt": {}
       },
+      "taskLists": [],
+      "deletedTaskListIds": [],
       "watchlist": [],
       "deletedWatchAt": {},
       "deletedChatIds": [],
@@ -4896,6 +5056,8 @@
       "version": 1,
       "items": [],
       "deletedIds": [],
+      "taskLists": [],
+      "deletedTaskListIds": [],
       "chats": [],
       "deletedChatIds": [],
       "pins": [],
@@ -4959,6 +5121,8 @@
       "version": 1,
       "items": [],
       "deletedIds": [],
+      "taskLists": [],
+      "deletedTaskListIds": [],
       "chats": [],
       "deletedChatIds": [],
       "pins": [],
@@ -5013,6 +5177,8 @@
         "deletedChannelIds": [],
         "deletedChannelsAt": {}
       },
+      "taskLists": [],
+      "deletedTaskListIds": [],
       "watchlist": [],
       "deletedWatchAt": {},
       "deletedChatIds": [],
@@ -5109,6 +5275,8 @@
       "version": 1,
       "items": [],
       "deletedIds": [],
+      "taskLists": [],
+      "deletedTaskListIds": [],
       "chats": [],
       "deletedChatIds": [],
       "pins": [],
@@ -5164,6 +5332,8 @@
       "version": 1,
       "items": [],
       "deletedIds": [],
+      "taskLists": [],
+      "deletedTaskListIds": [],
       "chats": [],
       "deletedChatIds": [],
       "pins": [],
@@ -5209,6 +5379,8 @@
           "UC_A": 200
         }
       },
+      "taskLists": [],
+      "deletedTaskListIds": [],
       "watchlist": [],
       "deletedWatchAt": {},
       "deletedChatIds": [],
@@ -5293,6 +5465,8 @@
       "version": 1,
       "items": [],
       "deletedIds": [],
+      "taskLists": [],
+      "deletedTaskListIds": [],
       "chats": [],
       "deletedChatIds": [],
       "pins": [],
@@ -5347,6 +5521,8 @@
       "version": 1,
       "items": [],
       "deletedIds": [],
+      "taskLists": [],
+      "deletedTaskListIds": [],
       "chats": [],
       "deletedChatIds": [],
       "pins": [],
@@ -5394,6 +5570,8 @@
         "deletedChannelIds": [],
         "deletedChannelsAt": {}
       },
+      "taskLists": [],
+      "deletedTaskListIds": [],
       "watchlist": [],
       "deletedWatchAt": {},
       "deletedChatIds": [],
@@ -5476,6 +5654,8 @@
       "version": 1,
       "items": [],
       "deletedIds": [],
+      "taskLists": [],
+      "deletedTaskListIds": [],
       "chats": [],
       "deletedChatIds": [],
       "pins": [],
@@ -5534,6 +5714,8 @@
       "version": 1,
       "items": [],
       "deletedIds": [],
+      "taskLists": [],
+      "deletedTaskListIds": [],
       "chats": [],
       "deletedChatIds": [],
       "pins": [],
@@ -5589,6 +5771,737 @@
           "orderedAt": 50
         }
       ],
+      "taskLists": [],
+      "deletedTaskListIds": [],
+      "watchlist": [],
+      "deletedWatchAt": {},
+      "deletedChatIds": [],
+      "deletedZoneIds": [],
+      "podcasts": {
+        "shows": [],
+        "episodes": [],
+        "progress": [],
+        "deletedShowAt": {}
+      },
+      "reads": {
+        "articles": [],
+        "progress": [],
+        "deletedIds": [],
+        "deletedAt": {}
+      },
+      "videos": {
+        "videos": [],
+        "progress": [],
+        "deletedIds": [],
+        "deletedAt": {},
+        "channels": [],
+        "deletedChannelIds": [],
+        "deletedChannelsAt": {}
+      }
+    }
+  },
+  {
+    "name": "task list rename wins on newer updatedAt while preserving order stamp",
+    "a": {
+      "exportedAt": 50,
+      "taskLists": [
+        {
+          "id": "l1",
+          "name": "Errands",
+          "createdAt": 1,
+          "updatedAt": 5,
+          "order": 99,
+          "orderedAt": 50
+        }
+      ]
+    },
+    "b": {
+      "exportedAt": 40,
+      "taskLists": [
+        {
+          "id": "l1",
+          "name": "Weekend Errands",
+          "createdAt": 1,
+          "updatedAt": 40,
+          "order": 1,
+          "orderedAt": 10
+        }
+      ]
+    },
+    "ab": {
+      "exportedAt": 50,
+      "taskLists": [
+        {
+          "id": "l1",
+          "name": "Weekend Errands",
+          "createdAt": 1,
+          "updatedAt": 40,
+          "order": 99,
+          "orderedAt": 50
+        }
+      ],
+      "version": 1,
+      "items": [],
+      "deletedIds": [],
+      "deletedTaskListIds": [],
+      "chats": [],
+      "deletedChatIds": [],
+      "pins": [],
+      "pinChanges": [],
+      "watchlist": [],
+      "deletedWatchAt": {},
+      "podcasts": {
+        "shows": [],
+        "episodes": [],
+        "progress": [],
+        "cacheBytes": 0,
+        "deletedShowAt": {}
+      },
+      "reads": {
+        "articles": [],
+        "progress": [],
+        "deletedIds": [],
+        "deletedAt": {}
+      },
+      "videos": {
+        "videos": [],
+        "progress": [],
+        "deletedIds": [],
+        "deletedAt": {},
+        "channels": [],
+        "deletedChannelIds": [],
+        "deletedChannelsAt": {}
+      },
+      "alarms": [],
+      "zones": [],
+      "deletedZoneIds": [],
+      "habits": [],
+      "habitMarks": [],
+      "deletedHabitIds": [],
+      "settings": {},
+      "deletedAlarmIds": []
+    },
+    "ba": {
+      "exportedAt": 50,
+      "taskLists": [
+        {
+          "id": "l1",
+          "name": "Weekend Errands",
+          "createdAt": 1,
+          "updatedAt": 40,
+          "order": 99,
+          "orderedAt": 50
+        }
+      ],
+      "version": 1,
+      "items": [],
+      "deletedIds": [],
+      "deletedTaskListIds": [],
+      "chats": [],
+      "deletedChatIds": [],
+      "pins": [],
+      "pinChanges": [],
+      "watchlist": [],
+      "deletedWatchAt": {},
+      "podcasts": {
+        "shows": [],
+        "episodes": [],
+        "progress": [],
+        "cacheBytes": 0,
+        "deletedShowAt": {}
+      },
+      "reads": {
+        "articles": [],
+        "progress": [],
+        "deletedIds": [],
+        "deletedAt": {}
+      },
+      "videos": {
+        "videos": [],
+        "progress": [],
+        "deletedIds": [],
+        "deletedAt": {},
+        "channels": [],
+        "deletedChannelIds": [],
+        "deletedChannelsAt": {}
+      },
+      "alarms": [],
+      "zones": [],
+      "deletedZoneIds": [],
+      "habits": [],
+      "habitMarks": [],
+      "deletedHabitIds": [],
+      "settings": {},
+      "deletedAlarmIds": []
+    },
+    "slimA": {
+      "exportedAt": 50,
+      "taskLists": [
+        {
+          "id": "l1",
+          "name": "Errands",
+          "createdAt": 1,
+          "updatedAt": 5,
+          "order": 99,
+          "orderedAt": 50
+        }
+      ],
+      "deletedTaskListIds": [],
+      "watchlist": [],
+      "deletedWatchAt": {},
+      "deletedChatIds": [],
+      "deletedZoneIds": [],
+      "podcasts": {
+        "shows": [],
+        "episodes": [],
+        "progress": [],
+        "deletedShowAt": {}
+      },
+      "reads": {
+        "articles": [],
+        "progress": [],
+        "deletedIds": [],
+        "deletedAt": {}
+      },
+      "videos": {
+        "videos": [],
+        "progress": [],
+        "deletedIds": [],
+        "deletedAt": {},
+        "channels": [],
+        "deletedChannelIds": [],
+        "deletedChannelsAt": {}
+      }
+    }
+  },
+  {
+    "name": "deleted task list drops the list and its tasks without touching Priorities",
+    "a": {
+      "exportedAt": 30,
+      "items": [
+        {
+          "id": "p1",
+          "kind": "todo",
+          "text": "Stay on home",
+          "createdAt": 1760000000000,
+          "updatedAt": 0,
+          "order": 0,
+          "orderedAt": 0,
+          "listId": ""
+        },
+        {
+          "id": "c1",
+          "kind": "todo",
+          "text": "In deleted list",
+          "createdAt": 1760000000000,
+          "updatedAt": 0,
+          "order": 0,
+          "orderedAt": 0,
+          "listId": "l1"
+        }
+      ],
+      "taskLists": [
+        {
+          "id": "l1",
+          "name": "Old",
+          "createdAt": 1,
+          "updatedAt": 10
+        }
+      ],
+      "deletedTaskListIds": [
+        "l1"
+      ]
+    },
+    "b": {
+      "exportedAt": 20,
+      "items": [
+        {
+          "id": "p1",
+          "kind": "todo",
+          "text": "Stay on home",
+          "createdAt": 1760000000000,
+          "updatedAt": 0,
+          "order": 0,
+          "orderedAt": 0,
+          "listId": ""
+        },
+        {
+          "id": "c2",
+          "kind": "todo",
+          "text": "Added offline to deleted list",
+          "createdAt": 1760000000000,
+          "updatedAt": 0,
+          "order": 0,
+          "orderedAt": 0,
+          "listId": "l1"
+        }
+      ],
+      "taskLists": [
+        {
+          "id": "l1",
+          "name": "Old",
+          "createdAt": 1,
+          "updatedAt": 15
+        }
+      ]
+    },
+    "ab": {
+      "exportedAt": 30,
+      "items": [
+        {
+          "id": "p1",
+          "kind": "todo",
+          "text": "Stay on home",
+          "createdAt": 1760000000000,
+          "updatedAt": 0,
+          "order": 0,
+          "orderedAt": 0,
+          "listId": ""
+        }
+      ],
+      "taskLists": [],
+      "deletedTaskListIds": [
+        "l1"
+      ],
+      "version": 1,
+      "deletedIds": [],
+      "chats": [],
+      "deletedChatIds": [],
+      "pins": [],
+      "pinChanges": [],
+      "watchlist": [],
+      "deletedWatchAt": {},
+      "podcasts": {
+        "shows": [],
+        "episodes": [],
+        "progress": [],
+        "cacheBytes": 0,
+        "deletedShowAt": {}
+      },
+      "reads": {
+        "articles": [],
+        "progress": [],
+        "deletedIds": [],
+        "deletedAt": {}
+      },
+      "videos": {
+        "videos": [],
+        "progress": [],
+        "deletedIds": [],
+        "deletedAt": {},
+        "channels": [],
+        "deletedChannelIds": [],
+        "deletedChannelsAt": {}
+      },
+      "alarms": [],
+      "zones": [],
+      "deletedZoneIds": [],
+      "habits": [],
+      "habitMarks": [],
+      "deletedHabitIds": [],
+      "settings": {},
+      "deletedAlarmIds": []
+    },
+    "ba": {
+      "exportedAt": 30,
+      "items": [
+        {
+          "id": "p1",
+          "kind": "todo",
+          "text": "Stay on home",
+          "createdAt": 1760000000000,
+          "updatedAt": 0,
+          "order": 0,
+          "orderedAt": 0,
+          "listId": ""
+        }
+      ],
+      "taskLists": [],
+      "deletedTaskListIds": [
+        "l1"
+      ],
+      "version": 1,
+      "deletedIds": [],
+      "chats": [],
+      "deletedChatIds": [],
+      "pins": [],
+      "pinChanges": [],
+      "watchlist": [],
+      "deletedWatchAt": {},
+      "podcasts": {
+        "shows": [],
+        "episodes": [],
+        "progress": [],
+        "cacheBytes": 0,
+        "deletedShowAt": {}
+      },
+      "reads": {
+        "articles": [],
+        "progress": [],
+        "deletedIds": [],
+        "deletedAt": {}
+      },
+      "videos": {
+        "videos": [],
+        "progress": [],
+        "deletedIds": [],
+        "deletedAt": {},
+        "channels": [],
+        "deletedChannelIds": [],
+        "deletedChannelsAt": {}
+      },
+      "alarms": [],
+      "zones": [],
+      "deletedZoneIds": [],
+      "habits": [],
+      "habitMarks": [],
+      "deletedHabitIds": [],
+      "settings": {},
+      "deletedAlarmIds": []
+    },
+    "slimA": {
+      "exportedAt": 30,
+      "items": [
+        {
+          "id": "p1",
+          "kind": "todo",
+          "text": "Stay on home",
+          "createdAt": 1760000000000,
+          "updatedAt": 0,
+          "order": 0,
+          "orderedAt": 0,
+          "listId": ""
+        },
+        {
+          "id": "c1",
+          "kind": "todo",
+          "text": "In deleted list",
+          "createdAt": 1760000000000,
+          "updatedAt": 0,
+          "order": 0,
+          "orderedAt": 0,
+          "listId": "l1"
+        }
+      ],
+      "taskLists": [
+        {
+          "id": "l1",
+          "name": "Old",
+          "createdAt": 1,
+          "updatedAt": 10
+        }
+      ],
+      "deletedTaskListIds": [
+        "l1"
+      ],
+      "watchlist": [],
+      "deletedWatchAt": {},
+      "deletedChatIds": [],
+      "deletedZoneIds": [],
+      "podcasts": {
+        "shows": [],
+        "episodes": [],
+        "progress": [],
+        "deletedShowAt": {}
+      },
+      "reads": {
+        "articles": [],
+        "progress": [],
+        "deletedIds": [],
+        "deletedAt": {}
+      },
+      "videos": {
+        "videos": [],
+        "progress": [],
+        "deletedIds": [],
+        "deletedAt": {},
+        "channels": [],
+        "deletedChannelIds": [],
+        "deletedChannelsAt": {}
+      }
+    }
+  },
+  {
+    "name": "task moved to another list keeps newer listId and lifts unseen per list",
+    "a": {
+      "version": 1,
+      "exportedAt": 1760129600000,
+      "items": [
+        {
+          "id": "t1",
+          "kind": "todo",
+          "text": "Move me",
+          "createdAt": 1760000000000,
+          "updatedAt": 1760129600000,
+          "order": 0,
+          "orderedAt": 0,
+          "listId": "l1"
+        },
+        {
+          "id": "p2",
+          "kind": "todo",
+          "text": "Priorities task",
+          "createdAt": 1760000000000,
+          "updatedAt": 0,
+          "order": 500,
+          "orderedAt": 1760086400000,
+          "listId": ""
+        }
+      ],
+      "deletedIds": [],
+      "taskLists": [
+        {
+          "id": "l1",
+          "name": "Backlog",
+          "createdAt": 1760000000000,
+          "updatedAt": 1760000000000
+        }
+      ]
+    },
+    "b": {
+      "version": 1,
+      "exportedAt": 1760086400000,
+      "items": [
+        {
+          "id": "t1",
+          "kind": "todo",
+          "text": "Move me",
+          "createdAt": 1760000000000,
+          "updatedAt": 1760086400000,
+          "order": 400,
+          "orderedAt": 1760086400000,
+          "listId": ""
+        },
+        {
+          "id": "p2",
+          "kind": "todo",
+          "text": "Priorities task",
+          "createdAt": 1760000000000,
+          "updatedAt": 0,
+          "order": 500,
+          "orderedAt": 1760086400000,
+          "listId": ""
+        },
+        {
+          "id": "l2",
+          "kind": "todo",
+          "text": "Backlog task",
+          "createdAt": 1760000000000,
+          "updatedAt": 0,
+          "order": 10,
+          "orderedAt": 1760000000000,
+          "listId": "l1"
+        }
+      ],
+      "deletedIds": [],
+      "taskLists": [
+        {
+          "id": "l1",
+          "name": "Backlog",
+          "createdAt": 1760000000000,
+          "updatedAt": 1760000000000
+        }
+      ]
+    },
+    "ab": {
+      "version": 1,
+      "exportedAt": 1760129600000,
+      "items": [
+        {
+          "id": "p2",
+          "kind": "todo",
+          "text": "Priorities task",
+          "createdAt": 1760000000000,
+          "updatedAt": 0,
+          "order": 500,
+          "orderedAt": 1760086400000,
+          "listId": ""
+        },
+        {
+          "id": "t1",
+          "kind": "todo",
+          "text": "Move me",
+          "createdAt": 1760000000000,
+          "updatedAt": 1760129600000,
+          "order": 400,
+          "orderedAt": 1760086400000,
+          "listId": "l1"
+        },
+        {
+          "id": "l2",
+          "kind": "todo",
+          "text": "Backlog task",
+          "createdAt": 1760000000000,
+          "updatedAt": 0,
+          "order": 10,
+          "orderedAt": 1760000000000,
+          "listId": "l1"
+        }
+      ],
+      "deletedIds": [],
+      "taskLists": [
+        {
+          "id": "l1",
+          "name": "Backlog",
+          "createdAt": 1760000000000,
+          "updatedAt": 1760000000000
+        }
+      ],
+      "deletedTaskListIds": [],
+      "chats": [],
+      "deletedChatIds": [],
+      "pins": [],
+      "pinChanges": [],
+      "watchlist": [],
+      "deletedWatchAt": {},
+      "podcasts": {
+        "shows": [],
+        "episodes": [],
+        "progress": [],
+        "cacheBytes": 0,
+        "deletedShowAt": {}
+      },
+      "reads": {
+        "articles": [],
+        "progress": [],
+        "deletedIds": [],
+        "deletedAt": {}
+      },
+      "videos": {
+        "videos": [],
+        "progress": [],
+        "deletedIds": [],
+        "deletedAt": {},
+        "channels": [],
+        "deletedChannelIds": [],
+        "deletedChannelsAt": {}
+      },
+      "alarms": [],
+      "zones": [],
+      "deletedZoneIds": [],
+      "habits": [],
+      "habitMarks": [],
+      "deletedHabitIds": [],
+      "settings": {},
+      "deletedAlarmIds": []
+    },
+    "ba": {
+      "version": 1,
+      "exportedAt": 1760129600000,
+      "items": [
+        {
+          "id": "p2",
+          "kind": "todo",
+          "text": "Priorities task",
+          "createdAt": 1760000000000,
+          "updatedAt": 0,
+          "order": 500,
+          "orderedAt": 1760086400000,
+          "listId": ""
+        },
+        {
+          "id": "t1",
+          "kind": "todo",
+          "text": "Move me",
+          "createdAt": 1760000000000,
+          "updatedAt": 1760129600000,
+          "order": 400,
+          "orderedAt": 1760086400000,
+          "listId": "l1"
+        },
+        {
+          "id": "l2",
+          "kind": "todo",
+          "text": "Backlog task",
+          "createdAt": 1760000000000,
+          "updatedAt": 0,
+          "order": 10,
+          "orderedAt": 1760000000000,
+          "listId": "l1"
+        }
+      ],
+      "deletedIds": [],
+      "taskLists": [
+        {
+          "id": "l1",
+          "name": "Backlog",
+          "createdAt": 1760000000000,
+          "updatedAt": 1760000000000
+        }
+      ],
+      "deletedTaskListIds": [],
+      "chats": [],
+      "deletedChatIds": [],
+      "pins": [],
+      "pinChanges": [],
+      "watchlist": [],
+      "deletedWatchAt": {},
+      "podcasts": {
+        "shows": [],
+        "episodes": [],
+        "progress": [],
+        "cacheBytes": 0,
+        "deletedShowAt": {}
+      },
+      "reads": {
+        "articles": [],
+        "progress": [],
+        "deletedIds": [],
+        "deletedAt": {}
+      },
+      "videos": {
+        "videos": [],
+        "progress": [],
+        "deletedIds": [],
+        "deletedAt": {},
+        "channels": [],
+        "deletedChannelIds": [],
+        "deletedChannelsAt": {}
+      },
+      "alarms": [],
+      "zones": [],
+      "deletedZoneIds": [],
+      "habits": [],
+      "habitMarks": [],
+      "deletedHabitIds": [],
+      "settings": {},
+      "deletedAlarmIds": []
+    },
+    "slimA": {
+      "version": 1,
+      "exportedAt": 1760129600000,
+      "items": [
+        {
+          "id": "t1",
+          "kind": "todo",
+          "text": "Move me",
+          "createdAt": 1760000000000,
+          "updatedAt": 1760129600000,
+          "order": 0,
+          "orderedAt": 0,
+          "listId": "l1"
+        },
+        {
+          "id": "p2",
+          "kind": "todo",
+          "text": "Priorities task",
+          "createdAt": 1760000000000,
+          "updatedAt": 0,
+          "order": 500,
+          "orderedAt": 1760086400000,
+          "listId": ""
+        }
+      ],
+      "deletedIds": [],
+      "taskLists": [
+        {
+          "id": "l1",
+          "name": "Backlog",
+          "createdAt": 1760000000000,
+          "updatedAt": 1760000000000
+        }
+      ],
+      "deletedTaskListIds": [],
       "watchlist": [],
       "deletedWatchAt": {},
       "deletedChatIds": [],

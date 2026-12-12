@@ -24,17 +24,43 @@ import {
 	syncReadyAt,
 } from './sync-quiet.js';
 import {
+	PRIORITIES_LIST_ID,
 	TASK_COMPLETE_FADE_MS,
 	TASK_COMPLETE_HOLD_MS,
 	displayOpenTodos,
+	isNote,
+	isTodo,
+	itemListId,
+	moveNotes,
+	moveOpenItems,
+	moveTodoToList as moveItemToList,
 	newId,
 	notesByEdited,
 	openTodos,
 	seedNote,
 	toggledTodo,
-	moveOpenItems,
-	moveNotes,
 } from './items.js';
+import {
+	acceptShareInvite,
+	allTaskLists,
+	buildListShareDocument,
+	buildNoteShareDocument,
+	clearSharesCache,
+	collaboratorNotes,
+	declineShareInvite,
+	deleteSharedResource,
+	emptySharesState,
+	fetchShares,
+	inviteShare,
+	invitesForKind,
+	leaveSharedResource,
+	loadSharesCache,
+	mergeOwnedSharesIntoDoc,
+	putSharedResource,
+	resourceById,
+	revokeShareMember,
+	saveSharesCache,
+} from './shares.js';
 import { articleAudioJobFromResponse, articleAudioSeekSec, articleDownloadLabel, articleDownloadVisible, articleGenerationLabel, articleResumeMs, audioProgressLabel, expectedSpeechBytes, mediaErrorStopsPlayback, nextSpeechIndex, playbackKind, playedWordMs, shouldCheckpointArticle, speechHash, staleMediaError, storedPieces, storedRows } from './article-audio.js';
 import {
 	AI_TIMEOUT_MS,
@@ -296,6 +322,13 @@ const state = {
 	autoSync: loadAutoSync(),
 	editTodoId: null,
 	editHabitId: null,
+	activeTaskListId: PRIORITIES_LIST_ID,
+	taskListSettingsId: null,
+	noteSettingsId: null,
+	movingTodoId: null,
+	shareStatus: '',
+	shareBusy: false,
+	shares: loadSharesCache(),
 	homePane: 0,
 	status: '',
 	busy: false,
@@ -992,6 +1025,7 @@ async function pull(opts = {}) {
 			clearSyncBackoff();
 			if (editGen === gen) state.dirty = false;
 			else maybeSyncSave();
+			await syncShares().catch(() => {});
 			state.lastSyncError = '';
 			state.hits = [];
 			const saved = saveSnapshot(state.doc);
@@ -1049,6 +1083,7 @@ async function pullAccount(opts = {}) {
 			clearSyncBackoff();
 			if (editGen === gen) state.dirty = false;
 			else maybeSyncSave();
+			await syncShares().catch(() => {});
 			state.lastSyncError = '';
 			state.hits = [];
 			state.status = saved === false ? statusFromError({ name: 'QuotaExceededError' }) : pulledLabel(state.doc);
@@ -1141,6 +1176,7 @@ async function pushAccount(opts = {}) {
 			applyPushed(next, remote.document || next, startedAt, gen);
 			state.revision = remote.revision || state.revision;
 			if (state.account?.email) saveLocalOwner(state.account.email);
+			await syncShares().catch(() => {});
 			state.lastSyncError = '';
 			if (!nested) state.status = `Synced ${new Date(state.doc.exportedAt).toLocaleString()}`;
 			if (!opts.skipHydrate) hydrateMedia().catch(() => {});
@@ -1483,10 +1519,12 @@ function mountUpdateBanner() {
 }
 
 function header() {
+	const noteRes = state.noteId ? resourceById(state.shares, state.noteId) : null;
 	return buildHeader({
 		tab: state.tab,
 		noteMode: state.noteMode,
 		noteId: state.noteId,
+		noteIsOwner: noteRes ? noteRes.isOwner !== false : true,
 		chatId: state.chatId,
 		showId: state.showId,
 		stockSymbol: state.stockSymbol,
@@ -1494,6 +1532,13 @@ function header() {
 		onGo: (tab) => go(tab),
 		onToggleNoteMode: () => {
 			state.noteMode = state.noteMode === 'edit' ? 'view' : 'edit';
+			render();
+		},
+		onOpenNoteSettings: (id) => {
+			if (!id) return;
+			state.noteSettingsId = id;
+			state.shareStatus = '';
+			state.tab = 'notes';
 			render();
 		},
 		onDeleteNote: confirmDeleteNote,
@@ -1548,6 +1593,10 @@ function go(tab, prompt, opts = {}) {
 	state.draft = '';
 	state.editTodoId = null;
 	state.editHabitId = null;
+	state.movingTodoId = null;
+	state.shareStatus = '';
+	if (tab !== 'tasks') state.taskListSettingsId = null;
+	if (tab !== 'notes') state.noteSettingsId = null;
 	state.prompt = prompt || pagePrompt(tab);
 	if (tab !== 'note') state.noteId = null;
 	if (tab !== 'show' && tab !== 'episode') state.showId = tab === 'pods' ? null : state.showId;
@@ -1698,7 +1747,7 @@ function submitCommand() {
 		state.draft = '';
 		state.editTodoId = null;
 		if (editing) updateTodoText(editing, text);
-		else addItem('todo', text);
+		else addTodo(text);
 		return;
 	}
 	if (prompt === '+') {
@@ -2249,10 +2298,386 @@ function beginEditTodo(item) {
 	app.querySelector('.command-input')?.focus({ preventScroll: true });
 }
 
+const dirtyShareIds = new Set();
+const pendingSharedDeletes = new Map();
+let sharePushTimer = 0;
+
+function activeSharedListResource(listId = state.activeTaskListId) {
+	if (!listId) return null;
+	const res = resourceById(state.shares, listId);
+	return res && res.kind === 'list' && !res.isOwner ? res : null;
+}
+
+function activeTaskItems() {
+	const shared = activeSharedListResource();
+	if (shared) return Array.isArray(shared.document?.items) ? shared.document.items : [];
+	return items();
+}
+
+function allDisplayNotes() {
+	const personal = items().filter(isNote);
+	const seen = new Set(personal.map((n) => n.id));
+	const shared = collaboratorNotes(state.shares).filter((n) => !seen.has(n.id));
+	return [...personal, ...shared];
+}
+
+function upsertShareResourceLocal(resource) {
+	if (!resource?.id) return;
+	const rest = (state.shares.resources || []).filter((r) => r.id !== resource.id);
+	state.shares = { ...state.shares, resources: [resource, ...rest] };
+	saveSharesCache(state.shares);
+}
+
+function removeShareResourceLocal(resourceId) {
+	state.shares = {
+		...state.shares,
+		resources: (state.shares.resources || []).filter((r) => r.id !== resourceId),
+	};
+	saveSharesCache(state.shares);
+}
+
+function recordPendingSharedDelete(listId, itemId) {
+	if (!listId || !itemId) return;
+	if (!pendingSharedDeletes.has(listId)) pendingSharedDeletes.set(listId, new Set());
+	pendingSharedDeletes.get(listId).add(itemId);
+}
+
+function scheduleSharePush(resourceId) {
+	if (!resourceId) return;
+	dirtyShareIds.add(resourceId);
+	if (!signedIn()) return;
+	clearTimeout(sharePushTimer);
+	sharePushTimer = setTimeout(() => {
+		flushDirtyShares().catch(() => {});
+	}, 900);
+}
+
+async function flushDirtyShares() {
+	if (!signedIn() || !dirtyShareIds.size) return;
+	const token = state.account?.token || '';
+	const ids = [...dirtyShareIds];
+	for (const id of ids) {
+		const res = resourceById(state.shares, id);
+		if (!res) {
+			dirtyShareIds.delete(id);
+			continue;
+		}
+		let payload = null;
+		if (res.isOwner) {
+			if (res.kind === 'list') {
+				const extraDel = [...(pendingSharedDeletes.get(id) || [])];
+				payload = buildListShareDocument(state.doc, id, extraDel);
+			} else if (res.kind === 'note') {
+				payload = buildNoteShareDocument(state.doc, id);
+			}
+		} else {
+			payload = res.document;
+		}
+		if (!payload) {
+			dirtyShareIds.delete(id);
+			continue;
+		}
+		try {
+			const reply = await putSharedResource({ token, resourceId: id, document: payload });
+			dirtyShareIds.delete(id);
+			pendingSharedDeletes.delete(id);
+			if (reply?.resource) {
+				upsertShareResourceLocal(reply.resource);
+				if (reply.resource.isOwner) {
+					const merged = mergeOwnedSharesIntoDoc(state.doc, { resources: [reply.resource] });
+					if (merged.changed) {
+						state.doc = merged.doc;
+						saveSnapshot(state.doc);
+					}
+				}
+			}
+		} catch {
+			// Keep in dirtyShareIds to retry on next sync.
+		}
+	}
+}
+
+async function syncShares() {
+	if (!signedIn()) return;
+	await flushDirtyShares();
+	const token = state.account?.token || '';
+	const data = await fetchShares(token);
+	if (!data || !data.ok) return;
+	state.shares = {
+		invites: Array.isArray(data.invites) ? data.invites : [],
+		resources: Array.isArray(data.resources) ? data.resources : [],
+	};
+	saveSharesCache(state.shares);
+	const merged = mergeOwnedSharesIntoDoc(state.doc, state.shares);
+	if (merged.changed) {
+		state.doc = merged.doc;
+		saveSnapshot(state.doc);
+	}
+	if (state.activeTaskListId) {
+		const lists = allTaskLists(state.doc, state.shares);
+		if (!lists.some((l) => l.id === state.activeTaskListId)) {
+			state.activeTaskListId = PRIORITIES_LIST_ID;
+		}
+	}
+}
+
+function createTaskList(name) {
+	const trimmed = String(name || '').trim();
+	if (!trimmed) return;
+	ensureDoc();
+	const now = Date.now();
+	const id = newId(now);
+	const nextList = { id, name: trimmed, createdAt: now, updatedAt: now, order: 0, orderedAt: 0 };
+	mutate({ taskLists: [...(state.doc.taskLists || []), nextList] });
+	state.activeTaskListId = id;
+	state.taskListSettingsId = null;
+	render();
+}
+
+function renameTaskList(id, name) {
+	const trimmed = String(name || '').trim();
+	if (!id || !trimmed) return;
+	ensureDoc();
+	const now = Date.now();
+	const nextLists = (state.doc.taskLists || []).map((l) => (l.id === id ? { ...l, name: trimmed, updatedAt: now } : l));
+	mutate({ taskLists: nextLists });
+	if (resourceById(state.shares, id)?.isOwner) scheduleSharePush(id);
+	state.shareStatus = 'Saved.';
+	render();
+}
+
+async function deleteTaskList(id) {
+	if (!id) return;
+	if (typeof window !== 'undefined' && typeof window.confirm === 'function' && !window.confirm('Delete this list and its tasks?')) {
+		return;
+	}
+	ensureDoc();
+	const removedTaskIds = items()
+		.filter((item) => isTodo(item) && itemListId(item) === id)
+		.map((item) => item.id);
+	const deletedTaskListIds = [...new Set([...(state.doc.deletedTaskListIds || []), id])];
+	const deletedIds = [...new Set([...(state.doc.deletedIds || []), ...removedTaskIds])];
+	const nextLists = (state.doc.taskLists || []).filter((l) => l.id !== id);
+	const nextItems = items().filter((item) => !(isTodo(item) && itemListId(item) === id));
+	mutate({ taskLists: nextLists, deletedTaskListIds, items: nextItems, deletedIds });
+	const res = resourceById(state.shares, id);
+	if (res?.isOwner) {
+		removeShareResourceLocal(id);
+		if (signedIn()) {
+			deleteSharedResource({ token: state.account?.token || '', resourceId: id }).catch(() => {});
+		}
+	}
+	if (state.activeTaskListId === id) state.activeTaskListId = PRIORITIES_LIST_ID;
+	state.taskListSettingsId = null;
+	render();
+}
+
+async function inviteCollaborator(kind, resourceId, email) {
+	if (!signedIn()) {
+		state.shareStatus = 'Sign in to share.';
+		render();
+		return;
+	}
+	ensureDoc();
+	const docPayload = kind === 'list'
+		? buildListShareDocument(state.doc, resourceId, [...(pendingSharedDeletes.get(resourceId) || [])])
+		: buildNoteShareDocument(state.doc, resourceId);
+	if (!docPayload) {
+		state.shareStatus = `Could not find ${kind} to share.`;
+		render();
+		return;
+	}
+	state.shareBusy = true;
+	state.shareStatus = '';
+	render();
+	try {
+		const reply = await inviteShare({
+			token: state.account?.token || '',
+			kind,
+			resourceId,
+			email,
+			document: docPayload,
+		});
+		if (reply?.resource) upsertShareResourceLocal(reply.resource);
+		state.shareStatus = `Invited ${email}.`;
+	} catch (err) {
+		state.shareStatus = err?.message || String(err);
+	} finally {
+		state.shareBusy = false;
+		render();
+	}
+}
+
+async function revokeCollaborator(resourceId, email) {
+	if (!signedIn()) return;
+	state.shareBusy = true;
+	state.shareStatus = '';
+	render();
+	try {
+		const reply = await revokeShareMember({
+			token: state.account?.token || '',
+			resourceId,
+			email,
+		});
+		if (reply?.resource) upsertShareResourceLocal(reply.resource);
+		state.shareStatus = `Removed ${email}.`;
+	} catch (err) {
+		state.shareStatus = err?.message || String(err);
+	} finally {
+		state.shareBusy = false;
+		render();
+	}
+}
+
+async function leaveSharedItem(kind, resourceId) {
+	if (!signedIn()) return;
+	state.shareBusy = true;
+	state.shareStatus = '';
+	render();
+	try {
+		await leaveSharedResource({ token: state.account?.token || '', resourceId });
+		removeShareResourceLocal(resourceId);
+		if (kind === 'list') {
+			if (state.activeTaskListId === resourceId) state.activeTaskListId = PRIORITIES_LIST_ID;
+			state.taskListSettingsId = null;
+		} else {
+			state.noteSettingsId = null;
+			if (state.noteId === resourceId) state.noteId = null;
+		}
+	} catch (err) {
+		state.shareStatus = err?.message || String(err);
+	} finally {
+		state.shareBusy = false;
+		render();
+	}
+}
+
+async function acceptInviteAction(inv) {
+	if (!signedIn() || !inv?.shareId) return;
+	try {
+		const reply = await acceptShareInvite({ token: state.account?.token || '', shareId: inv.shareId });
+		state.shares = {
+			invites: (state.shares.invites || []).filter((row) => row.shareId !== inv.shareId),
+			resources: reply?.resource
+				? [reply.resource, ...(state.shares.resources || []).filter((r) => r.id !== reply.resource.id)]
+				: (state.shares.resources || []),
+		};
+		saveSharesCache(state.shares);
+		if (inv.kind === 'list' && inv.resourceId) {
+			state.activeTaskListId = inv.resourceId;
+		}
+		setStatus(`Joined "${inv.title}".`);
+	} catch (err) {
+		setStatus(err?.message || String(err));
+	}
+}
+
+async function declineInviteAction(inv) {
+	if (!signedIn() || !inv?.shareId) return;
+	try {
+		await declineShareInvite({ token: state.account?.token || '', shareId: inv.shareId });
+		state.shares = {
+			...state.shares,
+			invites: (state.shares.invites || []).filter((row) => row.shareId !== inv.shareId),
+		};
+		saveSharesCache(state.shares);
+		render();
+	} catch (err) {
+		setStatus(err?.message || String(err));
+	}
+}
+
+function moveTaskBetweenLists(taskId, targetListId) {
+	const destId = String(targetListId || '');
+	const now = Date.now();
+	const sourceShared = activeSharedListResource();
+	const destShared = activeSharedListResource(destId);
+
+	// Locate source task
+	const sourceList = sourceShared ? (sourceShared.document?.items || []) : items();
+	const task = sourceList.find((row) => row.id === taskId && isTodo(row));
+	if (!task) return;
+	const sourceListId = sourceShared ? sourceShared.id : itemListId(task);
+	if (sourceListId === destId) {
+		state.movingTodoId = null;
+		render();
+		return;
+	}
+
+	const sourceIsSharedOwned = Boolean(sourceListId && resourceById(state.shares, sourceListId)?.isOwner);
+	const destIsSharedOwned = Boolean(destId && resourceById(state.shares, destId)?.isOwner);
+	const crossesSharedBoundary = Boolean(sourceShared || destShared || sourceIsSharedOwned || destIsSharedOwned);
+
+	if (!crossesSharedBoundary) {
+		setItems(moveItemToList(items(), taskId, destId, now));
+		state.movingTodoId = null;
+		render();
+		return;
+	}
+
+	const movedCopy = {
+		id: newId(now),
+		kind: 'todo',
+		text: task.text,
+		listId: destId,
+		createdAt: task.createdAt || now,
+		completedAt: task.completedAt ?? null,
+		updatedAt: now,
+		order: 0,
+		orderedAt: 0,
+	};
+
+	// 1. Add to destination
+	if (destShared) {
+		const nextDoc = {
+			...destShared.document,
+			items: [movedCopy, ...(destShared.document?.items || [])],
+		};
+		upsertShareResourceLocal({ ...destShared, document: nextDoc });
+		scheduleSharePush(destShared.id);
+	} else {
+		ensureDoc();
+		setItems([movedCopy, ...items()]);
+		if (destIsSharedOwned) scheduleSharePush(destId);
+	}
+
+	// 2. Remove from source
+	if (sourceShared) {
+		const nextDoc = {
+			...sourceShared.document,
+			items: (sourceShared.document?.items || []).filter((row) => row.id !== taskId),
+			deletedIds: [...new Set([...(sourceShared.document?.deletedIds || []), taskId])],
+		};
+		upsertShareResourceLocal({ ...sourceShared, document: nextDoc });
+		scheduleSharePush(sourceShared.id);
+	} else {
+		ensureDoc();
+		const deletedIds = [...new Set([...(state.doc.deletedIds || []), taskId])];
+		mutate({ items: items().filter((row) => row.id !== taskId), deletedIds });
+		if (sourceIsSharedOwned) {
+			recordPendingSharedDelete(sourceListId, taskId);
+			scheduleSharePush(sourceListId);
+		}
+	}
+
+	state.movingTodoId = null;
+	render();
+}
+
 function tasksScreen() {
+	const lists = allTaskLists(state.doc, state.shares);
+	const activeItems = activeTaskItems();
 	return buildTasksScreen({
-		items: items(),
-		getItems: items,
+		items: activeItems,
+		getItems: activeTaskItems,
+		taskLists: lists,
+		activeListId: state.activeTaskListId,
+		listSettingsId: state.taskListSettingsId,
+		movingTodoId: state.movingTodoId,
+		invites: invitesForKind(state.shares, 'list'),
+		signedIn: signedIn(),
+		shareStatus: state.shareStatus,
+		shareBusy: state.shareBusy,
 		pendingComplete,
 		leavingComplete,
 		enteringComplete,
@@ -2261,6 +2686,36 @@ function tasksScreen() {
 		setSuppressEdit: (val) => {
 			suppressTodoEdit = Boolean(val);
 		},
+		onSelectList: (listId) => {
+			state.activeTaskListId = String(listId || '');
+			state.movingTodoId = null;
+			state.editTodoId = null;
+			state.taskListSettingsId = null;
+			render();
+		},
+		onCreateList: createTaskList,
+		onOpenListSettings: (listId) => {
+			state.taskListSettingsId = listId;
+			state.shareStatus = '';
+			render();
+		},
+		onCloseListSettings: () => {
+			state.taskListSettingsId = null;
+			state.shareStatus = '';
+			render();
+		},
+		onRenameList: renameTaskList,
+		onDeleteList: deleteTaskList,
+		onInviteListEmail: (listId, email) => inviteCollaborator('list', listId, email),
+		onRevokeListEmail: revokeCollaborator,
+		onLeaveList: (listId) => leaveSharedItem('list', listId),
+		onAcceptInvite: acceptInviteAction,
+		onDeclineInvite: declineInviteAction,
+		onToggleMovePicker: (todoId) => {
+			state.movingTodoId = todoId;
+			render();
+		},
+		onMoveTodoToList: moveTaskBetweenLists,
 		onToggleTodo: toggleTodo,
 		onBeginEditTodo: beginEditTodo,
 		onMoveTodo: moveTodo,
@@ -2285,22 +2740,42 @@ function todoRow(item, done, details, opts = {}) {
 }
 
 function moveTodo(id, delta) {
-	const open = openTodos(items());
+	const shared = activeSharedListResource();
+	if (shared) {
+		const listItems = Array.isArray(shared.document?.items) ? shared.document.items : [];
+		const open = openTodos(listItems);
+		const from = open.findIndex((item) => item.id === id);
+		if (from < 0) return;
+		const to = from + delta;
+		if (to < 0 || to >= open.length) return;
+		const nextDoc = { ...shared.document, items: moveOpenItems(listItems, from, to) };
+		upsertShareResourceLocal({ ...shared, document: nextDoc });
+		scheduleSharePush(shared.id);
+		render();
+		return;
+	}
+	const listId = state.activeTaskListId;
+	const open = openTodos(items(), listId);
 	const from = open.findIndex((item) => item.id === id);
 	if (from < 0) return;
 	const to = from + delta;
 	if (to < 0 || to >= open.length) return;
 	holdSync('order');
-	setItems(moveOpenItems(items(), from, to));
+	setItems(moveOpenItems(items(), from, to, Date.now(), listId));
+	if (listId && resourceById(state.shares, listId)?.isOwner) scheduleSharePush(listId);
 }
 
 let suppressNoteOpen = false;
 
 function confirmDeleteNote(id) {
 	if (!id) return;
+	const res = resourceById(state.shares, id);
+	if (res && !res.isOwner) return;
 	if (typeof window !== 'undefined' && typeof window.confirm === 'function' && !window.confirm('Delete this note?')) return;
 	removeItem(id);
+	if (state.noteSettingsId === id) state.noteSettingsId = null;
 	if (state.tab === 'note' && state.noteId === id) go('notes');
+	else render();
 }
 
 function moveNote(id, delta) {
@@ -2314,9 +2789,16 @@ function moveNote(id, delta) {
 }
 
 function notesScreen() {
+	const shareMetaById = new Map((state.shares?.resources || []).map((r) => [r.id, r]));
 	return buildNotesScreen({
-		items: items(),
-		getItems: items,
+		items: allDisplayNotes(),
+		getItems: allDisplayNotes,
+		invites: invitesForKind(state.shares, 'note'),
+		shareMetaById,
+		noteSettingsId: state.noteSettingsId,
+		signedIn: signedIn(),
+		shareStatus: state.shareStatus,
+		shareBusy: state.shareBusy,
 		getSuppressOpen: () => suppressNoteOpen,
 		setSuppressOpen: (val) => {
 			suppressNoteOpen = Boolean(val);
@@ -2328,13 +2810,28 @@ function notesScreen() {
 			pushNavState();
 			render();
 		},
+		onOpenNoteSettings: (id) => {
+			state.noteSettingsId = id;
+			state.shareStatus = '';
+			render();
+		},
+		onCloseNoteSettings: () => {
+			state.noteSettingsId = null;
+			state.shareStatus = '';
+			render();
+		},
+		onInviteNoteEmail: (noteId, email) => inviteCollaborator('note', noteId, email),
+		onRevokeNoteEmail: revokeCollaborator,
+		onLeaveNote: (noteId) => leaveSharedItem('note', noteId),
+		onAcceptInvite: acceptInviteAction,
+		onDeclineInvite: declineInviteAction,
 		onMoveNote: moveNote,
 		onDeleteNote: confirmDeleteNote,
 	});
 }
 
 function noteScreen() {
-	const item = items().find((entry) => entry.id === state.noteId);
+	const item = allDisplayNotes().find((entry) => entry.id === state.noteId);
 	return buildNoteScreen({
 		item,
 		noteMode: state.noteMode,
@@ -3128,6 +3625,13 @@ async function signOut() {
 	localStorage.removeItem(ACCOUNT_KEY);
 	state.account = accountRecord({});
 	state.cookieAuthed = false;
+	state.shares = emptySharesState();
+	state.activeTaskListId = PRIORITIES_LIST_ID;
+	state.taskListSettingsId = null;
+	state.noteSettingsId = null;
+	dirtyShareIds.clear();
+	pendingSharedDeletes.clear();
+	clearSharesCache();
 	clearLocalSnapshot();
 	suppressFormRestore = true;
 	setStatus('Signed out. Local snapshot cleared from this device.');
@@ -3168,16 +3672,44 @@ function nowPlayingBar() {
 	}, () => togglePlay(episode));
 }
 
-function addItem(kind, text) {
+function addItem(kind, text, listId = PRIORITIES_LIST_ID) {
 	const item = {
 		id: newId(),
 		kind,
 		text,
+		...(kind === 'todo' && listId ? { listId } : {}),
 		createdAt: Date.now(),
 		completedAt: null,
 		updatedAt: 0,
 	};
 	setItems([item, ...items()]);
+	return item;
+}
+
+function addTodo(text) {
+	const targetListId = state.tab === 'tasks' ? state.activeTaskListId : PRIORITIES_LIST_ID;
+	const shared = activeSharedListResource(targetListId);
+	if (shared) {
+		const now = Date.now();
+		const item = {
+			id: newId(now),
+			kind: 'todo',
+			listId: shared.id,
+			text,
+			createdAt: now,
+			completedAt: null,
+			updatedAt: now,
+		};
+		const nextDoc = { ...shared.document, items: [item, ...(shared.document?.items || [])] };
+		upsertShareResourceLocal({ ...shared, document: nextDoc });
+		scheduleSharePush(shared.id);
+		render();
+		return;
+	}
+	addItem('todo', text, targetListId);
+	if (targetListId && resourceById(state.shares, targetListId)?.isOwner) {
+		scheduleSharePush(targetListId);
+	}
 }
 
 function addNote(text) {
@@ -3192,6 +3724,13 @@ function addNote(text) {
 
 function updateNote(id, text) {
 	const now = Date.now();
+	const sharedNote = resourceById(state.shares, id);
+	if (sharedNote && sharedNote.kind === 'note' && !sharedNote.isOwner) {
+		const nextNote = { ...(sharedNote.document?.note || { id, kind: 'note', createdAt: now }), id, kind: 'note', text, updatedAt: now };
+		upsertShareResourceLocal({ ...sharedNote, document: { note: nextNote } });
+		scheduleSharePush(id);
+		return;
+	}
 	if (!state.doc) return;
 	state.doc = {
 		...state.doc,
@@ -3201,10 +3740,27 @@ function updateNote(id, text) {
 	saveSnapshot(state.doc);
 	holdSync('text');
 	maybeSyncSave();
+	if (sharedNote?.isOwner) scheduleSharePush(id);
 }
 
 function updateTodoText(id, text) {
+	const shared = (state.shares.resources || []).find(
+		(r) => r.kind === 'list' && !r.isOwner && (r.document?.items || []).some((entry) => entry.id === id),
+	);
+	if (shared) {
+		const now = Date.now();
+		const nextItems = (shared.document?.items || []).map((entry) =>
+			entry.id === id ? { ...entry, text, updatedAt: now } : entry,
+		);
+		upsertShareResourceLocal({ ...shared, document: { ...shared.document, items: nextItems } });
+		scheduleSharePush(shared.id);
+		render();
+		return;
+	}
+	const target = items().find((item) => item.id === id);
 	setItems(items().map((item) => (item.id === id ? { ...item, text, updatedAt: Date.now() } : item)));
+	const lid = target ? itemListId(target) : '';
+	if (lid && resourceById(state.shares, lid)?.isOwner) scheduleSharePush(lid);
 }
 
 function clearCompleteTimer(id) {
@@ -3246,12 +3802,35 @@ function cancelCompleteAnim(id) {
 }
 
 function toggleTodo(id) {
+	const shared = (state.shares.resources || []).find(
+		(r) => r.kind === 'list' && !r.isOwner && (r.document?.items || []).some((entry) => entry.id === id),
+	);
+	if (shared) {
+		const list = shared.document?.items || [];
+		const item = list.find((entry) => entry.id === id);
+		if (!item) return;
+		const markingDone = item.completedAt == null;
+		if (markingDone) {
+			const shown = displayOpenTodos(list, pendingComplete);
+			const index = shown.findIndex((entry) => entry.id === id);
+			beginCompleteAnim(id, index < 0 ? shown.length : index);
+		} else {
+			cancelCompleteAnim(id);
+		}
+		const now = Date.now();
+		const nextItems = list.map((entry) => (entry.id === id ? toggledTodo(entry, now) : entry));
+		upsertShareResourceLocal({ ...shared, document: { ...shared.document, items: nextItems } });
+		scheduleSharePush(shared.id);
+		render();
+		return;
+	}
 	const list = items();
 	const item = list.find((entry) => entry.id === id);
 	if (!item) return;
+	const lid = itemListId(item);
 	const markingDone = item.completedAt == null;
 	if (markingDone) {
-		const shown = displayOpenTodos(list, pendingComplete);
+		const shown = displayOpenTodos(list, pendingComplete, lid);
 		const index = shown.findIndex((entry) => entry.id === id);
 		beginCompleteAnim(id, index < 0 ? shown.length : index);
 	} else {
@@ -3259,12 +3838,43 @@ function toggleTodo(id) {
 	}
 	const now = Date.now();
 	setItems(list.map((entry) => (entry.id === id ? toggledTodo(entry, now) : entry)));
+	if (lid && resourceById(state.shares, lid)?.isOwner) scheduleSharePush(lid);
 }
 
 function removeItem(id) {
+	const shared = (state.shares.resources || []).find(
+		(r) => r.kind === 'list' && !r.isOwner && (r.document?.items || []).some((entry) => entry.id === id),
+	);
+	if (shared) {
+		const nextDoc = {
+			...shared.document,
+			items: (shared.document?.items || []).filter((entry) => entry.id !== id),
+			deletedIds: [...new Set([...(shared.document?.deletedIds || []), id])],
+		};
+		upsertShareResourceLocal({ ...shared, document: nextDoc });
+		scheduleSharePush(shared.id);
+		render();
+		return;
+	}
 	ensureDoc();
+	const existing = items().find((entry) => entry.id === id);
 	const deletedIds = [...new Set([...(state.doc.deletedIds || []), id])];
 	mutate({ items: items().filter((item) => item.id !== id), deletedIds });
+	if (existing && isTodo(existing)) {
+		const lid = itemListId(existing);
+		if (lid && resourceById(state.shares, lid)?.isOwner) {
+			recordPendingSharedDelete(lid, id);
+			scheduleSharePush(lid);
+		}
+	} else if (existing && isNote(existing)) {
+		const noteRes = resourceById(state.shares, id);
+		if (noteRes?.isOwner) {
+			removeShareResourceLocal(id);
+			if (signedIn()) {
+				deleteSharedResource({ token: state.account?.token || '', resourceId: id }).catch(() => {});
+			}
+		}
+	}
 }
 
 function addStock(hit) {

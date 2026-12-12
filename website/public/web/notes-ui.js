@@ -1,6 +1,7 @@
-import { empty, iconButton } from './dom-ui.js';
+import { button, empty, iconButton, section } from './dom-ui.js';
 import { noteTitle, notesByEdited } from './items.js';
 import { renderMarkdown } from './markdown.js';
+import { buildInvitesBanner, buildSharingPanel } from './tasks-ui.js';
 
 export function buildNoteMoveButtons(id, index, count, onMove) {
 	const box = document.createElement('div');
@@ -92,20 +93,122 @@ export function attachNoteDrag(row, id, { getNotes, onMove, setSuppressOpen }) {
 	row.addEventListener('lostpointercapture', finish);
 }
 
+export function buildNoteSettingsScreen({
+	note,
+	shareMeta = null,
+	signedIn = false,
+	shareStatus = '',
+	shareBusy = false,
+	onClose,
+	onInviteEmail,
+	onRevokeEmail,
+	onLeaveNote,
+	onDeleteNote,
+}) {
+	const panel = document.createElement('div');
+	panel.className = 'habit-detail';
+	if (!note) {
+		panel.append(empty('Note missing.'));
+		return panel;
+	}
+	const isOwner = shareMeta ? shareMeta.isOwner !== false : !note._shared;
+	const ownerEmail = shareMeta?.ownerEmail || note._ownerEmail || '';
+	const members = shareMeta?.members || note._members || [];
+
+	const head = document.createElement('div');
+	head.className = 'habit-detail-head';
+	const back = button('<', () => onClose?.(), 'ghost');
+	back.setAttribute('aria-label', 'back to note');
+	const heading = document.createElement('span');
+	heading.className = 'habit-detail-title';
+	heading.textContent = noteTitle(note.text);
+	head.append(back, heading);
+	panel.append(head);
+
+	const body = document.createElement('div');
+	body.className = 'habit-detail-body';
+	body.append(
+		buildSharingPanel({
+			kindLabel: 'note',
+			signedIn,
+			isOwner,
+			ownerEmail,
+			members,
+			status: shareStatus,
+			busy: shareBusy,
+			onInviteEmail: (email) => onInviteEmail?.(note.id, email),
+			onRevokeEmail: (email) => onRevokeEmail?.(note.id, email),
+			onLeave: () => onLeaveNote?.(note.id),
+		}),
+	);
+
+	if (isOwner) {
+		const actions = document.createElement('div');
+		actions.className = 'actions habit-detail-actions';
+		actions.append(button('delete note', () => onDeleteNote?.(note.id), 'ghost danger'));
+		body.append(actions);
+	}
+
+	panel.append(body);
+	return panel;
+}
+
 export function buildNotesScreen({
 	items = [],
 	getItems,
+	invites = [],
+	shareMetaById = null,
+	noteSettingsId = null,
+	signedIn = false,
+	shareStatus = '',
+	shareBusy = false,
 	getSuppressOpen,
 	setSuppressOpen,
 	onOpenNote,
+	onOpenNoteSettings,
+	onCloseNoteSettings,
+	onInviteNoteEmail,
+	onRevokeNoteEmail,
+	onLeaveNote,
+	onAcceptInvite,
+	onDeclineInvite,
 	onMoveNote,
 	onDeleteNote,
 }) {
+	if (noteSettingsId) {
+		const target = notesByEdited(items).find((entry) => entry.id === noteSettingsId) || null;
+		const meta = shareMetaById ? shareMetaById.get(noteSettingsId) || null : null;
+		return buildNoteSettingsScreen({
+			note: target,
+			shareMeta: meta,
+			signedIn,
+			shareStatus,
+			shareBusy,
+			onClose: onCloseNoteSettings,
+			onInviteEmail: onInviteNoteEmail,
+			onRevokeEmail: onRevokeNoteEmail,
+			onLeaveNote,
+			onDeleteNote,
+		});
+	}
+
 	const wrap = document.createElement('div');
+	const inviteBanner = buildInvitesBanner({
+		invites,
+		kindLabel: 'note',
+		onAcceptInvite,
+		onDeclineInvite,
+	});
+	if (inviteBanner) wrap.append(inviteBanner);
+
 	const notes = notesByEdited(items);
+	const personalNotes = notes.filter((n) => !n._shared);
 	if (!notes.length) wrap.append(empty('No notes yet. Sync your account or type +.'));
-	notes.forEach((item, index) => {
+	notes.forEach((item) => {
 		const when = item.updatedAt || item.createdAt;
+		const meta = shareMetaById ? shareMetaById.get(item.id) || null : null;
+		const isOwner = meta ? meta.isOwner !== false : !item._shared;
+		const memberCount = (meta?.members || item._members || []).length;
 		const row = document.createElement('div');
 		row.className = 'row';
 		row.dataset.noteId = item.id;
@@ -116,10 +219,14 @@ export function buildNotesScreen({
 		body.className = 'body';
 		body.textContent = noteTitle(item.text);
 		open.append(body);
-		if (when) {
+		const subParts = [];
+		if (when) subParts.push(new Date(when).toLocaleDateString());
+		if (!isOwner) subParts.push(`shared by ${meta?.ownerEmail || item._ownerEmail || 'collaborator'}`);
+		else if (memberCount > 0) subParts.push(`shared (${memberCount})`);
+		if (subParts.length) {
 			const sub = document.createElement('span');
 			sub.className = 'sub';
-			sub.textContent = new Date(when).toLocaleDateString();
+			sub.textContent = subParts.join(' · ');
 			open.append(sub);
 		}
 		open.addEventListener('click', (event) => {
@@ -132,17 +239,28 @@ export function buildNotesScreen({
 			onOpenNote?.(item.id);
 		});
 		row.append(open);
-		if (notes.length > 1) {
-			row.append(buildNoteMoveButtons(item.id, index, notes.length, onMoveNote));
+		if (!item._shared && personalNotes.length > 1) {
+			const personalIndex = personalNotes.findIndex((n) => n.id === item.id);
+			row.append(buildNoteMoveButtons(item.id, personalIndex, personalNotes.length, onMoveNote));
 			attachNoteDrag(row, item.id, {
-				getNotes: () => notesByEdited(getItems ? getItems() : items),
+				getNotes: () => notesByEdited(getItems ? getItems() : items).filter((n) => !n._shared),
 				onMove: onMoveNote,
 				setSuppressOpen: setSuppressOpen || (() => {}),
 			});
 		}
-		const del = iconButton('delete note', 'M5 5l8 8M13 5L5 13', () => onDeleteNote?.(item.id));
-		del.classList.add('danger');
-		row.append(del);
+		if (onOpenNoteSettings) {
+			const shareBtn = iconButton(
+				'note settings',
+				'M7.2 1.6h3.6l.55 2.05 1.85-.5 1.8 1.8-.5 1.85 2.05.55v3.6l-2.05.55.5 1.85-1.8 1.8-1.85-.5-.55 2.05H7.2l-.55-2.05-1.85.5-1.8-1.8.5-1.85L1.6 10.8V7.2l2.05-.55-.5-1.85 1.8-1.8 1.85.5.55-2.05z',
+				() => onOpenNoteSettings?.(item.id),
+			);
+			row.append(shareBtn);
+		}
+		if (isOwner) {
+			const del = iconButton('delete note', 'M5 5l8 8M13 5L5 13', () => onDeleteNote?.(item.id));
+			del.classList.add('danger');
+			row.append(del);
+		}
 		wrap.append(row);
 	});
 	return wrap;

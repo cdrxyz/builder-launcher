@@ -6,9 +6,47 @@ struct NotesListView: View {
     @Environment(\.builderTheme) private var theme
 
     @State private var newTitle = ""
+    @State private var shareNoteId: String?
 
     var body: some View {
         VStack(spacing: 0) {
+            if !store.noteInvites.isEmpty {
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("Pending note invites")
+                        .font(theme.font(12, weight: .semibold))
+                        .foregroundStyle(theme.accent)
+                    ForEach(store.noteInvites) { inv in
+                        HStack(spacing: 10) {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(inv.title.isEmpty ? "Shared note" : inv.title)
+                                    .font(theme.font(14, weight: .semibold))
+                                    .foregroundStyle(theme.fg)
+                                Text(inv.ownerEmail)
+                                    .font(theme.font(12))
+                                    .foregroundStyle(theme.muted)
+                            }
+                            Spacer()
+                            Button("Accept") {
+                                Task { await store.acceptInvite(inv) }
+                            }
+                            .font(theme.font(12, weight: .semibold))
+                            .foregroundStyle(theme.onAccent)
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 6)
+                            .background(theme.accent, in: Capsule())
+                            Button("Decline") {
+                                Task { await store.declineInvite(inv) }
+                            }
+                            .font(theme.font(12))
+                            .foregroundStyle(theme.muted)
+                        }
+                    }
+                }
+                .padding(12)
+                .background(theme.surface)
+                .overlay(Rectangle().frame(height: 1).foregroundStyle(theme.line), alignment: .bottom)
+            }
+
             HStack(spacing: 10) {
                 TextField("New note title…", text: $newTitle)
                     .textFieldStyle(.plain)
@@ -45,6 +83,8 @@ struct NotesListView: View {
                             .trimmingCharacters(in: .whitespacesAndNewlines)
                         let preview = lines.dropFirst().first.map(String.init) ?? ""
                         let stamp = note["updatedAt"]?.int64Value ?? note["createdAt"]?.int64Value ?? 0
+                        let shareMeta = store.shareResource(id: id)
+                        let isOwner = shareMeta?.isOwner != false
 
                         Button {
                             store.navigate(to: .noteDetail(id))
@@ -55,6 +95,11 @@ struct NotesListView: View {
                                         .font(theme.font(15, weight: .semibold))
                                         .foregroundStyle(theme.fg)
                                         .lineLimit(1)
+                                    if let meta = shareMeta, (!meta.isOwner || !meta.members.isEmpty) {
+                                        Image(systemName: "person.2.fill")
+                                            .font(.system(size: 11))
+                                            .foregroundStyle(theme.accent)
+                                    }
                                     Spacer()
                                     Text(TimeFormatters.shortDate(stamp))
                                         .font(theme.mono(11))
@@ -71,17 +116,37 @@ struct NotesListView: View {
                         }
                         .listRowBackground(theme.bg)
                         .swipeActions(edge: .trailing) {
-                            Button(role: .destructive) {
-                                store.deleteItem(id: id)
-                            } label: {
-                                Label("Delete", systemImage: "trash")
+                            if isOwner {
+                                Button(role: .destructive) {
+                                    store.deleteItem(id: id)
+                                } label: {
+                                    Label("Delete", systemImage: "trash")
+                                }
                             }
+                            Button {
+                                store.shareStatusMessage = ""
+                                shareNoteId = id
+                            } label: {
+                                Label("Share", systemImage: "person.badge.plus")
+                            }
+                            .tint(theme.accent)
                         }
                     }
                 }
             }
             .listStyle(.plain)
             .scrollContentBackground(.hidden)
+        }
+        .sheet(isPresented: Binding(
+            get: { shareNoteId != nil },
+            set: { if !$0 { shareNoteId = nil; store.shareStatusMessage = "" } }
+        )) {
+            if let nid = shareNoteId {
+                NoteSettingsSheet(store: store, noteId: nid) {
+                    shareNoteId = nil
+                }
+                .environment(\.builderTheme, theme)
+            }
         }
     }
 
@@ -127,9 +192,14 @@ struct NoteDetailView: View {
     @State private var text: String = ""
     @State private var isPreview: Bool = false
     @State private var loaded: Bool = false
+    @State private var showNoteSettings: Bool = false
 
     private var storeNoteText: String {
         store.notes.first(where: { ($0["id"]?.stringValue ?? "") == noteId })?["text"]?.stringValue ?? ""
+    }
+
+    private var isOwner: Bool {
+        store.shareResource(id: noteId)?.isOwner != false
     }
 
     var body: some View {
@@ -145,11 +215,21 @@ struct NoteDetailView: View {
                 Spacer()
 
                 Button {
-                    store.deleteItem(id: noteId)
-                    store.goBack()
+                    store.shareStatusMessage = ""
+                    showNoteSettings = true
                 } label: {
-                    Image(systemName: "trash")
-                        .foregroundStyle(theme.danger)
+                    Image(systemName: "person.2")
+                        .foregroundStyle(theme.accent)
+                }
+
+                if isOwner {
+                    Button {
+                        store.deleteItem(id: noteId)
+                        store.goBack()
+                    } label: {
+                        Image(systemName: "trash")
+                            .foregroundStyle(theme.danger)
+                    }
                 }
             }
             .padding(.horizontal, 16)
@@ -190,6 +270,15 @@ struct NoteDetailView: View {
         }
         .onDisappear {
             store.flushPendingSave()
+        }
+        .sheet(isPresented: $showNoteSettings) {
+            NoteSettingsSheet(store: store, noteId: noteId) {
+                showNoteSettings = false
+                if !store.notes.contains(where: { ($0["id"]?.stringValue ?? "") == noteId }) {
+                    store.goBack()
+                }
+            }
+            .environment(\.builderTheme, theme)
         }
     }
 
@@ -420,6 +509,134 @@ struct NoteDetailView: View {
 
         case .spacer:
             Spacer().frame(height: 6)
+        }
+    }
+}
+
+struct NoteSettingsSheet: View {
+    @ObservedObject var store: AppStore
+    let noteId: String
+    let onDismiss: () -> Void
+    @Environment(\.builderTheme) private var theme
+
+    @State private var inviteEmail = ""
+
+    private var shareMeta: SharedResourceItem? {
+        store.shareResource(id: noteId)
+    }
+
+    private var isOwner: Bool {
+        shareMeta?.isOwner != false
+    }
+
+    var body: some View {
+        ZStack {
+            theme.bg.ignoresSafeArea()
+            ScrollView {
+                VStack(alignment: .leading, spacing: 16) {
+                    HStack {
+                        Text("Note settings")
+                            .font(theme.font(18, weight: .semibold))
+                            .foregroundStyle(theme.fg)
+                        Spacer()
+                        Button("Done", action: onDismiss)
+                            .foregroundStyle(theme.accent)
+                    }
+
+                    if !isOwner, let owner = shareMeta?.ownerEmail, !owner.isEmpty {
+                        Text("Shared by \(owner). You can edit.")
+                            .font(theme.font(14))
+                            .foregroundStyle(theme.muted)
+                    }
+
+                    Text("Sharing")
+                        .font(theme.font(13, weight: .semibold))
+                        .foregroundStyle(theme.muted)
+
+                    if store.session?.isSignedIn != true {
+                        Text("Sign in to share notes by email.")
+                            .font(theme.font(14))
+                            .foregroundStyle(theme.muted)
+                    } else if isOwner {
+                        HStack(spacing: 8) {
+                            TextField("collaborator@email.com", text: $inviteEmail)
+                                .textInputAutocapitalization(.never)
+                                .keyboardType(.emailAddress)
+                                .textFieldStyle(.plain)
+                                .font(theme.font(14))
+                                .foregroundStyle(theme.fg)
+                                .padding(10)
+                                .background(theme.surface, in: RoundedRectangle(cornerRadius: 10))
+                                .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(theme.line, lineWidth: 1))
+                            Button(store.isSharingBusy ? "Sending…" : "Invite") {
+                                let email = inviteEmail.trimmingCharacters(in: .whitespacesAndNewlines)
+                                guard !email.isEmpty else { return }
+                                inviteEmail = ""
+                                Task { await store.inviteCollaborator(kind: "note", resourceId: noteId, email: email) }
+                            }
+                            .disabled(store.isSharingBusy || inviteEmail.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                            .font(theme.font(14, weight: .semibold))
+                            .foregroundStyle(theme.onAccent)
+                            .padding(.horizontal, 14)
+                            .padding(.vertical, 10)
+                            .background(theme.accent, in: RoundedRectangle(cornerRadius: 10))
+                        }
+                    }
+
+                    if !store.shareStatusMessage.isEmpty {
+                        Text(store.shareStatusMessage)
+                            .font(theme.font(13))
+                            .foregroundStyle(theme.accent)
+                    }
+
+                    ForEach(shareMeta?.members ?? []) { member in
+                        HStack {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(member.email)
+                                    .font(theme.font(14))
+                                    .foregroundStyle(theme.fg)
+                                Text(member.status)
+                                    .font(theme.mono(11))
+                                    .foregroundStyle(theme.muted)
+                            }
+                            Spacer()
+                            if isOwner {
+                                Button("Remove") {
+                                    Task { await store.revokeCollaborator(resourceId: noteId, email: member.email) }
+                                }
+                                .font(theme.font(13))
+                                .foregroundStyle(theme.danger)
+                            }
+                        }
+                        .padding(.vertical, 4)
+                    }
+
+                    if isOwner {
+                        Button(role: .destructive) {
+                            store.deleteItem(id: noteId)
+                            onDismiss()
+                        } label: {
+                            Text("Delete note")
+                                .font(theme.font(15, weight: .semibold))
+                                .foregroundStyle(theme.danger)
+                        }
+                        .padding(.top, 12)
+                    } else if store.session?.isSignedIn == true {
+                        Button(role: .destructive) {
+                            Task {
+                                await store.leaveShared(kind: "note", resourceId: noteId)
+                                onDismiss()
+                            }
+                        } label: {
+                            Text("Leave note")
+                                .font(theme.font(15, weight: .semibold))
+                                .foregroundStyle(theme.danger)
+                        }
+                        .padding(.top, 12)
+                    }
+                }
+                .padding(20)
+            }
         }
     }
 }

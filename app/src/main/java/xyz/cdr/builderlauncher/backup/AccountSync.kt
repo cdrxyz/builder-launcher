@@ -12,6 +12,7 @@ import xyz.cdr.builderlauncher.data.HabitStore
 import xyz.cdr.builderlauncher.data.LocalLists
 import xyz.cdr.builderlauncher.data.PinnedApps
 import xyz.cdr.builderlauncher.data.SettingsRepository
+import xyz.cdr.builderlauncher.data.SharedStore
 import xyz.cdr.builderlauncher.podcasts.PodcastPlayer
 import xyz.cdr.builderlauncher.podcasts.PodcastsRepository
 import xyz.cdr.builderlauncher.read.ArticleMedia
@@ -39,6 +40,7 @@ object AccountSync {
         val reads: ReadsRepository,
         val videos: VideosRepository,
         val habits: HabitStore,
+        val shared: SharedStore,
         val backup: BackupService,
     ) {
         /** The activity installs its article player so a pulse persists its position too. */
@@ -61,6 +63,7 @@ object AccountSync {
         val reads = ReadsRepository(app)
         val videos = VideosRepository(app)
         val habits = HabitStore(app)
+        val shared = SharedStore(app)
         val backup = BackupService(
             app,
             settings,
@@ -73,8 +76,9 @@ object AccountSync {
             videos,
             ClockStore.get(app),
             habits,
+            shared = shared,
         )
-        return Stores(settings, lists, chats, pins, stocks, podcasts, reads, videos, habits, backup)
+        return Stores(settings, lists, chats, pins, stocks, podcasts, reads, videos, habits, shared, backup)
     }
 
     @Volatile

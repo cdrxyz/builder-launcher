@@ -141,6 +141,13 @@ class Backend : public QObject {
     Q_PROPERTY(QVariantList stockCagr READ stockCagr NOTIFY stockChanged)
     Q_PROPERTY(QString stockChartNote READ stockChartNote NOTIFY stockChanged)
     Q_PROPERTY(int reorderCount READ reorderCount NOTIFY rowsChanged)
+    Q_PROPERTY(QString activeTaskListId READ activeTaskListId NOTIFY changed)
+    Q_PROPERTY(QVariantList taskLists READ taskLists NOTIFY rowsChanged)
+    Q_PROPERTY(QVariantList pendingListInvites READ pendingListInvites NOTIFY rowsChanged)
+    Q_PROPERTY(QVariantList pendingNoteInvites READ pendingNoteInvites NOTIFY rowsChanged)
+    Q_PROPERTY(QVariantMap shareSettingsTarget READ shareSettingsTarget NOTIFY changed)
+    Q_PROPERTY(QString shareStatus READ shareStatus NOTIFY changed)
+    Q_PROPERTY(bool shareBusy READ shareBusy NOTIFY changed)
 
 public:
     explicit Backend(QObject *parent = nullptr);
@@ -294,6 +301,27 @@ public:
     Q_INVOKABLE void toggleSelection();
     Q_INVOKABLE void editSelection();
     Q_INVOKABLE void renameTask(const QString &id, const QString &text);
+    QString activeTaskListId() const { return m_activeTaskListId; }
+    QVariantList taskLists() const;
+    QVariantList pendingListInvites() const;
+    QVariantList pendingNoteInvites() const;
+    QVariantMap shareSettingsTarget() const;
+    QString shareStatus() const { return m_shareStatus; }
+    bool shareBusy() const { return m_shareBusy; }
+    Q_INVOKABLE void selectTaskList(const QString &id);
+    Q_INVOKABLE void createTaskList(const QString &name);
+    Q_INVOKABLE void renameTaskList(const QString &id, const QString &name);
+    Q_INVOKABLE void deleteTaskList(const QString &id);
+    Q_INVOKABLE void moveTaskToList(const QString &taskId, const QString &targetListId);
+    Q_INVOKABLE void openListShareSettings(const QString &id);
+    Q_INVOKABLE void openNoteShareSettings(const QString &id);
+    Q_INVOKABLE void closeShareSettings();
+    Q_INVOKABLE void inviteShareEmail(const QString &email);
+    Q_INVOKABLE void revokeShareEmail(const QString &email);
+    Q_INVOKABLE void leaveSharedTarget();
+    Q_INVOKABLE void acceptShareInvite(const QString &shareId);
+    Q_INVOKABLE void declineShareInvite(const QString &shareId);
+    Q_INVOKABLE void syncShares();
     Q_INVOKABLE void undo();
     Q_INVOKABLE void redo();
     // QML does not apply a C++ default, so the buttons call these with no flag.
@@ -763,6 +791,33 @@ private:
     QVariantList m_viewCloses;
     QVariantList m_viewStats;
     QVariantList m_viewCagr;
+
+    // Multiple task lists & collaborative sharing state
+    QString m_activeTaskListId;
+    QJsonArray m_shareInvites;
+    QJsonArray m_shareResources;
+    QSet<QString> m_dirtyShareIds;
+    QHash<QString, QSet<QString>> m_pendingShareDeletes;
+    QString m_shareSettingsKind;
+    QString m_shareSettingsId;
+    QString m_shareStatus;
+    bool m_shareBusy = false;
+    QTimer m_sharePushTimer;
+
+    QJsonObject findShareResource(const QString &id) const;
+    bool isOwnedSharedResource(const QString &id) const;
+    bool isCollaboratorList(const QString &id) const;
+    bool isCollaboratorNote(const QString &id) const;
+    void upsertShareResourceLocal(const QJsonObject &res);
+    void removeShareResourceLocal(const QString &id);
+    void scheduleSharePush(const QString &id);
+    void flushDirtyShares(std::function<void()> done = {});
+    void mergeOwnedSharesIntoDoc();
+    void loadSharesCache();
+    void saveSharesCache();
+    void clearSharesState();
+    QJsonObject buildOwnedShareDocument(const QString &kind, const QString &resourceId) const;
+    QVector<QJsonObject> collaboratorNotes() const;
     // Declared last so ~Http() aborts and disconnects in-flight replies before
     // any Backend state they reference is destroyed.
     Http m_http;

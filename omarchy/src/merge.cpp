@@ -150,6 +150,11 @@ bool isOpenTodo(const QJsonObject &item) {
     return isTodo(item) && !isDone(item);
 }
 
+QString itemListId(const QJsonObject &item) {
+    const QJsonValue value = item.value(QStringLiteral("listId"));
+    return value.isString() ? value.toString() : QString();
+}
+
 double taskRank(const QJsonObject &item) {
     const double order = orNum(item, "order");
     return order != 0 ? order : orNum(item, "createdAt");
@@ -163,30 +168,34 @@ QJsonArray alignOpenOrder(const QJsonArray &leftList, const QJsonArray &rightLis
     for (const auto &id : idOrder(rightList))
         rightIds.insert(id);
 
-    QVector<QJsonObject> open;
-    QVector<QJsonObject> rest;
+    QHash<QString, QVector<QJsonObject>> groups;
+    QStringList groupKeys;
     for (const auto &value : merged) {
         const auto item = value.toObject();
-        if (isOpenTodo(item))
-            open.append(item);
-        else
-            rest.append(item);
-    }
-
-    QVector<QJsonObject> shared;
-    QVector<QJsonObject> unseen;
-    for (const auto &item : open) {
-        const QString id = idOf(item);
-        const bool onLeft = leftIds.contains(id);
-        const bool onRight = rightIds.contains(id);
-        if (onLeft && onRight)
-            shared.append(item);
-        else if (onLeft != onRight)
-            unseen.append(item);
+        if (!isOpenTodo(item))
+            continue;
+        const QString lid = itemListId(item);
+        if (!groups.contains(lid))
+            groupKeys.append(lid);
+        groups[lid].append(item);
     }
 
     QHash<QString, double> updates;
-    if (!shared.isEmpty() && !unseen.isEmpty()) {
+    for (const auto &lid : groupKeys) {
+        const auto &group = groups[lid];
+        QVector<QJsonObject> shared;
+        QVector<QJsonObject> unseen;
+        for (const auto &item : group) {
+            const QString id = idOf(item);
+            const bool onLeft = leftIds.contains(id);
+            const bool onRight = rightIds.contains(id);
+            if (onLeft && onRight)
+                shared.append(item);
+            else if (onLeft != onRight)
+                unseen.append(item);
+        }
+        if (shared.isEmpty() || unseen.isEmpty())
+            continue;
         double maxShared = taskRank(shared.first());
         for (const auto &item : shared)
             maxShared = std::max(maxShared, taskRank(item));
@@ -1121,6 +1130,8 @@ QJsonObject emptyDoc(qint64 now) {
     doc.insert(QStringLiteral("exportedAt"), double(now));
     doc.insert(QStringLiteral("items"), QJsonArray());
     doc.insert(QStringLiteral("deletedIds"), QJsonArray());
+    doc.insert(QStringLiteral("taskLists"), QJsonArray());
+    doc.insert(QStringLiteral("deletedTaskListIds"), QJsonArray());
     doc.insert(QStringLiteral("deletedChatIds"), QJsonArray());
     doc.insert(QStringLiteral("deletedWatchAt"), QJsonObject());
     doc.insert(QStringLiteral("deletedZoneIds"), QJsonArray());
@@ -1193,6 +1204,8 @@ QJsonObject slimDoc(const QJsonObject &doc) {
     slimVideos.insert(QStringLiteral("deletedChannelIds"), arr(videos.value(QStringLiteral("deletedChannelIds"))));
     slimVideos.insert(QStringLiteral("deletedChannelsAt"), obj(videos.value(QStringLiteral("deletedChannelsAt"))));
     QJsonObject out = doc;
+    out.insert(QStringLiteral("taskLists"), arr(doc.value(QStringLiteral("taskLists"))));
+    out.insert(QStringLiteral("deletedTaskListIds"), arr(doc.value(QStringLiteral("deletedTaskListIds"))));
     out.insert(QStringLiteral("watchlist"), slimWatch(arr(doc.value(QStringLiteral("watchlist")))));
     out.insert(QStringLiteral("deletedWatchAt"), obj(doc.value(QStringLiteral("deletedWatchAt"))));
     out.insert(QStringLiteral("deletedChatIds"), arr(doc.value(QStringLiteral("deletedChatIds"))));
@@ -1281,10 +1294,27 @@ QJsonObject mergeDocs(const QJsonObject &a, const QJsonObject &b) {
     QSet<QString> deleted;
     for (const auto &value : deletedIds)
         deleted.insert(value.toVariant().toString());
+    const QJsonArray deletedTaskListIds =
+        uniqueValues(concat(arr(a.value(QStringLiteral("deletedTaskListIds"))), arr(b.value(QStringLiteral("deletedTaskListIds")))));
+    QSet<QString> dropTaskLists;
+    for (const auto &value : deletedTaskListIds)
+        dropTaskLists.insert(value.toVariant().toString());
+    QJsonArray taskLists;
+    for (const auto &value : mergeItemList(arr(a.value(QStringLiteral("taskLists"))), arr(b.value(QStringLiteral("taskLists"))))) {
+        if (!dropTaskLists.contains(idOf(value.toObject())))
+            taskLists.append(value);
+    }
     QJsonArray mergedItems;
     for (const auto &value : mergeItemList(arr(a.value(QStringLiteral("items"))), arr(b.value(QStringLiteral("items"))))) {
-        if (!deleted.contains(idOf(value.toObject())))
-            mergedItems.append(value);
+        const auto item = value.toObject();
+        if (deleted.contains(idOf(item)))
+            continue;
+        if (isTodo(item)) {
+            const QString lid = itemListId(item);
+            if (!lid.isEmpty() && dropTaskLists.contains(lid))
+                continue;
+        }
+        mergedItems.append(value);
     }
     const QJsonArray items = alignOpenOrder(arr(a.value(QStringLiteral("items"))), arr(b.value(QStringLiteral("items"))), mergedItems);
     const QJsonArray deletedAlarmIds =
@@ -1336,6 +1366,8 @@ QJsonObject mergeDocs(const QJsonObject &a, const QJsonObject &b) {
     out.insert(QStringLiteral("exportedAt"), std::max(orNum(a, "exportedAt"), orNum(b, "exportedAt")));
     out.insert(QStringLiteral("items"), items);
     out.insert(QStringLiteral("deletedIds"), deletedIds);
+    out.insert(QStringLiteral("taskLists"), taskLists);
+    out.insert(QStringLiteral("deletedTaskListIds"), deletedTaskListIds);
     out.insert(QStringLiteral("chats"), chats);
     out.insert(QStringLiteral("deletedChatIds"), deletedChatIds);
     out.insert(QStringLiteral("pins"), pinMerge.pins);
@@ -1365,6 +1397,97 @@ QJsonObject mergeDocs(const QJsonObject &a, const QJsonObject &b) {
     out.insert(QStringLiteral("settings"), mergeSettings(older.value(QStringLiteral("settings")), newer.value(QStringLiteral("settings"))));
     out.insert(QStringLiteral("deletedAlarmIds"), deletedAlarmIds);
     return out;
+}
+
+QJsonObject mergeSharedListDoc(const QJsonObject &prev, const QJsonObject &incoming, const QString &resourceId) {
+    QJsonObject prevList = obj(prev.value(QStringLiteral("list")));
+    QJsonObject nextList = obj(incoming.value(QStringLiteral("list")));
+    if (!prevList.isEmpty())
+        prevList.insert(QStringLiteral("id"), resourceId);
+    if (!nextList.isEmpty())
+        nextList.insert(QStringLiteral("id"), resourceId);
+    QJsonObject mergedList;
+    if (!prevList.isEmpty() && !nextList.isEmpty())
+        mergedList = mergeItem(prevList, nextList, true, true);
+    else if (!prevList.isEmpty())
+        mergedList = prevList;
+    else if (!nextList.isEmpty())
+        mergedList = nextList;
+    else {
+        mergedList.insert(QStringLiteral("id"), resourceId);
+        mergedList.insert(QStringLiteral("name"), QStringLiteral("Untitled list"));
+        mergedList.insert(QStringLiteral("createdAt"), 0);
+        mergedList.insert(QStringLiteral("updatedAt"), 0);
+    }
+    mergedList.insert(QStringLiteral("id"), resourceId);
+
+    const QJsonArray deletedIds =
+        uniqueValues(concat(arr(prev.value(QStringLiteral("deletedIds"))), arr(incoming.value(QStringLiteral("deletedIds")))));
+    QSet<QString> deleted;
+    for (const auto &v : deletedIds)
+        deleted.insert(v.toVariant().toString());
+
+    auto normItems = [&](const QJsonArray &raw) {
+        QJsonArray out;
+        for (const auto &v : raw) {
+            if (!v.isObject())
+                continue;
+            auto item = v.toObject();
+            const QString id = idOf(item);
+            if (id.isEmpty())
+                continue;
+            item.insert(QStringLiteral("id"), id);
+            item.insert(QStringLiteral("kind"), QStringLiteral("todo"));
+            item.insert(QStringLiteral("listId"), resourceId);
+            out.append(item);
+        }
+        return out;
+    };
+
+    const QJsonArray leftItems = normItems(arr(prev.value(QStringLiteral("items"))));
+    const QJsonArray rightItems = normItems(arr(incoming.value(QStringLiteral("items"))));
+    QJsonArray mergedItems;
+    for (const auto &v : mergeItemList(leftItems, rightItems)) {
+        if (!deleted.contains(idOf(v.toObject())))
+            mergedItems.append(v);
+    }
+    QJsonObject out;
+    out.insert(QStringLiteral("list"), mergedList);
+    out.insert(QStringLiteral("items"), alignOpenOrder(leftItems, rightItems, mergedItems));
+    out.insert(QStringLiteral("deletedIds"), deletedIds);
+    return roundStampsValue(out).toObject();
+}
+
+QJsonObject mergeSharedNoteDoc(const QJsonObject &prev, const QJsonObject &incoming, const QString &resourceId) {
+    QJsonObject prevNote = obj(prev.value(QStringLiteral("note")));
+    QJsonObject nextNote = obj(incoming.value(QStringLiteral("note")));
+    if (!prevNote.isEmpty()) {
+        prevNote.insert(QStringLiteral("id"), resourceId);
+        prevNote.insert(QStringLiteral("kind"), QStringLiteral("note"));
+    }
+    if (!nextNote.isEmpty()) {
+        nextNote.insert(QStringLiteral("id"), resourceId);
+        nextNote.insert(QStringLiteral("kind"), QStringLiteral("note"));
+    }
+    QJsonObject merged;
+    if (!prevNote.isEmpty() && !nextNote.isEmpty())
+        merged = mergeItem(prevNote, nextNote, true, true);
+    else if (!prevNote.isEmpty())
+        merged = prevNote;
+    else if (!nextNote.isEmpty())
+        merged = nextNote;
+    else {
+        merged.insert(QStringLiteral("id"), resourceId);
+        merged.insert(QStringLiteral("kind"), QStringLiteral("note"));
+        merged.insert(QStringLiteral("text"), QString());
+        merged.insert(QStringLiteral("createdAt"), 0);
+        merged.insert(QStringLiteral("updatedAt"), 0);
+    }
+    merged.insert(QStringLiteral("id"), resourceId);
+    merged.insert(QStringLiteral("kind"), QStringLiteral("note"));
+    QJsonObject out;
+    out.insert(QStringLiteral("note"), merged);
+    return roundStampsValue(out).toObject();
 }
 
 namespace {

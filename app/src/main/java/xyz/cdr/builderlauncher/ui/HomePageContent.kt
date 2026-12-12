@@ -201,7 +201,7 @@ internal fun ColumnScope.HomePageContent(a: HomePageArgs) {
     val toggleVideoPlayback = a.toggleVideoPlayback
     val toggleTodoAnimated = a.toggleTodoAnimated
     val clearBar = a.clearBar
-val previewTodos = HomeTodos.preview(HomeTodos.of(local), settings.homeTodoCount, pendingComplete)
+val previewTodos = HomeTodos.preview(HomeTodos.ofPriorities(local), settings.homeTodoCount, pendingComplete)
 val ticker = HomeTicker.line(watch, quotes, tickerIndex)
 val podcastLoaded = Podcasts.nowPlayingBarVisible(
     playback.episodeId,
@@ -296,7 +296,7 @@ HomeLists(
         taskMode()
         setPage(Page.Habits)
     },
-    openTodoCount = HomeTodos.of(local).count { !it.done },
+    openTodoCount = HomeTodos.ofPriorities(local).count { !it.done },
 )
 Spacer(Modifier.height(8.dp))
 }

@@ -393,6 +393,53 @@ const cases = [
 			habits: [{ id: 'h1', name: 'morning stretch', kind: 'daily', everyMinutes: 0, times: [540], remind: false, createdAt: 1, updatedAt: 40, enabled: true, order: 1, orderedAt: 10 }],
 		},
 	},
+	{
+		name: 'task list rename wins on newer updatedAt while preserving order stamp',
+		a: {
+			exportedAt: 50,
+			taskLists: [{ id: 'l1', name: 'Errands', createdAt: 1, updatedAt: 5, order: 99, orderedAt: 50 }],
+		},
+		b: {
+			exportedAt: 40,
+			taskLists: [{ id: 'l1', name: 'Weekend Errands', createdAt: 1, updatedAt: 40, order: 1, orderedAt: 10 }],
+		},
+	},
+	{
+		name: 'deleted task list drops the list and its tasks without touching Priorities',
+		a: {
+			exportedAt: 30,
+			items: [
+				task({ id: 'p1', text: 'Stay on home', listId: '' }),
+				task({ id: 'c1', text: 'In deleted list', listId: 'l1' }),
+			],
+			taskLists: [{ id: 'l1', name: 'Old', createdAt: 1, updatedAt: 10 }],
+			deletedTaskListIds: ['l1'],
+		},
+		b: {
+			exportedAt: 20,
+			items: [
+				task({ id: 'p1', text: 'Stay on home', listId: '' }),
+				task({ id: 'c2', text: 'Added offline to deleted list', listId: 'l1' }),
+			],
+			taskLists: [{ id: 'l1', name: 'Old', createdAt: 1, updatedAt: 15 }],
+		},
+	},
+	{
+		name: 'task moved to another list keeps newer listId and lifts unseen per list',
+		a: doc([
+			task({ id: 't1', text: 'Move me', listId: 'l1', updatedAt: T2, order: 0, orderedAt: 0 }),
+			task({ id: 'p2', text: 'Priorities task', listId: '', createdAt: T0, order: 500, orderedAt: T1 }),
+		], T2, {
+			taskLists: [{ id: 'l1', name: 'Backlog', createdAt: T0, updatedAt: T0 }],
+		}),
+		b: doc([
+			task({ id: 't1', text: 'Move me', listId: '', updatedAt: T1, order: 400, orderedAt: T1 }),
+			task({ id: 'p2', text: 'Priorities task', listId: '', createdAt: T0, order: 500, orderedAt: T1 }),
+			task({ id: 'l2', text: 'Backlog task', listId: 'l1', createdAt: T0, order: 10, orderedAt: T0 }),
+		], T1, {
+			taskLists: [{ id: 'l1', name: 'Backlog', createdAt: T0, updatedAt: T0 }],
+		}),
+	},
 ];
 
 function pack(entry) {

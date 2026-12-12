@@ -16,6 +16,7 @@ import xyz.cdr.builderlauncher.data.LlmProvider
 import xyz.cdr.builderlauncher.data.LocalItem
 import xyz.cdr.builderlauncher.data.PinChange
 import xyz.cdr.builderlauncher.data.StockInsert
+import xyz.cdr.builderlauncher.data.TaskList
 import xyz.cdr.builderlauncher.data.UiTheme
 import xyz.cdr.builderlauncher.data.UiTone
 import xyz.cdr.builderlauncher.data.WeatherUnits
@@ -33,6 +34,8 @@ data class BackupDocument(
     val exportedAt: Long,
     val items: List<LocalItem> = emptyList(),
     val deletedIds: List<String> = emptyList(),
+    val taskLists: List<TaskList> = emptyList(),
+    val deletedTaskListIds: List<String> = emptyList(),
     val chats: List<ChatThread> = emptyList(),
     val deletedChatIds: List<String> = emptyList(),
     val pins: List<String> = emptyList(),

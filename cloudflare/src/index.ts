@@ -26,6 +26,7 @@ import { handleAi } from './ai.ts';
 import { handleArticleAudio, refreshSpeechSession } from './article-audio.ts';
 import { handleVideos } from './videos.ts';
 import { handleVault } from './vault.ts';
+import { handleShares } from './shares.ts';
 
 export interface Env {
 	ASSETS: { fetch: (request: Request) => Promise<Response> };
@@ -78,12 +79,20 @@ export default {
 
 async function handleApi(request: Request, url: URL, env: Env, ctx: ExecutionContext): Promise<Response> {
 	try {
-		if (url.pathname.startsWith('/api/auth/') || url.pathname === '/api/vault' || url.pathname === '/api/waitlist') {
+		if (
+			url.pathname.startsWith('/api/auth/') ||
+			url.pathname === '/api/vault' ||
+			url.pathname === '/api/waitlist' ||
+			url.pathname === '/api/shares' ||
+			url.pathname.startsWith('/api/shares/')
+		) {
 			if (!env.DB) return jsonError('Account sync is not configured on this Worker', 503);
 			const auth = await handleAuth(request, url, { DB: env.DB, SIGNUP_CODE: env.SIGNUP_CODE });
 			if (auth) return auth;
 			const vault = await handleVault(request, url, { DB: env.DB, VAULT: env.VAULT });
 			if (vault) return vault;
+			const shares = await handleShares(request, url, { DB: env.DB });
+			if (shares) return shares;
 		}
 		if ((url.pathname === '/api/s3/get' || url.pathname === '/api/s3/put') && request.method === 'POST') {
 			const gated = await requireUserAndLimit(request, env, 's3', 60, 60 * 60);

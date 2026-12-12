@@ -116,6 +116,143 @@ final class ApiClient {
         return (rev, merged)
     }
 
+    // MARK: - Collaborative Sharing
+
+    func getShares() async throws -> (invites: [PendingShareInvite], resources: [SharedResourceItem]) {
+        let data = try await sendWorkerRequest(method: "GET", path: "/api/shares", authenticated: true)
+        let root = try JsonValue.parse(data)
+        let invites = (root["invites"]?.arrayValue ?? []).compactMap(parseInvite)
+        let resources = (root["resources"]?.arrayValue ?? []).compactMap(parseSharedResource)
+        return (invites, resources)
+    }
+
+    func inviteShare(kind: String, resourceId: String, email: String, document: JsonValue) async throws -> SharedResourceItem {
+        let payload: JsonValue = .object([
+            "kind": .string(kind),
+            "resourceId": .string(resourceId),
+            "email": .string(email.trimmingCharacters(in: .whitespacesAndNewlines)),
+            "document": document,
+        ])
+        let data = try await sendWorkerRequest(
+            method: "POST",
+            path: "/api/shares/invite",
+            body: try payload.encodeData(),
+            authenticated: true
+        )
+        let root = try JsonValue.parse(data)
+        guard let res = root["resource"].flatMap(parseSharedResource) else {
+            throw ApiError.message("Invalid share response.")
+        }
+        return res
+    }
+
+    func acceptShareInvite(shareId: String) async throws -> SharedResourceItem {
+        let data = try await sendWorkerRequest(
+            method: "POST",
+            path: "/api/shares/invites/\(urlEncode(shareId))/accept",
+            body: Data("{}".utf8),
+            authenticated: true
+        )
+        let root = try JsonValue.parse(data)
+        guard let res = root["resource"].flatMap(parseSharedResource) else {
+            throw ApiError.message("Invalid accept response.")
+        }
+        return res
+    }
+
+    func declineShareInvite(shareId: String) async throws {
+        _ = try await sendWorkerRequest(
+            method: "POST",
+            path: "/api/shares/invites/\(urlEncode(shareId))/decline",
+            body: Data("{}".utf8),
+            authenticated: true
+        )
+    }
+
+    func putSharedResource(resourceId: String, document: JsonValue) async throws -> SharedResourceItem {
+        let payload: JsonValue = .object(["document": document])
+        let data = try await sendWorkerRequest(
+            method: "PUT",
+            path: "/api/shares/\(urlEncode(resourceId))",
+            body: try payload.encodeData(),
+            authenticated: true
+        )
+        let root = try JsonValue.parse(data)
+        guard let res = root["resource"].flatMap(parseSharedResource) else {
+            throw ApiError.message("Invalid shared update response.")
+        }
+        return res
+    }
+
+    func revokeShareMember(resourceId: String, email: String) async throws -> SharedResourceItem {
+        let payload: JsonValue = .object(["email": .string(email.trimmingCharacters(in: .whitespacesAndNewlines))])
+        let data = try await sendWorkerRequest(
+            method: "POST",
+            path: "/api/shares/\(urlEncode(resourceId))/revoke",
+            body: try payload.encodeData(),
+            authenticated: true
+        )
+        let root = try JsonValue.parse(data)
+        guard let res = root["resource"].flatMap(parseSharedResource) else {
+            throw ApiError.message("Invalid revoke response.")
+        }
+        return res
+    }
+
+    func leaveSharedResource(resourceId: String) async throws {
+        _ = try await sendWorkerRequest(
+            method: "POST",
+            path: "/api/shares/\(urlEncode(resourceId))/leave",
+            body: Data("{}".utf8),
+            authenticated: true
+        )
+    }
+
+    func deleteSharedResource(resourceId: String) async throws {
+        _ = try await sendWorkerRequest(
+            method: "DELETE",
+            path: "/api/shares/\(urlEncode(resourceId))",
+            authenticated: true
+        )
+    }
+
+    private func parseInvite(_ val: JsonValue) -> PendingShareInvite? {
+        guard let obj = val.objectValue,
+              let shareId = obj["shareId"]?.stringValue, !shareId.isEmpty else { return nil }
+        return PendingShareInvite(
+            shareId: shareId,
+            resourceId: obj["resourceId"]?.stringValue ?? "",
+            kind: obj["kind"]?.stringValue ?? "",
+            title: obj["title"]?.stringValue ?? "",
+            ownerEmail: obj["ownerEmail"]?.stringValue ?? "",
+            createdAt: obj["createdAt"]?.stringValue ?? ""
+        )
+    }
+
+    private func parseSharedResource(_ val: JsonValue) -> SharedResourceItem? {
+        guard let obj = val.objectValue,
+              let id = obj["id"]?.stringValue, !id.isEmpty else { return nil }
+        let members: [SharedMember] = (obj["members"]?.arrayValue ?? []).compactMap { mVal in
+            guard let m = mVal.objectValue, let email = m["email"]?.stringValue else { return nil }
+            return SharedMember(
+                email: email,
+                status: m["status"]?.stringValue ?? "pending",
+                createdAt: m["createdAt"]?.stringValue ?? ""
+            )
+        }
+        return SharedResourceItem(
+            id: id,
+            kind: obj["kind"]?.stringValue ?? "",
+            title: obj["title"]?.stringValue ?? "",
+            ownerEmail: obj["ownerEmail"]?.stringValue ?? "",
+            isOwner: obj["isOwner"]?.boolValue ?? false,
+            revision: obj["revision"]?.intValue ?? 1,
+            updatedAt: obj["updatedAt"]?.stringValue ?? "",
+            members: members,
+            document: obj["document"]
+        )
+    }
+
     // MARK: - Direct Encrypted S3 Backup (AWS SigV4)
 
     func s3Get(creds: S3Credentials) async throws -> Data {

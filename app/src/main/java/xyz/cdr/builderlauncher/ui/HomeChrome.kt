@@ -566,6 +566,7 @@ internal fun TodoLine(
     compact: Boolean = false,
     onDelete: (() -> Unit)? = null,
     onEdit: (() -> Unit)? = null,
+    onMoveList: (() -> Unit)? = null,
     showCheck: Boolean = false,
     leaving: Boolean = false,
     entering: Boolean = false,
@@ -611,6 +612,17 @@ internal fun TodoLine(
                 .then(if (item.done || onEdit == null) Modifier.clickable { onToggle() } else Modifier)
                 .padding(vertical = if (compact) 4.dp else 6.dp),
         )
+        if (onMoveList != null) {
+            Text(
+                "move",
+                color = Dim,
+                style = MaterialTheme.typography.labelSmall,
+                modifier = Modifier
+                    .semantics { contentDescription = "move task to another list" }
+                    .clickable { onMoveList() }
+                    .padding(start = 10.dp, top = 6.dp, bottom = 6.dp),
+            )
+        }
         if (onDelete != null) {
             DeleteIcon(
                 Modifier

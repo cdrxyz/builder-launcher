@@ -11,6 +11,8 @@ object HomeTodos {
     const val TASK_PREFIX = "-"
     const val BACK = "<"
     const val TITLE = "tasks"
+    const val PRIORITIES_LIST_ID = ""
+    const val PRIORITIES_NAME = "Priorities"
     const val COMPLETED = "completed"
     const val DAY_MS = 86_400_000L
     const val COMPLETE_HOLD_MS = 1_000L
@@ -23,8 +25,25 @@ object HomeTodos {
 
     fun previewChoices(): IntRange = PREVIEW_MIN..PREVIEW_MAX
 
-    fun of(items: List<LocalItem>): List<LocalItem> =
-        items.filter { it.kind.equals("todo", ignoreCase = true) }
+    fun of(items: List<LocalItem>, listId: String? = null): List<LocalItem> =
+        items.filter { it.kind.equals("todo", ignoreCase = true) && (listId == null || it.listId == listId) }
+
+    fun ofPriorities(items: List<LocalItem>): List<LocalItem> = of(items, PRIORITIES_LIST_ID)
+
+    fun orderedLists(lists: List<TaskList>): List<TaskList> =
+        lists.filter { it.id.isNotBlank() }.sortedWith(
+            Comparator { a, b ->
+                val oa = a.order
+                val ob = b.order
+                if (oa != 0L || ob != 0L) {
+                    if (oa == 0L) return@Comparator 1
+                    if (ob == 0L) return@Comparator -1
+                    if (oa != ob) return@Comparator ob.compareTo(oa)
+                }
+                val cmp = a.createdAt.compareTo(b.createdAt)
+                if (cmp != 0) cmp else a.id.compareTo(b.id)
+            },
+        )
 
     /** Higher is closer to the top. Unset order falls back to createdAt, so a new task sorts above a placed one. */
     fun rank(item: LocalItem): Long = if (item.order != 0L) item.order else item.createdAt
@@ -143,15 +162,31 @@ object HomeTodos {
     ): List<LocalItem> =
         displayOpen(open(todos), completed(todos), pendingIndexById).take(clampPreview(limit))
 
-    fun moveOpen(items: List<LocalItem>, from: Int, to: Int, now: Long = System.currentTimeMillis()): List<LocalItem> {
-        val current = open(of(items))
+    fun moveOpen(
+        items: List<LocalItem>,
+        from: Int,
+        to: Int,
+        now: Long = System.currentTimeMillis(),
+        listId: String? = null,
+    ): List<LocalItem> {
+        val current = open(of(items, listId))
         val moved = ListReorder.move(current, from, to)
         if (moved === current) return items
         val ranked = stampOrder(moved, now)
         var i = 0
         return items.map { item ->
-            if (isOpenTodo(item)) ranked[i++] else item
+            if (isOpenTodo(item) && (listId == null || item.listId == listId)) ranked[i++] else item
         }
+    }
+
+    fun moveToList(
+        items: List<LocalItem>,
+        id: String,
+        targetListId: String,
+        now: Long = System.currentTimeMillis(),
+    ): List<LocalItem> = items.map { item ->
+        if (item.id != id || !item.kind.equals("todo", ignoreCase = true)) item
+        else item.copy(listId = targetListId, updatedAt = now, order = 0L, orderedAt = 0L)
     }
 
     fun mapDisplayMoveToOpen(
@@ -198,15 +233,19 @@ object HomeTodos {
         val leftIds = left.map { it.id }.toSet()
         val rightIds = right.map { it.id }.toSet()
         val open = merged.filter { isOpenTodo(it) }
-        val shared = open.filter { it.id in leftIds && it.id in rightIds }
-        val unseen = open.filter { (it.id in leftIds) != (it.id in rightIds) }
-        if (shared.isEmpty() || unseen.isEmpty()) return merged
-        val maxShared = shared.maxOf { rank(it) }
-        val need = unseen
-            .filter { it.orderedAt == 0L && rank(it) <= maxShared }
-            .sortedBy { it.createdAt }
-        if (need.isEmpty()) return merged
-        val updates = need.mapIndexed { index, item -> item.id to (maxShared + 1 + index) }.toMap()
+        val groups = open.groupBy { it.listId }
+        val updates = LinkedHashMap<String, Long>()
+        for ((_, group) in groups) {
+            val shared = group.filter { it.id in leftIds && it.id in rightIds }
+            val unseen = group.filter { (it.id in leftIds) != (it.id in rightIds) }
+            if (shared.isEmpty() || unseen.isEmpty()) continue
+            val maxShared = shared.maxOf { rank(it) }
+            val need = unseen
+                .filter { it.orderedAt == 0L && rank(it) <= maxShared }
+                .sortedBy { it.createdAt }
+            need.forEachIndexed { index, item -> updates[item.id] = maxShared + 1 + index }
+        }
+        if (updates.isEmpty()) return merged
         return merged.map { item ->
             val order = updates[item.id] ?: return@map item
             item.copy(order = order)

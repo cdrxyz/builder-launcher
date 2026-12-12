@@ -58,6 +58,17 @@ final class AppStore: ObservableObject {
 
     @Published var timers: [CountdownTimerItem] = []
 
+    // Multiple task lists & collaborative sharing
+    @Published var activeTaskListId: String = ""
+    @Published var pendingInvites: [PendingShareInvite] = []
+    @Published var sharedResources: [SharedResourceItem] = []
+    @Published var shareStatusMessage: String = ""
+    @Published var isSharingBusy: Bool = false
+
+    private var dirtyShareIds: Set<String> = []
+    private var pendingShareDeletes: [String: Set<String>] = [:]
+    private var sharePushTask: Task<Void, Never>?
+
     let api: ApiClient = ApiClient()
     let media: MediaManager = MediaManager()
 
@@ -504,6 +515,7 @@ final class AppStore: ObservableObject {
                 }
             }
             lastSyncedAt = Date()
+            await syncShares()
             if !quiet {
                 showBanner("Synced with account")
             }
@@ -555,6 +567,7 @@ final class AppStore: ObservableObject {
                 }
                 saveLocalVault()
                 lastSyncedAt = Date()
+                await syncShares()
                 if showSuccessBanner {
                     showBanner("Vault synced (rev \(res.revision))")
                     showSuccessBanner = false
@@ -608,6 +621,12 @@ final class AppStore: ObservableObject {
         session = nil
         api.session = nil
         KeychainStore.clearSession()
+        activeTaskListId = ""
+        pendingInvites = []
+        sharedResources = []
+        dirtyShareIds = []
+        pendingShareDeletes = [:]
+        shareStatusMessage = ""
         showBanner("Signed out")
     }
 
@@ -674,28 +693,335 @@ final class AppStore: ObservableObject {
         }
     }
 
-    // MARK: - Tasks & Notes
+    // MARK: - Tasks, Lists & Collaborative Notes
 
-    var openTasks: [[String: JsonValue]] { VaultMerge.openTodos(doc) }
-    var doneTasks: [[String: JsonValue]] { VaultMerge.doneTodos(doc) }
-    var notes: [[String: JsonValue]] { VaultMerge.notesOf(doc) }
+    var prioritiesOpenTasks: [[String: JsonValue]] {
+        VaultMerge.openTodos(doc).filter { VaultMerge.itemListId($0).isEmpty }
+    }
 
-    func addTask(_ text: String) {
+    var allTaskListTabs: [TaskListTabItem] {
+        var tabs: [TaskListTabItem] = [
+            TaskListTabItem(id: "", name: "Priorities", isOwner: true, shared: false, ownerEmail: "", members: []),
+        ]
+        let rawLists = (doc["taskLists"]?.arrayValue ?? []).compactMap { $0.objectValue }
+            .filter { !($0["id"]?.stringValue ?? "").isEmpty }
+            .sorted { a, b in
+                let oa = a["order"]?.doubleValue ?? 0
+                let ob = b["order"]?.doubleValue ?? 0
+                if oa != 0 || ob != 0 {
+                    if oa == 0 { return false }
+                    if ob == 0 { return true }
+                    if oa != ob { return oa > ob }
+                }
+                return (a["createdAt"]?.doubleValue ?? 0) < (b["createdAt"]?.doubleValue ?? 0)
+            }
+        var seen = Set<String>()
+        for entry in rawLists {
+            let id = entry["id"]?.stringValue ?? ""
+            seen.insert(id)
+            let res = shareResource(id: id)
+            let members = res?.members ?? []
+            tabs.append(TaskListTabItem(
+                id: id,
+                name: entry["name"]?.stringValue ?? "List",
+                isOwner: true,
+                shared: !members.isEmpty,
+                ownerEmail: res?.ownerEmail ?? "",
+                members: members
+            ))
+        }
+        for res in sharedResources where res.kind == "list" && !res.isOwner && !seen.contains(res.id) {
+            let name = res.document?["list"]?["name"]?.stringValue ?? res.title
+            tabs.append(TaskListTabItem(
+                id: res.id,
+                name: name.isEmpty ? "Shared list" : name,
+                isOwner: false,
+                shared: true,
+                ownerEmail: res.ownerEmail,
+                members: res.members
+            ))
+        }
+        return tabs
+    }
+
+    var listInvites: [PendingShareInvite] {
+        pendingInvites.filter { $0.kind == "list" }
+    }
+
+    var noteInvites: [PendingShareInvite] {
+        pendingInvites.filter { $0.kind == "note" }
+    }
+
+    func shareResource(id: String) -> SharedResourceItem? {
+        guard !id.isEmpty else { return nil }
+        return sharedResources.first(where: { $0.id == id })
+    }
+
+    private func isCollaboratorList(_ id: String) -> Bool {
+        guard let res = shareResource(id: id) else { return false }
+        return res.kind == "list" && !res.isOwner
+    }
+
+    private func isCollaboratorNote(_ id: String) -> Bool {
+        guard let res = shareResource(id: id) else { return false }
+        return res.kind == "note" && !res.isOwner
+    }
+
+    var openTasks: [[String: JsonValue]] {
+        if !activeTaskListId.isEmpty, let res = shareResource(id: activeTaskListId), res.kind == "list", !res.isOwner {
+            return VaultMerge.openTodos(res.document ?? .object([:]))
+        }
+        return VaultMerge.openTodos(doc).filter { VaultMerge.itemListId($0) == activeTaskListId }
+    }
+
+    var doneTasks: [[String: JsonValue]] {
+        if !activeTaskListId.isEmpty, let res = shareResource(id: activeTaskListId), res.kind == "list", !res.isOwner {
+            return VaultMerge.doneTodos(res.document ?? .object([:]))
+        }
+        return VaultMerge.doneTodos(doc).filter { VaultMerge.itemListId($0) == activeTaskListId }
+    }
+
+    var notes: [[String: JsonValue]] {
+        let personal = VaultMerge.notesOf(doc)
+        let personalIds = Set(personal.compactMap { $0["id"]?.stringValue })
+        let external: [[String: JsonValue]] = sharedResources
+            .filter { $0.kind == "note" && !$0.isOwner && !personalIds.contains($0.id) }
+            .compactMap { res in
+                guard var note = res.document?["note"]?.objectValue else { return nil }
+                note["id"] = .string(res.id)
+                note["kind"] = .string("note")
+                return note
+            }
+        return (personal + external).sorted { a, b in
+            let ra = (a["order"]?.doubleValue ?? 0) != 0 ? (a["order"]?.doubleValue ?? 0) : max(a["updatedAt"]?.doubleValue ?? 0, a["createdAt"]?.doubleValue ?? 0)
+            let rb = (b["order"]?.doubleValue ?? 0) != 0 ? (b["order"]?.doubleValue ?? 0) : max(b["updatedAt"]?.doubleValue ?? 0, b["createdAt"]?.doubleValue ?? 0)
+            return ra > rb
+        }
+    }
+
+    func createTaskList(name: String) {
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        var createdId = ""
+        mutateDoc { current in
+            let res = VaultMerge.addTaskList(current, name: trimmed)
+            createdId = res.id
+            return res.doc
+        }
+        if !createdId.isEmpty {
+            activeTaskListId = createdId
+        }
+    }
+
+    func renameTaskList(id: String, name: String) {
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !id.isEmpty, !trimmed.isEmpty else { return }
+        mutateDoc { VaultMerge.renameTaskList($0, id: id, name: trimmed) }
+        if shareResource(id: id)?.isOwner == true {
+            scheduleSharePush(id)
+        }
+        shareStatusMessage = "Saved."
+    }
+
+    func deleteTaskList(id: String) {
+        guard !id.isEmpty else { return }
+        let wasOwnedShared = shareResource(id: id)?.isOwner == true
+        mutateDoc { VaultMerge.deleteTaskList($0, id: id) }
+        if wasOwnedShared {
+            sharedResources.removeAll { $0.id == id }
+            Task { [weak self] in
+                try? await self?.api.deleteSharedResource(resourceId: id)
+            }
+        }
+        if activeTaskListId == id {
+            activeTaskListId = ""
+        }
+    }
+
+    func addTask(_ text: String, listId: String? = nil) {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
-        mutateDoc { VaultMerge.addTask($0, text: trimmed) }
+        let targetListId = listId ?? (route == .tasks ? activeTaskListId : "")
+        if !targetListId.isEmpty && isCollaboratorList(targetListId),
+           var res = shareResource(id: targetListId)
+        {
+            let nextDoc = VaultMerge.addTask(res.document ?? .object(["items": .array([])]), text: trimmed, listId: targetListId)
+            res = SharedResourceItem(
+                id: res.id, kind: res.kind, title: res.title, ownerEmail: res.ownerEmail,
+                isOwner: res.isOwner, revision: res.revision, updatedAt: res.updatedAt,
+                members: res.members, document: nextDoc
+            )
+            upsertSharedResourceLocal(res)
+            scheduleSharePush(targetListId)
+            return
+        }
+        mutateDoc { VaultMerge.addTask($0, text: trimmed, listId: targetListId) }
+        if !targetListId.isEmpty && shareResource(id: targetListId)?.isOwner == true {
+            scheduleSharePush(targetListId)
+        }
     }
 
     func toggleTask(id: String) {
+        if let res = sharedResources.first(where: {
+            $0.kind == "list" && !$0.isOwner &&
+                ($0.document?["items"]?.arrayValue ?? []).contains(where: { $0["id"]?.stringValue == id })
+        }) {
+            let nextDoc = VaultMerge.toggleTask(res.document ?? .object([:]), id: id)
+            upsertSharedResourceLocal(SharedResourceItem(
+                id: res.id, kind: res.kind, title: res.title, ownerEmail: res.ownerEmail,
+                isOwner: res.isOwner, revision: res.revision, updatedAt: res.updatedAt,
+                members: res.members, document: nextDoc
+            ))
+            scheduleSharePush(res.id)
+            return
+        }
+        let existingListId = (doc["items"]?.arrayValue ?? [])
+            .compactMap { $0.objectValue }
+            .first(where: { $0["id"]?.stringValue == id })
+            .map { VaultMerge.itemListId($0) } ?? ""
         mutateDoc { VaultMerge.toggleTask($0, id: id) }
+        if !existingListId.isEmpty && shareResource(id: existingListId)?.isOwner == true {
+            scheduleSharePush(existingListId)
+        }
     }
 
     func editTask(id: String, text: String) {
+        if let res = sharedResources.first(where: {
+            $0.kind == "list" && !$0.isOwner &&
+                ($0.document?["items"]?.arrayValue ?? []).contains(where: { $0["id"]?.stringValue == id })
+        }) {
+            let nextDoc = VaultMerge.editTask(res.document ?? .object([:]), id: id, text: text)
+            upsertSharedResourceLocal(SharedResourceItem(
+                id: res.id, kind: res.kind, title: res.title, ownerEmail: res.ownerEmail,
+                isOwner: res.isOwner, revision: res.revision, updatedAt: res.updatedAt,
+                members: res.members, document: nextDoc
+            ))
+            scheduleSharePush(res.id)
+            return
+        }
+        let existingListId = (doc["items"]?.arrayValue ?? [])
+            .compactMap { $0.objectValue }
+            .first(where: { $0["id"]?.stringValue == id })
+            .map { VaultMerge.itemListId($0) } ?? ""
         mutateDoc { VaultMerge.editTask($0, id: id, text: text) }
+        if !existingListId.isEmpty && shareResource(id: existingListId)?.isOwner == true {
+            scheduleSharePush(existingListId)
+        }
+    }
+
+    func moveTask(id: String, toListId targetListId: String) {
+        let nowMs = VaultMerge.currentEpochMs()
+        let sourceCollab = sharedResources.first(where: {
+            $0.kind == "list" && !$0.isOwner &&
+                ($0.document?["items"]?.arrayValue ?? []).contains(where: { $0["id"]?.stringValue == id })
+        })
+        let taskObj: [String: JsonValue]?
+        if let src = sourceCollab {
+            taskObj = (src.document?["items"]?.arrayValue ?? [])
+                .compactMap { $0.objectValue }
+                .first(where: { $0["id"]?.stringValue == id })
+        } else {
+            taskObj = (doc["items"]?.arrayValue ?? [])
+                .compactMap { $0.objectValue }
+                .first(where: { $0["id"]?.stringValue == id })
+        }
+        guard let task = taskObj else { return }
+        let sourceListId = sourceCollab?.id ?? VaultMerge.itemListId(task)
+        guard sourceListId != targetListId else { return }
+
+        let destCollab = isCollaboratorList(targetListId) ? shareResource(id: targetListId) : nil
+        let sourceOwnedShared = !sourceListId.isEmpty && shareResource(id: sourceListId)?.isOwner == true
+        let destOwnedShared = !targetListId.isEmpty && shareResource(id: targetListId)?.isOwner == true
+        let crossesShared = sourceCollab != nil || destCollab != nil || sourceOwnedShared || destOwnedShared
+
+        if !crossesShared {
+            mutateDoc { VaultMerge.moveTaskToList($0, id: id, targetListId: targetListId, nowMs: nowMs) }
+            return
+        }
+
+        let movedCopy: JsonValue = .object([
+            "id": .string(VaultMerge.newId(nowMs: nowMs)),
+            "kind": .string("todo"),
+            "text": .string(task["text"]?.stringValue ?? ""),
+            "listId": .string(targetListId),
+            "createdAt": task["createdAt"] ?? .number(Double(nowMs)),
+            "completedAt": task["completedAt"] ?? .null,
+            "updatedAt": .number(Double(nowMs)),
+            "order": .number(0),
+            "orderedAt": .number(0),
+        ])
+
+        if let dest = destCollab {
+            var dObj = dest.document?.objectValue ?? [:]
+            var items = dObj["items"]?.arrayValue ?? []
+            items.insert(movedCopy, at: 0)
+            dObj["items"] = .array(items)
+            upsertSharedResourceLocal(SharedResourceItem(
+                id: dest.id, kind: dest.kind, title: dest.title, ownerEmail: dest.ownerEmail,
+                isOwner: dest.isOwner, revision: dest.revision, updatedAt: dest.updatedAt,
+                members: dest.members, document: .object(dObj)
+            ))
+            scheduleSharePush(dest.id)
+        } else {
+            mutateDoc { current in
+                var root = current.objectValue ?? [:]
+                var items = root["items"]?.arrayValue ?? []
+                items.insert(movedCopy, at: 0)
+                root["items"] = .array(items)
+                return VaultMerge.touchExported(.object(root), nowMs: nowMs)
+            }
+            if destOwnedShared { scheduleSharePush(targetListId) }
+        }
+
+        if let src = sourceCollab {
+            let nextDoc = VaultMerge.deleteItem(src.document ?? .object([:]), id: id, nowMs: nowMs)
+            upsertSharedResourceLocal(SharedResourceItem(
+                id: src.id, kind: src.kind, title: src.title, ownerEmail: src.ownerEmail,
+                isOwner: src.isOwner, revision: src.revision, updatedAt: src.updatedAt,
+                members: src.members, document: nextDoc
+            ))
+            scheduleSharePush(src.id)
+        } else {
+            mutateDoc { VaultMerge.deleteItem($0, id: id, nowMs: nowMs) }
+            if sourceOwnedShared {
+                pendingShareDeletes[sourceListId, default: []].insert(id)
+                scheduleSharePush(sourceListId)
+            }
+        }
     }
 
     func deleteItem(id: String) {
+        if let res = sharedResources.first(where: {
+            $0.kind == "list" && !$0.isOwner &&
+                ($0.document?["items"]?.arrayValue ?? []).contains(where: { $0["id"]?.stringValue == id })
+        }) {
+            let nextDoc = VaultMerge.deleteItem(res.document ?? .object([:]), id: id)
+            upsertSharedResourceLocal(SharedResourceItem(
+                id: res.id, kind: res.kind, title: res.title, ownerEmail: res.ownerEmail,
+                isOwner: res.isOwner, revision: res.revision, updatedAt: res.updatedAt,
+                members: res.members, document: nextDoc
+            ))
+            scheduleSharePush(res.id)
+            return
+        }
+        if isCollaboratorNote(id) { return }
+        let existing = (doc["items"]?.arrayValue ?? []).compactMap { $0.objectValue }.first(where: { $0["id"]?.stringValue == id })
         mutateDoc { VaultMerge.deleteItem($0, id: id) }
+        if let existing {
+            let kind = (existing["kind"]?.stringValue ?? "").lowercased()
+            if kind == "todo" {
+                let lid = VaultMerge.itemListId(existing)
+                if !lid.isEmpty && shareResource(id: lid)?.isOwner == true {
+                    pendingShareDeletes[lid, default: []].insert(id)
+                    scheduleSharePush(lid)
+                }
+            } else if kind == "note", shareResource(id: id)?.isOwner == true {
+                sharedResources.removeAll { $0.id == id }
+                Task { [weak self] in
+                    try? await self?.api.deleteSharedResource(resourceId: id)
+                }
+            }
+        }
     }
 
     func addNote(title: String) -> String {
@@ -706,7 +1032,246 @@ final class AppStore: ObservableObject {
     }
 
     func updateNote(id: String, text: String) {
+        if isCollaboratorNote(id), let res = shareResource(id: id) {
+            let nowMs = VaultMerge.currentEpochMs()
+            var noteObj = res.document?["note"]?.objectValue ?? [:]
+            noteObj["id"] = .string(id)
+            noteObj["kind"] = .string("note")
+            noteObj["text"] = .string(text)
+            noteObj["updatedAt"] = .number(Double(nowMs))
+            upsertSharedResourceLocal(SharedResourceItem(
+                id: res.id, kind: res.kind, title: res.title, ownerEmail: res.ownerEmail,
+                isOwner: res.isOwner, revision: res.revision, updatedAt: res.updatedAt,
+                members: res.members, document: .object(["note": .object(noteObj)])
+            ))
+            scheduleSharePush(id)
+            return
+        }
         mutateDoc(debounceDiskWrite: true) { VaultMerge.updateNote($0, id: id, text: text) }
+        if shareResource(id: id)?.isOwner == true {
+            scheduleSharePush(id)
+        }
+    }
+
+    // MARK: - Share API Actions
+
+    private func upsertSharedResourceLocal(_ res: SharedResourceItem) {
+        sharedResources.removeAll { $0.id == res.id }
+        sharedResources.insert(res, at: 0)
+    }
+
+    private func buildOwnedShareDocument(kind: String, resourceId: String) -> JsonValue? {
+        if kind == "list" {
+            guard let listObj = (doc["taskLists"]?.arrayValue ?? [])
+                .compactMap({ $0.objectValue })
+                .first(where: { $0["id"]?.stringValue == resourceId })
+            else { return nil }
+            let items = (doc["items"]?.arrayValue ?? []).filter { val in
+                let o = val.objectValue ?? [:]
+                return (o["kind"]?.stringValue ?? "").lowercased() == "todo" && VaultMerge.itemListId(o) == resourceId
+            }
+            let del = Array(pendingShareDeletes[resourceId] ?? []).map { JsonValue.string($0) }
+            return .object([
+                "list": .object(listObj),
+                "items": .array(items),
+                "deletedIds": .array(del),
+            ])
+        } else if kind == "note" {
+            guard let noteObj = (doc["items"]?.arrayValue ?? [])
+                .compactMap({ $0.objectValue })
+                .first(where: { $0["id"]?.stringValue == resourceId && ($0["kind"]?.stringValue ?? "").lowercased() == "note" })
+            else { return nil }
+            return .object(["note": .object(noteObj)])
+        }
+        return nil
+    }
+
+    private func scheduleSharePush(_ resourceId: String) {
+        guard !resourceId.isEmpty else { return }
+        dirtyShareIds.insert(resourceId)
+        guard session?.isSignedIn == true, !isOffline else { return }
+        sharePushTask?.cancel()
+        sharePushTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 900_000_000)
+            guard !Task.isCancelled else { return }
+            await self?.flushDirtyShares()
+        }
+    }
+
+    func flushDirtyShares() async {
+        guard session?.isSignedIn == true, !isOffline, !dirtyShareIds.isEmpty else { return }
+        for id in Array(dirtyShareIds) {
+            guard let res = shareResource(id: id) else {
+                dirtyShareIds.remove(id)
+                continue
+            }
+            let payload: JsonValue? = res.isOwner ? buildOwnedShareDocument(kind: res.kind, resourceId: id) : res.document
+            guard let payload else {
+                dirtyShareIds.remove(id)
+                continue
+            }
+            if let updated = try? await api.putSharedResource(resourceId: id, document: payload) {
+                dirtyShareIds.remove(id)
+                pendingShareDeletes.removeValue(forKey: id)
+                upsertSharedResourceLocal(updated)
+                if updated.isOwner {
+                    mergeOwnedSharesIntoDoc([updated])
+                }
+            }
+        }
+    }
+
+    func syncShares() async {
+        guard session?.isSignedIn == true, !isOffline else { return }
+        await flushDirtyShares()
+        guard let resp = try? await api.getShares() else { return }
+        pendingInvites = resp.invites
+        sharedResources = resp.resources
+        mergeOwnedSharesIntoDoc(resp.resources)
+        if !activeTaskListId.isEmpty && !allTaskListTabs.contains(where: { $0.id == activeTaskListId }) {
+            activeTaskListId = ""
+        }
+    }
+
+    private func mergeOwnedSharesIntoDoc(_ resources: [SharedResourceItem]) {
+        var root = doc.objectValue ?? [:]
+        var lists = root["taskLists"]?.arrayValue ?? []
+        var items = root["items"]?.arrayValue ?? []
+        let deletedLists = Set((root["deletedTaskListIds"]?.arrayValue ?? []).compactMap { $0.stringValue })
+        let deletedItems = Set((root["deletedIds"]?.arrayValue ?? []).compactMap { $0.stringValue })
+        var changed = false
+
+        for res in resources where res.isOwner {
+            guard let remoteDoc = res.document else { continue }
+            if res.kind == "list" && !deletedLists.contains(res.id) {
+                let listIdx = lists.firstIndex { $0["id"]?.stringValue == res.id }
+                let localListItems = items.filter { val in
+                    let o = val.objectValue ?? [:]
+                    return (o["kind"]?.stringValue ?? "").lowercased() == "todo" && VaultMerge.itemListId(o) == res.id
+                }
+                let otherItems = items.filter { val in
+                    let o = val.objectValue ?? [:]
+                    return !((o["kind"]?.stringValue ?? "").lowercased() == "todo" && VaultMerge.itemListId(o) == res.id)
+                }
+                var localBundle: [String: JsonValue] = [
+                    "items": .array(localListItems),
+                    "deletedIds": .array([]),
+                ]
+                if let idx = listIdx { localBundle["list"] = lists[idx] }
+                let merged = VaultMerge.mergeSharedListDoc(.object(localBundle), remoteDoc, resourceId: res.id)
+                if let mergedList = merged["list"] {
+                    if let idx = listIdx {
+                        if !jsonEqual(lists[idx], mergedList) {
+                            lists[idx] = mergedList
+                            changed = true
+                        }
+                    } else {
+                        lists.append(mergedList)
+                        changed = true
+                    }
+                }
+                let mergedItems = merged["items"]?.arrayValue ?? []
+                if !jsonEqual(.array(localListItems), .array(mergedItems)) {
+                    items = mergedItems + otherItems
+                    changed = true
+                }
+            } else if res.kind == "note" && !deletedItems.contains(res.id) {
+                let idx = items.firstIndex { $0["id"]?.stringValue == res.id }
+                let localBundle: JsonValue? = idx.map { .object(["note": items[$0]]) }
+                let merged = VaultMerge.mergeSharedNoteDoc(localBundle, remoteDoc, resourceId: res.id)
+                if let mergedNote = merged["note"] {
+                    if let idx {
+                        if !jsonEqual(items[idx], mergedNote) {
+                            items[idx] = mergedNote
+                            changed = true
+                        }
+                    } else {
+                        items.insert(mergedNote, at: 0)
+                        changed = true
+                    }
+                }
+            }
+        }
+        if changed {
+            root["taskLists"] = .array(lists)
+            root["items"] = .array(items)
+            doc = .object(root)
+            saveLocalVault()
+        }
+    }
+
+    func inviteCollaborator(kind: String, resourceId: String, email: String) async {
+        guard session?.isSignedIn == true else {
+            shareStatusMessage = "Sign in to share by email."
+            return
+        }
+        guard let payload = buildOwnedShareDocument(kind: kind, resourceId: resourceId) else {
+            shareStatusMessage = "Item not found."
+            return
+        }
+        isSharingBusy = true
+        shareStatusMessage = ""
+        defer { isSharingBusy = false }
+        do {
+            let res = try await api.inviteShare(kind: kind, resourceId: resourceId, email: email, document: payload)
+            upsertSharedResourceLocal(res)
+            shareStatusMessage = "Invited \(email.trimmingCharacters(in: .whitespacesAndNewlines))."
+        } catch {
+            shareStatusMessage = error.localizedDescription
+        }
+    }
+
+    func revokeCollaborator(resourceId: String, email: String) async {
+        guard session?.isSignedIn == true else { return }
+        isSharingBusy = true
+        shareStatusMessage = ""
+        defer { isSharingBusy = false }
+        do {
+            let res = try await api.revokeShareMember(resourceId: resourceId, email: email)
+            upsertSharedResourceLocal(res)
+            shareStatusMessage = "Removed \(email)."
+        } catch {
+            shareStatusMessage = error.localizedDescription
+        }
+    }
+
+    func leaveShared(kind: String, resourceId: String) async {
+        guard session?.isSignedIn == true else { return }
+        isSharingBusy = true
+        shareStatusMessage = ""
+        defer { isSharingBusy = false }
+        do {
+            try await api.leaveSharedResource(resourceId: resourceId)
+            sharedResources.removeAll { $0.id == resourceId }
+            if kind == "list" && activeTaskListId == resourceId {
+                activeTaskListId = ""
+            }
+        } catch {
+            shareStatusMessage = error.localizedDescription
+        }
+    }
+
+    func acceptInvite(_ invite: PendingShareInvite) async {
+        do {
+            let res = try await api.acceptShareInvite(shareId: invite.shareId)
+            pendingInvites.removeAll { $0.shareId == invite.shareId }
+            upsertSharedResourceLocal(res)
+            if invite.kind == "list" {
+                activeTaskListId = invite.resourceId
+            }
+            showBanner("Joined \"\(invite.title)\"")
+        } catch {
+            showBanner(error.localizedDescription)
+        }
+    }
+
+    func declineInvite(_ invite: PendingShareInvite) async {
+        do {
+            try await api.declineShareInvite(shareId: invite.shareId)
+            pendingInvites.removeAll { $0.shareId == invite.shareId }
+        } catch {
+            showBanner(error.localizedDescription)
+        }
     }
 
     // MARK: - Habits

@@ -632,6 +632,28 @@ ApplicationWindow {
                     ToolTip.delay: 500
                 }
                 AbstractButton {
+                    id: shareNoteButton
+                    visible: backend.page === "note"
+                    hoverEnabled: true
+                    onClicked: backend.openNoteShareSettings(backend.detailKey.slice(5))
+                    Layout.preferredWidth: shareNoteLabel.implicitWidth + 16
+                    Layout.preferredHeight: 32
+                    Layout.alignment: Qt.AlignVCenter
+                    Accessible.name: qsTr("Share note")
+                    contentItem: Text {
+                        id: shareNoteLabel
+                        text: qsTr("Share")
+                        color: win.skin.accent
+                        font.pixelSize: 13
+                        horizontalAlignment: Text.AlignHCenter
+                        verticalAlignment: Text.AlignVCenter
+                    }
+                    background: Rectangle {
+                        color: shareNoteButton.down ? win.skin.downBg : (shareNoteButton.hovered ? win.skin.hoverBg : "transparent")
+                        radius: Math.min(4, win.skin.cardRadius)
+                    }
+                }
+                AbstractButton {
                     id: printNoteButton
                     visible: backend.page === "note"
                     hoverEnabled: true
@@ -698,6 +720,174 @@ ApplicationWindow {
 
                 ColumnLayout {
                     spacing: 8
+                    // Pending collaborative invites banner (tasks or notes)
+                    Rectangle {
+                        id: invitesBanner
+                        readonly property var activeInvites: backend.page === "tasks"
+                            ? backend.pendingListInvites
+                            : (backend.page === "notes" ? backend.pendingNoteInvites : [])
+                        visible: !backend.menuOpen && activeInvites.length > 0
+                        Layout.fillWidth: true
+                        implicitHeight: invitesCol.implicitHeight + 16
+                        radius: win.skin.cardRadius
+                        color: win.skin.surface
+                        border.width: 1
+                        border.color: win.skin.accent
+                        ColumnLayout {
+                            id: invitesCol
+                            anchors.fill: parent
+                            anchors.margins: 8
+                            spacing: 6
+                            Label {
+                                text: qsTr("Pending invites")
+                                color: win.skin.accent
+                                font.pixelSize: 12
+                            }
+                            Repeater {
+                                model: invitesBanner.activeInvites
+                                RowLayout {
+                                    Layout.fillWidth: true
+                                    spacing: 10
+                                    ColumnLayout {
+                                        Layout.fillWidth: true
+                                        spacing: 2
+                                        Label { text: modelData.title || qsTr("Shared item"); color: win.skin.fg; font.pixelSize: 13 }
+                                        Label { text: modelData.ownerEmail || ""; color: win.skin.muted; font.pixelSize: 11 }
+                                    }
+                                    Button {
+                                        text: qsTr("Accept")
+                                        onClicked: backend.acceptShareInvite(modelData.shareId)
+                                    }
+                                    Button {
+                                        text: qsTr("Decline")
+                                        flat: true
+                                        onClicked: backend.declineShareInvite(modelData.shareId)
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // Multiple task lists switcher bar
+                    ColumnLayout {
+                        id: taskListsBar
+                        property bool creatingList: false
+                        visible: backend.page === "tasks" && !backend.menuOpen
+                        Layout.fillWidth: true
+                        spacing: 6
+                        Flickable {
+                            Layout.fillWidth: true
+                            implicitHeight: 34
+                            contentWidth: listTabsRow.implicitWidth
+                            contentHeight: 34
+                            clip: true
+                            RowLayout {
+                                id: listTabsRow
+                                spacing: 8
+                                Repeater {
+                                    model: backend.taskLists
+                                    Rectangle {
+                                        readonly property bool active: modelData.id === backend.activeTaskListId
+                                        implicitWidth: listPillLabel.implicitWidth + 18
+                                        implicitHeight: 28
+                                        radius: Math.min(8, win.skin.cardRadius)
+                                        color: active ? win.skin.accent : win.skin.surface
+                                        border.width: active ? 0 : 1
+                                        border.color: win.skin.line
+                                        Label {
+                                            id: listPillLabel
+                                            anchors.centerIn: parent
+                                            text: modelData.shared ? (modelData.name + " · " + qsTr("shared")) : modelData.name
+                                            color: active ? win.skin.onAccent : win.skin.fg
+                                            font.pixelSize: 12
+                                        }
+                                        MouseArea {
+                                            anchors.fill: parent
+                                            cursorShape: Qt.PointingHandCursor
+                                            onClicked: backend.selectTaskList(modelData.id)
+                                        }
+                                    }
+                                }
+                                Rectangle {
+                                    implicitWidth: addListPillLbl.implicitWidth + 16
+                                    implicitHeight: 28
+                                    radius: Math.min(8, win.skin.cardRadius)
+                                    color: "transparent"
+                                    border.width: 1
+                                    border.color: win.skin.line
+                                    Label {
+                                        id: addListPillLbl
+                                        anchors.centerIn: parent
+                                        text: qsTr("+ list")
+                                        color: win.skin.muted
+                                        font.pixelSize: 12
+                                    }
+                                    MouseArea {
+                                        anchors.fill: parent
+                                        cursorShape: Qt.PointingHandCursor
+                                        onClicked: taskListsBar.creatingList = !taskListsBar.creatingList
+                                    }
+                                }
+                                Rectangle {
+                                    visible: backend.activeTaskListId.length > 0
+                                    implicitWidth: listSettingsLbl.implicitWidth + 16
+                                    implicitHeight: 28
+                                    radius: Math.min(8, win.skin.cardRadius)
+                                    color: "transparent"
+                                    border.width: 1
+                                    border.color: win.skin.accent
+                                    Label {
+                                        id: listSettingsLbl
+                                        anchors.centerIn: parent
+                                        text: qsTr("List settings")
+                                        color: win.skin.accent
+                                        font.pixelSize: 12
+                                    }
+                                    MouseArea {
+                                        anchors.fill: parent
+                                        cursorShape: Qt.PointingHandCursor
+                                        onClicked: backend.openListShareSettings(backend.activeTaskListId)
+                                    }
+                                }
+                            }
+                        }
+                        RowLayout {
+                            visible: taskListsBar.creatingList
+                            Layout.fillWidth: true
+                            spacing: 8
+                            TextField {
+                                id: newListField
+                                Layout.fillWidth: true
+                                placeholderText: qsTr("New list name")
+                                onAccepted: {
+                                    if (text.trim().length > 0) {
+                                        backend.createTaskList(text)
+                                        text = ""
+                                        taskListsBar.creatingList = false
+                                    }
+                                }
+                            }
+                            Button {
+                                text: qsTr("Add")
+                                onClicked: {
+                                    if (newListField.text.trim().length > 0) {
+                                        backend.createTaskList(newListField.text)
+                                        newListField.text = ""
+                                        taskListsBar.creatingList = false
+                                    }
+                                }
+                            }
+                            Button {
+                                text: qsTr("Cancel")
+                                flat: true
+                                onClicked: {
+                                    newListField.text = ""
+                                    taskListsBar.creatingList = false
+                                }
+                            }
+                        }
+                    }
+
                     ColumnLayout {
                         visible: win.skin.isPlain && backend.page === "home" && !backend.menuOpen
                         Layout.fillWidth: true
@@ -1178,6 +1368,34 @@ ApplicationWindow {
                                     text: modelData.trailing || ""
                                     color: win.skin.muted
                                     visible: text.length > 0
+                                }
+                                Label {
+                                    id: taskMoveList
+                                    text: (modelData.kind === "todo" || modelData.kind === "done") && backend.page === "tasks" && backend.taskLists.length > 1 ? qsTr("move") : ""
+                                    color: win.skin.muted
+                                    visible: text.length > 0
+                                    z: 2
+                                    MouseArea {
+                                        anchors.fill: parent
+                                        anchors.margins: -8
+                                        onClicked: {
+                                            moveTaskDialog.taskId = modelData.id
+                                            moveTaskDialog.taskTitle = modelData.title || ""
+                                            moveTaskDialog.open()
+                                        }
+                                    }
+                                }
+                                Label {
+                                    id: noteShareBtn
+                                    text: modelData.kind === "note" && backend.page === "notes" ? qsTr("share") : ""
+                                    color: win.skin.accent
+                                    visible: text.length > 0
+                                    z: 2
+                                    MouseArea {
+                                        anchors.fill: parent
+                                        anchors.margins: -8
+                                        onClicked: backend.openNoteShareSettings(modelData.id)
+                                    }
                                 }
                                 Label {
                                     id: habitEdit
@@ -1890,6 +2108,158 @@ ApplicationWindow {
         footer: DialogButtonBox {
             Button { text: qsTr("Quit"); DialogButtonBox.buttonRole: DialogButtonBox.AcceptRole; onClicked: win.leave() }
             Button { text: qsTr("Stay"); DialogButtonBox.buttonRole: DialogButtonBox.RejectRole }
+        }
+    }
+
+    Dialog {
+        id: moveTaskDialog
+        property string taskId: ""
+        property string taskTitle: ""
+        title: qsTr("Move task to list")
+        modal: true
+        anchors.centerIn: parent
+        width: 380
+        standardButtons: Dialog.Cancel
+        contentItem: ColumnLayout {
+            spacing: 8
+            Label {
+                text: moveTaskDialog.taskTitle
+                color: win.skin.muted
+                elide: Text.ElideRight
+                Layout.fillWidth: true
+            }
+            Repeater {
+                model: backend.taskLists
+                Button {
+                    visible: modelData.id !== backend.activeTaskListId
+                    Layout.fillWidth: true
+                    text: modelData.shared ? (modelData.name + " · " + qsTr("shared")) : modelData.name
+                    onClicked: {
+                        backend.moveTaskToList(moveTaskDialog.taskId, modelData.id)
+                        moveTaskDialog.close()
+                    }
+                }
+            }
+        }
+    }
+
+    Dialog {
+        id: shareSettingsDialog
+        readonly property var target: backend.shareSettingsTarget
+        visible: Boolean(target && target.open)
+        title: target && target.kind === "list" ? qsTr("List settings") : qsTr("Note settings")
+        modal: true
+        anchors.centerIn: parent
+        width: 460
+        onClosed: backend.closeShareSettings()
+        standardButtons: Dialog.Close
+        contentItem: ColumnLayout {
+            spacing: 10
+            RowLayout {
+                visible: Boolean(shareSettingsDialog.target && shareSettingsDialog.target.kind === "list" && shareSettingsDialog.target.isOwner)
+                Layout.fillWidth: true
+                spacing: 8
+                TextField {
+                    id: renameListField
+                    Layout.fillWidth: true
+                    text: shareSettingsDialog.target ? (shareSettingsDialog.target.title || "") : ""
+                    placeholderText: qsTr("List name")
+                }
+                Button {
+                    text: qsTr("Save")
+                    onClicked: {
+                        if (shareSettingsDialog.target && renameListField.text.trim().length > 0)
+                            backend.renameTaskList(shareSettingsDialog.target.id, renameListField.text)
+                    }
+                }
+            }
+            Label {
+                visible: Boolean(shareSettingsDialog.target && (!shareSettingsDialog.target.isOwner || shareSettingsDialog.target.kind === "note"))
+                text: shareSettingsDialog.target ? (shareSettingsDialog.target.title || "") : ""
+                color: win.skin.fg
+                font.bold: true
+                elide: Text.ElideRight
+                Layout.fillWidth: true
+            }
+            Label {
+                visible: Boolean(shareSettingsDialog.target && !shareSettingsDialog.target.isOwner && shareSettingsDialog.target.ownerEmail)
+                text: shareSettingsDialog.target ? qsTr("Shared by %1").arg(shareSettingsDialog.target.ownerEmail || "") : ""
+                color: win.skin.muted
+                font.pixelSize: 12
+            }
+            Label {
+                visible: !backend.signedIn
+                text: qsTr("Sign in to share by email.")
+                color: win.skin.muted
+                wrapMode: Text.WordWrap
+                Layout.fillWidth: true
+            }
+            RowLayout {
+                visible: Boolean(backend.signedIn && shareSettingsDialog.target && shareSettingsDialog.target.isOwner)
+                Layout.fillWidth: true
+                spacing: 8
+                TextField {
+                    id: shareInviteEmailField
+                    Layout.fillWidth: true
+                    placeholderText: qsTr("collaborator@email.com")
+                    onAccepted: {
+                        if (text.trim().length > 0 && !backend.shareBusy) {
+                            backend.inviteShareEmail(text)
+                            text = ""
+                        }
+                    }
+                }
+                Button {
+                    text: backend.shareBusy ? qsTr("Sending…") : qsTr("Invite")
+                    enabled: !backend.shareBusy && shareInviteEmailField.text.trim().length > 0
+                    onClicked: {
+                        backend.inviteShareEmail(shareInviteEmailField.text)
+                        shareInviteEmailField.text = ""
+                    }
+                }
+            }
+            Label {
+                visible: backend.shareStatus.length > 0
+                text: backend.shareStatus
+                color: win.skin.accent
+                wrapMode: Text.WordWrap
+                Layout.fillWidth: true
+            }
+            Repeater {
+                model: shareSettingsDialog.target && shareSettingsDialog.target.members ? shareSettingsDialog.target.members : []
+                RowLayout {
+                    Layout.fillWidth: true
+                    spacing: 8
+                    Label { text: modelData.email || ""; color: win.skin.fg; Layout.fillWidth: true; elide: Text.ElideRight }
+                    Label { text: modelData.status || ""; color: win.skin.muted; font.pixelSize: 11 }
+                    Button {
+                        visible: Boolean(shareSettingsDialog.target && shareSettingsDialog.target.isOwner)
+                        text: qsTr("Remove")
+                        flat: true
+                        enabled: !backend.shareBusy
+                        onClicked: backend.revokeShareEmail(modelData.email)
+                    }
+                }
+            }
+            RowLayout {
+                Layout.fillWidth: true
+                spacing: 8
+                Button {
+                    visible: Boolean(backend.signedIn && shareSettingsDialog.target && !shareSettingsDialog.target.isOwner)
+                    text: qsTr("Leave")
+                    enabled: !backend.shareBusy
+                    onClicked: backend.leaveSharedTarget()
+                }
+                Button {
+                    visible: Boolean(shareSettingsDialog.target && shareSettingsDialog.target.kind === "list" && shareSettingsDialog.target.isOwner)
+                    text: qsTr("Delete list")
+                    flat: true
+                    onClicked: {
+                        if (shareSettingsDialog.target)
+                            backend.deleteTaskList(shareSettingsDialog.target.id)
+                    }
+                }
+            }
         }
     }
 }

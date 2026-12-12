@@ -138,17 +138,137 @@ QJsonObject touchExported(QJsonObject doc, qint64 now) {
     return doc;
 }
 
-QJsonObject addTask(QJsonObject doc, const QString &text, qint64 now) {
+QJsonObject addTask(QJsonObject doc, const QString &text, qint64 now, const QString &listId) {
     QJsonObject item;
     item.insert(QStringLiteral("id"), newId(now));
     item.insert(QStringLiteral("kind"), QStringLiteral("todo"));
     item.insert(QStringLiteral("text"), text);
+    if (!listId.isEmpty())
+        item.insert(QStringLiteral("listId"), listId);
     item.insert(QStringLiteral("createdAt"), double(now));
     item.insert(QStringLiteral("completedAt"), QJsonValue(QJsonValue::Null));
     item.insert(QStringLiteral("updatedAt"), 0);
     auto items = itemsOf(doc);
     items.prepend(item);
     return replaceItems(doc, items, now);
+}
+
+QJsonObject addTaskList(QJsonObject doc, const QString &name, qint64 now, QString *idOut) {
+    const QString trimmed = name.trimmed();
+    if (trimmed.isEmpty())
+        return doc;
+    const QString id = newId(now);
+    if (idOut)
+        *idOut = id;
+    QJsonObject entry;
+    entry.insert(QStringLiteral("id"), id);
+    entry.insert(QStringLiteral("name"), trimmed);
+    entry.insert(QStringLiteral("createdAt"), double(now));
+    entry.insert(QStringLiteral("updatedAt"), double(now));
+    entry.insert(QStringLiteral("order"), 0);
+    entry.insert(QStringLiteral("orderedAt"), 0);
+    auto lists = doc.value(QStringLiteral("taskLists")).toArray();
+    lists.append(entry);
+    doc.insert(QStringLiteral("taskLists"), lists);
+    return touchExported(doc, now);
+}
+
+QJsonObject renameTaskList(QJsonObject doc, const QString &id, const QString &name, qint64 now) {
+    const QString trimmed = name.trimmed();
+    if (id.isEmpty() || trimmed.isEmpty())
+        return doc;
+    QJsonArray lists;
+    for (const auto &value : doc.value(QStringLiteral("taskLists")).toArray()) {
+        auto entry = value.toObject();
+        if (entry.value(QStringLiteral("id")).toString() == id) {
+            entry.insert(QStringLiteral("name"), trimmed);
+            entry.insert(QStringLiteral("updatedAt"), double(now));
+        }
+        lists.append(entry);
+    }
+    doc.insert(QStringLiteral("taskLists"), lists);
+    return touchExported(doc, now);
+}
+
+QJsonObject deleteTaskList(QJsonObject doc, const QString &id, qint64 now) {
+    if (id.isEmpty())
+        return doc;
+    QJsonArray lists;
+    for (const auto &value : doc.value(QStringLiteral("taskLists")).toArray()) {
+        if (value.toObject().value(QStringLiteral("id")).toString() != id)
+            lists.append(value);
+    }
+    QJsonArray deletedLists = doc.value(QStringLiteral("deletedTaskListIds")).toArray();
+    bool seenList = false;
+    for (const auto &v : deletedLists)
+        if (v.toString() == id)
+            seenList = true;
+    if (!seenList)
+        deletedLists.append(id);
+    doc.insert(QStringLiteral("taskLists"), lists);
+    doc.insert(QStringLiteral("deletedTaskListIds"), deletedLists);
+
+    QJsonArray items;
+    QJsonArray deletedIds = doc.value(QStringLiteral("deletedIds")).toArray();
+    QSet<QString> seenDeleted;
+    for (const auto &v : deletedIds)
+        seenDeleted.insert(v.toString());
+    for (const auto &value : itemsOf(doc)) {
+        const auto item = value.toObject();
+        if (isTodo(item) && item.value(QStringLiteral("listId")).toString() == id) {
+            const QString iid = itemId(item);
+            if (!iid.isEmpty() && !seenDeleted.contains(iid)) {
+                seenDeleted.insert(iid);
+                deletedIds.append(iid);
+            }
+            continue;
+        }
+        items.append(value);
+    }
+    doc.insert(QStringLiteral("deletedIds"), deletedIds);
+    return replaceItems(doc, items, now);
+}
+
+QJsonObject moveTaskToList(QJsonObject doc, const QString &id, const QString &targetListId, qint64 now) {
+    QJsonArray items;
+    for (const auto &value : itemsOf(doc)) {
+        auto item = value.toObject();
+        if (itemId(item) == id && isTodo(item)) {
+            item.insert(QStringLiteral("listId"), targetListId);
+            item.insert(QStringLiteral("updatedAt"), double(now));
+            item.insert(QStringLiteral("order"), 0);
+            item.insert(QStringLiteral("orderedAt"), 0);
+        }
+        items.append(item);
+    }
+    return replaceItems(doc, items, now);
+}
+
+QVector<QJsonObject> orderedTaskLists(const QJsonObject &doc) {
+    QVector<QJsonObject> lists;
+    for (const auto &value : doc.value(QStringLiteral("taskLists")).toArray()) {
+        const auto entry = value.toObject();
+        if (!entry.value(QStringLiteral("id")).toString().isEmpty())
+            lists.append(entry);
+    }
+    std::stable_sort(lists.begin(), lists.end(), [](const QJsonObject &a, const QJsonObject &b) {
+        const double oa = docNum(a, "order");
+        const double ob = docNum(b, "order");
+        if (oa != 0 || ob != 0) {
+            if (oa == 0)
+                return false;
+            if (ob == 0)
+                return true;
+            if (oa != ob)
+                return oa > ob;
+        }
+        const double ca = docNum(a, "createdAt");
+        const double cb = docNum(b, "createdAt");
+        if (ca != cb)
+            return ca < cb;
+        return a.value(QStringLiteral("id")).toString() < b.value(QStringLiteral("id")).toString();
+    });
+    return lists;
 }
 
 namespace {
@@ -684,6 +804,28 @@ QJsonObject moveOpenTask(QJsonObject doc, int from, int to, qint64 now) {
     return replaceItems(doc, items, now);
 }
 
+QJsonObject moveOpenTaskInList(QJsonObject doc, const QString &listId, int from, int to, qint64 now) {
+    auto open = openTodosInList(doc, listId);
+    if (from == to || from < 0 || to < 0 || from >= open.size() || to >= open.size())
+        return doc;
+    const auto moved = open.takeAt(from);
+    open.insert(to, moved);
+    const qint64 top = now > open.size() ? now - 1 : open.size();
+    QHash<QString, QJsonObject> ranked;
+    for (int index = 0; index < open.size(); ++index) {
+        auto item = open.at(index);
+        item.insert(QStringLiteral("order"), double(top - index));
+        item.insert(QStringLiteral("orderedAt"), double(now));
+        ranked.insert(itemId(item), item);
+    }
+    QJsonArray items;
+    for (const auto &value : itemsOf(doc)) {
+        const auto item = value.toObject();
+        items.append(ranked.contains(itemId(item)) ? ranked.value(itemId(item)) : item);
+    }
+    return replaceItems(doc, items, now);
+}
+
 QJsonObject moveNotes(QJsonObject doc, int from, int to, qint64 now) {
     auto notes = notesOf(doc);
     if (from == to || from < 0 || to < 0 || from >= notes.size() || to >= notes.size())
@@ -796,6 +938,32 @@ QJsonObject addNote(QJsonObject doc, const QString &title, qint64 now) {
     return replaceItems(doc, items, now);
 }
 
+QVector<QJsonObject> openTodosInList(const QJsonObject &doc, const QString &listId) {
+    QVector<QJsonObject> open;
+    for (const auto &value : itemsOf(doc)) {
+        const auto item = value.toObject();
+        if (isTodo(item) && !isDone(item) && item.value(QStringLiteral("listId")).toString() == listId)
+            open.append(item);
+    }
+    std::stable_sort(open.begin(), open.end(), [](const QJsonObject &a, const QJsonObject &b) {
+        return rankOf(a) > rankOf(b);
+    });
+    return open;
+}
+
+QVector<QJsonObject> doneTodosInList(const QJsonObject &doc, const QString &listId) {
+    QVector<QJsonObject> done;
+    for (const auto &value : itemsOf(doc)) {
+        const auto item = value.toObject();
+        if (isTodo(item) && isDone(item) && item.value(QStringLiteral("listId")).toString() == listId)
+            done.append(item);
+    }
+    std::stable_sort(done.begin(), done.end(), [](const QJsonObject &a, const QJsonObject &b) {
+        return docNum(a, "completedAt") > docNum(b, "completedAt");
+    });
+    return done;
+}
+
 QVector<QJsonObject> openTodos(const QJsonObject &doc) {
     QVector<QJsonObject> open;
     for (const auto &value : itemsOf(doc)) {
@@ -856,6 +1024,36 @@ TaskSettleMap advanceTaskSettle(TaskSettleMap settling, qint64 now) {
         settling.remove(id);
     }
     return settling;
+}
+
+QVector<QJsonObject> displayOpenTodosInList(const QJsonObject &doc, const QString &listId, const TaskSettleMap &settling) {
+    auto open = openTodosInList(doc, listId);
+    struct Held {
+        int index = 0;
+        QJsonObject item;
+    };
+    QVector<Held> held;
+    for (const auto &item : doneTodosInList(doc, listId)) {
+        const auto found = settling.constFind(item.value(QStringLiteral("id")).toString());
+        if (found == settling.constEnd())
+            continue;
+        held.append({found->index, item});
+    }
+    std::stable_sort(held.begin(), held.end(), [](const Held &a, const Held &b) { return a.index < b.index; });
+    for (const auto &entry : held) {
+        const int at = qBound(0, entry.index, open.size());
+        open.insert(at, entry.item);
+    }
+    return open;
+}
+
+QVector<QJsonObject> displayDoneTodosInList(const QJsonObject &doc, const QString &listId, const TaskSettleMap &settling) {
+    QVector<QJsonObject> done;
+    for (const auto &item : doneTodosInList(doc, listId)) {
+        if (!settling.contains(item.value(QStringLiteral("id")).toString()))
+            done.append(item);
+    }
+    return done;
 }
 
 QVector<QJsonObject> displayOpenTodos(const QJsonObject &doc, const TaskSettleMap &settling) {

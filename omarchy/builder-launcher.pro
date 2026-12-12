@@ -23,6 +23,7 @@ SOURCES += \
     src/backend_ai.cpp \
     src/backend_articles.cpp \
     src/backend_remote.cpp \
+    src/backend_shares.cpp \
     src/backend_sync.cpp \
     src/backend_videos.cpp \
     src/crypto.cpp \

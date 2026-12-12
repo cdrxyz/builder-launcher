@@ -13,6 +13,8 @@ public enum VaultMerge {
             "exportedAt": .number(Double(nowMs)),
             "items": .array([]),
             "deletedIds": .array([]),
+            "taskLists": .array([]),
+            "deletedTaskListIds": .array([]),
             "deletedChatIds": .array([]),
             "deletedWatchAt": .object([:]),
             "deletedZoneIds": .array([]),
@@ -99,8 +101,20 @@ public enum VaultMerge {
         let deletedIds = uniqueValues(arr(a["deletedIds"]) + arr(b["deletedIds"]))
         let deletedSet = Set(deletedIds.map(stringKeyOf))
 
+        let deletedTaskListIds = uniqueValues(arr(a["deletedTaskListIds"]) + arr(b["deletedTaskListIds"]))
+        let dropTaskLists = Set(deletedTaskListIds.map(stringKeyOf))
+        let taskLists = mergeItemList(arr(a["taskLists"]), arr(b["taskLists"])).filter { value in
+            !dropTaskLists.contains(idOf(obj(value)))
+        }
+
         let mergedItems = mergeItemList(arr(a["items"]), arr(b["items"])).filter { value in
-            !deletedSet.contains(idOf(obj(value)))
+            let item = obj(value)
+            if deletedSet.contains(idOf(item)) { return false }
+            if isTodo(item) {
+                let lid = itemListId(item)
+                if !lid.isEmpty && dropTaskLists.contains(lid) { return false }
+            }
+            return true
         }
         let items = alignOpenOrder(arr(a["items"]), arr(b["items"]), mergedItems)
 
@@ -146,6 +160,8 @@ public enum VaultMerge {
         out["exportedAt"] = .number(max(orNum(a, "exportedAt"), orNum(b, "exportedAt")))
         out["items"] = .array(items)
         out["deletedIds"] = .array(deletedIds)
+        out["taskLists"] = .array(taskLists)
+        out["deletedTaskListIds"] = .array(deletedTaskListIds)
         out["chats"] = .array(chats)
         out["deletedChatIds"] = .array(deletedChatIds)
         out["pins"] = .array(pinMerge.pins)
@@ -265,6 +281,8 @@ public enum VaultMerge {
         ]
 
         var out = doc
+        out["taskLists"] = .array(arr(doc["taskLists"]))
+        out["deletedTaskListIds"] = .array(arr(doc["deletedTaskListIds"]))
         out["watchlist"] = .array(slimWatch(arr(doc["watchlist"])))
         out["deletedWatchAt"] = .object(obj(doc["deletedWatchAt"]))
         out["deletedChatIds"] = .array(arr(doc["deletedChatIds"]))
@@ -277,20 +295,178 @@ public enum VaultMerge {
 
     // MARK: - Mutation Helpers (Tasks, Notes, Videos, Channels, Habits, Reads, Watchlist)
 
-    public static func addTask(_ docVal: JsonValue, text: String, nowMs: Int64 = currentEpochMs()) -> JsonValue {
+    public static func addTask(_ docVal: JsonValue, text: String, listId: String = "", nowMs: Int64 = currentEpochMs()) -> JsonValue {
         var doc = obj(docVal)
-        let item: JsonValue = .object([
+        var rawItem: [String: JsonValue] = [
             "id": .string(newId(nowMs: nowMs)),
             "kind": .string("todo"),
             "text": .string(text),
             "createdAt": .number(Double(nowMs)),
             "completedAt": .null,
             "updatedAt": .number(0),
-        ])
+        ]
+        if !listId.isEmpty {
+            rawItem["listId"] = .string(listId)
+        }
+        let item: JsonValue = .object(rawItem)
         var items = arr(doc["items"])
         items.insert(item, at: 0)
         doc["items"] = .array(items)
         return touchExported(.object(doc), nowMs: nowMs)
+    }
+
+    public static func addTaskList(_ docVal: JsonValue, name: String, nowMs: Int64 = currentEpochMs()) -> (doc: JsonValue, id: String) {
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return (docVal, "") }
+        let id = newId(nowMs: nowMs)
+        var doc = obj(docVal)
+        var lists = arr(doc["taskLists"])
+        lists.append(.object([
+            "id": .string(id),
+            "name": .string(trimmed),
+            "createdAt": .number(Double(nowMs)),
+            "updatedAt": .number(Double(nowMs)),
+            "order": .number(0),
+            "orderedAt": .number(0),
+        ]))
+        doc["taskLists"] = .array(lists)
+        return (touchExported(.object(doc), nowMs: nowMs), id)
+    }
+
+    public static func renameTaskList(_ docVal: JsonValue, id: String, name: String, nowMs: Int64 = currentEpochMs()) -> JsonValue {
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, !id.isEmpty else { return docVal }
+        var doc = obj(docVal)
+        let lists = arr(doc["taskLists"]).map { value -> JsonValue in
+            var item = obj(value)
+            if idOf(item) == id {
+                item["name"] = .string(trimmed)
+                item["updatedAt"] = .number(Double(nowMs))
+            }
+            return .object(item)
+        }
+        doc["taskLists"] = .array(lists)
+        return touchExported(.object(doc), nowMs: nowMs)
+    }
+
+    public static func deleteTaskList(_ docVal: JsonValue, id: String, nowMs: Int64 = currentEpochMs()) -> JsonValue {
+        guard !id.isEmpty else { return docVal }
+        var doc = obj(docVal)
+        doc["taskLists"] = .array(arr(doc["taskLists"]).filter { idOf(obj($0)) != id })
+        let deletedLists = uniqueValues(arr(doc["deletedTaskListIds"]) + [.string(id)])
+        doc["deletedTaskListIds"] = .array(deletedLists)
+        var removedItemIds: [JsonValue] = []
+        let keptItems = arr(doc["items"]).filter { value in
+            let item = obj(value)
+            if isTodo(item) && itemListId(item) == id {
+                let itemId = idOf(item)
+                if !itemId.isEmpty { removedItemIds.append(.string(itemId)) }
+                return false
+            }
+            return true
+        }
+        doc["items"] = .array(keptItems)
+        doc["deletedIds"] = .array(uniqueValues(arr(doc["deletedIds"]) + removedItemIds))
+        return touchExported(.object(doc), nowMs: nowMs)
+    }
+
+    public static func moveTaskToList(_ docVal: JsonValue, id: String, targetListId: String, nowMs: Int64 = currentEpochMs()) -> JsonValue {
+        var doc = obj(docVal)
+        let items = arr(doc["items"]).map { value -> JsonValue in
+            var item = obj(value)
+            if idOf(item) == id && isTodo(item) {
+                item["listId"] = .string(targetListId)
+                item["updatedAt"] = .number(Double(nowMs))
+                item["order"] = .number(0)
+                item["orderedAt"] = .number(0)
+            }
+            return .object(item)
+        }
+        doc["items"] = .array(items)
+        return touchExported(.object(doc), nowMs: nowMs)
+    }
+
+    public static func mergeSharedListDoc(_ prevVal: JsonValue?, _ incomingVal: JsonValue?, resourceId: String) -> JsonValue {
+        let prev = prevVal.map(obj) ?? [:]
+        let incoming = incomingVal.map(obj) ?? [:]
+        var prevList = obj(prev["list"])
+        var nextList = obj(incoming["list"])
+        if !prevList.isEmpty { prevList["id"] = .string(resourceId) }
+        if !nextList.isEmpty { nextList["id"] = .string(resourceId) }
+        var mergedList: [String: JsonValue]
+        if !prevList.isEmpty && !nextList.isEmpty {
+            mergedList = mergeItem(prevList, nextList)
+        } else if !prevList.isEmpty {
+            mergedList = prevList
+        } else if !nextList.isEmpty {
+            mergedList = nextList
+        } else {
+            mergedList = [
+                "id": .string(resourceId),
+                "name": .string("Untitled list"),
+                "createdAt": .number(0),
+                "updatedAt": .number(0),
+            ]
+        }
+        mergedList["id"] = .string(resourceId)
+
+        let deletedIds = uniqueValues(arr(prev["deletedIds"]) + arr(incoming["deletedIds"]))
+        let deletedSet = Set(deletedIds.map(stringKeyOf))
+
+        func normItems(_ raw: [JsonValue]) -> [JsonValue] {
+            raw.compactMap { val in
+                var item = obj(val)
+                let id = idOf(item)
+                guard !id.isEmpty else { return nil }
+                item["id"] = .string(id)
+                item["kind"] = .string("todo")
+                item["listId"] = .string(resourceId)
+                return .object(item)
+            }
+        }
+        let leftItems = normItems(arr(prev["items"]))
+        let rightItems = normItems(arr(incoming["items"]))
+        let mergedItems = mergeItemList(leftItems, rightItems).filter { !deletedSet.contains(idOf(obj($0))) }
+        let items = alignOpenOrder(leftItems, rightItems, mergedItems)
+        return roundStamps(.object([
+            "list": .object(mergedList),
+            "items": .array(items),
+            "deletedIds": .array(deletedIds),
+        ]))
+    }
+
+    public static func mergeSharedNoteDoc(_ prevVal: JsonValue?, _ incomingVal: JsonValue?, resourceId: String) -> JsonValue {
+        let prev = prevVal.map(obj) ?? [:]
+        let incoming = incomingVal.map(obj) ?? [:]
+        var prevNote = obj(prev["note"])
+        var nextNote = obj(incoming["note"])
+        if !prevNote.isEmpty {
+            prevNote["id"] = .string(resourceId)
+            prevNote["kind"] = .string("note")
+        }
+        if !nextNote.isEmpty {
+            nextNote["id"] = .string(resourceId)
+            nextNote["kind"] = .string("note")
+        }
+        var merged: [String: JsonValue]
+        if !prevNote.isEmpty && !nextNote.isEmpty {
+            merged = mergeItem(prevNote, nextNote)
+        } else if !prevNote.isEmpty {
+            merged = prevNote
+        } else if !nextNote.isEmpty {
+            merged = nextNote
+        } else {
+            merged = [
+                "id": .string(resourceId),
+                "kind": .string("note"),
+                "text": .string(""),
+                "createdAt": .number(0),
+                "updatedAt": .number(0),
+            ]
+        }
+        merged["id"] = .string(resourceId)
+        merged["kind"] = .string("note")
+        return roundStamps(.object(["note": .object(merged)]))
     }
 
     public static func toggleTask(_ docVal: JsonValue, id: String, nowMs: Int64 = currentEpochMs()) -> JsonValue {
@@ -771,6 +947,10 @@ public enum VaultMerge {
         isTodo(item) && !isDone(item)
     }
 
+    public static func itemListId(_ item: [String: JsonValue]) -> String {
+        item["listId"]?.stringValue ?? ""
+    }
+
     private static func taskRank(_ item: [String: JsonValue]) -> Double {
         let order = orNum(item, "order")
         return order != 0 ? order : orNum(item, "createdAt")
@@ -791,36 +971,46 @@ public enum VaultMerge {
         let leftIds = Set(idOrder(leftList))
         let rightIds = Set(idOrder(rightList))
 
-        var open: [[String: JsonValue]] = []
+        var groups: [String: [[String: JsonValue]]] = [:]
+        var groupKeys: [String] = []
         for value in merged {
             let item = obj(value)
-            if isOpenTodo(item) { open.append(item) }
-        }
-
-        var shared: [[String: JsonValue]] = []
-        var unseen: [[String: JsonValue]] = []
-        for item in open {
-            let id = idOf(item)
-            let onLeft = leftIds.contains(id)
-            let onRight = rightIds.contains(id)
-            if onLeft && onRight {
-                shared.append(item)
-            } else if onLeft != onRight {
-                unseen.append(item)
+            if isOpenTodo(item) {
+                let lid = itemListId(item)
+                if groups[lid] == nil {
+                    groupKeys.append(lid)
+                    groups[lid] = []
+                }
+                groups[lid]?.append(item)
             }
         }
 
         var updates: [String: Double] = [:]
-        if !shared.isEmpty && !unseen.isEmpty {
-            var maxShared = taskRank(shared[0])
-            for item in shared {
-                maxShared = max(maxShared, taskRank(item))
+        for lid in groupKeys {
+            guard let group = groups[lid] else { continue }
+            var shared: [[String: JsonValue]] = []
+            var unseen: [[String: JsonValue]] = []
+            for item in group {
+                let id = idOf(item)
+                let onLeft = leftIds.contains(id)
+                let onRight = rightIds.contains(id)
+                if onLeft && onRight {
+                    shared.append(item)
+                } else if onLeft != onRight {
+                    unseen.append(item)
+                }
             }
-            let need = stableSorted(
-                unseen.filter { !(orNum($0, "orderedAt") > 0) && taskRank($0) <= maxShared }
-            ) { orNum($0, "createdAt") < orNum($1, "createdAt") }
-            for (index, item) in need.enumerated() {
-                updates[idOf(item)] = maxShared + 1.0 + Double(index)
+            if !shared.isEmpty && !unseen.isEmpty {
+                var maxShared = taskRank(shared[0])
+                for item in shared {
+                    maxShared = max(maxShared, taskRank(item))
+                }
+                let need = stableSorted(
+                    unseen.filter { !(orNum($0, "orderedAt") > 0) && taskRank($0) <= maxShared }
+                ) { orNum($0, "createdAt") < orNum($1, "createdAt") }
+                for (index, item) in need.enumerated() {
+                    updates[idOf(item)] = maxShared + 1.0 + Double(index)
+                }
             }
         }
 

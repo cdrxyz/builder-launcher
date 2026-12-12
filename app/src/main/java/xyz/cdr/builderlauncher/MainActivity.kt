@@ -146,6 +146,7 @@ class MainActivity : ComponentActivity() {
                     clock = clock,
                     habits = habits,
                     backup = backup,
+                    shared = stores.shared,
                     homePresses = homePresses,
                     nowPlayingRequests = nowPlayingRequests,
                     nowPlayingKind = nowPlayingKind,

@@ -625,3 +625,41 @@ enum TimeFormatters {
         return sorted.map { names[$0] }.joined(separator: ", ")
     }
 }
+
+struct SharedMember: Identifiable, Equatable, Codable, Sendable {
+    var id: String { email }
+    let email: String
+    let status: String
+    let createdAt: String
+}
+
+struct PendingShareInvite: Identifiable, Equatable, Codable, Sendable {
+    var id: String { shareId }
+    let shareId: String
+    let resourceId: String
+    let kind: String
+    let title: String
+    let ownerEmail: String
+    let createdAt: String
+}
+
+struct SharedResourceItem: Identifiable, Equatable, Sendable {
+    let id: String
+    let kind: String
+    let title: String
+    let ownerEmail: String
+    let isOwner: Bool
+    let revision: Int
+    let updatedAt: String
+    let members: [SharedMember]
+    let document: JsonValue?
+}
+
+struct TaskListTabItem: Identifiable, Equatable, Sendable {
+    let id: String
+    let name: String
+    let isOwner: Bool
+    let shared: Bool
+    let ownerEmail: String
+    let members: [SharedMember]
+}

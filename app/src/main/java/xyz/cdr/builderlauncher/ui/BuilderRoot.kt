@@ -78,11 +78,15 @@ import xyz.cdr.builderlauncher.data.Chats
 import xyz.cdr.builderlauncher.data.HabitScheduler
 import xyz.cdr.builderlauncher.data.HabitStore
 import xyz.cdr.builderlauncher.data.Habits
+import xyz.cdr.builderlauncher.data.AtomicFileWrite
 import xyz.cdr.builderlauncher.data.HomeTodos
+import xyz.cdr.builderlauncher.data.LocalItem
 import xyz.cdr.builderlauncher.data.LocalLists
 import xyz.cdr.builderlauncher.data.Notes
 import xyz.cdr.builderlauncher.data.PinnedApps
 import xyz.cdr.builderlauncher.data.SettingsRepository
+import xyz.cdr.builderlauncher.data.SharedStore
+import xyz.cdr.builderlauncher.data.SharesSnapshot
 import xyz.cdr.builderlauncher.home.BackPress
 import xyz.cdr.builderlauncher.home.BackResult
 import xyz.cdr.builderlauncher.hub.HubAppSelection
@@ -145,6 +149,7 @@ fun BuilderRoot(
     clock: ClockStore,
     habits: HabitStore,
     backup: BackupService,
+    shared: SharedStore? = null,
     homePresses: StateFlow<Int> = MutableStateFlow(0),
     nowPlayingRequests: StateFlow<Int> = MutableStateFlow(0),
     nowPlayingKind: StateFlow<MediaKind?> = MutableStateFlow(null),
@@ -155,6 +160,13 @@ fun BuilderRoot(
     val settings by settingsRepo.settings.collectAsState()
     val hub by HubStore.items.collectAsState()
     val local by lists.items.collectAsState()
+    val taskLists by lists.taskLists.collectAsState()
+    val emptyShares = remember { MutableStateFlow(SharesSnapshot()) }
+    val sharesState by (shared?.state ?: emptyShares).collectAsState()
+    var activeTaskListId by remember { mutableStateOf(HomeTodos.PRIORITIES_LIST_ID) }
+    var noteSettingsTargetId by remember { mutableStateOf<String?>(null) }
+    var shareStatus by remember { mutableStateOf("") }
+    var shareBusy by remember { mutableStateOf(false) }
     val chatThreads by chats.threads.collectAsState()
     val forecast by weather.current.collectAsState()
     val weatherForecast by weather.forecast.collectAsState()
@@ -213,11 +225,24 @@ fun BuilderRoot(
     var noteStored by remember { mutableStateOf<String?>(null) }
     var noteFromList by remember { mutableStateOf(false) }
 
+    val scope = rememberCoroutineScope()
+
     fun persistOpenNote() {
         val write = Notes.leave(noteId, noteDraft) ?: return
         if (write.text == noteStored && noteId != null) return
         val id = write.id
-        if (id == null) noteId = lists.add("note", write.text) else lists.update(id, write.text)
+        if (id == null) {
+            noteId = lists.add("note", write.text)
+        } else if (shared?.isCollaboratorNote(id) == true) {
+            shared.updateCollaboratorNote(id, write.text)
+            scope.launch(Dispatchers.IO) { backup.pushDirtySharesBestEffort() }
+        } else {
+            lists.update(id, write.text)
+            if (shared?.isOwnedShared(id) == true) {
+                shared.markDirty(id)
+                scope.launch(Dispatchers.IO) { backup.pushDirtySharesBestEffort() }
+            }
+        }
         noteStored = write.text
     }
     var replyKey by remember { mutableStateOf<String?>(null) }
@@ -254,12 +279,81 @@ fun BuilderRoot(
     var editingHabitId by remember { mutableStateOf<String?>(null) }
     var wipeBarOnHome by remember { mutableStateOf(false) }
     val pinPkgs by pins.packages.collectAsState()
-    val scope = rememberCoroutineScope()
     val todoAnim = remember(lists) { TodoCompleteAnimator(scope, lists) }
     val pendingComplete = todoAnim.pendingComplete
     val leavingComplete = todoAnim.leavingComplete
     val enteringComplete = todoAnim.enteringComplete
-    fun toggleTodoAnimated(id: String) = todoAnim.toggle(local, id)
+    fun pushSharedAsync() {
+        scope.launch(Dispatchers.IO) { backup.pushDirtySharesBestEffort() }
+    }
+    fun toggleTodoAnimated(id: String) {
+        val collabList = sharesState.resources.firstOrNull { res ->
+            res.kind == "list" && !res.isOwner && res.document?.items?.any { it.id == id } == true
+        }
+        if (collabList != null && shared != null) {
+            todoAnim.toggle(
+                local = collabList.document?.items.orEmpty(),
+                id = id,
+                onCommitToggle = { itemId ->
+                    shared.toggleCollaboratorTask(collabList.id, itemId)
+                    pushSharedAsync()
+                },
+            )
+            return
+        }
+        val target = local.firstOrNull { it.id == id }
+        val lid = target?.listId.orEmpty()
+        todoAnim.toggle(local, id, listId = lid)
+        if (lid.isNotEmpty() && shared?.isOwnedShared(lid) == true) {
+            shared.markDirty(lid)
+            pushSharedAsync()
+        }
+    }
+    fun moveTodoBetweenLists(taskId: String, targetListId: String) {
+        val now = System.currentTimeMillis()
+        val sourceCollab = sharesState.resources.firstOrNull { res ->
+            res.kind == "list" && !res.isOwner && res.document?.items?.any { it.id == taskId } == true
+        }
+        val destCollab = sharesState.resources.firstOrNull { res ->
+            res.kind == "list" && !res.isOwner && res.id == targetListId
+        }
+        val task = sourceCollab?.document?.items?.firstOrNull { it.id == taskId }
+            ?: local.firstOrNull { it.id == taskId && it.kind.equals("todo", ignoreCase = true) }
+            ?: return
+        val sourceListId = sourceCollab?.id ?: task.listId
+        if (sourceListId == targetListId) return
+        val sourceOwnedShared = sourceListId.isNotEmpty() && shared?.isOwnedShared(sourceListId) == true
+        val destOwnedShared = targetListId.isNotEmpty() && shared?.isOwnedShared(targetListId) == true
+        val crossesShared = sourceCollab != null || destCollab != null || sourceOwnedShared || destOwnedShared
+        if (!crossesShared) {
+            lists.moveToList(taskId, targetListId, now)
+            return
+        }
+        val movedCopy = LocalItem(
+            id = AtomicFileWrite.newId(),
+            kind = "todo",
+            text = task.text,
+            createdAt = task.createdAt,
+            completedAt = task.completedAt,
+            updatedAt = now,
+            order = 0L,
+            orderedAt = 0L,
+            listId = targetListId,
+        )
+        if (destCollab != null && shared != null) {
+            shared.addCollaboratorTaskItem(destCollab.id, movedCopy)
+        } else {
+            lists.addItem(movedCopy)
+            if (destOwnedShared) shared?.markDirty(targetListId)
+        }
+        if (sourceCollab != null && shared != null) {
+            shared.removeCollaboratorTask(sourceCollab.id, taskId)
+        } else {
+            lists.remove(taskId)
+            if (sourceOwnedShared) shared?.recordOwnedListDelete(sourceListId, taskId)
+        }
+        pushSharedAsync()
+    }
     val ctx = LocalContext.current
     val usageStore = remember { UsageStore(ctx) }
     val usageReader = remember { UsageReader(ctx) }
@@ -897,8 +991,36 @@ fun BuilderRoot(
             val text = if (trimmed.startsWith(HomeTodos.TASK_PREFIX)) trimmed.drop(1).trim() else trimmed
             val editId = editingTodoId
             if (editId != null) {
-                lists.update(editId, text)
+                val collabList = sharesState.resources.firstOrNull { res ->
+                    res.kind == "list" && !res.isOwner && res.document?.items?.any { it.id == editId } == true
+                }
+                if (collabList != null && shared != null) {
+                    shared.updateCollaboratorTask(collabList.id, editId, text)
+                    pushSharedAsync()
+                } else {
+                    val existing = local.firstOrNull { it.id == editId }
+                    lists.update(editId, text)
+                    val lid = existing?.listId.orEmpty()
+                    if (lid.isNotEmpty() && shared?.isOwnedShared(lid) == true) {
+                        shared.markDirty(lid)
+                        pushSharedAsync()
+                    }
+                }
                 editingTodoId = null
+                taskMode()
+                return
+            }
+            if (activeTaskListId.isNotEmpty()) {
+                if (shared?.isCollaboratorList(activeTaskListId) == true) {
+                    shared.addCollaboratorTask(activeTaskListId, text)
+                    pushSharedAsync()
+                } else {
+                    lists.add("todo", text, activeTaskListId)
+                    if (shared?.isOwnedShared(activeTaskListId) == true) {
+                        shared.markDirty(activeTaskListId)
+                        pushSharedAsync()
+                    }
+                }
                 taskMode()
                 return
             }
@@ -1304,6 +1426,14 @@ fun BuilderRoot(
             Page.Todos -> TodosPageScreen(
                 local = local,
                 lists = lists,
+                taskLists = taskLists,
+                sharedLists = sharesState.resources.filter { it.kind == "list" },
+                ownedShareMetaById = sharesState.resources.filter { it.kind == "list" && it.isOwner }.associateBy { it.id },
+                invites = sharesState.invites.filter { it.kind == "list" },
+                activeListId = activeTaskListId,
+                signedIn = settings.accountToken.isNotBlank(),
+                shareStatus = shareStatus,
+                shareBusy = shareBusy,
                 pendingComplete = pendingComplete,
                 leavingComplete = leavingComplete,
                 enteringComplete = enteringComplete,
@@ -1311,6 +1441,107 @@ fun BuilderRoot(
                 prompt = prompt,
                 input = input,
                 hardware = hardware,
+                onSelectList = {
+                    activeTaskListId = it
+                    editingTodoId = null
+                    shareStatus = ""
+                },
+                onCreateList = { name ->
+                    val newId = lists.addTaskList(name)
+                    if (newId.isNotEmpty()) activeTaskListId = newId
+                },
+                onRenameList = { id, name ->
+                    lists.renameTaskList(id, name)
+                    if (shared?.isOwnedShared(id) == true) {
+                        shared.markDirty(id)
+                        pushSharedAsync()
+                    }
+                    shareStatus = "Saved."
+                },
+                onDeleteList = { id ->
+                    lists.removeTaskList(id)
+                    scope.launch(Dispatchers.IO) { backup.deleteSharedResourceBestEffort(id) }
+                    if (activeTaskListId == id) activeTaskListId = HomeTodos.PRIORITIES_LIST_ID
+                },
+                onInviteList = { listId, email ->
+                    scope.launch {
+                        shareBusy = true
+                        shareStatus = ""
+                        shareStatus = runCatching {
+                            withContext(Dispatchers.IO) { backup.inviteShare("list", listId, email) }
+                            "Invited $email."
+                        }.getOrElse { it.message ?: "Invite failed." }
+                        shareBusy = false
+                    }
+                },
+                onRevokeList = { listId, email ->
+                    scope.launch {
+                        shareBusy = true
+                        shareStatus = ""
+                        shareStatus = runCatching {
+                            withContext(Dispatchers.IO) { backup.revokeShareMember(listId, email) }
+                            "Removed $email."
+                        }.getOrElse { it.message ?: "Remove failed." }
+                        shareBusy = false
+                    }
+                },
+                onLeaveList = { listId ->
+                    scope.launch {
+                        shareBusy = true
+                        val err = runCatching {
+                            withContext(Dispatchers.IO) { backup.leaveSharedResource(listId) }
+                            if (activeTaskListId == listId) activeTaskListId = HomeTodos.PRIORITIES_LIST_ID
+                            ""
+                        }.getOrElse { it.message ?: "Leave failed." }
+                        shareStatus = err
+                        shareBusy = false
+                    }
+                },
+                onAcceptInvite = { inv ->
+                    scope.launch {
+                        runCatching {
+                            withContext(Dispatchers.IO) { backup.acceptShareInvite(inv) }
+                            if (inv.kind == "list") activeTaskListId = inv.resourceId
+                        }.onFailure { Toast.makeText(ctx, it.message ?: "Accept failed", Toast.LENGTH_SHORT).show() }
+                    }
+                },
+                onDeclineInvite = { inv ->
+                    scope.launch {
+                        runCatching {
+                            withContext(Dispatchers.IO) { backup.declineShareInvite(inv) }
+                        }.onFailure { Toast.makeText(ctx, it.message ?: "Decline failed", Toast.LENGTH_SHORT).show() }
+                    }
+                },
+                onMoveTodoToList = { taskId, targetListId -> moveTodoBetweenLists(taskId, targetListId) },
+                onMoveOpen = { from, to ->
+                    if (activeTaskListId.isNotEmpty() && shared?.isCollaboratorList(activeTaskListId) == true) {
+                        shared.moveCollaboratorOpen(activeTaskListId, from, to)
+                        pushSharedAsync()
+                    } else {
+                        lists.moveOpen(from, to, listId = activeTaskListId)
+                        if (activeTaskListId.isNotEmpty() && shared?.isOwnedShared(activeTaskListId) == true) {
+                            shared.markDirty(activeTaskListId)
+                            pushSharedAsync()
+                        }
+                    }
+                },
+                onDeleteTodo = { id ->
+                    val collabList = sharesState.resources.firstOrNull { res ->
+                        res.kind == "list" && !res.isOwner && res.document?.items?.any { it.id == id } == true
+                    }
+                    if (collabList != null && shared != null) {
+                        shared.removeCollaboratorTask(collabList.id, id)
+                        pushSharedAsync()
+                    } else {
+                        val existing = local.firstOrNull { it.id == id }
+                        lists.remove(id)
+                        val lid = existing?.listId.orEmpty()
+                        if (lid.isNotEmpty() && shared?.isOwnedShared(lid) == true) {
+                            shared.recordOwnedListDelete(lid, id)
+                            pushSharedAsync()
+                        }
+                    }
+                },
                 onBack = { openHomeDefault() },
                 onCopyTodos = { copyText("todos", it) },
                 onToggleTodo = { toggleTodoAnimated(it) },
@@ -1327,15 +1558,87 @@ fun BuilderRoot(
             )
             Page.Notes -> NotesListScreen(
                 local = local,
+                sharedNotes = shared?.collaboratorNotes().orEmpty(),
+                shareMetaById = sharesState.resources.filter { it.kind == "note" }.associateBy { it.id },
+                invites = sharesState.invites.filter { it.kind == "note" },
+                initialSettingsNoteId = noteSettingsTargetId,
+                signedIn = settings.accountToken.isNotBlank(),
+                shareStatus = shareStatus,
+                shareBusy = shareBusy,
+                onClearInitialSettings = {
+                    noteSettingsTargetId = null
+                    shareStatus = ""
+                },
+                onInviteNote = { nid, email ->
+                    scope.launch {
+                        shareBusy = true
+                        shareStatus = ""
+                        shareStatus = runCatching {
+                            withContext(Dispatchers.IO) { backup.inviteShare("note", nid, email) }
+                            "Invited $email."
+                        }.getOrElse { it.message ?: "Invite failed." }
+                        shareBusy = false
+                    }
+                },
+                onRevokeNote = { nid, email ->
+                    scope.launch {
+                        shareBusy = true
+                        shareStatus = ""
+                        shareStatus = runCatching {
+                            withContext(Dispatchers.IO) { backup.revokeShareMember(nid, email) }
+                            "Removed $email."
+                        }.getOrElse { it.message ?: "Remove failed." }
+                        shareBusy = false
+                    }
+                },
+                onLeaveNote = { nid ->
+                    scope.launch {
+                        shareBusy = true
+                        val err = runCatching {
+                            withContext(Dispatchers.IO) { backup.leaveSharedResource(nid) }
+                            ""
+                        }.getOrElse { it.message ?: "Leave failed." }
+                        shareStatus = err
+                        shareBusy = false
+                    }
+                },
+                onAcceptInvite = { inv ->
+                    scope.launch {
+                        runCatching {
+                            withContext(Dispatchers.IO) { backup.acceptShareInvite(inv) }
+                        }.onFailure { Toast.makeText(ctx, it.message ?: "Accept failed", Toast.LENGTH_SHORT).show() }
+                    }
+                },
+                onDeclineInvite = { inv ->
+                    scope.launch {
+                        runCatching {
+                            withContext(Dispatchers.IO) { backup.declineShareInvite(inv) }
+                        }.onFailure { Toast.makeText(ctx, it.message ?: "Decline failed", Toast.LENGTH_SHORT).show() }
+                    }
+                },
                 onBack = { page = Page.Home },
                 onOpenNote = { openNoteEditor(it.id, it.text, fromList = true) },
-                onDeleteNote = { lists.remove(it) },
+                onDeleteNote = { id ->
+                    lists.remove(id)
+                    if (shared?.isOwnedShared(id) == true) {
+                        scope.launch(Dispatchers.IO) { backup.deleteSharedResourceBestEffort(id) }
+                    }
+                },
             )
             Page.NoteEditor -> NoteEditorScreen(
                 noteDraft = noteDraft,
                 onDraftChange = { noteDraft = it },
                 onSaveAndClose = { saveAndCloseNote() },
                 onCopy = { copyText("note", noteDraft) },
+                onOpenSettings = {
+                    persistOpenNote()
+                    val currentId = noteId
+                    if (currentId != null) {
+                        noteSettingsTargetId = currentId
+                        shareStatus = ""
+                        page = Page.Notes
+                    }
+                },
             )
             Page.Chat -> ChatPageScreen(
                 provider = settings.provider,

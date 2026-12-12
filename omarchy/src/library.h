@@ -29,7 +29,12 @@ bool signupCodeOpens(const QString &code);
 QString sanitizeArticleCacheId(const QString &articleId);
 QString formatPlaybackSeconds(qint64 seconds);
 
-QJsonObject addTask(QJsonObject doc, const QString &text, qint64 now);
+QJsonObject addTask(QJsonObject doc, const QString &text, qint64 now, const QString &listId = {});
+QJsonObject addTaskList(QJsonObject doc, const QString &name, qint64 now, QString *idOut = nullptr);
+QJsonObject renameTaskList(QJsonObject doc, const QString &id, const QString &name, qint64 now);
+QJsonObject deleteTaskList(QJsonObject doc, const QString &id, qint64 now);
+QJsonObject moveTaskToList(QJsonObject doc, const QString &id, const QString &targetListId, qint64 now);
+QVector<QJsonObject> orderedTaskLists(const QJsonObject &doc);
 QJsonObject toggleTask(QJsonObject doc, const QString &id, qint64 now);
 // Ctrl+Z restores an older snapshot. A check that already synced wins that merge
 // because its completion time is newer than the snapshot. Stamp the restored
@@ -38,6 +43,7 @@ QJsonObject stampUndo(const QJsonObject &current, QJsonObject restored, qint64 n
 QJsonObject updateItemText(QJsonObject doc, const QString &id, const QString &text, qint64 now);
 QJsonObject deleteItem(QJsonObject doc, const QString &id, qint64 now);
 QJsonObject moveOpenTask(QJsonObject doc, int from, int to, qint64 now);
+QJsonObject moveOpenTaskInList(QJsonObject doc, const QString &listId, int from, int to, qint64 now);
 QJsonObject moveNotes(QJsonObject doc, int from, int to, qint64 now);
 QJsonObject moveWatch(QJsonObject doc, int from, int to, qint64 now);
 QJsonObject addTicker(QJsonObject doc, const QString &symbol, const QString &name, const QString &exchange, qint64 now);
@@ -45,6 +51,8 @@ QJsonObject addNote(QJsonObject doc, const QString &title, qint64 now);
 
 QVector<QJsonObject> openTodos(const QJsonObject &doc);
 QVector<QJsonObject> doneTodos(const QJsonObject &doc);
+QVector<QJsonObject> openTodosInList(const QJsonObject &doc, const QString &listId);
+QVector<QJsonObject> doneTodosInList(const QJsonObject &doc, const QString &listId);
 
 // A checked task stays in the open list through a pause, then a slow leave.
 // Clicking it again during either phase restores it. The check is stored
@@ -74,6 +82,8 @@ TaskSettleMap advanceTaskSettle(TaskSettleMap settling, qint64 now);
 // Done tasks that are still settling stay where they were checked.
 QVector<QJsonObject> displayOpenTodos(const QJsonObject &doc, const TaskSettleMap &settling);
 QVector<QJsonObject> displayDoneTodos(const QJsonObject &doc, const TaskSettleMap &settling);
+QVector<QJsonObject> displayOpenTodosInList(const QJsonObject &doc, const QString &listId, const TaskSettleMap &settling);
+QVector<QJsonObject> displayDoneTodosInList(const QJsonObject &doc, const QString &listId, const TaskSettleMap &settling);
 
 QVector<QJsonObject> notesOf(const QJsonObject &doc);
 QString noteTitle(const QString &text);

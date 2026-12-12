@@ -221,10 +221,10 @@ struct HomeView: View {
     }
 
     private var openTasksPreview: some View {
-        let open = store.openTasks
+        let open = store.prioritiesOpenTasks
         return VStack(alignment: .leading, spacing: 10) {
             HStack {
-                Text("Tasks")
+                Text("Priorities")
                     .font(theme.font(13, weight: .semibold))
                     .foregroundStyle(theme.muted)
                     .textCase(.uppercase)

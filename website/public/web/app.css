@@ -2582,3 +2582,113 @@ form.settings select:focus-visible,
 		animation: none !important;
 	}
 }
+
+/* Multiple task lists, task moving, and collaborative sharing */
+.task-list-bar {
+	display: flex;
+	gap: 0.45rem;
+	overflow-x: auto;
+	padding: 0.25rem 0 0.65rem;
+	margin-bottom: 0.35rem;
+	scrollbar-width: none;
+}
+
+.task-list-bar::-webkit-scrollbar {
+	display: none;
+}
+
+.task-list-pill {
+	flex: 0 0 auto;
+	white-space: nowrap;
+	padding: 0.32rem 0.72rem;
+	font-size: 0.85rem;
+}
+
+.task-list-meta {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 0.75rem;
+	padding: 0.2rem 0 0.6rem;
+	border-bottom: 1px solid var(--line);
+	margin-bottom: 0.5rem;
+}
+
+.invite-banner {
+	display: flex;
+	flex-direction: column;
+	gap: 0.5rem;
+	padding: 0.65rem 0.75rem;
+	margin-bottom: 0.75rem;
+	border: 1px solid var(--accent);
+	border-radius: var(--radius-card, 8px);
+	background: var(--surface, transparent);
+}
+
+.invite-row {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 0.75rem;
+	flex-wrap: wrap;
+}
+
+.move-picker {
+	display: flex;
+	align-items: center;
+	flex-wrap: wrap;
+	gap: 0.4rem;
+	padding: 0.4rem 0.6rem;
+	margin: -0.15rem 0 0.5rem;
+	border: 1px solid var(--line);
+	border-radius: var(--radius-card, 8px);
+	background: var(--surface, transparent);
+}
+
+.share-panel {
+	display: flex;
+	flex-direction: column;
+	gap: 0.65rem;
+	margin-top: 0.75rem;
+}
+
+.share-invite-form {
+	display: flex;
+	align-items: center;
+	gap: 0.5rem;
+}
+
+.share-invite-form input {
+	flex: 1 1 auto;
+	min-width: 0;
+}
+
+.share-members {
+	display: flex;
+	flex-direction: column;
+	gap: 0.45rem;
+}
+
+.share-member-row {
+	display: flex;
+	align-items: center;
+	gap: 0.5rem;
+	padding: 0.35rem 0;
+	border-bottom: 1px solid var(--line);
+}
+
+.share-member-row .body {
+	flex: 1 1 auto;
+	min-width: 0;
+	overflow: hidden;
+	text-overflow: ellipsis;
+}
+
+.share-badge {
+	font-size: 0.75rem;
+	color: var(--muted);
+	border: 1px solid var(--line);
+	border-radius: 99px;
+	padding: 0.1rem 0.48rem;
+	text-transform: lowercase;
+}

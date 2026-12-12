@@ -32,7 +32,13 @@ import {
 	recentDayStarts,
 	scheduleLabel,
 } from './habits.js';
-import { displayDoneTodos, displayOpenTodos, openTodos } from './items.js';
+import {
+	PRIORITIES_LIST_ID,
+	PRIORITIES_LIST_NAME,
+	displayDoneTodos,
+	displayOpenTodos,
+	openTodos,
+} from './items.js';
 
 export function taskCheckButton(done, onClick) {
 	const el = document.createElement('button');
@@ -61,7 +67,7 @@ export function buildTaskMoveButtons(id, index, count, onMoveTodo) {
 	return box;
 }
 
-export function attachTaskDrag(row, id, { getItems, onMoveTodo, setSuppressEdit }) {
+export function attachTaskDrag(row, id, { getItems, listId = null, onMoveTodo, setSuppressEdit }) {
 	let timer = 0;
 	let pointerId = null;
 	let startY = 0;
@@ -79,11 +85,11 @@ export function attachTaskDrag(row, id, { getItems, onMoveTodo, setSuppressEdit 
 	};
 	row.addEventListener('pointerdown', (event) => {
 		if (event.button != null && event.button !== 0) return;
-		if (event.target.closest('.task-check, .task-move')) return;
+		if (event.target.closest('.task-check, .task-move, .task-list-move-btn, .move-picker')) return;
 		pointerId = event.pointerId;
 		startY = event.clientY;
 		startX = event.clientX;
-		origin = openTodos(getItems()).findIndex((item) => item.id === id);
+		origin = openTodos(getItems(), listId).findIndex((item) => item.id === id);
 		lastTo = origin;
 		dragging = false;
 		clear();
@@ -117,7 +123,7 @@ export function attachTaskDrag(row, id, { getItems, onMoveTodo, setSuppressEdit 
 			}
 			event.preventDefault();
 			row.style.transform = `translateY(${dy}px)`;
-			const count = openTodos(getItems()).length;
+			const count = openTodos(getItems(), listId).length;
 			const shift = rowH > 1 ? Math.round(dy / rowH) : 0;
 			lastTo = Math.max(0, Math.min(count - 1, origin + shift));
 		},
@@ -188,25 +194,362 @@ export function buildTodoRow(item, done, details, {
 	return row;
 }
 
+export function buildInvitesBanner({ invites = [], kindLabel = 'item', onAcceptInvite, onDeclineInvite }) {
+	if (!invites.length) return null;
+	const box = document.createElement('div');
+	box.className = 'invite-banner';
+	box.append(section('pending invites'));
+	for (const inv of invites) {
+		const row = document.createElement('div');
+		row.className = 'invite-row';
+		const copy = document.createElement('div');
+		copy.className = 'copy';
+		const head = document.createElement('div');
+		head.className = 'body';
+		head.textContent = inv.title || `Shared ${kindLabel}`;
+		const sub = document.createElement('div');
+		sub.className = 'sub';
+		sub.textContent = `${inv.ownerEmail} invited you to this ${kindLabel}`;
+		copy.append(head, sub);
+		const actions = document.createElement('div');
+		actions.className = 'actions';
+		actions.append(
+			button('accept', () => onAcceptInvite?.(inv), 'primary'),
+			button('decline', () => onDeclineInvite?.(inv), 'ghost'),
+		);
+		row.append(copy, actions);
+		box.append(row);
+	}
+	return box;
+}
+
+export function buildSharingPanel({
+	kindLabel = 'list',
+	signedIn = false,
+	isOwner = true,
+	ownerEmail = '',
+	members = [],
+	status = '',
+	busy = false,
+	onInviteEmail,
+	onRevokeEmail,
+	onLeave,
+}) {
+	const box = document.createElement('div');
+	box.className = 'share-panel';
+	box.append(section('sharing'));
+	if (!signedIn) {
+		const hint = document.createElement('p');
+		hint.className = 'hint';
+		hint.textContent = `Sign in to share this ${kindLabel} by email.`;
+		box.append(hint);
+		return box;
+	}
+	if (!isOwner) {
+		const hint = document.createElement('p');
+		hint.className = 'hint';
+		hint.textContent = ownerEmail ? `Shared by ${ownerEmail}. You can edit.` : `Shared ${kindLabel}. You can edit.`;
+		box.append(hint);
+		if (members.length) {
+			const list = document.createElement('div');
+			list.className = 'share-members';
+			for (const member of members) {
+				const row = document.createElement('div');
+				row.className = 'share-member-row';
+				const emailEl = document.createElement('span');
+				emailEl.className = 'body';
+				emailEl.textContent = member.email;
+				const badge = document.createElement('span');
+				badge.className = 'share-badge';
+				badge.textContent = member.status;
+				row.append(emailEl, badge);
+				list.append(row);
+			}
+			box.append(list);
+		}
+		const actions = document.createElement('div');
+		actions.className = 'actions';
+		const leaveBtn = button(`leave ${kindLabel}`, () => onLeave?.(), 'ghost danger');
+		leaveBtn.disabled = busy;
+		actions.append(leaveBtn);
+		box.append(actions);
+		if (status) {
+			const msg = document.createElement('p');
+			msg.className = 'hint';
+			msg.textContent = status;
+			box.append(msg);
+		}
+		return box;
+	}
+
+	const form = document.createElement('form');
+	form.className = 'share-invite-form';
+	const input = document.createElement('input');
+	input.type = 'email';
+	input.className = 'habit-name-input';
+	input.placeholder = 'collaborator@email.com';
+	input.autocomplete = 'off';
+	input.required = true;
+	const inviteBtn = button(busy ? 'sending…' : 'invite', null, 'primary');
+	inviteBtn.type = 'submit';
+	inviteBtn.disabled = busy;
+	form.addEventListener('submit', (event) => {
+		event.preventDefault();
+		const email = input.value.trim();
+		if (!email || busy) return;
+		onInviteEmail?.(email);
+		input.value = '';
+	});
+	form.append(input, inviteBtn);
+	box.append(form);
+
+	if (status) {
+		const msg = document.createElement('p');
+		msg.className = 'hint';
+		msg.textContent = status;
+		box.append(msg);
+	}
+
+	if (members.length) {
+		const list = document.createElement('div');
+		list.className = 'share-members';
+		for (const member of members) {
+			const row = document.createElement('div');
+			row.className = 'share-member-row';
+			const emailEl = document.createElement('span');
+			emailEl.className = 'body';
+			emailEl.textContent = member.email;
+			const badge = document.createElement('span');
+			badge.className = 'share-badge';
+			badge.textContent = member.status;
+			const removeBtn = button('remove', () => onRevokeEmail?.(member.email), 'ghost danger');
+			removeBtn.disabled = busy;
+			row.append(emailEl, badge, removeBtn);
+			list.append(row);
+		}
+		box.append(list);
+	} else {
+		const hint = document.createElement('p');
+		hint.className = 'hint';
+		hint.textContent = `Not shared yet. Invited users must accept before they can view or edit this ${kindLabel}.`;
+		box.append(hint);
+	}
+	return box;
+}
+
+export function buildTaskListSettingsScreen({
+	list,
+	signedIn = false,
+	shareStatus = '',
+	shareBusy = false,
+	onClose,
+	onRenameList,
+	onDeleteList,
+	onInviteEmail,
+	onRevokeEmail,
+	onLeaveList,
+}) {
+	const panel = document.createElement('div');
+	panel.className = 'habit-detail';
+	if (!list) {
+		panel.append(empty('List not found.'));
+		return panel;
+	}
+	const head = document.createElement('div');
+	head.className = 'habit-detail-head';
+	const back = button('<', () => onClose?.(), 'ghost');
+	back.setAttribute('aria-label', 'back to tasks');
+	const heading = document.createElement('span');
+	heading.className = 'habit-detail-title';
+	heading.textContent = list.name;
+	head.append(back, heading);
+	panel.append(head);
+
+	const body = document.createElement('div');
+	body.className = 'habit-detail-body';
+
+	if (list.isOwner) {
+		body.append(section('list name'));
+		const row = document.createElement('div');
+		row.className = 'share-invite-form';
+		const nameInput = document.createElement('input');
+		nameInput.type = 'text';
+		nameInput.className = 'habit-name-input';
+		nameInput.value = list.name;
+		nameInput.placeholder = 'list name';
+		nameInput.autocomplete = 'off';
+		const saveBtn = button('save', () => {
+			const trimmed = nameInput.value.trim();
+			if (!trimmed) return;
+			onRenameList?.(list.id, trimmed);
+		}, 'primary');
+		row.append(nameInput, saveBtn);
+		body.append(row);
+	} else {
+		body.append(section('list'));
+		const nameEl = document.createElement('p');
+		nameEl.className = 'body';
+		nameEl.textContent = list.name;
+		body.append(nameEl);
+	}
+
+	body.append(
+		buildSharingPanel({
+			kindLabel: 'list',
+			signedIn,
+			isOwner: list.isOwner !== false,
+			ownerEmail: list.ownerEmail || '',
+			members: list.members || [],
+			status: shareStatus,
+			busy: shareBusy,
+			onInviteEmail: (email) => onInviteEmail?.(list.id, email),
+			onRevokeEmail: (email) => onRevokeEmail?.(list.id, email),
+			onLeave: () => onLeaveList?.(list.id),
+		}),
+	);
+
+	if (list.isOwner) {
+		const actions = document.createElement('div');
+		actions.className = 'actions habit-detail-actions';
+		actions.append(button('delete list', () => onDeleteList?.(list.id), 'ghost danger'));
+		body.append(actions);
+	}
+
+	panel.append(body);
+	return panel;
+}
+
 export function buildTasksScreen({
 	items = [],
 	getItems,
+	taskLists = [],
+	activeListId = PRIORITIES_LIST_ID,
+	listSettingsId = null,
+	movingTodoId = null,
+	invites = [],
+	signedIn = false,
+	shareStatus = '',
+	shareBusy = false,
 	pendingComplete,
 	leavingComplete,
 	enteringComplete,
 	editTodoId = null,
 	getSuppressEdit,
 	setSuppressEdit,
+	onSelectList,
+	onCreateList,
+	onOpenListSettings,
+	onCloseListSettings,
+	onRenameList,
+	onDeleteList,
+	onInviteListEmail,
+	onRevokeListEmail,
+	onLeaveList,
+	onAcceptInvite,
+	onDeclineInvite,
+	onToggleMovePicker,
+	onMoveTodoToList,
 	onToggleTodo,
 	onBeginEditTodo,
 	onMoveTodo,
 	onRemoveItem,
 }) {
+	if (listSettingsId) {
+		const target = taskLists.find((l) => l.id === listSettingsId) || null;
+		return buildTaskListSettingsScreen({
+			list: target,
+			signedIn,
+			shareStatus,
+			shareBusy,
+			onClose: onCloseListSettings,
+			onRenameList,
+			onDeleteList,
+			onInviteEmail: onInviteListEmail,
+			onRevokeEmail: onRevokeListEmail,
+			onLeaveList,
+		});
+	}
+
 	const wrap = document.createElement('div');
-	const open = displayOpenTodos(items, pendingComplete);
-	const done = displayDoneTodos(items, pendingComplete);
+
+	const inviteBanner = buildInvitesBanner({
+		invites,
+		kindLabel: 'list',
+		onAcceptInvite,
+		onDeclineInvite,
+	});
+	if (inviteBanner) wrap.append(inviteBanner);
+
+	// Task list switcher bar
+	const listBar = document.createElement('div');
+	listBar.className = 'task-list-bar';
+	const allDestinations = [
+		{ id: PRIORITIES_LIST_ID, name: PRIORITIES_LIST_NAME, isOwner: true, shared: false },
+		...taskLists,
+	];
+	for (const list of allDestinations) {
+		const active = list.id === activeListId;
+		const label = list.shared ? `${list.name} · shared` : list.name;
+		const pill = button(label, () => onSelectList?.(list.id), active ? 'primary task-list-pill' : 'ghost task-list-pill');
+		pill.setAttribute('aria-pressed', active ? 'true' : 'false');
+		listBar.append(pill);
+	}
+	const addListBtn = button('+ list', () => {
+		const name = typeof window !== 'undefined' && typeof window.prompt === 'function'
+			? window.prompt('New list name:')
+			: '';
+		if (name && name.trim()) onCreateList?.(name.trim());
+	}, 'ghost task-list-pill');
+	listBar.append(addListBtn);
+	wrap.append(listBar);
+
+	const activeList = activeListId ? taskLists.find((l) => l.id === activeListId) || null : null;
+	if (activeList) {
+		const metaBar = document.createElement('div');
+		metaBar.className = 'task-list-meta';
+		const info = document.createElement('span');
+		info.className = 'sub';
+		info.textContent = !activeList.isOwner
+			? `Shared by ${activeList.ownerEmail || 'collaborator'}`
+			: activeList.shared
+				? `Shared with ${activeList.members.length} ${activeList.members.length === 1 ? 'person' : 'people'}`
+				: 'Personal list';
+		const settingsBtn = button('list settings', () => onOpenListSettings?.(activeList.id), 'ghost');
+		metaBar.append(info, settingsBtn);
+		wrap.append(metaBar);
+	}
+
+	const filterListId = activeList && !activeList.isOwner ? null : activeListId;
+	const open = displayOpenTodos(items, pendingComplete, filterListId);
+	const done = displayDoneTodos(items, pendingComplete, filterListId);
 	const movable = open.filter((item) => item.completedAt == null);
-	if (!open.length && !done.length) wrap.append(empty('No tasks yet. Sync your account or type -buy milk.'));
+	const canMoveLists = allDestinations.length > 1;
+
+	if (!open.length && !done.length) {
+		const emptyMsg = activeList
+			? `No tasks in ${activeList.name} yet. Type -item below.`
+			: 'No tasks yet. Sync your account or type -buy milk.';
+		wrap.append(empty(emptyMsg));
+	}
+
+	const appendMovePickerIfOpen = (item) => {
+		if (movingTodoId !== item.id || !canMoveLists) return;
+		const picker = document.createElement('div');
+		picker.className = 'move-picker';
+		const label = document.createElement('span');
+		label.className = 'sub';
+		label.textContent = 'move to:';
+		picker.append(label);
+		for (const dest of allDestinations) {
+			if (dest.id === activeListId) continue;
+			picker.append(
+				button(dest.name, () => onMoveTodoToList?.(item.id, dest.id), 'ghost'),
+			);
+		}
+		picker.append(button('cancel', () => onToggleMovePicker?.(null), 'ghost'));
+		wrap.append(picker);
+	};
+
 	for (const item of open) {
 		const row = buildTodoRow(item, item.completedAt != null, true, {
 			settled: false,
@@ -219,21 +562,32 @@ export function buildTasksScreen({
 			onBeginEditTodo,
 			onRemoveItem,
 		});
+		if (item.completedAt == null && canMoveLists) {
+			const moveBtn = iconButton(
+				'move task to another list',
+				'M3 6h9m0 0-3-3m3 3-3 3M15 12H6m0 0 3-3m-3 3 3 3',
+				() => onToggleMovePicker?.(movingTodoId === item.id ? null : item.id),
+			);
+			moveBtn.classList.add('task-list-move-btn');
+			row.append(moveBtn);
+		}
 		if (item.completedAt == null && movable.length > 1) {
 			const index = movable.findIndex((rowItem) => rowItem.id === item.id);
 			row.append(buildTaskMoveButtons(item.id, index, movable.length, onMoveTodo));
 			attachTaskDrag(row, item.id, {
 				getItems: getItems || (() => items),
+				listId: filterListId,
 				onMoveTodo,
 				setSuppressEdit: setSuppressEdit || (() => {}),
 			});
 		}
 		wrap.append(row);
+		appendMovePickerIfOpen(item);
 	}
 	if (done.length) {
 		wrap.append(section('done'));
 		for (const item of done) {
-			wrap.append(buildTodoRow(item, true, true, {
+			const row = buildTodoRow(item, true, true, {
 				settled: true,
 				editTodoId,
 				leavingComplete,
@@ -243,7 +597,18 @@ export function buildTasksScreen({
 				onToggleTodo,
 				onBeginEditTodo,
 				onRemoveItem,
-			}));
+			});
+			if (canMoveLists) {
+				const moveBtn = iconButton(
+					'move task to another list',
+					'M3 6h9m0 0-3-3m3 3-3 3M15 12H6m0 0 3-3m-3 3 3 3',
+					() => onToggleMovePicker?.(movingTodoId === item.id ? null : item.id),
+				);
+				moveBtn.classList.add('task-list-move-btn');
+				row.append(moveBtn);
+			}
+			wrap.append(row);
+			appendMovePickerIfOpen(item);
 		}
 	}
 	return wrap;

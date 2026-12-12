@@ -3,7 +3,7 @@ import { formatAlarmTime } from './clock.js';
 import { DEFAULT_PROMPT, isModePrompt, slashMatches, typeMode, webPrefixes } from './commands.js';
 import { button, empty, title } from './dom-ui.js';
 import { isDone, openSlot, orderedHabits, pageAfterSwipe } from './habits.js';
-import { displayOpenTodos } from './items.js';
+import { PRIORITIES_LIST_ID, displayOpenTodos } from './items.js';
 import { HOME_MARK_IDLE_MS, formatPercent, homePodcastMark, podcastsOf, watchlist } from './media.js';
 import { dayActivityDots, resolveThemeSettings } from './theme.js';
 import { homeTemperature, kindOfCode, podcastMarkSvg, weatherGlyphSvg, weatherLabel } from './weather.js';
@@ -49,12 +49,14 @@ export function buildHeader({
 	tab,
 	noteMode,
 	noteId,
+	noteIsOwner = true,
 	chatId,
 	showId,
 	stockSymbol,
 	aiSettings,
 	onGo,
 	onToggleNoteMode,
+	onOpenNoteSettings,
 	onDeleteNote,
 	onOpenChat,
 	onStartNewChat,
@@ -69,9 +71,17 @@ export function buildHeader({
 		tools.className = 'app-bar-slot note-tools';
 		tools.append(
 			button(noteMode === 'edit' ? 'view' : 'edit', () => onToggleNoteMode?.(), 'ghost'),
-			button('×', () => onDeleteNote?.(noteId), 'ghost danger'),
 		);
-		tools.lastChild.setAttribute('aria-label', 'delete note');
+		if (onOpenNoteSettings) {
+			const shareBtn = button('share', () => onOpenNoteSettings?.(noteId), 'ghost');
+			shareBtn.setAttribute('aria-label', 'note settings');
+			tools.append(shareBtn);
+		}
+		if (noteIsOwner) {
+			const delBtn = button('×', () => onDeleteNote?.(noteId), 'ghost danger');
+			delBtn.setAttribute('aria-label', 'delete note');
+			tools.append(delBtn);
+		}
 		el.append(tools);
 		return el;
 	}
@@ -443,7 +453,7 @@ export function buildHomeScreen({
 				if (!rows.length) todos.append(empty('No habits yet.'));
 				for (const row of rows) todos.append(renderHabitRow(row.habit, row.slot, false));
 			} else {
-				for (const item of displayOpenTodos(items, pendingComplete).slice(0, limit)) {
+				for (const item of displayOpenTodos(items, pendingComplete, PRIORITIES_LIST_ID).slice(0, limit)) {
 					todos.append(renderTodoRow(item, item.completedAt != null, false));
 				}
 			}

@@ -213,7 +213,11 @@ Backend::Backend(QObject *parent)
             }
         }
     });
+    m_sharePushTimer.setSingleShot(true);
+    m_sharePushTimer.setInterval(900);
+    connect(&m_sharePushTimer, &QTimer::timeout, this, [this] { flushDirtyShares(); });
     loadLocal();
+    loadSharesCache();
     rebuild();
 }
 
@@ -555,9 +559,44 @@ void Backend::advanceSettling() {
 }
 
 void Backend::toggleTodo(const QString &id) {
+    // Check collaborator shared list first
+    for (const auto &v : m_shareResources) {
+        auto res = v.toObject();
+        if (res.value(QStringLiteral("kind")).toString() != QLatin1String("list") || res.value(QStringLiteral("isOwner")).toBool())
+            continue;
+        auto doc = res.value(QStringLiteral("document")).toObject();
+        const auto item = findById(doc.value(QStringLiteral("items")).toArray(), id);
+        if (item.isEmpty())
+            continue;
+        const auto completed = item.value(QStringLiteral("completedAt"));
+        const bool done = !completed.isUndefined() && !completed.isNull();
+        const qint64 now = QDateTime::currentMSecsSinceEpoch();
+        if (done) {
+            m_settling = cancelTaskSettle(m_settling, id);
+            noteSettle();
+        } else {
+            int index = 0;
+            const auto shown = displayOpenTodos(doc, m_settling);
+            for (int i = 0; i < shown.size(); ++i) {
+                if (shown.at(i).value(QStringLiteral("id")).toString() == id) {
+                    index = i;
+                    break;
+                }
+            }
+            m_settling = beginTaskSettle(m_settling, id, index, now);
+            noteSettle();
+        }
+        res.insert(QStringLiteral("document"), toggleTask(doc, id, now));
+        upsertShareResourceLocal(res);
+        scheduleSharePush(res.value(QStringLiteral("id")).toString());
+        rebuild();
+        emit changed();
+        return;
+    }
     const auto item = findById(m_doc.value(QStringLiteral("items")).toArray(), id);
     if (item.value(QStringLiteral("kind")).toString().compare(QLatin1String("todo"), Qt::CaseInsensitive) != 0)
         return;
+    const QString listId = item.value(QStringLiteral("listId")).toString();
     const auto completed = item.value(QStringLiteral("completedAt"));
     const bool done = !completed.isUndefined() && !completed.isNull();
     const qint64 now = QDateTime::currentMSecsSinceEpoch();
@@ -566,11 +605,13 @@ void Backend::toggleTodo(const QString &id) {
         m_settling = cancelTaskSettle(m_settling, id);
         noteSettle();
         mutate(toggleTask(m_doc, id, now));
+        if (!listId.isEmpty() && isOwnedSharedResource(listId))
+            scheduleSharePush(listId);
         publishBar();
         return;
     }
     int index = 0;
-    const auto shown = displayOpenTodos(m_doc, m_settling);
+    const auto shown = displayOpenTodosInList(m_doc, listId, m_settling);
     for (int i = 0; i < shown.size(); ++i) {
         if (shown.at(i).value(QStringLiteral("id")).toString() == id) {
             index = i;
@@ -580,6 +621,8 @@ void Backend::toggleTodo(const QString &id) {
     m_settling = beginTaskSettle(m_settling, id, index, now);
     noteSettle();
     mutate(toggleTask(m_doc, id, now));
+    if (!listId.isEmpty() && isOwnedSharedResource(listId))
+        scheduleSharePush(listId);
     publishBar();
 }
 
@@ -908,7 +951,7 @@ QString Backend::videoResolverUrl() const {
 }
 
 int Backend::openTaskCount() const {
-    return openTodos(m_doc).size();
+    return openTodosInList(m_doc, QString()).size();
 }
 
 QString Backend::homeWeather() const {
@@ -1516,7 +1559,10 @@ int Backend::reorderCount() const {
         // index. A drag there would move a different task.
         if (!m_settling.isEmpty())
             return 0;
-        return openTodos(m_doc).size();
+        if (!m_activeTaskListId.isEmpty() && isCollaboratorList(m_activeTaskListId)) {
+            return openTodos(findShareResource(m_activeTaskListId).value(QStringLiteral("document")).toObject()).size();
+        }
+        return openTodosInList(m_doc, m_activeTaskListId).size();
     }
     if (m_page == QLatin1String("notes")) {
         if (!m_removing.isEmpty())
@@ -1543,8 +1589,30 @@ void Backend::moveRow(int from, int to) {
         return;
     const qint64 now = QDateTime::currentMSecsSinceEpoch();
     QJsonObject next;
-    if (m_page == QLatin1String("tasks"))
-        next = moveOpenTask(m_doc, from, to, now);
+    if (m_page == QLatin1String("tasks")) {
+        if (!m_activeTaskListId.isEmpty() && isCollaboratorList(m_activeTaskListId)) {
+            auto res = findShareResource(m_activeTaskListId);
+            auto doc = res.value(QStringLiteral("document")).toObject();
+            const auto moved = moveOpenTask(doc, from, to, now);
+            if (moved == doc)
+                return;
+            res.insert(QStringLiteral("document"), moved);
+            upsertShareResourceLocal(res);
+            scheduleSharePush(m_activeTaskListId);
+            m_selected = to;
+            rebuild();
+            emit changed();
+            return;
+        }
+        next = moveOpenTaskInList(m_doc, m_activeTaskListId, from, to, now);
+        if (next == m_doc)
+            return;
+        m_selected = to;
+        mutate(next, QStringLiteral("order"));
+        if (!m_activeTaskListId.isEmpty() && isOwnedSharedResource(m_activeTaskListId))
+            scheduleSharePush(m_activeTaskListId);
+        return;
+    }
     else if (m_page == QLatin1String("notes"))
         next = moveNotes(m_doc, from, to, now);
     else if (m_page == QLatin1String("stocks"))
@@ -1588,7 +1656,7 @@ void Backend::rebuild() {
         }
     }
     if (m_page == QLatin1String("home")) {
-        const auto open = displayOpenTodos(m_doc, m_settling);
+        const auto open = displayOpenTodosInList(m_doc, QString(), m_settling);
         if (m_homePane == 1) {
             const qint64 now = QDateTime::currentMSecsSinceEpoch();
             add(row(QStringLiteral("graph"), habitDayLabel(m_doc, now), tr("today"), {}, QStringLiteral("label")));
@@ -1616,7 +1684,7 @@ void Backend::rebuild() {
             }
         }
         if (m_homePane != 1 && open.size() > homeTodoCount())
-            add(row(QStringLiteral("tasks"), tr("All tasks"), tr("%n open tasks", "", openTodos(m_doc).size()), {},
+            add(row(QStringLiteral("tasks"), tr("All tasks"), tr("%n open tasks", "", openTodosInList(m_doc, QString()).size()), {},
                     QStringLiteral("link")));
         if (!weatherPlace().isEmpty()) {
             const auto current = m_forecast.value(QStringLiteral("current")).toObject();
@@ -1641,12 +1709,22 @@ void Backend::rebuild() {
             break;
         }
     } else if (m_page == QLatin1String("tasks")) {
-        for (const auto &item : displayOpenTodos(m_doc, m_settling))
-            add(row(item.value(QStringLiteral("id")).toString(), item.value(QStringLiteral("text")).toString(), {}, {},
-                    QStringLiteral("todo")));
-        for (const auto &item : displayDoneTodos(m_doc, m_settling))
-            add(row(item.value(QStringLiteral("id")).toString(), item.value(QStringLiteral("text")).toString(), tr("done"), {},
-                    QStringLiteral("done")));
+        if (!m_activeTaskListId.isEmpty() && isCollaboratorList(m_activeTaskListId)) {
+            const auto sharedDoc = findShareResource(m_activeTaskListId).value(QStringLiteral("document")).toObject();
+            for (const auto &item : displayOpenTodos(sharedDoc, m_settling))
+                add(row(item.value(QStringLiteral("id")).toString(), item.value(QStringLiteral("text")).toString(), {}, {},
+                        QStringLiteral("todo")));
+            for (const auto &item : displayDoneTodos(sharedDoc, m_settling))
+                add(row(item.value(QStringLiteral("id")).toString(), item.value(QStringLiteral("text")).toString(), tr("done"), {},
+                        QStringLiteral("done")));
+        } else {
+            for (const auto &item : displayOpenTodosInList(m_doc, m_activeTaskListId, m_settling))
+                add(row(item.value(QStringLiteral("id")).toString(), item.value(QStringLiteral("text")).toString(), {}, {},
+                        QStringLiteral("todo")));
+            for (const auto &item : displayDoneTodosInList(m_doc, m_activeTaskListId, m_settling))
+                add(row(item.value(QStringLiteral("id")).toString(), item.value(QStringLiteral("text")).toString(), tr("done"), {},
+                        QStringLiteral("done")));
+        }
     } else if (m_page == QLatin1String("habits")) {
         const qint64 now = QDateTime::currentMSecsSinceEpoch();
         m_habitGraph = habitHistory14(m_doc, now, m_locale);
@@ -1668,11 +1746,29 @@ void Backend::rebuild() {
                     habitSchedule(habit), done ? tr("done") : tr("check"), QStringLiteral("habit")));
         }
     } else if (m_page == QLatin1String("notes")) {
-        for (const auto &item : notesOf(m_doc))
-            add(row(item.value(QStringLiteral("id")).toString(), noteTitle(item.value(QStringLiteral("text")).toString()), {}, {},
-                    QStringLiteral("note")));
+        QSet<QString> seenNotes;
+        for (const auto &item : notesOf(m_doc)) {
+            const QString id = item.value(QStringLiteral("id")).toString();
+            seenNotes.insert(id);
+            const auto res = findShareResource(id);
+            const int members = res.value(QStringLiteral("members")).toArray().size();
+            const QString sub = members > 0 ? tr("shared (%1)").arg(members) : QString();
+            add(row(id, noteTitle(item.value(QStringLiteral("text")).toString()), sub, {}, QStringLiteral("note")));
+        }
+        for (const auto &item : collaboratorNotes()) {
+            const QString id = item.value(QStringLiteral("id")).toString();
+            if (seenNotes.contains(id))
+                continue;
+            const auto res = findShareResource(id);
+            const QString owner = res.value(QStringLiteral("ownerEmail")).toString();
+            const QString sub = owner.isEmpty() ? tr("shared") : tr("shared by %1").arg(owner);
+            add(row(id, noteTitle(item.value(QStringLiteral("text")).toString()), sub, {}, QStringLiteral("note")));
+        }
     } else if (m_page == QLatin1String("note")) {
-        const auto item = findById(m_doc.value(QStringLiteral("items")).toArray(), m_detailId);
+        auto item = findById(m_doc.value(QStringLiteral("items")).toArray(), m_detailId);
+        if (item.isEmpty() && isCollaboratorNote(m_detailId)) {
+            item = findShareResource(m_detailId).value(QStringLiteral("document")).toObject().value(QStringLiteral("note")).toObject();
+        }
         if (!m_composing)
             m_detail = item.value(QStringLiteral("text")).toString();
     } else if (m_page == QLatin1String("clock")) {

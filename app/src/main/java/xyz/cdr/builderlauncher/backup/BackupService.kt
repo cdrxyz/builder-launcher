@@ -21,6 +21,7 @@ import xyz.cdr.builderlauncher.data.ChatStore
 import xyz.cdr.builderlauncher.data.LocalLists
 import xyz.cdr.builderlauncher.data.PinnedApps
 import xyz.cdr.builderlauncher.data.SettingsRepository
+import xyz.cdr.builderlauncher.data.SharedStore
 import xyz.cdr.builderlauncher.podcasts.PodcastsRepository
 import xyz.cdr.builderlauncher.read.ReadsRepository
 import xyz.cdr.builderlauncher.videos.VideosRepository
@@ -47,6 +48,7 @@ class BackupService(
     private val habits: HabitStore,
     private val s3: S3Client = S3Client(),
     private val account: AccountClient = AccountClient(),
+    private val shared: SharedStore? = null,
     private val json: Json = Json {
         ignoreUnknownKeys = true
         prettyPrint = true
@@ -76,6 +78,8 @@ class BackupService(
             exportedAt = nowMs,
             items = lists.items.value.filterNot { it.id in lists.deletedIds.value.toSet() },
             deletedIds = lists.deletedIds.value,
+            taskLists = lists.taskLists.value.filterNot { it.id in lists.deletedTaskListIds.value.toSet() },
+            deletedTaskListIds = lists.deletedTaskListIds.value,
             chats = chats.threads.value.filterNot { it.id in chats.deletedIds.value.toSet() },
             deletedChatIds = chats.deletedIds.value,
             pins = pins.packages.value,
@@ -172,6 +176,7 @@ class BackupService(
             )
         }
         resetSyncState()
+        shared?.clear()
         return "Signed out"
     }
 
@@ -236,6 +241,7 @@ class BackupService(
         val serverDoc = returned.document ?: merged
         apply(BackupMerge.join(document(nowMs = System.currentTimeMillis()), serverDoc))
         settings.markBackup(System.currentTimeMillis())
+        syncSharesBestEffort()
         rememberSynced()
         return "Synced to builder.cdr.xyz"
     }
@@ -253,6 +259,7 @@ class BackupService(
         val remoteDoc = remote.document ?: return "No cloud snapshot yet. Sync now to upload this phone."
         apply(remoteDoc)
         settings.markBackup(System.currentTimeMillis())
+        syncSharesBestEffort()
         rememberSynced()
         return "Restored ${summary(remoteDoc)}"
     }
@@ -261,7 +268,12 @@ class BackupService(
         applyingCount.incrementAndGet()
         try {
             val dropItems = doc.deletedIds.toSet()
-            lists.replaceAll(doc.items.filterNot { it.id in dropItems }, doc.deletedIds)
+            lists.replaceAll(
+                doc.items.filterNot { it.id in dropItems },
+                doc.deletedIds,
+                doc.taskLists,
+                doc.deletedTaskListIds,
+            )
             val dropChats = doc.deletedChatIds.toSet()
             chats.replaceAll(doc.chats.filterNot { it.id in dropChats }, doc.deletedChatIds)
             pins.replaceAll(doc.pins, doc.pinChanges)
@@ -299,6 +311,8 @@ class BackupService(
     fun localWrites(): Flow<Unit> = merge(
         lists.items.drop(1).map { },
         lists.deletedIds.drop(1).map { },
+        lists.taskLists.drop(1).map { },
+        lists.deletedTaskListIds.drop(1).map { },
         chats.threads.drop(1).map { },
         chats.deletedIds.drop(1).map { },
         pins.packages.drop(1).map { },
@@ -411,11 +425,73 @@ class BackupService(
         return if (s.accountToken.isNotBlank()) pullAccount(nowMs) else pullS3(nowMs)
     }
 
-    private fun pullAccount(nowMs: Long): Boolean = pullFrom(
-        nowMs = nowMs,
-        fetchRemote = { withAccount { account.getVault(it) }.document },
-        pushRemote = { doc -> withAccount { account.putVault(it, doc) }.document },
-    )
+    private fun pullAccount(nowMs: Long): Boolean {
+        val changed = pullFrom(
+            nowMs = nowMs,
+            fetchRemote = { withAccount { account.getVault(it) }.document },
+            pushRemote = { doc -> withAccount { account.putVault(it, doc) }.document },
+        )
+        syncSharesBestEffort()
+        return changed
+    }
+
+    fun syncSharesBestEffort() {
+        val store = shared ?: return
+        if (settings.settings.value.accountToken.isBlank()) return
+        runCatching {
+            store.sync(account, { block -> withAccount { token -> block(token) } }, lists)
+        }
+    }
+
+    fun pushDirtySharesBestEffort() {
+        val store = shared ?: return
+        if (settings.settings.value.accountToken.isBlank()) return
+        runCatching {
+            store.flushDirty(account, { block -> withAccount { token -> block(token) } }, lists)
+        }
+    }
+
+    fun inviteShare(kind: String, resourceId: String, email: String): SharedResource {
+        val store = shared ?: error("Sharing unavailable")
+        val doc = store.buildOwnedDocument(kind, resourceId, lists) ?: error("Item not found")
+        val updated = withAccount { token -> account.inviteShare(token, kind, resourceId, email, doc) }
+        store.upsertResource(updated)
+        return updated
+    }
+
+    fun acceptShareInvite(invite: PendingInvite): SharedResource {
+        val store = shared ?: error("Sharing unavailable")
+        val resource = withAccount { token -> account.acceptShareInvite(token, invite.shareId) }
+        store.removeInvite(invite.shareId)
+        store.upsertResource(resource)
+        return resource
+    }
+
+    fun declineShareInvite(invite: PendingInvite) {
+        val store = shared ?: error("Sharing unavailable")
+        withAccount { token -> account.declineShareInvite(token, invite.shareId) }
+        store.removeInvite(invite.shareId)
+    }
+
+    fun revokeShareMember(resourceId: String, email: String): SharedResource {
+        val store = shared ?: error("Sharing unavailable")
+        val updated = withAccount { token -> account.revokeShareMember(token, resourceId, email) }
+        store.upsertResource(updated)
+        return updated
+    }
+
+    fun leaveSharedResource(resourceId: String) {
+        val store = shared ?: error("Sharing unavailable")
+        withAccount { token -> account.leaveSharedResource(token, resourceId) }
+        store.removeResource(resourceId)
+    }
+
+    fun deleteSharedResourceBestEffort(resourceId: String) {
+        val store = shared ?: return
+        store.removeResource(resourceId)
+        if (settings.settings.value.accountToken.isBlank()) return
+        runCatching { withAccount { token -> account.deleteSharedResource(token, resourceId) } }
+    }
 
     private fun pullS3(nowMs: Long): Boolean {
         val s = settings.settings.value

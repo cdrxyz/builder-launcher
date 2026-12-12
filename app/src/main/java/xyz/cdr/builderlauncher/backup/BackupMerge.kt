@@ -8,6 +8,7 @@ import xyz.cdr.builderlauncher.data.Habits
 import xyz.cdr.builderlauncher.data.HomeTodos
 import xyz.cdr.builderlauncher.data.LocalItem
 import xyz.cdr.builderlauncher.data.PinChange
+import xyz.cdr.builderlauncher.data.TaskList
 import xyz.cdr.builderlauncher.podcasts.EpisodeProgress
 import xyz.cdr.builderlauncher.podcasts.PodcastEpisode
 import xyz.cdr.builderlauncher.podcasts.PodcastShow
@@ -26,6 +27,9 @@ object BackupMerge {
         val newer = if (preferA) a else b
         val deleted = (a.deletedIds + b.deletedIds).distinct()
         val drop = deleted.toSet()
+        val deletedTaskLists = (a.deletedTaskListIds + b.deletedTaskListIds).distinct()
+        val dropTaskLists = deletedTaskLists.toSet()
+        val mergedTaskLists = mergeTaskLists(a.taskLists, b.taskLists).filterNot { it.id in dropTaskLists }
         val deletedAlarms = (a.deletedAlarmIds + b.deletedAlarmIds).distinct()
         val dropAlarms = deletedAlarms.toSet()
         val deletedHabits = (a.deletedHabitIds + b.deletedHabitIds).distinct()
@@ -44,9 +48,14 @@ object BackupMerge {
             items = HomeTodos.alignOpenOrder(
                 a.items,
                 b.items,
-                mergeItems(a.items, b.items).filterNot { it.id in drop },
+                mergeItems(a.items, b.items).filterNot { item ->
+                    item.id in drop ||
+                        (item.kind.equals("todo", ignoreCase = true) && item.listId.isNotEmpty() && item.listId in dropTaskLists)
+                },
             ),
             deletedIds = deleted,
+            taskLists = mergedTaskLists,
+            deletedTaskListIds = deletedTaskLists,
             chats = mergeChats(a.chats, b.chats).filterNot { it.id in dropChats },
             deletedChatIds = deletedChats,
             pins = pins,
@@ -83,6 +92,30 @@ object BackupMerge {
 
     private fun stamp(item: LocalItem): Long =
         maxOf(item.createdAt, item.updatedAt, item.completedAt ?: 0L)
+
+    private fun stamp(list: TaskList): Long =
+        maxOf(list.createdAt, list.updatedAt)
+
+    internal fun mergeTaskLists(a: List<TaskList>, b: List<TaskList>): List<TaskList> {
+        val map = LinkedHashMap<String, TaskList>()
+        (a + b).forEach { list ->
+            val prev = map[list.id]
+            map[list.id] = if (prev == null) list else mergeTaskList(prev, list)
+        }
+        return map.values.toList()
+    }
+
+    private fun mergeTaskList(prev: TaskList, next: TaskList): TaskList {
+        val content = if (stamp(next) > stamp(prev)) next else prev
+        val orderSource = when {
+            next.orderedAt != prev.orderedAt -> if (next.orderedAt > prev.orderedAt) next else prev
+            next.order != 0L && prev.order == 0L -> next
+            prev.order != 0L && next.order == 0L -> prev
+            else -> content
+        }
+        return if (orderSource === content) content
+        else content.copy(order = orderSource.order, orderedAt = orderSource.orderedAt)
+    }
 
     private fun mergePins(
         aPins: List<String>,

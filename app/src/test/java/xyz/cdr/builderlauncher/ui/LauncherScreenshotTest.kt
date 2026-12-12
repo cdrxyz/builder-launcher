@@ -5,18 +5,26 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.unit.dp
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.dp
 import app.cash.paparazzi.DeviceConfig
 import app.cash.paparazzi.Paparazzi
+import java.util.Locale
+import java.util.TimeZone
 import org.junit.Rule
 import org.junit.Test
+import xyz.cdr.builderlauncher.backup.PendingInvite
+import xyz.cdr.builderlauncher.backup.SharedMember
+import xyz.cdr.builderlauncher.backup.SharedResource
 import xyz.cdr.builderlauncher.data.BuilderSettings
 import xyz.cdr.builderlauncher.data.KeyboardMode
 import xyz.cdr.builderlauncher.data.LlmProvider
+import xyz.cdr.builderlauncher.data.LocalItem
+import xyz.cdr.builderlauncher.data.LocalLists
+import xyz.cdr.builderlauncher.data.TaskList
+import java.nio.file.Files
 import xyz.cdr.builderlauncher.podcasts.EpisodeProgress
 import xyz.cdr.builderlauncher.podcasts.HomePodcastMark
 import xyz.cdr.builderlauncher.podcasts.PodcastEpisode
@@ -224,6 +232,219 @@ class LauncherScreenshotTest {
                     prompt = "-",
                     todos = listOf("buy milk", "ship builder-launcher CI", "call dentist"),
                 )
+            }
+        }
+    }
+
+    @Test
+    fun todosMultiListMove() {
+        val dir = Files.createTempDirectory("shot-todos-lists").toFile()
+        val lists = LocalLists(dir.resolve("lists.json"))
+        val local = listOf(
+            LocalItem(id = "t1", kind = "todo", text = "ship builder-launcher PR", createdAt = 3000L),
+            LocalItem(id = "t2", kind = "todo", text = "pick up coffee beans", createdAt = 2000L),
+            LocalItem(id = "t3", kind = "todo", text = "call dentist", createdAt = 1000L),
+            LocalItem(id = "t4", kind = "todo", text = "mail keys", createdAt = 500L, completedAt = 2500L),
+        )
+        val groceries = TaskList(id = "l-groceries", name = "Groceries", createdAt = 100L, updatedAt = 100L)
+        val backlog = TaskList(id = "l-backlog", name = "Backlog", createdAt = 200L, updatedAt = 200L)
+        val groceriesShare = SharedResource(
+            id = "l-groceries",
+            kind = "list",
+            title = "Groceries",
+            ownerEmail = "you@cdr.xyz",
+            isOwner = true,
+            members = listOf(SharedMember(email = "bob@cdr.xyz", status = "accepted")),
+        )
+        paparazzi.snapshot {
+            BuilderTheme {
+                Column(
+                    Modifier
+                        .fillMaxSize()
+                        .background(Ink)
+                        .padding(20.dp),
+                ) {
+                    TodosPageScreen(
+                        local = local,
+                        lists = lists,
+                        taskLists = listOf(groceries, backlog),
+                        ownedShareMetaById = mapOf(groceries.id to groceriesShare),
+                        invites = listOf(
+                            PendingInvite(
+                                shareId = "inv-1",
+                                resourceId = "l-trip",
+                                kind = "list",
+                                title = "Weekend Trip",
+                                ownerEmail = "alex@cdr.xyz",
+                            ),
+                        ),
+                        activeListId = "",
+                        signedIn = true,
+                        pendingComplete = emptyMap(),
+                        leavingComplete = emptyMap(),
+                        enteringComplete = emptyMap(),
+                        editingTodoId = null,
+                        initialMovingTodoId = "t2",
+                        prompt = '-',
+                        input = "",
+                        hardware = false,
+                        onBack = {},
+                        onCopyTodos = {},
+                        onToggleTodo = {},
+                        onEditTodo = {},
+                        onValue = {},
+                        onPick = {},
+                        onClearMode = {},
+                        onSubmit = {},
+                        onSlash = {},
+                        onHub = {},
+                    )
+                }
+            }
+        }
+    }
+
+    @Test
+    fun taskListSettings() {
+        val tab = TaskListTab(
+            id = "l-groceries",
+            name = "Groceries",
+            isOwner = true,
+            shared = true,
+            ownerEmail = "you@cdr.xyz",
+            members = listOf(
+                SharedMember(email = "bob@cdr.xyz", status = "accepted"),
+                SharedMember(email = "carol@cdr.xyz", status = "pending"),
+            ),
+        )
+        paparazzi.snapshot {
+            BuilderTheme {
+                Column(
+                    Modifier
+                        .fillMaxSize()
+                        .background(Ink)
+                        .padding(20.dp),
+                ) {
+                    TaskListSettingsScreen(
+                        tab = tab,
+                        signedIn = true,
+                        shareStatus = "Invited carol@cdr.xyz.",
+                        shareBusy = false,
+                        onBack = {},
+                        onRename = { _, _ -> },
+                        onDelete = {},
+                        onInvite = { _, _ -> },
+                        onRevoke = { _, _ -> },
+                        onLeave = {},
+                    )
+                }
+            }
+        }
+    }
+
+    @Test
+    fun notesShared() {
+        val prevTz = TimeZone.getDefault()
+        val prevLocale = Locale.getDefault()
+        TimeZone.setDefault(TimeZone.getTimeZone("UTC"))
+        Locale.setDefault(Locale.US)
+        try {
+            val stamp = 1_757_259_720_000L
+            val local = listOf(
+                LocalItem(id = "n1", kind = "note", text = "# Ship notes\nChecklist for release", createdAt = stamp, updatedAt = stamp),
+                LocalItem(id = "n2", kind = "note", text = "# Reading list\nBooks for autumn", createdAt = stamp - 86_400_000L, updatedAt = stamp - 86_400_000L),
+            )
+            val sharedExternal = listOf(
+                LocalItem(id = "n3", kind = "note", text = "# Cabin packing\nBoots, lantern, coffee", createdAt = stamp - 3_600_000L, updatedAt = stamp - 3_600_000L),
+            )
+            val meta = mapOf(
+                "n1" to SharedResource(
+                    id = "n1",
+                    kind = "note",
+                    title = "Ship notes",
+                    ownerEmail = "you@cdr.xyz",
+                    isOwner = true,
+                    members = listOf(SharedMember(email = "bob@cdr.xyz", status = "accepted")),
+                ),
+                "n3" to SharedResource(
+                    id = "n3",
+                    kind = "note",
+                    title = "Cabin packing",
+                    ownerEmail = "bob@cdr.xyz",
+                    isOwner = false,
+                    members = listOf(SharedMember(email = "you@cdr.xyz", status = "accepted")),
+                ),
+            )
+            paparazzi.snapshot {
+                BuilderTheme {
+                    Column(
+                        Modifier
+                            .fillMaxSize()
+                            .background(Ink)
+                            .padding(20.dp),
+                    ) {
+                        NotesListScreen(
+                            local = local,
+                            sharedNotes = sharedExternal,
+                            shareMetaById = meta,
+                            invites = listOf(
+                                PendingInvite(
+                                    shareId = "inv-n1",
+                                    resourceId = "n-trip",
+                                    kind = "note",
+                                    title = "Roadtrip Itinerary",
+                                    ownerEmail = "alex@cdr.xyz",
+                                ),
+                            ),
+                            signedIn = true,
+                            onBack = {},
+                            onOpenNote = {},
+                            onDeleteNote = {},
+                        )
+                    }
+                }
+            }
+        } finally {
+            TimeZone.setDefault(prevTz)
+            Locale.setDefault(prevLocale)
+        }
+    }
+
+    @Test
+    fun noteSettings() {
+        val note = LocalItem(id = "n1", kind = "note", text = "# Ship notes\nChecklist for release", createdAt = 1_757_259_720_000L)
+        val meta = SharedResource(
+            id = "n1",
+            kind = "note",
+            title = "Ship notes",
+            ownerEmail = "you@cdr.xyz",
+            isOwner = true,
+            members = listOf(
+                SharedMember(email = "bob@cdr.xyz", status = "accepted"),
+                SharedMember(email = "carol@cdr.xyz", status = "pending"),
+            ),
+        )
+        paparazzi.snapshot {
+            BuilderTheme {
+                Column(
+                    Modifier
+                        .fillMaxSize()
+                        .background(Ink)
+                        .padding(20.dp),
+                ) {
+                    NoteSettingsScreen(
+                        note = note,
+                        shareMeta = meta,
+                        signedIn = true,
+                        shareStatus = "",
+                        shareBusy = false,
+                        onBack = {},
+                        onInvite = { _, _ -> },
+                        onRevoke = { _, _ -> },
+                        onLeave = {},
+                        onDelete = {},
+                    )
+                }
             }
         }
     }

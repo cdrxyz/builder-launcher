@@ -252,6 +252,7 @@ void Backend::signOut() {
     m_email.clear();
     saveSession();
     m_backgroundSync.stop();
+    clearSharesState();
     if (!token.isEmpty() && token != QLatin1String("demo")) {
         m_http.request(QStringLiteral("POST"), QUrl(m_api + QStringLiteral("/api/auth/logout")),
                        QJsonDocument(body).toJson(QJsonDocument::Compact), token,
@@ -1059,6 +1060,7 @@ void Backend::pull(bool quiet) {
         }
         const bool existed = !body.value(QStringLiteral("document")).isNull() && body.value(QStringLiteral("document")).isObject();
         applyRemote(body.value(QStringLiteral("document")).toObject(), existed, quiet);
+        syncShares();
         // applyRemote may have started a push, which is now the newest send.
         if (send == m_sendId)
             m_sendIsPush = false;
@@ -1135,6 +1137,7 @@ void Backend::push(bool quiet) {
             if (!quiet)
                 setStatus(tr("Synced."));
             rebuild();
+            syncShares();
             hydrate();
         },
         60000);
@@ -1337,7 +1340,22 @@ void Backend::submit() {
         }
         if (text.isEmpty())
             return;
-        mutate(addTask(m_doc, text, QDateTime::currentMSecsSinceEpoch()));
+        const QString targetListId = (m_page == QLatin1String("tasks")) ? m_activeTaskListId : QString();
+        const qint64 now = QDateTime::currentMSecsSinceEpoch();
+        if (!targetListId.isEmpty() && isCollaboratorList(targetListId)) {
+            auto res = findShareResource(targetListId);
+            auto doc = res.value(QStringLiteral("document")).toObject();
+            res.insert(QStringLiteral("document"), addTask(doc, text, now, targetListId));
+            upsertShareResourceLocal(res);
+            scheduleSharePush(targetListId);
+            clearDraft();
+            rebuild();
+            emit changed();
+            return;
+        }
+        mutate(addTask(m_doc, text, now, targetListId));
+        if (!targetListId.isEmpty() && isOwnedSharedResource(targetListId))
+            scheduleSharePush(targetListId);
         clearDraft();
         return;
     }
@@ -1513,6 +1531,27 @@ void Backend::renameTask(const QString &id, const QString &text) {
     const QString clean = barTaskText(text);
     if (id.isEmpty() || clean.isEmpty())
         return;
+    for (const auto &v : m_shareResources) {
+        auto res = v.toObject();
+        if (res.value(QStringLiteral("kind")).toString() != QLatin1String("list") || res.value(QStringLiteral("isOwner")).toBool())
+            continue;
+        auto doc = res.value(QStringLiteral("document")).toObject();
+        bool found = false;
+        for (const auto &iv : doc.value(QStringLiteral("items")).toArray()) {
+            if (iv.toObject().value(QStringLiteral("id")).toString() == id) {
+                found = true;
+                break;
+            }
+        }
+        if (!found)
+            continue;
+        res.insert(QStringLiteral("document"), updateItemText(doc, id, clean, QDateTime::currentMSecsSinceEpoch()));
+        upsertShareResourceLocal(res);
+        scheduleSharePush(res.value(QStringLiteral("id")).toString());
+        rebuild();
+        emit changed();
+        return;
+    }
     for (const auto &value : m_doc.value(QStringLiteral("items")).toArray()) {
         const auto item = value.toObject();
         if (item.value(QStringLiteral("id")).toString() != id)
@@ -1521,7 +1560,10 @@ void Backend::renameTask(const QString &id, const QString &text) {
             return;
         if (item.value(QStringLiteral("text")).toString() == clean)
             return;
+        const QString lid = item.value(QStringLiteral("listId")).toString();
         mutate(updateItemText(m_doc, id, clean, QDateTime::currentMSecsSinceEpoch()), QStringLiteral("text"));
+        if (!lid.isEmpty() && isOwnedSharedResource(lid))
+            scheduleSharePush(lid);
         return;
     }
 }
@@ -1540,6 +1582,13 @@ void Backend::commitRemoval(const QString &id) {
             applyPrompt(m_page);
             clearDraft();
             m_status.clear();
+        }
+        if (isOwnedSharedResource(id)) {
+            removeShareResourceLocal(id);
+            if (signedIn()) {
+                api(QStringLiteral("DELETE"), QStringLiteral("/api/shares/") + QString::fromUtf8(QUrl::toPercentEncoding(id)), {}, true,
+                    [](QJsonObject, QString) {});
+            }
         }
         mutate(deleteItem(m_doc, id, now));
         return;
@@ -1624,7 +1673,15 @@ void Backend::deleteSelection() {
     }
     const auto rows = visibleRows();
     const QString kind = rows.at(m_selected).toMap().value(QStringLiteral("kind")).toString();
-    if (kind == QLatin1String("note") || kind == QLatin1String("show")) {
+    if (kind == QLatin1String("note")) {
+        if (isCollaboratorNote(id)) {
+            openNoteShareSettings(id);
+            return;
+        }
+        beginRemoval(id, kind, m_selected);
+        return;
+    }
+    if (kind == QLatin1String("show")) {
         beginRemoval(id, kind, m_selected);
         return;
     }
@@ -1637,8 +1694,48 @@ void Backend::deleteSelection() {
         deleteTimer(id);
     else if (kind == QLatin1String("zone"))
         mutate(deleteZone(m_doc, id, now));
-    else if (kind == QLatin1String("todo") || kind == QLatin1String("done"))
+    else if (kind == QLatin1String("todo") || kind == QLatin1String("done")) {
+        for (const auto &v : m_shareResources) {
+            auto res = v.toObject();
+            if (res.value(QStringLiteral("kind")).toString() != QLatin1String("list") || res.value(QStringLiteral("isOwner")).toBool())
+                continue;
+            auto doc = res.value(QStringLiteral("document")).toObject();
+            bool hasItem = false;
+            for (const auto &iv : doc.value(QStringLiteral("items")).toArray()) {
+                if (iv.toObject().value(QStringLiteral("id")).toString() == id) {
+                    hasItem = true;
+                    break;
+                }
+            }
+            if (!hasItem)
+                continue;
+            res.insert(QStringLiteral("document"), deleteItem(doc, id, now));
+            upsertShareResourceLocal(res);
+            scheduleSharePush(res.value(QStringLiteral("id")).toString());
+            rebuild();
+            emit changed();
+            return;
+        }
+        QString lid;
+        for (const auto &iv : m_doc.value(QStringLiteral("items")).toArray()) {
+            if (iv.toObject().value(QStringLiteral("id")).toString() == id) {
+                lid = iv.toObject().value(QStringLiteral("listId")).toString();
+                break;
+            }
+        }
+        if (isOwnedSharedResource(id)) {
+            removeShareResourceLocal(id);
+            if (signedIn()) {
+                api(QStringLiteral("DELETE"), QStringLiteral("/api/shares/") + QString::fromUtf8(QUrl::toPercentEncoding(id)), {}, true,
+                    [](QJsonObject, QString) {});
+            }
+        }
         mutate(deleteItem(m_doc, id, now));
+        if (!lid.isEmpty() && isOwnedSharedResource(lid)) {
+            m_pendingShareDeletes[lid].insert(id);
+            scheduleSharePush(lid);
+        }
+    }
     else if (kind == QLatin1String("stock"))
         removeWatched(id);
     else if (kind == QLatin1String("channel"))
@@ -1711,6 +1808,18 @@ void Backend::deleteSelection() {
 void Backend::deleteOpenNote() {
     if (m_page != QLatin1String("note") || m_detailId.isEmpty())
         return;
+    if (isCollaboratorNote(m_detailId)) {
+        openNoteShareSettings(m_detailId);
+        return;
+    }
+    if (isOwnedSharedResource(m_detailId)) {
+        const QString rid = m_detailId;
+        removeShareResourceLocal(rid);
+        if (signedIn()) {
+            api(QStringLiteral("DELETE"), QStringLiteral("/api/shares/") + QString::fromUtf8(QUrl::toPercentEncoding(rid)), {}, true,
+                [](QJsonObject, QString) {});
+        }
+    }
     m_noteUndoId.clear();
     flushNoteSave();
     const QString id = m_detailId;
@@ -1869,6 +1978,26 @@ void Backend::setComposing(bool on) {
 void Backend::saveDetail(const QString &text) {
     if (m_detailId.isEmpty() || m_page != QLatin1String("note"))
         return;
+    if (isCollaboratorNote(m_detailId)) {
+        auto res = findShareResource(m_detailId);
+        auto doc = res.value(QStringLiteral("document")).toObject();
+        auto note = doc.value(QStringLiteral("note")).toObject();
+        if (text == note.value(QStringLiteral("text")).toString())
+            return;
+        const qint64 now = QDateTime::currentMSecsSinceEpoch();
+        note.insert(QStringLiteral("id"), m_detailId);
+        note.insert(QStringLiteral("kind"), QStringLiteral("note"));
+        note.insert(QStringLiteral("text"), text);
+        note.insert(QStringLiteral("updatedAt"), double(now));
+        doc.insert(QStringLiteral("note"), note);
+        res.insert(QStringLiteral("document"), doc);
+        res.insert(QStringLiteral("title"), noteTitle(text));
+        m_detail = text;
+        upsertShareResourceLocal(res);
+        scheduleSharePush(m_detailId);
+        emit changed();
+        return;
+    }
     if (text == findById(m_doc.value(QStringLiteral("items")).toArray(), m_detailId).value(QStringLiteral("text")).toString())
         return;
     // Coalesce consecutive keystrokes on the same note into one undo snapshot
@@ -1886,6 +2015,8 @@ void Backend::saveDetail(const QString &text) {
     m_vaultPending = true;
     m_noteSaveTimer.start();
     scheduleSync(QStringLiteral("text"));
+    if (isOwnedSharedResource(m_detailId))
+        scheduleSharePush(m_detailId);
     scheduleBar();
     emit changed();
 }

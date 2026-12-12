@@ -57,6 +57,67 @@ class AccountClient(
         return decodeVaultEnvelope(raw)
     }
 
+    fun getShares(token: String): SharesResponse {
+        val raw = get("/api/shares", token)
+        return json.decodeFromJsonElement(
+            SharesResponse.serializer(),
+            BackupStamps.roundStamps(json.parseToJsonElement(raw)),
+        )
+    }
+
+    fun inviteShare(
+        token: String,
+        kind: String,
+        resourceId: String,
+        email: String,
+        document: SharedDocument,
+    ): SharedResource {
+        val body = json.encodeToString(
+            ShareInviteBody.serializer(),
+            ShareInviteBody(kind = kind, resourceId = resourceId, email = email.trim(), document = document),
+        )
+        val raw = post("/api/shares/invite", body, token)
+        return decodeShareResource(raw)
+    }
+
+    fun acceptShareInvite(token: String, shareId: String): SharedResource {
+        val raw = post("/api/shares/invites/${encodeSegment(shareId)}/accept", "{}", token)
+        return decodeShareResource(raw)
+    }
+
+    fun declineShareInvite(token: String, shareId: String) {
+        post("/api/shares/invites/${encodeSegment(shareId)}/decline", "{}", token)
+    }
+
+    fun putSharedResource(token: String, resourceId: String, document: SharedDocument): SharedResource {
+        val body = json.encodeToString(SharePutBody.serializer(), SharePutBody(document = document))
+        val raw = put("/api/shares/${encodeSegment(resourceId)}", body, token)
+        return decodeShareResource(raw)
+    }
+
+    fun revokeShareMember(token: String, resourceId: String, email: String): SharedResource {
+        val body = json.encodeToString(ShareRevokeBody.serializer(), ShareRevokeBody(email = email.trim()))
+        val raw = post("/api/shares/${encodeSegment(resourceId)}/revoke", body, token)
+        return decodeShareResource(raw)
+    }
+
+    fun leaveSharedResource(token: String, resourceId: String) {
+        post("/api/shares/${encodeSegment(resourceId)}/leave", "{}", token)
+    }
+
+    fun deleteSharedResource(token: String, resourceId: String) {
+        delete("/api/shares/${encodeSegment(resourceId)}", token)
+    }
+
+    private fun decodeShareResource(raw: String): SharedResource =
+        json.decodeFromJsonElement(
+            ShareResourceEnvelope.serializer(),
+            BackupStamps.roundStamps(json.parseToJsonElement(raw)),
+        ).resource
+
+    private fun encodeSegment(value: String): String =
+        java.net.URLEncoder.encode(value, "UTF-8").replace("+", "%20")
+
     private fun decodeVaultEnvelope(raw: String): VaultEnvelope =
         json.decodeFromJsonElement(VaultEnvelope.serializer(), BackupStamps.roundStamps(json.parseToJsonElement(raw)))
 
@@ -126,6 +187,12 @@ class AccountClient(
 
     private fun put(path: String, body: String, token: String): String {
         val req = Request.Builder().url("$origin$path").put(body.toRequestBody(JSON))
+        if (token.isNotBlank()) req.header("Authorization", "Bearer $token")
+        return execute(req.build())
+    }
+
+    private fun delete(path: String, token: String): String {
+        val req = Request.Builder().url("$origin$path").delete()
         if (token.isNotBlank()) req.header("Authorization", "Bearer $token")
         return execute(req.build())
     }
@@ -222,4 +289,73 @@ data class XaiSpeechRequest(
     val speed: Double = 1.0,
     val text_normalization: Boolean = true,
     val output_format: XaiSpeechFormat = XaiSpeechFormat(),
+)
+
+@Serializable
+data class SharedDocument(
+    val list: xyz.cdr.builderlauncher.data.TaskList? = null,
+    val items: List<xyz.cdr.builderlauncher.data.LocalItem> = emptyList(),
+    val deletedIds: List<String> = emptyList(),
+    val note: xyz.cdr.builderlauncher.data.LocalItem? = null,
+)
+
+@Serializable
+data class SharedMember(
+    val email: String = "",
+    val status: String = "pending",
+    val createdAt: String = "",
+)
+
+@Serializable
+data class PendingInvite(
+    val shareId: String = "",
+    val resourceId: String = "",
+    val kind: String = "",
+    val title: String = "",
+    val ownerEmail: String = "",
+    val createdAt: String = "",
+)
+
+@Serializable
+data class SharedResource(
+    val id: String = "",
+    val kind: String = "",
+    val title: String = "",
+    val ownerEmail: String = "",
+    val isOwner: Boolean = false,
+    val revision: Int = 1,
+    val updatedAt: String = "",
+    val members: List<SharedMember> = emptyList(),
+    val document: SharedDocument? = null,
+)
+
+@Serializable
+data class SharesResponse(
+    val ok: Boolean = true,
+    val invites: List<PendingInvite> = emptyList(),
+    val resources: List<SharedResource> = emptyList(),
+)
+
+@Serializable
+private data class ShareResourceEnvelope(
+    val ok: Boolean = true,
+    val resource: SharedResource,
+)
+
+@Serializable
+private data class ShareInviteBody(
+    val kind: String,
+    val resourceId: String,
+    val email: String,
+    val document: SharedDocument,
+)
+
+@Serializable
+private data class SharePutBody(
+    val document: SharedDocument,
+)
+
+@Serializable
+private data class ShareRevokeBody(
+    val email: String,
 )
