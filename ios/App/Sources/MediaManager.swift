@@ -759,7 +759,7 @@ final class MediaManager: NSObject, ObservableObject {
         splitAudioPlayer.pause()
         if pipBridge.isPiPActive { pipBridge.stopPiP() }
 
-        let spokenSource = String(text.prefix(40_000))
+        let spokenSource = String(text.prefix(ArticleAudioCore.speakStoreChars))
         kind = .article
         activeArticleId = articleId
         activeArticleVoice = ArticleAudioCore.normalizeArticleVoice(voice)

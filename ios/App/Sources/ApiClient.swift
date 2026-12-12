@@ -517,7 +517,7 @@ final class ApiClient {
     ) async throws -> (ready: Bool, total: Int, index: Int) {
         var obj: [String: JsonValue] = [
             "id": .string(articleId),
-            "text": .string(String(text.prefix(40_000))),
+            "text": .string(String(text.prefix(ArticleAudioCore.speakStoreChars))),
             "voice": .string(ArticleAudioCore.normalizeArticleVoice(voice)),
             "index": .int(index),
         ]

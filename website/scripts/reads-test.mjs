@@ -22,11 +22,14 @@ import {
 	readingCharAt,
 	publicationFromUrl,
 	waybackLookupUrl,
+	waybackCdxUrl,
+	waybackSnapshotsFromCdx,
 	isWaybackSnapshotUrl,
 	looksBlocked,
 	looksPaywalled,
 	stripArchiveChrome,
 	SOCIAL_CRAWLER_UA,
+	MAX_TEXT,
 } from '../public/web/reads.js';
 
 test('read articles extract, order, and match the phone hash', () => {
@@ -217,4 +220,34 @@ test('paywall fallbacks recognize blocks, teasers, and Wayback snapshots', () =>
 	const article = extractArticle(stripped, 'https://www.theatlantic.com/story');
 	assert.match(article.text, /First paragraph of the piece/);
 	assert.doesNotMatch(article.text, /toolbar chrome/);
+});
+
+test('CDX snapshot selection and the 60k text ceiling', () => {
+	assert.equal(MAX_TEXT, 60_000);
+	assert.equal(
+		waybackCdxUrl('https://www.theatlantic.com/magazine/archive/2025/02/american-loneliness-personality-politics/681091/'),
+		'https://web.archive.org/cdx/search/cdx?url=www.theatlantic.com%2Fmagazine%2Farchive%2F2025%2F02%2Famerican-loneliness-personality-politics%2F681091%2F&output=json&filter=statuscode:200&filter=mimetype:text/html&limit=-3',
+	);
+	assert.equal(waybackCdxUrl('not a url'), null);
+	const rows = JSON.stringify([
+		['urlkey', 'timestamp', 'original', 'mimetype', 'statuscode', 'digest', 'length'],
+		['com,theatlantic)/story', '20250108131713', 'https://www.theatlantic.com/story/', 'text/html', '200', 'A', '1'],
+		['com,theatlantic)/story', '20261104152620', 'https://www.theatlantic.com/story/', 'text/html', '200', 'B', '1'],
+	]);
+	assert.deepEqual(waybackSnapshotsFromCdx(rows), [
+		'https://web.archive.org/web/20261104152620/https://www.theatlantic.com/story/',
+		'https://web.archive.org/web/20250108131713/https://www.theatlantic.com/story/',
+	]);
+	assert.deepEqual(waybackSnapshotsFromCdx('not json'), []);
+	assert.deepEqual(waybackSnapshotsFromCdx('[]'), []);
+	assert.deepEqual(waybackSnapshotsFromCdx(JSON.stringify([['timestamp', 'original'], ['bad', 'https://e/']])), []);
+
+	// Captured challenge pages are rejected even when they answer 200.
+	assert.equal(looksBlocked('', 'We are just confirming your site connection is secure.', 'Please hold a moment… – The Atlantic'), true);
+	assert.equal(looksBlocked('', 'Checking if the site connection is secure. Enable cookies.', 'Example'), true);
+
+	// Long articles keep up to 60k characters instead of cutting at 40k.
+	const longHtml = `<html><head><meta property="og:title" content="Long Read"></head><body><article><p>${'word '.repeat(13_000)}</p></article></body></html>`;
+	const long = extractArticle(longHtml, 'https://example.com/long');
+	assert.equal(long.text.length, 60_000);
 });
