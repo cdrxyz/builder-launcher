@@ -234,6 +234,101 @@ class ReadsTest {
     }
 
     @Test
+    fun siteStrategiesResolveByHostAndSubdomain() {
+        val ft = Reads.siteStrategies("https://www.ft.com/content/abc")
+        assertEquals(1, ft.size)
+        assertEquals(Reads.GOOGLEBOT_UA, ft[0].ua)
+        assertEquals("", ft[0].referer)
+        assertEquals(Reads.GOOGLEBOT_UA, Reads.siteStrategies("https://wsj.com/articles/x")[0].ua)
+        assertEquals(Reads.BINGBOT_UA, Reads.siteStrategies("https://www.haaretz.com/news/x")[0].ua)
+        val fd = Reads.siteStrategies("https://fd.nl/ondernemen/x")
+        assertEquals("https://www.facebook.com/", fd[0].referer)
+        assertEquals("", fd[0].ua)
+        assertEquals("https://www.google.com/", Reads.siteStrategies("https://statista.com/x")[0].referer)
+        assertEquals("https://t.co/", Reads.siteStrategies("https://law360.com/x")[0].referer)
+        assertTrue(Reads.siteStrategies("https://example.com/story").isEmpty())
+        assertTrue(Reads.siteStrategies("not a url").isEmpty())
+        assertTrue(Reads.siteStrategies("https://notft.com/x").isEmpty())
+        assertTrue(Reads.siteStrategies("https://ft.com.evil.net/x").isEmpty())
+    }
+
+    @Test
+    fun jsonLdIslandsRecoverFullTextFromTeaserPages() {
+        val body = "The complete article body. ".repeat(120)
+        fun ld(objJson: String) = "<script type=\"application/ld+json\">$objJson</script>"
+        val html =
+            "<html><head><title>Teaser</title>" +
+                ld("""{"@type":"NewsArticle","headline":"Real Headline","articleBody":"$body","publisher":{"name":"Example News"}}""") +
+                "</head><body><article><p>A short teaser paragraph.</p><div>Subscribe to continue reading.</div></article></body></html>"
+        val found = ArticleExtract.jsonLdArticle(html)!!
+        assertEquals("Real Headline", found.headline)
+        assertEquals("Example News", found.publisher)
+        assertEquals(body, found.body)
+        val article = ArticleExtract.extract(html, "https://example.com/story")!!
+        assertEquals(body.trim(), article.text)
+        assertEquals("Teaser", article.title)
+        assertTrue(!ArticleExtract.looksPaywalled(html, article.text))
+
+        val graph = ld(
+            """{"@graph":[{"@type":"WebSite","name":"x"},""" +
+                """{"@type":"NewsArticle","articleBody":"short body that is still long enough to matter here."},""" +
+                """{"@type":["BlogPosting"],"articleBody":"$body","headline":"Graph Headline"}]}""",
+        )
+        assertEquals(body, ArticleExtract.jsonLdArticle("<html><head>$graph</head><body></body></html>")!!.body)
+
+        assertNull(ArticleExtract.jsonLdArticle("<html><head><script type=\"application/ld+json\">{broken</script></head></html>"))
+        assertNull(ArticleExtract.jsonLdArticle(ld("""{"@type":"NewsArticle","headline":"no body"}""")))
+        val domOnly = ArticleExtract.extract(
+            "<html><head>" + ld("""{"@type":"NewsArticle","articleBody":"tiny"}""") +
+                "</head><body><article><p>" + "Real DOM text. ".repeat(20) + "</p></article></body></html>",
+            "https://example.com/x",
+        )!!
+        assertTrue(domOnly.text.contains("Real DOM text"))
+
+        val noOg = ArticleExtract.extract(
+            "<html><head>" + ld("""{"@type":"NewsArticle","headline":"Island Headline","articleBody":"$body"}""") +
+                "</head><body><article><p>teaser</p></article></body></html>",
+            "https://example.com/x",
+        )!!
+        assertEquals("Island Headline", noOg.title)
+    }
+
+    @Test
+    fun ampUrlResolvesTheAdvertisedAmpCopySafely() {
+        assertEquals(
+            "https://example.com/amp/story",
+            ArticleExtract.ampUrl("<html><head><link rel=\"amphtml\" href=\"https://example.com/amp/story\"></head></html>", "https://example.com/story"),
+        )
+        assertEquals(
+            "https://example.com/amp/story",
+            ArticleExtract.ampUrl("<html><head><link rel=\"amphtml\" href=\"/amp/story\"></head></html>", "https://example.com/news/story"),
+        )
+        assertNull(ArticleExtract.ampUrl("<html><head><link rel=\"amphtml\" href=\"javascript:alert(1)\"></head></html>", "https://example.com/"))
+        assertNull(ArticleExtract.ampUrl("<html><head><link rel=\"stylesheet\" href=\"/x.css\"></head></html>", "https://example.com/"))
+        assertNull(ArticleExtract.ampUrl("", "https://example.com/"))
+    }
+
+    @Test
+    fun longPaywallSalesPitchIsStillATeaser() {
+        val pitch = "The bull case for 2026\nSubscribe to unlock this article\nTry unlimited access\nOnly CA$1 for 4 weeks\n" +
+            "Then cancel anytime. ".repeat(90)
+        assertTrue(Reads.wordCount(pitch) > 250)
+        assertTrue(ArticleExtract.looksPaywalled("", pitch))
+        val real = "A long reported piece about the economy. ".repeat(40) + " Readers can subscribe to the newsletter for updates."
+        assertTrue(!ArticleExtract.looksPaywalled("", real))
+        val deep = "Intro paragraph. ".repeat(100) + " subscribe to continue reading " + "More reporting. ".repeat(40)
+        assertTrue(!ArticleExtract.looksPaywalled("", deep))
+    }
+
+    @Test
+    fun ftClientChallengeAndSecurityVerificationPagesAreBlocks() {
+        val challenge = "A required part of this site couldn’t load. This may be due to a browser / extension, network issues, or browser settings. Please check your connection, disable any ad blockers, or try using a different browser."
+        assertTrue(ArticleExtract.looksBlocked("", challenge, "Client Challenge"))
+        assertTrue(ArticleExtract.looksBlocked("", challenge, ""))
+        assertTrue(ArticleExtract.looksBlocked("", "x".repeat(500), "Security verification | Financial Times"))
+    }
+
+    @Test
     fun durationAndIndex() {
         val words = (1..160).joinToString(" ") { "word" }
         assertEquals(60_000L, Reads.durationMs(words))

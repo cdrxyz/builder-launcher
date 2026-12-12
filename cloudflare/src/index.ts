@@ -22,9 +22,11 @@ import {
 import { FEED_CACHE_CONTROL } from '../../website/public/web/media.js';
 import { fyydToItunes, trimOversizedFeed } from './podcasts.ts';
 import {
+	ampUrl,
 	extractArticle,
 	fetchUrl,
 	nextFetchUrl,
+	siteStrategies,
 	SOCIAL_CRAWLER_UA,
 	waybackLookupUrl,
 	waybackCdxUrl,
@@ -394,14 +396,18 @@ async function proxyJson(target: string, expectedHost: string): Promise<Response
 
 type ArticleHtml = { html: string; url: string } | { error: string; status: number };
 
-async function fetchArticleHtml(start: string, ua: string): Promise<ArticleHtml> {
+async function fetchArticleHtml(start: string, ua: string, referer = ''): Promise<ArticleHtml> {
 	let current = start;
 	const seen = new Set<string>();
 	for (let hop = 0; hop < 8; hop++) {
 		if (seen.has(current)) return { error: 'Too many redirects', status: 502 };
 		seen.add(current);
 		const res = await fetch(current, {
-			headers: { 'user-agent': ua, accept: 'text/html,application/xhtml+xml' },
+			headers: {
+				'user-agent': ua,
+				accept: 'text/html,application/xhtml+xml',
+				...(referer ? { referer } : {}),
+			},
 			redirect: 'manual',
 			signal: AbortSignal.timeout(UPSTREAM_TIMEOUT_MS),
 		});
@@ -430,7 +436,7 @@ async function fetchArticleHtml(start: string, ua: string): Promise<ArticleHtml>
 	return { error: 'Too many redirects', status: 502 };
 }
 
-type ArticleAttempt = { url: string; ua: string; archive: boolean };
+type ArticleAttempt = { url: string; ua: string; referer?: string; archive: boolean };
 
 async function waybackAttempts(start: string): Promise<ArticleAttempt[]> {
 	const out: ArticleAttempt[] = [];
@@ -458,48 +464,77 @@ async function waybackAttempts(start: string): Promise<ArticleAttempt[]> {
 	return out.slice(0, 4);
 }
 
-async function* articleAttempts(start: string): AsyncGenerator<ArticleAttempt> {
-	yield { url: start, ua: USER_AGENT, archive: false };
-	yield { url: start, ua: SOCIAL_CRAWLER_UA, archive: false };
-	for (const attempt of await waybackAttempts(start)) yield attempt;
-}
-
 async function fetchArticle(raw: string): Promise<Response> {
 	const start = fetchUrl(raw);
 	if (!start) return jsonError('Article URL must be http or https on a public host');
 	let firstError: { error: string; status: number } | null = null;
 	let teaser: { url: string; title: string; publication: string; text: string } | null = null;
 	let canonical = start;
+	// Live attempts: the page as itself, then any BPC-style site strategy
+	// (crawler UA or social referer), then the social crawler. AMP copies
+	// advertised by a fetched page join the queue. Archives come last.
+	const live: ArticleAttempt[] = [{ url: start, ua: USER_AGENT, archive: false }];
+	for (const strategy of siteStrategies(start)) {
+		live.push({ url: start, ua: strategy.ua || USER_AGENT, referer: strategy.referer, archive: false });
+	}
+	live.push({ url: start, ua: SOCIAL_CRAWLER_UA, archive: false });
+	const noteError = (res: { error: string; status: number }): Response | null => {
+		if (res.error === 'That link is not an article' || res.error === 'Article too large') {
+			return jsonError(res.error, res.status);
+		}
+		if (!firstError) firstError = res;
+		return null;
+	};
+	const consider = (attempt: ArticleAttempt, res: { html: string; url: string }): Response | null => {
+		if (!attempt.archive) canonical = res.url;
+		if (attempt.archive && !isWaybackSnapshotUrl(res.url)) return null;
+		const html = attempt.archive ? stripArchiveChrome(res.html) : res.html;
+		const article = extractArticle(html, attempt.archive ? start : res.url);
+		if (!article) return null;
+		if (looksBlocked(html, article.text, article.title)) return null;
+		const url = attempt.archive ? canonical : res.url;
+		if (article.paywalled || looksPaywalled(html, article.text)) {
+			if (!teaser) teaser = { url, ...article };
+			return null;
+		}
+		return Response.json(
+			{ url, title: article.title, publication: article.publication, text: article.text },
+			{ headers: { 'cache-control': 'no-store' } },
+		);
+	};
 	try {
-		for await (const attempt of articleAttempts(start)) {
+		const tried = new Set<string>();
+		for (let i = 0; i < live.length && i < 8; i++) {
+			const attempt = live[i];
+			const key = `${attempt.url}|${attempt.ua}|${attempt.referer || ''}`;
+			if (tried.has(key)) continue;
+			tried.add(key);
+			const res = await fetchArticleHtml(attempt.url, attempt.ua, attempt.referer || '');
+			if ('error' in res) {
+				const fatal = noteError(res);
+				if (fatal) return fatal;
+				continue;
+			}
+			const amp = ampUrl(res.html, res.url);
+			if (amp && !live.some((a) => a.url === amp)) live.push({ url: amp, ua: USER_AGENT, archive: false });
+			const out = consider(attempt, res);
+			if (out) return out;
+		}
+		for (const attempt of await waybackAttempts(start)) {
 			const res = await fetchArticleHtml(attempt.url, attempt.ua);
 			if ('error' in res) {
-				if (res.error === 'That link is not an article' || res.error === 'Article too large') {
-					return jsonError(res.error, res.status);
-				}
-				if (!firstError) firstError = res;
+				const fatal = noteError(res);
+				if (fatal) return fatal;
 				continue;
 			}
-			if (!attempt.archive) canonical = res.url;
-			if (attempt.archive && !isWaybackSnapshotUrl(res.url)) continue;
-			const html = attempt.archive ? stripArchiveChrome(res.html) : res.html;
-			const article = extractArticle(html, attempt.archive ? start : res.url);
-			if (!article) continue;
-			if (looksBlocked(html, article.text, article.title)) continue;
-			const url = attempt.archive ? canonical : res.url;
-			if (article.paywalled || looksPaywalled(html, article.text)) {
-				if (!teaser) teaser = { url, ...article };
-				continue;
-			}
-			return Response.json(
-				{ url, title: article.title, publication: article.publication, text: article.text },
-				{ headers: { 'cache-control': 'no-store' } },
-			);
+			const out = consider(attempt, res);
+			if (out) return out;
 		}
 		if (teaser) {
 			return Response.json(teaser, { headers: { 'cache-control': 'no-store' } });
 		}
-		if (firstError) return jsonError(firstError.error, firstError.status);
+		const err = firstError as { error: string; status: number } | null;
+		if (err) return jsonError(err.error, err.status);
 		return jsonError('Could not read that page', 422);
 	} catch {
 		return jsonError('Article timed out', 504);
