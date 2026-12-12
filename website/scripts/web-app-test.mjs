@@ -1044,6 +1044,18 @@ test('command dock keeps extra bottom space on iPhone standalone PWA', async () 
 	assert.doesNotMatch(sw, /liveStreams/);
 });
 
+test('chat imports chatDisplay and never wedges the composer', async () => {
+	const js = await readFile(new URL('../public/web/app.js', import.meta.url), 'utf8');
+	// chatDisplay is called in askAi/readChat. app.js is an ES module, so it must
+	// be imported — a missing binding throws ReferenceError and wedges state.asking.
+	const aiImport = js.match(/import \{([\s\S]*?)\} from '\.\/ai\.js';/);
+	assert.ok(aiImport, 'app.js imports from ./ai.js');
+	assert.match(aiImport[1], /\bchatDisplay\b/);
+	// askAi clears asking in a finally so a later throw cannot wedge the composer.
+	const askAi = js.slice(js.indexOf('async function askAi('), js.indexOf('async function readChat('));
+	assert.match(askAi, /finally \{[\s\S]*?state\.asking = false;/);
+});
+
 test('the web app fetches an article from /api/articles', async () => {
 	const js = await readFile(new URL('../public/web/app.js', import.meta.url), 'utf8');
 	assert.match(js, /fetch\(`\/api\/articles\?url=/);

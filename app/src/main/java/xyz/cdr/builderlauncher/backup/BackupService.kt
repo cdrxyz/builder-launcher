@@ -470,7 +470,10 @@ class BackupService(
             rememberSynced()
             return false
         }
-        apply(stamped)
+        // Re-join live state at apply time: a chat reply (or any local write)
+        // that landed after the snapshot above must not be clobbered by this
+        // pull. Mirrors syncUp's apply(join(document(now), serverDoc)).
+        apply(BackupMerge.join(document(nowMs = System.currentTimeMillis()), stamped))
         if (mergedKey != remoteKey) {
             val serverDoc = pushRemote(stamped)
             if (serverDoc != null && stampOf(serverDoc) != stampOf(stamped)) {

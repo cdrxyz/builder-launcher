@@ -1261,6 +1261,35 @@ class BackupMergeTest {
     }
 
     @Test
+    fun newerLocalChatAppendSurvivesJoinAgainstOlderRemote() {
+        // pullFrom re-joins live state at apply time (mirroring syncUp). A chat
+        // reply appended locally after the pull snapshot — newer updatedAt — must
+        // survive the join against the older remote thread, so a follow-up answer
+        // is never wiped by a stale pull. Order-independent.
+        val remote = BackupDocument(
+            exportedAt = 500L,
+            chats = listOf(ChatThread(id = "c1", createdAt = 100L, updatedAt = 200L, messages = listOf(ChatMessage("user", "Q")))),
+        )
+        val live = BackupDocument(
+            exportedAt = 500L,
+            chats = listOf(
+                ChatThread(
+                    id = "c1", createdAt = 100L, updatedAt = 900L,
+                    messages = listOf(ChatMessage("user", "Q"), ChatMessage("assistant", "A")),
+                ),
+            ),
+        )
+        val merged = BackupMerge.join(live, remote)
+        val thread = merged.chats.single()
+        assertEquals(900L, thread.updatedAt)
+        assertEquals(2, thread.messages.size)
+        assertEquals("A", thread.messages.last().content)
+        val mergedReversed = BackupMerge.join(remote, live)
+        assertEquals(2, mergedReversed.chats.single().messages.size)
+        assertEquals("A", mergedReversed.chats.single().messages.last().content)
+    }
+
+    @Test
     fun accountClientStoreArticleAudioEncodesQueryParams() {
         val url = AccountClient.storeArticleAudioUrl(
             origin = "https://builder.cdr.xyz",
