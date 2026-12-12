@@ -149,6 +149,7 @@ import {
 	readingCharAt,
 	readingMoved,
 	readsOf,
+	refreshArticle,
 	scrollForReadingChar,
 	shouldSaveReading,
 	upsertReadProgress,
@@ -4164,6 +4165,45 @@ function retryArticleAudio(article) {
 	prepareArticleAudio(article);
 }
 
+async function reprocessArticle(article) {
+	if (!article?.url) return;
+	setStatus('Re-processing…');
+	try {
+		const res = await fetch(`/api/articles?url=${encodeURIComponent(article.url)}`);
+		const body = await res.json().catch(() => null);
+		if (!res.ok || !body?.text) throw new Error(body?.error || `Article HTTP ${res.status}`);
+		const bag = readsOf(state.doc);
+		const prev = bag.articles.find((item) => item.id === article.id);
+		if (!prev) return;
+		const now = Date.now();
+		const merged = refreshArticle(prev, {
+			id: article.id,
+			url: body.url || article.url,
+			title: body.title,
+			publication: body.publication,
+			text: body.text,
+		}, now);
+		const { articles, droppedIds } = addArticle(bag.articles, merged, now);
+		const deletedIds = deletedIdsAfterAdd(bag.deletedIds, article.id, droppedIds);
+		const deletedAt = deletedAtAfterAdd(bag.deletedAt, article.id, droppedIds, now);
+		const changed = merged.text !== prev.text;
+		mutate({ exportedAt: now, reads: { ...bag, articles, deletedIds, deletedAt } });
+		if (changed) {
+			const oldKey = audioJobKey(prev);
+			audioJobs.delete(oldKey);
+			audioProbes.delete(oldKey);
+			speechRuns.delete(oldKey);
+			paintAudio(article.id);
+			void prepareArticleAudio(merged);
+			setStatus('Article updated.');
+		} else {
+			setStatus('Article already up to date.');
+		}
+	} catch (err) {
+		setStatus(`Could not re-process: ${err.message || 'try again.'}`);
+	}
+}
+
 function fillAudioState(el, article) {
 	const job = article ? audioJob(article) : null;
 	const label = audioProgressLabel(job);
@@ -4965,6 +5005,9 @@ function readScreen() {
 		renderAudioState: audioState,
 		renderDownloadControl: articleDownloadControl,
 		onProbeAudio: probeAudio,
+		onReprocess: (article) => {
+			void reprocessArticle(article);
+		},
 	});
 }
 
@@ -4997,6 +5040,9 @@ function articleScreen() {
 		onTogglePlay: (article) => readToggle(article),
 		onOpenInBrowser: (article) => {
 			if (isHttpUrl(article?.url)) window.open(article.url, '_blank', 'noopener');
+		},
+		onReprocess: (article) => {
+			void reprocessArticle(article);
 		},
 		onRemove: (article) => {
 			readStop(false);

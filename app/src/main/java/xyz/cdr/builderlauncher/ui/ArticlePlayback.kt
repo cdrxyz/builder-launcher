@@ -69,7 +69,7 @@ internal class ArticlePlayback(
         scope.launch {
             var live = false
             val prepared = runCatching {
-                speech.load(article) { first ->
+                speech.load(article, onFirst = { first ->
                     if (mine != token[0]) return@load
                     live = true
                     val growing = Reads.shouldStreamGrowingFile(first.complete) && first.uri.scheme == "file"
@@ -87,7 +87,7 @@ internal class ArticlePlayback(
                         PodcastPlaybackService.stop(context)
                         VideoMedia.stop(context)
                     }
-                }.await()
+                }).await()
             }
             if (mine != token[0]) return@launch
             prepared.onSuccess { ready ->
@@ -109,9 +109,9 @@ internal class ArticlePlayback(
         }
     }
 
-    fun prepare(article: ReadArticle) {
+    fun prepare(article: ReadArticle, force: Boolean = false) {
         scope.launch {
-            speech.prepare(article) { label -> setAudio(article.id, label) }
+            speech.prepare(article, onLabel = { label -> setAudio(article.id, label) }, force = force)
         }
     }
 }

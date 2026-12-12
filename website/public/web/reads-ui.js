@@ -16,6 +16,7 @@ export function buildReadScreen({
 	renderAudioState,
 	renderDownloadControl,
 	onProbeAudio,
+	onReprocess,
 }) {
 	const wrap = document.createElement('div');
 	const bag = readsOf(doc);
@@ -47,7 +48,9 @@ export function buildReadScreen({
 		meta.textContent = positionLabel(saved, readDurationMs(article.text));
 		const side = document.createElement('span');
 		side.className = 'article-side';
-		side.append(meta, renderDownloadControl(article));
+		const reprocess = button('↻', () => onReprocess?.(article), 'ghost read-reprocess');
+		reprocess.setAttribute('aria-label', 're-process article');
+		side.append(meta, renderDownloadControl(article), reprocess);
 		row.append(mark, copy, side);
 		wrap.append(row);
 		onProbeAudio?.(article);
@@ -71,6 +74,7 @@ export function buildArticleScreen({
 	onSkip,
 	onTogglePlay,
 	onOpenInBrowser,
+	onReprocess,
 	onRemove,
 }) {
 	const wrap = document.createElement('div');
@@ -165,6 +169,7 @@ export function buildArticleScreen({
 	actions.className = 'actions';
 	actions.append(
 		button('open in browser', () => onOpenInBrowser?.(article), 'ghost'),
+		button('re-process', () => onReprocess?.(article), 'ghost read-reprocess'),
 		button('remove', () => onRemove?.(article), 'ghost'),
 	);
 	const text = document.createElement('div');

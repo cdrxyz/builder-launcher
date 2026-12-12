@@ -850,6 +850,25 @@ export function createVideoController({
 		}
 	}
 
+	// Re-process forces a fresh resolve: the cached pick is dropped so a
+	// failed or stale stream is retried through the current resolver chain.
+	async function reprocessVideo(video) {
+		if (!video) return;
+		if (videoSpeak.id === video.id) {
+			pauseSavedVideo();
+			videoSpeak.picked = null;
+		}
+		state.videoId = video.id;
+		go('video');
+		setStatus('Re-processing…');
+		try {
+			await playSavedVideo(video, Boolean(videoSpeak.audioOnly));
+			setStatus('');
+		} catch (err) {
+			setStatus(err.message || 'Could not play that video.');
+		}
+	}
+
 	async function playSavedVideo(video, audioOnly = false, resolved = null) {
 		if (!video) return;
 		setPlaybackOwner('video');
@@ -1021,6 +1040,9 @@ export function createVideoController({
 				go('video');
 			},
 			onRemoveVideo: (id) => removeVideo(id),
+			onReprocessVideo: (video) => {
+				void reprocessVideo(video);
+			},
 			onUnsubscribeChannel: (channelId) => unsubscribeChannel(channelId),
 			onRefreshChannels: () => {
 				refreshChannelFeeds(true).catch(() => {});
@@ -1082,6 +1104,9 @@ export function createVideoController({
 			},
 			onFullscreen: () => requestVideoFullscreen(),
 			onRemove: (id) => removeVideo(id),
+			onReprocess: (video) => {
+				void reprocessVideo(video);
+			},
 			bindScrub,
 			setScrub,
 			sameMediaSrc,

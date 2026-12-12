@@ -29,6 +29,7 @@ import {
 	looksPaywalled,
 	stripArchiveChrome,
 	substackPost,
+	refreshArticle,
 	SOCIAL_CRAWLER_UA,
 	MAX_TEXT,
 } from '../public/web/reads.js';
@@ -285,4 +286,33 @@ test('Substack JavaScript shells are read from the preloads JSON island', () => 
 	const encoded = extractArticle(shell({ title: 'Hope &amp; Cope', audience: 'everyone', body_html: bodyHtml }, {}), url);
 	assert.equal(encoded.title, 'Hope & Cope');
 	assert.equal(encoded.publication, 'junkerjorgai.substack.com');
+});
+
+test('refreshArticle heals a bad copy but never degrades a good one', () => {
+	const prev = { id: 'r1', url: 'https://e.com/a', title: 'Footer Junk', publication: 'e.com', text: '© 2026 Example · Privacy', addedAt: 10 };
+	const fresh = { id: 'r1', url: 'https://e.com/a', title: 'Real Title', publication: 'Example', text: 'The full article body, much longer than the footer.', addedAt: 0 };
+	const healed = refreshArticle(prev, fresh, 99);
+	assert.equal(healed.id, 'r1');
+	assert.equal(healed.title, 'Real Title');
+	assert.equal(healed.publication, 'Example');
+	assert.equal(healed.text, fresh.text);
+	assert.equal(healed.addedAt, 99);
+
+	// A shorter re-extraction (a new teaser) keeps the saved body.
+	const good = { ...prev, title: 'Real Title', text: 'The full article body that was already saved in full.' };
+	const teaser = { ...fresh, text: 'Subscribe to continue.' };
+	const kept = refreshArticle(good, teaser, 100);
+	assert.equal(kept.text, good.text);
+	assert.equal(kept.addedAt, 100);
+
+	// Equal length takes the fresh copy; blank fresh fields keep the old ones.
+	const equal = refreshArticle(good, { ...fresh, text: 'x'.repeat(good.text.length), title: '', publication: '' }, 101);
+	assert.equal(equal.text.length, good.text.length);
+	assert.equal(equal.title, 'Real Title');
+	assert.equal(equal.publication, good.publication);
+
+	// No previous row: the fresh article is stamped and returned.
+	const first = refreshArticle(null, fresh, 102);
+	assert.equal(first.text, fresh.text);
+	assert.equal(first.addedAt, 102);
 });

@@ -1039,7 +1039,7 @@ test('command dock keeps extra bottom space on iPhone standalone PWA', async () 
 		css,
 		/@media \(display-mode: standalone\) \{\s*\.command-dock \{\s*padding-bottom:\s*max\(3\.5rem, calc\(2\.25rem \+ env\(safe-area-inset-bottom, 0px\)\)\)/s,
 	);
-	assert.match(sw, /builder-launcher-web-v79/);
+	assert.match(sw, /builder-launcher-web-v80/);
 	assert.doesNotMatch(sw, /\/api\/articles\/live/);
 	assert.doesNotMatch(sw, /liveStreams/);
 });
@@ -2058,6 +2058,29 @@ test('offline-sync helpers, reconnect auto-flush, offline/error banner, and arti
 	assert.match(setVoiceBody, /paintAudio\(open\.id\)/);
 	assert.match(setVoiceBody, /prepareArticleAudio\(open\)/);
 	assert.match(css, /\.audio-retry \{/);
+});
+
+test('article re-process re-fetches the URL, heals the text, and regenerates changed speech', async () => {
+	const js = await readFile(new URL('../public/web/app.js', import.meta.url), 'utf8');
+	const ui = await readFile(new URL('../public/web/reads-ui.js', import.meta.url), 'utf8');
+	const css = await readFile(new URL('../public/web/app.css', import.meta.url), 'utf8');
+	assert.match(js, /async function reprocessArticle\(/);
+	const body = js.slice(js.indexOf('async function reprocessArticle('), js.indexOf('function fillAudioState('));
+	assert.match(body, /fetch\(`\/api\/articles\?url=\$\{encodeURIComponent\(article\.url\)\}`\)/);
+	assert.match(body, /refreshArticle\(prev,/);
+	assert.match(body, /addArticle\(bag\.articles, merged, now\)/);
+	assert.match(body, /deletedIdsAfterAdd\(bag\.deletedIds, article\.id, droppedIds\)/);
+	assert.match(body, /const changed = merged\.text !== prev\.text/);
+	assert.match(body, /audioJobs\.delete\(oldKey\)/);
+	assert.match(body, /prepareArticleAudio\(merged\)/);
+	assert.match(body, /Article already up to date\./);
+	assert.match(body, /Could not re-process:/);
+	// Player action row and list row both offer the control.
+	assert.match(ui, /button\('re-process', \(\) => onReprocess\?\.\(article\), 'ghost read-reprocess'\)/);
+	assert.match(ui, /reprocess\.setAttribute\('aria-label', 're-process article'\)/);
+	assert.match(ui, /side\.append\(meta, renderDownloadControl\(article\), reprocess\)/);
+	assert.match(js, /onReprocess: \(article\) => \{\s*void reprocessArticle\(article\);\s*\}/);
+	assert.match(css, /\.read-reprocess/);
 });
 
 test('hermes URL helpers map ports, build prompt URLs, and resolve webUrl/apiBase matching Android', async () => {

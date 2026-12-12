@@ -65,31 +65,34 @@ internal class ArticleSpeech(
         sockets.clear()
     }
 
-    fun load(article: ReadArticle, onFirst: ((PreparedGrok) -> Unit)? = null): Deferred<PreparedGrok> {
+    fun load(article: ReadArticle, onFirst: ((PreparedGrok) -> Unit)? = null, force: Boolean = false): Deferred<PreparedGrok> {
         val spoken = Reads.voiceId(voice())
         val key = article.id to spoken
-        ready[key]?.let { stored ->
-            val valid = if (stored.uri.scheme == "file") {
-                val f = File(stored.uri.path.orEmpty())
-                f.exists() && Reads.localAudioPlayable(f.length())
-            } else {
-                true
+        if (force) ready.remove(key)
+        if (!force) {
+            ready[key]?.let { stored ->
+                val valid = if (stored.uri.scheme == "file") {
+                    val f = File(stored.uri.path.orEmpty())
+                    f.exists() && Reads.localAudioPlayable(f.length())
+                } else {
+                    true
+                }
+                if (valid) {
+                    onFirst?.invoke(stored)
+                    return CompletableDeferred(stored)
+                }
+                ready.remove(key, stored)
             }
-            if (valid) {
-                onFirst?.invoke(stored)
-                return CompletableDeferred(stored)
-            }
-            ready.remove(key, stored)
         }
         return synchronized(loadLock) {
-            loads[key]?.takeIf { it.isActive }?.let { return@synchronized it }
+            loads[key]?.takeIf { it.isActive && !force }?.let { return@synchronized it }
             val job = scope.async(Dispatchers.IO) {
                 val current = settings()
                 val hash = Reads.speechHash(article.text)
                 val saver = ArticleDownload(context)
-                val cached = saver.playableFile(article.id, spoken, hash)
+                val cached = if (force) null else saver.playableFile(article.id, spoken, hash)
                 val local = cached ?: saver.localFile(article.id, hash, spoken)
-                val downloaded = findDownloaded(Reads.mediaStoreName(article.title, spoken))
+                val downloaded = if (force) null else findDownloaded(Reads.mediaStoreName(article.title, spoken))
                 if (cached == null && downloaded != null) {
                     val copied = runCatching {
                         context.contentResolver.openInputStream(downloaded)?.use { local.writeBytes(it.readBytes()) }
@@ -160,11 +163,11 @@ internal class ArticleSpeech(
         return null
     }
 
-    suspend fun prepare(article: ReadArticle, onLabel: (String) -> Unit) {
+    suspend fun prepare(article: ReadArticle, onLabel: (String) -> Unit, force: Boolean = false) {
         val current = settings()
         if (current.accountToken.isBlank()) return
         withContext(Dispatchers.Main) { onLabel(Reads.audioProgressLabel("preparing", 0, 1)) }
-        runCatching { load(article).await() }.onSuccess {
+        runCatching { load(article, force = force).await() }.onSuccess {
             withContext(Dispatchers.Main) { onLabel(Reads.audioProgressLabel("ready", 1, 1)) }
         }.onFailure { err ->
             if (err is kotlinx.coroutines.CancellationException) throw err

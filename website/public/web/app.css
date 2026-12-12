@@ -1239,6 +1239,14 @@ label span {
 	color: var(--accent);
 }
 
+.read-reprocess,
+.video-reprocess {
+	font-size: 0.8rem;
+	padding: 0.05rem 0.35rem;
+	border: 1px solid var(--line);
+	color: var(--muted);
+}
+
 .audio-state[hidden] {
 	display: none;
 }

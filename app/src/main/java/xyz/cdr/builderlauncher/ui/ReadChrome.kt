@@ -87,6 +87,7 @@ fun ReadListChrome(
     downloadVisible: (ReadArticle) -> Boolean = { false },
     downloaded: (ReadArticle) -> Boolean = { false },
     onRetryAudio: (ReadArticle) -> Unit = {},
+    onReprocess: (ReadArticle) -> Unit = {},
 ) {
     Column(Modifier.fillMaxSize()) {
         ScreenHeader(
@@ -168,6 +169,14 @@ fun ReadListChrome(
                         label = downloadLabel(article),
                         onDownload = { onDownload(article) },
                     )
+                    Text(
+                        "↻",
+                        color = Dim,
+                        modifier = Modifier
+                            .semantics { contentDescription = "re-process article" }
+                            .clickable { onReprocess(article) }
+                            .padding(start = 12.dp, top = 6.dp, bottom = 2.dp),
+                    )
                 }
             }
         }
@@ -202,6 +211,7 @@ fun ReadPlayerChrome(
     savedPositionMs: Long = 0L,
     onReadingPlace: (Long) -> Unit = {},
     onRetryAudio: () -> Unit = {},
+    onReprocess: () -> Unit = {},
 ) {
     val scroll = rememberScrollState()
     val sample = remember(articleKey) { ReadingSample() }
@@ -367,6 +377,14 @@ fun ReadPlayerChrome(
                     modifier = Modifier.clickable(onClick = onOpen).padding(vertical = 8.dp),
                 )
                 Text(
+                    Reads.REPROCESS,
+                    color = Dim,
+                    modifier = Modifier
+                        .semantics { contentDescription = "re-process article" }
+                        .clickable(onClick = onReprocess)
+                        .padding(vertical = 8.dp),
+                )
+                Text(
                     Reads.REMOVE,
                     color = Dim,
                     modifier = Modifier.clickable(onClick = onRemove).padding(vertical = 8.dp),
@@ -438,11 +456,12 @@ fun ColumnScope.ReadHost(
     onEvent: (ReadEvent) -> Unit,
     audio: Map<String, String> = emptyMap(),
     setAudio: (Map<String, String>) -> Unit = {},
-    prepareSpeech: (ReadArticle) -> Unit = {},
+    prepareSpeech: (ReadArticle, Boolean) -> Unit = { _, _ -> },
     settings: () -> xyz.cdr.builderlauncher.data.BuilderSettings = { xyz.cdr.builderlauncher.data.BuilderSettings() },
     backup: BackupService? = null,
 ) {
     val ctx = LocalContext.current
+    val reprocessScope = rememberCoroutineScope()
     val article = articles.find { it.id == articleId }
     val voice by reads.voice.collectAsState()
     var voiceMenu by remember { mutableStateOf(false) }
@@ -529,6 +548,25 @@ fun ColumnScope.ReadHost(
         audio = audio,
         onDownload = { downloads.queue(it) },
         onRetryAudio = { downloads.retry(it) },
+        onReprocess = { row ->
+            reprocessScope.launch {
+                val fresh = runCatching { reads.fetch(row.url) }.getOrNull()
+                if (fresh == null) {
+                    Toast.makeText(ctx, Reads.REPROCESS_FAILED, Toast.LENGTH_SHORT).show()
+                } else {
+                    val merged = Reads.refreshArticle(row, fresh, System.currentTimeMillis())
+                    reads.remember(merged)
+                    if (merged.text != row.text) {
+                        ArticleDownload(ctx).deleteCached(row.id)
+                        downloads.retry(merged, force = true)
+                    } else if (audio[row.id].orEmpty().startsWith("audio failed")) {
+                        downloads.retry(merged)
+                    } else {
+                        Toast.makeText(ctx, Reads.UP_TO_DATE, Toast.LENGTH_SHORT).show()
+                    }
+                }
+            }
+        },
         downloadLabel = { article ->
             val audioLabel = audio[article.id].orEmpty()
             if (!Reads.articleDownloadVisible(audioLabel)) {
@@ -600,6 +638,7 @@ fun ColumnScope.ReadOverlay(
     voice: @Composable () -> Unit = {},
     onReadingPlace: (Long) -> Unit = {},
     onRetryAudio: (ReadArticle) -> Unit = {},
+    onReprocess: (ReadArticle) -> Unit = {},
 ) {
     var speedMenu by remember(article?.id) { mutableStateOf(false) }
     Column(Modifier.weight(1f)) {
@@ -616,6 +655,7 @@ fun ColumnScope.ReadOverlay(
                 downloadVisible,
                 downloaded,
                 onRetryAudio,
+                onReprocess,
             )
         } else if (article == null) {
             ScreenBack(Reads.BACK, onBack = onBackList)
@@ -646,6 +686,7 @@ fun ColumnScope.ReadOverlay(
                 savedPositionMs = positionMs,
                 onReadingPlace = onReadingPlace,
                 onRetryAudio = { onRetryAudio(article) },
+                onReprocess = { onReprocess(article) },
                 speed = {
                     PodcastSpeedMenu(
                         speed = speed,
