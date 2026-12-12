@@ -2,7 +2,7 @@ import { accessLabel, effectiveProvider, providerLabel } from './ai.js';
 import { formatAlarmTime } from './clock.js';
 import { DEFAULT_PROMPT, isModePrompt, slashMatches, typeMode, webPrefixes } from './commands.js';
 import { button, empty, title } from './dom-ui.js';
-import { isDone, openSlot, pageAfterSwipe } from './habits.js';
+import { isDone, openSlot, orderedHabits, pageAfterSwipe } from './habits.js';
 import { displayOpenTodos } from './items.js';
 import { HOME_MARK_IDLE_MS, formatPercent, homePodcastMark, podcastsOf, watchlist } from './media.js';
 import { dayActivityDots, resolveThemeSettings } from './theme.js';
@@ -435,7 +435,7 @@ export function buildHomeScreen({
 			if (homePane === 1) {
 				const zone = Intl.DateTimeFormat().resolvedOptions().timeZone;
 				const now = Date.now();
-				const rows = (doc?.habits || [])
+				const rows = orderedHabits(doc?.habits || [])
 					.map((habit) => ({ habit, slot: openSlot(habit, now, zone) }))
 					.filter((row) => row.slot != null)
 					.sort((a, b) => Number(isDone(doc.habitMarks, a.habit.id, a.slot)) - Number(isDone(doc.habitMarks, b.habit.id, b.slot)))

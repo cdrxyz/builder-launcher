@@ -1206,15 +1206,29 @@ QJsonObject slimDoc(const QJsonObject &doc) {
 QJsonObject mergeHabit(const QJsonObject &a, const QJsonObject &b) {
     const double au = std::max(orNum(a, "updatedAt"), orNum(a, "createdAt"));
     const double bu = std::max(orNum(b, "updatedAt"), orNum(b, "createdAt"));
-    if (au != bu)
-        return au > bu ? a : b;
     const bool aOff = a.value(QStringLiteral("enabled")).isBool() && !a.value(QStringLiteral("enabled")).toBool();
     const bool bOff = b.value(QStringLiteral("enabled")).isBool() && !b.value(QStringLiteral("enabled")).toBool();
-    if (aOff && !bOff)
-        return a;
-    if (bOff && !aOff)
-        return b;
-    return b;
+    const bool contentIsA = (au != bu) ? (au > bu) : (aOff && !bOff);
+    const QJsonObject &content = contentIsA ? a : b;
+
+    const double ao = orNum(a, "orderedAt");
+    const double bo = orNum(b, "orderedAt");
+    const double aOrd = orNum(a, "order");
+    const double bOrd = orNum(b, "order");
+    const QJsonObject *orderSource = &content;
+    if (ao != bo)
+        orderSource = ao > bo ? &a : &b;
+    else if (aOrd != 0 && bOrd == 0)
+        orderSource = &a;
+    else if (bOrd != 0 && aOrd == 0)
+        orderSource = &b;
+
+    if (orderSource == &content)
+        return content;
+    QJsonObject out = content;
+    out.insert(QStringLiteral("order"), orNum(*orderSource, "order"));
+    out.insert(QStringLiteral("orderedAt"), orNum(*orderSource, "orderedAt"));
+    return out;
 }
 
 QJsonArray mergeHabitList(const QJsonArray &a, const QJsonArray &b) {

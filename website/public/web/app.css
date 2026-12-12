@@ -547,6 +547,66 @@ main.home-main {
 	margin: 0 0 0.5rem;
 }
 
+.habit-detail {
+	display: flex;
+	flex-direction: column;
+	gap: 0.5rem;
+}
+
+.habit-detail-head {
+	margin-bottom: 0.25rem;
+}
+
+.habit-name-input,
+.habit-time-input {
+	background: transparent;
+	border: 1px solid var(--border);
+	border-radius: 6px;
+	color: var(--fg);
+	font: inherit;
+	padding: 0.45rem 0.6rem;
+}
+
+.habit-name-input {
+	width: 100%;
+	box-sizing: border-box;
+}
+
+.habit-time-picker {
+	display: flex;
+	flex-direction: column;
+	gap: 0.45rem;
+	align-items: flex-start;
+}
+
+.habit-times-list {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 0.4rem;
+	margin-bottom: 0.4rem;
+}
+
+.habit-time-chip {
+	display: inline-flex;
+	align-items: center;
+	gap: 0.25rem;
+	border: 1px solid var(--border);
+	border-radius: 6px;
+	padding: 0.2rem 0.45rem;
+	font-size: 0.9rem;
+}
+
+.habit-time-add {
+	display: flex;
+	align-items: center;
+	gap: 0.5rem;
+	flex-wrap: wrap;
+}
+
+.habit-detail-actions {
+	margin-top: 1rem;
+}
+
 .weather .weather-glyph {
 	color: var(--fg);
 }

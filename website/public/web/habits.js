@@ -4,6 +4,8 @@ export const PREVIEW = 3;
 export const GRAPH_DAYS = 14;
 export const HINT = 'stretch daily · daily at noon Vitamin D · water every 4 hours';
 export const HABIT_SOUNDS = ['PULSE', 'CHIME', 'BELL', 'ORTHODOX', 'HUM', 'OFF'];
+export const INTERVAL_PRESETS = [30, 60, 120, 180, 240, 360, 480, 720];
+export const TIME_PRESETS = [7 * 60, 8 * 60, 12 * 60, 18 * 60, 21 * 60];
 
 export function habitRemindersOn(settings) {
 	return settings?.habitReminders !== false;
@@ -71,8 +73,50 @@ export function applyEdit(habit, draft, now) {
 		kind: draft.kind,
 		everyMinutes: draft.everyMinutes,
 		times: draft.times,
+		remind: draft.remind ?? habit.remind ?? true,
 		updatedAt: now,
 	};
+}
+
+export function habitRank(habit) {
+	const order = Number(habit?.order) || 0;
+	return order !== 0 ? order : Number(habit?.createdAt) || 0;
+}
+
+export function orderedHabits(habits) {
+	return (habits || []).slice().sort((a, b) => habitRank(b) - habitRank(a));
+}
+
+export function stampHabitOrder(sequence, now, orderedAt = now) {
+	if (!sequence.length) return sequence;
+	const top = now > sequence.length ? now - 1 : sequence.length;
+	return sequence.map((habit, index) => ({
+		...habit,
+		order: top - index,
+		orderedAt,
+	}));
+}
+
+export function moveHabits(habits, from, to, now = Date.now()) {
+	const current = orderedHabits(habits);
+	if (from === to || from < 0 || to < 0 || from >= current.length || to >= current.length) return habits;
+	const moved = current.slice();
+	const [item] = moved.splice(from, 1);
+	moved.splice(to, 0, item);
+	return stampHabitOrder(moved, now);
+}
+
+export function formatTimeInput(minute) {
+	const clamped = Math.max(0, Math.min(DAY_MINUTES - 1, Number(minute) || 0));
+	const h = Math.floor(clamped / 60);
+	const m = clamped % 60;
+	return `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}`;
+}
+
+export function parseTimeInput(value) {
+	const match = String(value || '').trim().match(/^([01]?\d|2[0-3]):([0-5]\d)$/);
+	if (!match) return null;
+	return Number(match[1]) * 60 + Number(match[2]);
 }
 
 export function zoneOf(zone) {
@@ -166,7 +210,7 @@ export function reminderAt(habit, slotAt, zone) {
 
 export function dueReminder(habits, marks, now, reminded, zone) {
 	for (const habit of habits || []) {
-		if (habit.enabled === false) continue;
+		if (habit.enabled === false || habit.remind === false) continue;
 		const slot = openSlot(habit, now, zone);
 		if (slot == null || isDone(marks, habit.id, slot)) continue;
 		if (now < reminderAt(habit, slot, zone)) continue;
@@ -181,7 +225,7 @@ export function nextReminderAt(habits, marks, now, zone) {
 	let next = null;
 	const today = dayStart(now, zone);
 	for (const habit of habits || []) {
-		if (habit.enabled === false) continue;
+		if (habit.enabled === false || habit.remind === false) continue;
 		for (const day of [today, plusDays(today, 1, zone)]) {
 			for (const slot of slotsOnDay(habit, day, zone)) {
 				if (isDone(marks, habit.id, slot)) continue;
@@ -198,14 +242,18 @@ export function nextReminderAt(habits, marks, now, zone) {
 }
 
 export function scheduleLabel(habit) {
+	let base;
 	if (habit.kind === 'daily') {
 		const minute = habit.times?.[0] ?? DEFAULT_MINUTE;
-		return minute === DEFAULT_MINUTE ? 'daily' : `daily at ${formatMinute(minute)}`;
+		base = minute === DEFAULT_MINUTE ? 'daily' : `daily at ${formatMinute(minute)}`;
+	} else if (habit.kind === 'interval') {
+		const every = habit.everyMinutes % 60 === 0 ? `every ${habit.everyMinutes / 60} hours` : `every ${habit.everyMinutes} minutes`;
+		const start = habit.times?.[0] ?? DEFAULT_MINUTE;
+		base = start === DEFAULT_MINUTE ? every : `${every} from ${formatMinute(start)}`;
+	} else {
+		base = (habit.times || []).map(formatMinute).join(' and ');
 	}
-	if (habit.kind === 'interval') {
-		return habit.everyMinutes % 60 === 0 ? `every ${habit.everyMinutes / 60} hours` : `every ${habit.everyMinutes} minutes`;
-	}
-	return (habit.times || []).map(formatMinute).join(' and ');
+	return habit.remind === false ? `${base} · alarm off` : base;
 }
 
 export function formatMinute(minute) {
@@ -219,10 +267,20 @@ export function formatMinute(minute) {
 export function mergeHabit(a, b) {
 	const au = Math.max(a.updatedAt || 0, a.createdAt || 0);
 	const bu = Math.max(b.updatedAt || 0, b.createdAt || 0);
-	if (au !== bu) return au > bu ? a : b;
-	if (a.enabled === false && b.enabled !== false) return a;
-	if (b.enabled === false && a.enabled !== false) return b;
-	return b;
+	let content = b;
+	if (au !== bu) content = au > bu ? a : b;
+	else if (a.enabled === false && b.enabled !== false) content = a;
+	else if (b.enabled === false && a.enabled !== false) content = b;
+
+	const ao = a.orderedAt || 0;
+	const bo = b.orderedAt || 0;
+	let orderSource = content;
+	if (ao !== bo) orderSource = ao > bo ? a : b;
+	else if ((a.order || 0) !== 0 && (b.order || 0) === 0) orderSource = a;
+	else if ((b.order || 0) !== 0 && (a.order || 0) === 0) orderSource = b;
+
+	if (orderSource === content) return content;
+	return { ...content, order: orderSource.order || 0, orderedAt: orderSource.orderedAt || 0 };
 }
 
 export function mergeHabits(a, b) {

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { dayLabel, dayStart, graph, openSlot, pageAfterSwipe, parseHabit, phrase, applyEdit, plusDays, reminderAt, scheduleLabel, slotsOnDay, toggleMark, dueReminder, habitRemindersOn, habitSoundName } from '../public/web/habits.js';
+import { dayLabel, dayStart, graph, openSlot, orderedHabits, moveHabits, mergeHabit, formatTimeInput, parseTimeInput, pageAfterSwipe, parseHabit, phrase, applyEdit, plusDays, reminderAt, scheduleLabel, slotsOnDay, toggleMark, dueReminder, nextReminderAt, habitRemindersOn, habitSoundName } from '../public/web/habits.js';
 
 const zone = 'America/Toronto';
 const morning = Date.parse('2026-11-15T06:00:00-05:00');
@@ -121,4 +121,39 @@ test('habit reminders arm on boot/pull, avoid mobile Notification crash and Audi
 	const tasksUi = fs.readFileSync(new URL('../public/web/tasks-ui.js', import.meta.url), 'utf8');
 	assert.match(tasksUi, /bar\.title =/);
 	assert.match(tasksUi, /habit-chart-axis/);
+});
+
+test('habits reorder, merge order independently, and respect per-habit alarm toggle', () => {
+	const h1 = { id: 'h1', name: 'stretch', kind: 'daily', everyMinutes: 0, times: [480], createdAt: 100, updatedAt: 100, enabled: true };
+	const h2 = { id: 'h2', name: 'water', kind: 'interval', everyMinutes: 240, times: [480], createdAt: 200, updatedAt: 200, enabled: true };
+	const h3 = { id: 'h3', name: 'meds', kind: 'times', everyMinutes: 0, times: [420, 1140], createdAt: 300, updatedAt: 300, enabled: true };
+	assert.deepEqual(orderedHabits([h1, h2, h3]).map((h) => h.id), ['h3', 'h2', 'h1']);
+
+	const moved = moveHabits([h1, h2, h3], 2, 0, 1000);
+	assert.deepEqual(orderedHabits(moved).map((h) => h.id), ['h1', 'h3', 'h2']);
+	assert.equal(moved[0].orderedAt, 1000);
+
+	const fresh = { id: 'h4', name: 'read', kind: 'daily', everyMinutes: 0, times: [1260], createdAt: 1010, updatedAt: 1010, enabled: true };
+	assert.deepEqual(orderedHabits([...moved, fresh]).map((h) => h.id), ['h4', 'h1', 'h3', 'h2']);
+
+	const reordered = { ...h1, order: 999, orderedAt: 500, updatedAt: 150 };
+	const edited = { ...h1, name: 'morning stretch', times: [540], remind: false, updatedAt: 400, order: 10, orderedAt: 200 };
+	const ab = mergeHabit(reordered, edited);
+	const ba = mergeHabit(edited, reordered);
+	assert.equal(ab.name, 'morning stretch');
+	assert.equal(ab.remind, false);
+	assert.equal(ab.order, 999);
+	assert.equal(ab.orderedAt, 500);
+	assert.deepEqual(ab, ba);
+
+	const day = dayStart(morning, zone);
+	const quiet = { ...h1, createdAt: day - 86_400_000, remind: false };
+	const eight = day + 8 * 3_600_000;
+	assert.equal(dueReminder([quiet], [], eight, new Set(), zone), null);
+	assert.equal(nextReminderAt([quiet], [], eight, zone), null);
+	assert.equal(scheduleLabel(quiet), 'daily · alarm off');
+
+	assert.equal(formatTimeInput(8 * 60 + 5), '08:05');
+	assert.equal(parseTimeInput('21:30'), 21 * 60 + 30);
+	assert.equal(parseTimeInput('bad'), null);
 });

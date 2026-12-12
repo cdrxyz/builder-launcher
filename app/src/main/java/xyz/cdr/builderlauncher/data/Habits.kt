@@ -24,6 +24,9 @@ data class Habit(
     val createdAt: Long,
     val updatedAt: Long = 0,
     val enabled: Boolean = true,
+    val remind: Boolean = true,
+    val order: Long = 0,
+    val orderedAt: Long = 0,
 )
 
 data class HabitDraft(
@@ -31,6 +34,7 @@ data class HabitDraft(
     val kind: HabitKind,
     val everyMinutes: Int = 0,
     val times: List<Int> = emptyList(),
+    val remind: Boolean = true,
 )
 
 @Serializable
@@ -66,6 +70,8 @@ object Habits {
     const val MORE = "… more habits >"
     const val EMPTY = "No habits yet."
     const val HINT = "stretch daily · daily at noon Vitamin D · water every 4 hours"
+    val INTERVAL_PRESETS = listOf(30, 60, 120, 180, 240, 360, 480, 720)
+    val TIME_PRESETS = listOf(7 * 60, 8 * 60, 12 * 60, 18 * 60, 21 * 60)
 
     private val INTERVAL = Regex("""(?i)\bevery\s+(\d+)\s*(hours?|hrs?|h|minutes?|mins?|m)\b""")
     private val NAMED = Regex("""(?i)(?<![A-Za-z0-9])(noon|midday|midnight)\b""")
@@ -127,8 +133,29 @@ object Habits {
         kind = draft.kind,
         everyMinutes = draft.everyMinutes,
         times = draft.times,
+        remind = draft.remind,
         updatedAt = now,
     )
+
+    fun rank(habit: Habit): Long = if (habit.order != 0L) habit.order else habit.createdAt
+
+    fun ordered(habits: List<Habit>): List<Habit> =
+        habits.sortedByDescending { rank(it) }
+
+    fun stampOrder(sequence: List<Habit>, now: Long, orderedAt: Long = now): List<Habit> {
+        if (sequence.isEmpty()) return sequence
+        val top = if (now > sequence.size) now - 1 else sequence.size.toLong()
+        return sequence.mapIndexed { index, habit ->
+            habit.copy(order = top - index, orderedAt = orderedAt)
+        }
+    }
+
+    fun move(habits: List<Habit>, from: Int, to: Int, now: Long = System.currentTimeMillis()): List<Habit> {
+        val current = ordered(habits)
+        val moved = ListReorder.move(current, from, to)
+        if (moved === current) return habits
+        return stampOrder(moved, now)
+    }
 
     fun dayStart(epoch: Long, zone: ZoneId): Long =
         Instant.ofEpochMilli(epoch).atZone(zone).toLocalDate().atStartOfDay(zone).toInstant().toEpochMilli()
@@ -205,7 +232,7 @@ object Habits {
         reminded: Set<String>,
         zone: ZoneId,
     ): List<HabitReminder> = buildList {
-        habits.filter { it.enabled }.forEach { habit ->
+        habits.filter { it.enabled && it.remind }.forEach { habit ->
             val slot = openSlot(habit, now, zone) ?: return@forEach
             if (done(marks, habit.id, slot)) return@forEach
             if (now < reminderAt(habit, slot, zone)) return@forEach
@@ -244,7 +271,7 @@ object Habits {
     ): Long? {
         var next: Long? = null
         val today = dayStart(now, zone)
-        habits.filter { it.enabled }.forEach { habit ->
+        habits.filter { it.enabled && it.remind }.forEach { habit ->
             listOf(today, plusDays(today, 1, zone)).forEach { day ->
                 slotsOnDay(habit, day, zone).forEach { slot ->
                     if (done(marks, habit.id, slot)) return@forEach
@@ -261,15 +288,20 @@ object Habits {
         return next
     }
 
-    fun scheduleLabel(habit: Habit): String = when (habit.kind) {
-        HabitKind.DAILY -> {
-            val minute = habit.times.firstOrNull() ?: DEFAULT_MINUTE
-            if (minute == DEFAULT_MINUTE) "daily" else "daily at ${formatMinute(minute)}"
+    fun scheduleLabel(habit: Habit): String {
+        val base = when (habit.kind) {
+            HabitKind.DAILY -> {
+                val minute = habit.times.firstOrNull() ?: DEFAULT_MINUTE
+                if (minute == DEFAULT_MINUTE) "daily" else "daily at ${formatMinute(minute)}"
+            }
+            HabitKind.INTERVAL -> {
+                val every = if (habit.everyMinutes % 60 == 0) "every ${habit.everyMinutes / 60} hours" else "every ${habit.everyMinutes} minutes"
+                val start = habit.times.firstOrNull() ?: DEFAULT_MINUTE
+                if (start == DEFAULT_MINUTE) every else "$every from ${formatMinute(start)}"
+            }
+            HabitKind.TIMES -> habit.times.joinToString(" and ") { formatMinute(it) }
         }
-        HabitKind.INTERVAL -> {
-            if (habit.everyMinutes % 60 == 0) "every ${habit.everyMinutes / 60} hours" else "every ${habit.everyMinutes} minutes"
-        }
-        HabitKind.TIMES -> habit.times.joinToString(" and ") { formatMinute(it) }
+        return if (habit.remind) base else "$base · alarm off"
     }
 
     fun formatMinute(minute: Int): String {
@@ -292,12 +324,20 @@ object Habits {
     fun mergeHabit(a: Habit, b: Habit): Habit {
         val au = maxOf(a.updatedAt, a.createdAt)
         val bu = maxOf(b.updatedAt, b.createdAt)
-        return when {
+        val content = when {
             au != bu -> if (au > bu) a else b
             !a.enabled && b.enabled -> a
             !b.enabled && a.enabled -> b
             else -> b
         }
+        val orderSource = when {
+            a.orderedAt != b.orderedAt -> if (a.orderedAt > b.orderedAt) a else b
+            a.order != 0L && b.order == 0L -> a
+            b.order != 0L && a.order == 0L -> b
+            else -> content
+        }
+        return if (orderSource === content) content
+        else content.copy(order = orderSource.order, orderedAt = orderSource.orderedAt)
     }
 
     fun mergeMarks(a: List<HabitMark>, b: List<HabitMark>): List<HabitMark> {

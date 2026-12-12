@@ -4,6 +4,7 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -12,32 +13,46 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.zIndex
 import xyz.cdr.builderlauncher.clock.ClockSound
 import xyz.cdr.builderlauncher.data.DayStat
 import xyz.cdr.builderlauncher.data.Habit
+import xyz.cdr.builderlauncher.data.HabitDraft
+import xyz.cdr.builderlauncher.data.HabitKind
 import xyz.cdr.builderlauncher.data.HabitMark
 import xyz.cdr.builderlauncher.data.Habits
+import xyz.cdr.builderlauncher.data.ListReorder
 import xyz.cdr.builderlauncher.ui.theme.Accent
 import xyz.cdr.builderlauncher.ui.theme.Dim
+import xyz.cdr.builderlauncher.ui.theme.Line
 import xyz.cdr.builderlauncher.ui.theme.LocalTokens
 import xyz.cdr.builderlauncher.ui.theme.Paper
 import xyz.cdr.builderlauncher.ui.theme.ThemedList
@@ -94,7 +109,8 @@ internal fun HabitsHost(
     onBack: () -> Unit,
     onToggle: (String, Long) -> Unit,
     onDelete: (String) -> Unit,
-    onEdit: (Habit) -> Unit,
+    onUpdate: (String, HabitDraft) -> Unit,
+    onMove: (Int, Int) -> Unit,
     onValue: (String) -> Unit,
     onPick: (Char) -> Unit,
     onClearMode: () -> Unit,
@@ -102,6 +118,25 @@ internal fun HabitsHost(
     onSlash: (xyz.cdr.builderlauncher.commands.SlashCommand) -> Unit,
     onHub: () -> Unit,
 ) {
+    var selectedHabitId by remember { mutableStateOf<String?>(null) }
+    val selected = selectedHabitId?.let { id -> habits.find { it.id == id } }
+    if (selected != null) {
+        HabitDetailScreen(
+            habit = selected,
+            globalReminders = reminders,
+            onBack = { selectedHabitId = null },
+            onSave = { draft ->
+                onUpdate(selected.id, draft)
+                selectedHabitId = null
+            },
+            onDelete = {
+                onDelete(selected.id)
+                selectedHabitId = null
+            },
+            modifier = Modifier.fillMaxSize(),
+        )
+        return
+    }
     Column(Modifier.fillMaxSize()) {
         HabitScreen(
             habits = habits,
@@ -115,7 +150,8 @@ internal fun HabitsHost(
             onBack = onBack,
             onToggle = onToggle,
             onDelete = onDelete,
-            onEdit = onEdit,
+            onOpen = { selectedHabitId = it.id },
+            onMove = onMove,
             modifier = Modifier.weight(1f),
         )
         Spacer(Modifier.height(8.dp))
@@ -171,7 +207,7 @@ internal fun HabitPreview(
     onToggle: (String, Long) -> Unit,
     onMore: () -> Unit,
 ) {
-    val rows = habits.mapNotNull { habit ->
+    val rows = Habits.ordered(habits).mapNotNull { habit ->
         Habits.openSlot(habit, now, zone)?.let { slot -> habit to slot }
     }.sortedBy { Habits.done(marks, it.first.id, it.second) }.take(Habits.PREVIEW)
     Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
@@ -207,19 +243,26 @@ internal fun HabitScreen(
     onBack: () -> Unit,
     onToggle: (String, Long) -> Unit,
     onDelete: (String) -> Unit,
-    onEdit: (Habit) -> Unit,
+    onOpen: (Habit) -> Unit,
+    onMove: (Int, Int) -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val ordered = remember(habits) { Habits.ordered(habits) }
     val starts = Habits.recentDayStarts(now, zone = zone)
-    val stats = Habits.graph(habits, marks, starts, zone)
+    val stats = Habits.graph(ordered, marks, starts, zone)
     val today = stats.lastOrNull()
+    var dragFrom by remember { mutableStateOf<Int?>(null) }
+    var dragTo by remember { mutableStateOf<Int?>(null) }
+    var dragY by remember { mutableFloatStateOf(0f) }
+    var rowHeight by remember { mutableFloatStateOf(0f) }
+    val liveHabits = rememberUpdatedState(ordered)
     Column(modifier) {
         ScreenHeader(
             title = Habits.TITLE,
             leading = { ScreenBack(onBack = onBack) },
         )
         Spacer(Modifier.height(12.dp))
-        Column(Modifier.weight(1f).verticalScroll(rememberScrollState())) {
+        Column(Modifier.weight(1f).verticalScroll(rememberScrollState(), enabled = dragFrom == null)) {
             Text("completion", color = Dim, style = MaterialTheme.typography.labelSmall)
             Spacer(Modifier.height(6.dp))
             HabitChart(stats)
@@ -230,24 +273,381 @@ internal fun HabitScreen(
             Spacer(Modifier.height(16.dp))
             HabitReminderControls(reminders, sound, onReminders, onSound)
             Spacer(Modifier.height(16.dp))
-            if (habits.isEmpty()) {
+            if (ordered.isEmpty()) {
                 Text(Habits.EMPTY, color = Dim, style = MaterialTheme.typography.bodyMedium)
                 Spacer(Modifier.height(6.dp))
                 Text(Habits.HINT, color = Dim, style = MaterialTheme.typography.bodyMedium)
             } else {
                 ThemedList {
-                    habits.forEachIndexed { index, habit ->
+                    ordered.forEachIndexed { index, habit ->
                         val slot = Habits.openSlot(habit, now, zone)
+                        val lifting = dragFrom == index
+                        val stepPx = rowHeight.takeIf { it > 1f } ?: 0f
+                        val shift = when {
+                            lifting -> dragY
+                            dragFrom != null && dragTo != null && stepPx > 0f ->
+                                ListReorder.neighborOffset(index, dragFrom!!, dragTo!!, stepPx)
+                            else -> 0f
+                        }
                         HabitLine(
                             habit = habit,
                             checked = slot != null && Habits.done(marks, habit.id, slot),
                             onToggle = { if (slot != null) onToggle(habit.id, slot) },
                             onDelete = { onDelete(habit.id) },
-                            onEdit = { onEdit(habit) },
-                            last = index == habits.lastIndex,
+                            onEdit = { onOpen(habit) },
+                            last = index == ordered.lastIndex,
+                            modifier = Modifier
+                                .zIndex(if (lifting) 1f else 0f)
+                                .graphicsLayer { translationY = shift }
+                                .onSizeChanged { rowHeight = it.height.toFloat() },
+                            bodyModifier = Modifier.pointerInput(habit.id) {
+                                detectTapOrLongDrag(
+                                    onTap = { onOpen(habit) },
+                                    onDragStart = {
+                                        if (liveHabits.value.size < 2) return@detectTapOrLongDrag
+                                        val i = ListReorder.liveIndex(liveHabits.value) { it.id == habit.id }
+                                        if (i < 0) return@detectTapOrLongDrag
+                                        dragFrom = i
+                                        dragTo = i
+                                        dragY = 0f
+                                    },
+                                    onDrag = { amount ->
+                                        if (dragFrom == null) return@detectTapOrLongDrag
+                                        dragY += amount
+                                        val from = ListReorder.liveIndex(liveHabits.value) { it.id == habit.id }
+                                        if (from < 0) return@detectTapOrLongDrag
+                                        dragFrom = from
+                                        val step = rowHeight.takeIf { it > 1f } ?: return@detectTapOrLongDrag
+                                        dragTo = ListReorder.targetIndex(from, dragY, step, liveHabits.value.lastIndex)
+                                    },
+                                    onDragEnd = {
+                                        val active = dragFrom != null
+                                        val from = ListReorder.liveIndex(liveHabits.value) { it.id == habit.id }
+                                        val to = dragTo?.coerceIn(0, liveHabits.value.lastIndex.coerceAtLeast(0))
+                                        dragFrom = null
+                                        dragTo = null
+                                        dragY = 0f
+                                        if (active && from >= 0 && to != null && from != to) {
+                                            onMove(from, to)
+                                        }
+                                    },
+                                    onDragCancel = {
+                                        dragFrom = null
+                                        dragTo = null
+                                        dragY = 0f
+                                    },
+                                )
+                            },
                         )
                     }
                 }
+                Spacer(Modifier.height(10.dp))
+                Text(
+                    "Tap a habit for settings. Hold and drag to reorder.",
+                    color = Dim,
+                    style = MaterialTheme.typography.labelSmall,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+internal fun HabitDetailScreen(
+    habit: Habit,
+    globalReminders: Boolean,
+    onBack: () -> Unit,
+    onSave: (HabitDraft) -> Unit,
+    onDelete: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    var name by remember(habit.id) { mutableStateOf(habit.name) }
+    var kind by remember(habit.id) { mutableStateOf(habit.kind) }
+    var everyMinutes by remember(habit.id) {
+        mutableIntStateOf(if (habit.everyMinutes > 0) habit.everyMinutes else 240)
+    }
+    var primaryMinute by remember(habit.id) {
+        mutableIntStateOf(habit.times.firstOrNull() ?: Habits.DEFAULT_MINUTE)
+    }
+    var timesList by remember(habit.id) {
+        mutableStateOf(
+            if (habit.times.isNotEmpty()) habit.times.distinct().sorted()
+            else listOf(Habits.DEFAULT_MINUTE),
+        )
+    }
+    var addMinute by remember(habit.id) { mutableIntStateOf(19 * 60) }
+    var remind by remember(habit.id) { mutableStateOf(habit.remind) }
+
+    Column(modifier) {
+        ScreenHeader(
+            title = "habit",
+            leading = { ScreenBack(onBack = onBack) },
+        )
+        Spacer(Modifier.height(12.dp))
+        Column(Modifier.weight(1f).verticalScroll(rememberScrollState())) {
+            Text("name", color = Dim, style = MaterialTheme.typography.labelSmall)
+            Spacer(Modifier.height(6.dp))
+            Box(Modifier.fillMaxWidth().padding(vertical = 6.dp)) {
+                if (name.isEmpty()) {
+                    Text("habit name", color = Dim, style = MaterialTheme.typography.bodyLarge)
+                }
+                BasicTextField(
+                    value = name,
+                    onValueChange = { name = it },
+                    singleLine = true,
+                    cursorBrush = SolidColor(Accent),
+                    textStyle = MaterialTheme.typography.bodyLarge.copy(color = Paper),
+                    keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+            HorizontalDivider(color = Line)
+
+            Spacer(Modifier.height(18.dp))
+            Text("repeat", color = Dim, style = MaterialTheme.typography.labelSmall)
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(20.dp),
+                modifier = Modifier.padding(vertical = 8.dp),
+            ) {
+                listOf(
+                    HabitKind.DAILY to "daily",
+                    HabitKind.INTERVAL to "interval",
+                    HabitKind.TIMES to "times",
+                ).forEach { (option, label) ->
+                    Text(
+                        label,
+                        color = if (kind == option) Accent else Dim,
+                        style = MaterialTheme.typography.bodyLarge,
+                        modifier = Modifier.clickable {
+                            kind = option
+                            if (option == HabitKind.TIMES && timesList.size < 2) {
+                                val second = if (primaryMinute == 19 * 60) 8 * 60 else 19 * 60
+                                timesList = listOf(primaryMinute, second).distinct().sorted()
+                            }
+                        },
+                    )
+                }
+            }
+
+            when (kind) {
+                HabitKind.DAILY -> {
+                    Spacer(Modifier.height(14.dp))
+                    Text("alarm time", color = Dim, style = MaterialTheme.typography.labelSmall)
+                    Spacer(Modifier.height(6.dp))
+                    HabitTimePicker(
+                        minute = primaryMinute,
+                        onMinute = { primaryMinute = it },
+                    )
+                }
+                HabitKind.INTERVAL -> {
+                    Spacer(Modifier.height(14.dp))
+                    Text("every", color = Dim, style = MaterialTheme.typography.labelSmall)
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(16.dp),
+                        modifier = Modifier.padding(top = 8.dp, bottom = 6.dp),
+                    ) {
+                        Habits.INTERVAL_PRESETS.take(4).forEach { mins ->
+                            val label = if (mins % 60 == 0) "${mins / 60}h" else "${mins}m"
+                            Text(
+                                label,
+                                color = if (everyMinutes == mins) Accent else Dim,
+                                style = MaterialTheme.typography.bodyLarge,
+                                modifier = Modifier.clickable { everyMinutes = mins },
+                            )
+                        }
+                    }
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(16.dp),
+                        modifier = Modifier.padding(bottom = 8.dp),
+                    ) {
+                        Habits.INTERVAL_PRESETS.drop(4).forEach { mins ->
+                            val label = if (mins % 60 == 0) "${mins / 60}h" else "${mins}m"
+                            Text(
+                                label,
+                                color = if (everyMinutes == mins) Accent else Dim,
+                                style = MaterialTheme.typography.bodyLarge,
+                                modifier = Modifier.clickable { everyMinutes = mins },
+                            )
+                        }
+                    }
+                    Spacer(Modifier.height(10.dp))
+                    Text("starting at", color = Dim, style = MaterialTheme.typography.labelSmall)
+                    Spacer(Modifier.height(6.dp))
+                    HabitTimePicker(
+                        minute = primaryMinute,
+                        onMinute = { primaryMinute = it },
+                    )
+                }
+                HabitKind.TIMES -> {
+                    Spacer(Modifier.height(14.dp))
+                    Text("alarm times", color = Dim, style = MaterialTheme.typography.labelSmall)
+                    Spacer(Modifier.height(6.dp))
+                    timesList.forEach { m ->
+                        Row(
+                            Modifier.fillMaxWidth().padding(vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                Habits.formatMinute(m),
+                                color = Paper,
+                                style = MaterialTheme.typography.bodyLarge,
+                                modifier = Modifier.weight(1f),
+                            )
+                            if (timesList.size > 1) {
+                                DeleteIcon(
+                                    Modifier
+                                        .semantics { contentDescription = "remove time" }
+                                        .clickable { timesList = timesList.filterNot { it == m } }
+                                        .padding(start = 12.dp, top = 4.dp, bottom = 4.dp),
+                                )
+                            }
+                        }
+                    }
+                    Spacer(Modifier.height(10.dp))
+                    Text("add time", color = Dim, style = MaterialTheme.typography.labelSmall)
+                    Spacer(Modifier.height(6.dp))
+                    HabitTimePicker(
+                        minute = addMinute,
+                        onMinute = { addMinute = it },
+                    )
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        "+ add ${Habits.formatMinute(addMinute)}",
+                        color = Accent,
+                        style = MaterialTheme.typography.bodyMedium,
+                        modifier = Modifier
+                            .clickable {
+                                timesList = (timesList + addMinute).distinct().sorted()
+                            }
+                            .padding(vertical = 4.dp),
+                    )
+                }
+            }
+
+            Spacer(Modifier.height(18.dp))
+            Text("alarm", color = Dim, style = MaterialTheme.typography.labelSmall)
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(20.dp),
+                modifier = Modifier.padding(vertical = 8.dp),
+            ) {
+                listOf(true to "on", false to "off").forEach { (on, label) ->
+                    Text(
+                        label,
+                        color = if (remind == on) Accent else Dim,
+                        style = MaterialTheme.typography.bodyLarge,
+                        modifier = Modifier.clickable { remind = on },
+                    )
+                }
+            }
+            if (!remind) {
+                Text("No alarm for this habit.", color = Dim, style = MaterialTheme.typography.bodyMedium)
+            } else if (!globalReminders) {
+                Text("Global habit alarms are off.", color = Dim, style = MaterialTheme.typography.bodyMedium)
+            }
+
+            Spacer(Modifier.height(24.dp))
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(24.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.padding(vertical = 8.dp),
+            ) {
+                val trimmed = name.trim()
+                Text(
+                    "save",
+                    color = if (trimmed.isNotEmpty()) Accent else Dim,
+                    style = MaterialTheme.typography.titleMedium,
+                    modifier = Modifier.clickable(enabled = trimmed.isNotEmpty()) {
+                        val finalKind = if (kind == HabitKind.TIMES && timesList.size < 2) HabitKind.DAILY else kind
+                        val finalTimes = when (finalKind) {
+                            HabitKind.DAILY -> listOf(primaryMinute)
+                            HabitKind.INTERVAL -> listOf(primaryMinute)
+                            HabitKind.TIMES -> timesList.distinct().sorted()
+                        }
+                        onSave(
+                            HabitDraft(
+                                name = trimmed,
+                                kind = finalKind,
+                                everyMinutes = if (finalKind == HabitKind.INTERVAL) everyMinutes else 0,
+                                times = finalTimes,
+                                remind = remind,
+                            ),
+                        )
+                    },
+                )
+                Text(
+                    "delete",
+                    color = Dim,
+                    style = MaterialTheme.typography.bodyLarge,
+                    modifier = Modifier.clickable { onDelete() },
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun HabitTimePicker(
+    minute: Int,
+    onMinute: (Int) -> Unit,
+) {
+    val clamped = minute.coerceIn(0, Habits.DAY_MINUTES - 1)
+    val h24 = clamped / 60
+    val m = clamped % 60
+    val isPm = h24 >= 12
+    val shift = { delta: Int ->
+        val next = (clamped + delta).mod(Habits.DAY_MINUTES)
+        onMinute(next)
+    }
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text(
+            Habits.formatMinute(clamped),
+            color = Paper,
+            style = MaterialTheme.typography.titleLarge,
+        )
+        Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+            Text(
+                "-1h",
+                color = Dim,
+                style = MaterialTheme.typography.bodyMedium,
+                modifier = Modifier.clickable { shift(-60) }.padding(vertical = 4.dp),
+            )
+            Text(
+                "+1h",
+                color = Paper,
+                style = MaterialTheme.typography.bodyMedium,
+                modifier = Modifier.clickable { shift(60) }.padding(vertical = 4.dp),
+            )
+            Text(
+                "-15m",
+                color = Dim,
+                style = MaterialTheme.typography.bodyMedium,
+                modifier = Modifier.clickable { shift(-15) }.padding(vertical = 4.dp),
+            )
+            Text(
+                "+15m",
+                color = Paper,
+                style = MaterialTheme.typography.bodyMedium,
+                modifier = Modifier.clickable { shift(15) }.padding(vertical = 4.dp),
+            )
+            Text(
+                if (isPm) "am" else "pm",
+                color = Accent,
+                style = MaterialTheme.typography.bodyMedium,
+                modifier = Modifier.clickable {
+                    val toggledHour = if (isPm) h24 - 12 else h24 + 12
+                    onMinute(toggledHour * 60 + m)
+                }.padding(vertical = 4.dp),
+            )
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+            Habits.TIME_PRESETS.forEach { preset ->
+                val label = if (preset == 12 * 60) "noon" else Habits.formatMinute(preset)
+                Text(
+                    label,
+                    color = if (clamped == preset) Accent else Dim,
+                    style = MaterialTheme.typography.bodyMedium,
+                    modifier = Modifier.clickable { onMinute(preset) }.padding(vertical = 2.dp),
+                )
             }
         }
     }
@@ -304,9 +704,16 @@ internal fun HabitLine(
     onDelete: (() -> Unit)? = null,
     onEdit: (() -> Unit)? = null,
     last: Boolean = false,
+    modifier: Modifier = Modifier,
+    bodyModifier: Modifier = Modifier,
 ) {
+    val bodyInteraction = if (bodyModifier !== Modifier) {
+        bodyModifier
+    } else {
+        Modifier.clickable { if (onEdit != null) onEdit() else onToggle() }
+    }
     Row(
-        Modifier.fillMaxWidth().padding(vertical = 2.dp),
+        modifier.fillMaxWidth().padding(vertical = 2.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         TaskCheckIcon(
@@ -319,8 +726,8 @@ internal fun HabitLine(
         Column(
             Modifier
                 .weight(1f)
-                .clickable { if (onEdit != null) onEdit() else onToggle() }
-                .semantics { if (onEdit != null) contentDescription = "edit habit" }
+                .then(bodyInteraction)
+                .semantics { if (onEdit != null) contentDescription = "habit settings" }
                 .padding(vertical = 6.dp),
         ) {
             Text(

@@ -233,6 +233,57 @@ class HabitsTest {
         )
     }
 
+    @Test
+    fun reorderMovesHabitsAndNewHabitStaysAtTop() {
+        val h1 = habit(Habits.parse("stretch daily", morning)!!, id = "h1", createdAt = morning - 3_000L)
+        val h2 = habit(Habits.parse("water every 4 hours", morning)!!, id = "h2", createdAt = morning - 2_000L)
+        val h3 = habit(Habits.parse("meds 7am and 7pm", morning)!!, id = "h3", createdAt = morning - 1_000L)
+        assertEquals(listOf("h3", "h2", "h1"), Habits.ordered(listOf(h1, h2, h3)).map { it.id })
+
+        val moved = Habits.move(listOf(h1, h2, h3), from = 2, to = 0, now = morning)
+        assertEquals(listOf("h1", "h3", "h2"), Habits.ordered(moved).map { it.id })
+        assertTrue(moved.all { it.orderedAt == morning })
+
+        val fresh = habit(Habits.parse("read daily at 9pm", morning + 10)!!, id = "h4", createdAt = morning + 10)
+        assertEquals(listOf("h4", "h1", "h3", "h2"), Habits.ordered(moved + fresh).map { it.id })
+    }
+
+    @Test
+    fun mergeHabitKeepsOrderIndependentOfContentEdits() {
+        val base = habit(Habits.parse("stretch daily at 8am", morning)!!, id = "h1", createdAt = morning)
+        val reordered = base.copy(order = 999L, orderedAt = morning + 50, updatedAt = morning + 5)
+        val edited = base.copy(name = "morning stretch", times = listOf(9 * 60), remind = false, updatedAt = morning + 40, order = 10L, orderedAt = morning + 10)
+
+        val ab = Habits.mergeHabit(reordered, edited)
+        val ba = Habits.mergeHabit(edited, reordered)
+        assertEquals("morning stretch", ab.name)
+        assertEquals(listOf(9 * 60), ab.times)
+        assertFalse(ab.remind)
+        assertEquals(999L, ab.order)
+        assertEquals(morning + 50, ab.orderedAt)
+        assertEquals(ab, ba)
+    }
+
+    @Test
+    fun perHabitRemindOffSkipsRemindersAndLabelsSchedule() {
+        val quiet = habit(Habits.parse("stretch daily at 8am", morning)!!, id = "q", createdAt = morning - 86_400_000L)
+            .copy(remind = false)
+        val eight = day.atTime(8, 0).atZone(zone).toInstant().toEpochMilli()
+        assertNull(Habits.dueReminder(listOf(quiet), emptyList(), eight, emptySet(), zone))
+        assertNull(Habits.nextReminderAt(listOf(quiet), emptyList(), eight, zone))
+        assertEquals("daily · alarm off", Habits.scheduleLabel(quiet))
+
+        val edited = Habits.applyEdit(
+            quiet.copy(order = 42L, orderedAt = morning),
+            HabitDraft(name = "stretch", kind = HabitKind.DAILY, times = listOf(10 * 60), remind = true),
+            morning + 100,
+        )
+        assertTrue(edited.remind)
+        assertEquals(42L, edited.order)
+        assertEquals(morning, edited.orderedAt)
+        assertEquals("daily at 10am", Habits.scheduleLabel(edited))
+    }
+
     private fun habit(draft: HabitDraft, id: String = "h", createdAt: Long = morning) = Habit(
         id = id,
         name = draft.name,

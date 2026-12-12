@@ -14,14 +14,21 @@ import {
 } from './clock.js';
 import { button, empty, iconButton, noFocusScroll, section } from './dom-ui.js';
 import {
+	DEFAULT_MINUTE,
 	HINT as HABIT_HINT,
 	HABIT_SOUNDS,
+	INTERVAL_PRESETS,
+	TIME_PRESETS,
 	dayLabel,
+	formatMinute,
+	formatTimeInput,
 	graph as habitGraph,
 	habitRemindersOn,
 	habitSoundName,
 	isDone,
 	openSlot,
+	orderedHabits,
+	parseTimeInput,
 	recentDayStarts,
 	scheduleLabel,
 } from './habits.js';
@@ -242,9 +249,101 @@ export function buildTasksScreen({
 	return wrap;
 }
 
+export function buildHabitMoveButtons(id, index, count, onMoveHabit) {
+	const box = document.createElement('div');
+	box.className = 'task-move';
+	box.append(
+		iconButton('move habit up', 'M5 11.5L9 6.5l4 5', () => onMoveHabit?.(id, -1), index === 0),
+		iconButton('move habit down', 'M5 6.5L9 11.5l4-5', () => onMoveHabit?.(id, 1), index === count - 1),
+	);
+	return box;
+}
+
+export function attachHabitDrag(row, id, { getHabits, onMoveHabit, setSuppressEdit }) {
+	let timer = 0;
+	let pointerId = null;
+	let startY = 0;
+	let startX = 0;
+	let dragging = false;
+	let origin = 0;
+	let lastTo = 0;
+	let rowH = 0;
+	const clear = () => window.clearTimeout(timer);
+	const resetDragStyles = () => {
+		const scroller = row.closest('main');
+		if (scroller) scroller.style.overflow = '';
+		row.classList.remove('task-dragging');
+		row.style.transform = '';
+	};
+	row.addEventListener('pointerdown', (event) => {
+		if (event.button != null && event.button !== 0) return;
+		if (event.target.closest('.task-check, .task-move, .habit-delete')) return;
+		pointerId = event.pointerId;
+		startY = event.clientY;
+		startX = event.clientX;
+		origin = orderedHabits(getHabits()).findIndex((item) => item.id === id);
+		lastTo = origin;
+		dragging = false;
+		clear();
+		timer = window.setTimeout(() => {
+			if (origin < 0 || pointerId == null) return;
+			try {
+				row.setPointerCapture(pointerId);
+			} catch {
+				resetDragStyles();
+				pointerId = null;
+				return;
+			}
+			dragging = true;
+			setSuppressEdit?.(true);
+			row.classList.add('task-dragging');
+			const box = row.getBoundingClientRect();
+			rowH = box.height + 6;
+			const scroller = row.closest('main');
+			if (scroller) scroller.style.overflow = 'hidden';
+		}, 320);
+	});
+	row.addEventListener(
+		'pointermove',
+		(event) => {
+			if (event.pointerId !== pointerId) return;
+			const dy = event.clientY - startY;
+			const dx = event.clientX - startX;
+			if (!dragging) {
+				if (Math.hypot(dx, dy) > 8) clear();
+				return;
+			}
+			event.preventDefault();
+			row.style.transform = `translateY(${dy}px)`;
+			const count = orderedHabits(getHabits()).length;
+			const shift = rowH > 1 ? Math.round(dy / rowH) : 0;
+			lastTo = Math.max(0, Math.min(count - 1, origin + shift));
+		},
+		{ passive: false },
+	);
+	const finish = (event) => {
+		if (event.pointerId !== pointerId) return;
+		clear();
+		pointerId = null;
+		resetDragStyles();
+		if (!dragging) return;
+		dragging = false;
+		setSuppressEdit?.(true);
+		window.setTimeout(() => {
+			setSuppressEdit?.(false);
+		}, 0);
+		if (event.type === 'pointerup' && lastTo !== origin) onMoveHabit?.(id, lastTo - origin);
+	};
+	row.addEventListener('pointerup', finish);
+	row.addEventListener('pointercancel', finish);
+	row.addEventListener('lostpointercapture', finish);
+}
+
 export function buildHabitRow(habit, slot, details, {
 	habitMarks = [],
 	editHabitId = null,
+	getSuppressEdit,
+	setSuppressEdit,
 	onToggleHabitMark,
 	onBeginHabitEdit,
 	onRemoveHabit,
@@ -253,6 +352,7 @@ export function buildHabitRow(habit, slot, details, {
 	const editing = details && editHabitId === habit.id;
 	const row = document.createElement('div');
 	row.className = `row${done ? ' done' : ''}${editing ? ' editing' : ''}`;
+	row.dataset.habitId = habit.id;
 	const body = document.createElement('button');
 	body.type = 'button';
 	body.className = 'body todo-text';
@@ -267,13 +367,269 @@ export function buildHabitRow(habit, slot, details, {
 	};
 	row.append(taskCheckButton(done, check));
 	if (details) {
-		body.addEventListener('click', () => onBeginHabitEdit?.(habit));
+		body.setAttribute('aria-label', `${habit.name} settings`);
+		body.addEventListener('click', (event) => {
+			if (getSuppressEdit?.()) {
+				setSuppressEdit?.(false);
+				event.preventDefault();
+				event.stopPropagation();
+				return;
+			}
+			onBeginHabitEdit?.(habit);
+		});
 	} else {
 		body.addEventListener('click', check);
 	}
 	row.append(body);
-	if (details) row.append(button('×', () => onRemoveHabit?.(habit.id), 'ghost'));
+	if (details) {
+		const del = button('×', () => onRemoveHabit?.(habit.id), 'ghost habit-delete');
+		del.setAttribute('aria-label', 'delete habit');
+		row.append(del);
+	}
 	return row;
+}
+
+export function buildHabitDetailPanel(habit, {
+	globalReminders = true,
+	onSaveHabitSettings,
+	onCloseHabitSettings,
+	onRemoveHabit,
+} = {}) {
+	const panel = document.createElement('div');
+	panel.className = 'habit-detail';
+
+	let name = habit.name || '';
+	let kind = habit.kind || 'daily';
+	let everyMinutes = habit.everyMinutes > 0 ? habit.everyMinutes : 240;
+	let primaryMinute = habit.times?.[0] ?? DEFAULT_MINUTE;
+	let timesList = habit.times?.length ? [...new Set(habit.times)].sort((a, b) => a - b) : [DEFAULT_MINUTE];
+	let pendingMinute = 19 * 60;
+	let remind = habit.remind !== false;
+
+	const header = document.createElement('div');
+	header.className = 'habit-detail-head';
+	header.append(button('← all habits', () => onCloseHabitSettings?.(), 'ghost'));
+	panel.append(header);
+
+	const body = document.createElement('div');
+	panel.append(body);
+
+	function makeTimePicker(currentMinute, onChange) {
+		const box = document.createElement('div');
+		box.className = 'habit-time-picker';
+		const input = document.createElement('input');
+		input.type = 'time';
+		input.className = 'habit-time-input';
+		input.value = formatTimeInput(currentMinute);
+		input.addEventListener('change', () => {
+			const parsed = parseTimeInput(input.value);
+			if (parsed != null) onChange(parsed);
+		});
+		const presets = document.createElement('div');
+		presets.className = 'actions';
+		for (const preset of TIME_PRESETS) {
+			const label = preset === 12 * 60 ? 'noon' : formatMinute(preset);
+			presets.append(
+				button(
+					label,
+					() => {
+						onChange(preset);
+						renderPanel();
+					},
+					currentMinute === preset ? 'primary' : 'ghost',
+				),
+			);
+		}
+		box.append(input, presets);
+		return box;
+	}
+
+	function renderPanel() {
+		body.replaceChildren();
+
+		body.append(section('name'));
+		const nameInput = document.createElement('input');
+		nameInput.type = 'text';
+		nameInput.className = 'habit-name-input';
+		nameInput.value = name;
+		nameInput.placeholder = 'habit name';
+		nameInput.autocomplete = 'off';
+		nameInput.addEventListener('input', () => {
+			name = nameInput.value;
+		});
+		body.append(nameInput);
+
+		body.append(section('repeat'));
+		const repeatRow = document.createElement('div');
+		repeatRow.className = 'actions';
+		for (const [opt, label] of [
+			['daily', 'daily'],
+			['interval', 'interval'],
+			['times', 'times'],
+		]) {
+			repeatRow.append(
+				button(
+					label,
+					() => {
+						kind = opt;
+						if (opt === 'times' && timesList.length < 2) {
+							const second = primaryMinute === 19 * 60 ? 8 * 60 : 19 * 60;
+							timesList = [...new Set([primaryMinute, second])].sort((a, b) => a - b);
+						}
+						renderPanel();
+					},
+					kind === opt ? 'primary' : 'ghost',
+				),
+			);
+		}
+		body.append(repeatRow);
+
+		if (kind === 'daily') {
+			body.append(section('alarm time'));
+			body.append(
+				makeTimePicker(primaryMinute, (next) => {
+					primaryMinute = next;
+				}),
+			);
+		} else if (kind === 'interval') {
+			body.append(section('every'));
+			const everyRow = document.createElement('div');
+			everyRow.className = 'actions';
+			for (const mins of INTERVAL_PRESETS) {
+				const label = mins % 60 === 0 ? `${mins / 60}h` : `${mins}m`;
+				everyRow.append(
+					button(
+						label,
+						() => {
+							everyMinutes = mins;
+							renderPanel();
+						},
+						everyMinutes === mins ? 'primary' : 'ghost',
+					),
+				);
+			}
+			body.append(everyRow);
+			body.append(section('starting at'));
+			body.append(
+				makeTimePicker(primaryMinute, (next) => {
+					primaryMinute = next;
+				}),
+			);
+		} else {
+			body.append(section('alarm times'));
+			const list = document.createElement('div');
+			list.className = 'habit-times-list';
+			for (const minute of timesList) {
+				const chip = document.createElement('span');
+				chip.className = 'habit-time-chip';
+				const text = document.createElement('span');
+				text.textContent = formatMinute(minute);
+				chip.append(text);
+				if (timesList.length > 1) {
+					const rm = button(
+						'×',
+						() => {
+							timesList = timesList.filter((m) => m !== minute);
+							renderPanel();
+						},
+						'ghost',
+					);
+					rm.setAttribute('aria-label', `remove ${formatMinute(minute)}`);
+					chip.append(rm);
+				}
+				list.append(chip);
+			}
+			body.append(list);
+
+			const addRow = document.createElement('div');
+			addRow.className = 'habit-time-add';
+			const addInput = document.createElement('input');
+			addInput.type = 'time';
+			addInput.className = 'habit-time-input';
+			addInput.value = formatTimeInput(pendingMinute);
+			addInput.addEventListener('change', () => {
+				const parsed = parseTimeInput(addInput.value);
+				if (parsed != null) pendingMinute = parsed;
+			});
+			const addBtn = button(
+				'+ add time',
+				() => {
+					const parsed = parseTimeInput(addInput.value);
+					const next = parsed != null ? parsed : pendingMinute;
+					timesList = [...new Set([...timesList, next])].sort((a, b) => a - b);
+					renderPanel();
+				},
+				'ghost',
+			);
+			addRow.append(addInput, addBtn);
+			body.append(addRow);
+		}
+
+		body.append(section('alarm'));
+		const alarmRow = document.createElement('div');
+		alarmRow.className = 'actions';
+		alarmRow.append(
+			button(
+				'on',
+				() => {
+					remind = true;
+					renderPanel();
+				},
+				remind ? 'primary' : 'ghost',
+			),
+			button(
+				'off',
+				() => {
+					remind = false;
+					renderPanel();
+				},
+				remind ? 'ghost' : 'primary',
+			),
+		);
+		body.append(alarmRow);
+		if (!remind) {
+			const hint = document.createElement('p');
+			hint.className = 'hint';
+			hint.textContent = 'No alarm for this habit.';
+			body.append(hint);
+		} else if (!globalReminders) {
+			const hint = document.createElement('p');
+			hint.className = 'hint';
+			hint.textContent = 'Global habit alarms are off.';
+			body.append(hint);
+		}
+
+		const actions = document.createElement('div');
+		actions.className = 'actions habit-detail-actions';
+		actions.append(
+			button(
+				'save',
+				() => {
+					const trimmed = name.trim();
+					if (!trimmed) return;
+					const finalKind = kind === 'times' && timesList.length < 2 ? 'daily' : kind;
+					const finalTimes =
+						finalKind === 'times'
+							? [...new Set(timesList)].sort((a, b) => a - b)
+							: [primaryMinute];
+					onSaveHabitSettings?.(habit.id, {
+						name: trimmed,
+						kind: finalKind,
+						everyMinutes: finalKind === 'interval' ? everyMinutes : 0,
+						times: finalTimes,
+						remind,
+					});
+				},
+				'primary',
+			),
+			button('cancel', () => onCloseHabitSettings?.(), 'ghost'),
+			button('delete', () => onRemoveHabit?.(habit.id), 'ghost danger'),
+		);
+		body.append(actions);
+	}
+
+	renderPanel();
+	return panel;
 }
 
 export function buildHabitReminderControls({ settings = {}, onSetHabitSettings, onPreviewHabitSound }) {
@@ -307,17 +663,35 @@ export function buildHabitReminderControls({ settings = {}, onSetHabitSettings, 
 
 export function buildHabitsScreen({
 	doc,
+	getHabits,
 	editHabitId = null,
+	getSuppressEdit,
+	setSuppressEdit,
 	onSetHabitSettings,
 	onPreviewHabitSound,
 	onToggleHabitMark,
 	onBeginHabitEdit,
+	onSaveHabitSettings,
+	onCloseHabitSettings,
+	onMoveHabit,
 	onRemoveHabit,
 }) {
 	const wrap = document.createElement('div');
 	const zone = Intl.DateTimeFormat().resolvedOptions().timeZone;
 	const now = Date.now();
-	const habits = doc?.habits || [];
+	const habits = orderedHabits(doc?.habits || []);
+	const selected = editHabitId ? habits.find((h) => h.id === editHabitId) : null;
+	if (selected) {
+		wrap.append(
+			buildHabitDetailPanel(selected, {
+				globalReminders: habitRemindersOn(doc?.settings || {}),
+				onSaveHabitSettings,
+				onCloseHabitSettings,
+				onRemoveHabit,
+			}),
+		);
+		return wrap;
+	}
 	const marks = doc?.habitMarks || [];
 	const stats = habitGraph(habits, marks, recentDayStarts(now, 14, zone), zone);
 	const today = stats[stats.length - 1];
@@ -355,15 +729,33 @@ export function buildHabitsScreen({
 		wrap.append(empty(HABIT_HINT));
 		return wrap;
 	}
-	for (const habit of habits) {
-		wrap.append(buildHabitRow(habit, openSlot(habit, now, zone), true, {
+	habits.forEach((habit, index) => {
+		const row = buildHabitRow(habit, openSlot(habit, now, zone), true, {
 			habitMarks: marks,
 			editHabitId,
+			getSuppressEdit,
+			setSuppressEdit,
 			onToggleHabitMark,
 			onBeginHabitEdit,
 			onRemoveHabit,
-		}));
-	}
+		});
+		if (habits.length > 1 && onMoveHabit) {
+			const del = row.querySelector('.habit-delete');
+			const moveBtns = buildHabitMoveButtons(habit.id, index, habits.length, onMoveHabit);
+			if (del) row.insertBefore(moveBtns, del);
+			else row.append(moveBtns);
+			attachHabitDrag(row, habit.id, {
+				getHabits: getHabits || (() => habits),
+				onMoveHabit,
+				setSuppressEdit: setSuppressEdit || (() => {}),
+			});
+		}
+		wrap.append(row);
+	});
+	const hint = document.createElement('p');
+	hint.className = 'hint';
+	hint.textContent = 'Tap a habit for settings. Drag or use arrows to reorder.';
+	wrap.append(hint);
 	return wrap;
 }
 

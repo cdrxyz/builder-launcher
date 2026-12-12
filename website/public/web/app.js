@@ -72,7 +72,9 @@ import {
 	dueReminder,
 	habitRemindersOn,
 	habitSoundName,
+	moveHabits,
 	nextReminderAt,
+	orderedHabits,
 	parseHabit,
 	phrase as habitPhrase,
 	applyEdit as applyHabitEdit,
@@ -1842,16 +1844,26 @@ function runSlash(name) {
 	setStatus('Unknown slash command.');
 }
 
+let suppressHabitEdit = false;
+
 function habitsScreen() {
 	return buildHabitsScreen({
 		doc: state.doc,
+		getHabits: () => state.doc?.habits || [],
 		editHabitId: state.editHabitId,
+		getSuppressEdit: () => suppressHabitEdit,
+		setSuppressEdit: (val) => {
+			suppressHabitEdit = Boolean(val);
+		},
 		onSetHabitSettings: setHabitSettings,
 		onPreviewHabitSound: previewHabitSound,
 		onToggleHabitMark: (habitId, slot) => {
 			mutate({ habitMarks: toggleMark(state.doc.habitMarks, habitId, slot, Date.now()) });
 		},
 		onBeginHabitEdit: beginHabitEdit,
+		onSaveHabitSettings: saveHabitSettings,
+		onCloseHabitSettings: closeHabitSettings,
+		onMoveHabit: moveHabit,
 		onRemoveHabit: removeHabit,
 	});
 }
@@ -1927,11 +1939,28 @@ function previewHabitSound(name) {
 function beginHabitEdit(habit) {
 	state.editHabitId = habit.id;
 	state.tab = 'habits';
-	state.prompt = '-';
-	state.draft = habitPhrase(habit);
 	state.menu = null;
 	render();
-	app.querySelector('.command-input')?.focus({ preventScroll: true });
+}
+
+function closeHabitSettings() {
+	state.editHabitId = null;
+	render();
+}
+
+function saveHabitSettings(id, draft) {
+	state.editHabitId = null;
+	updateHabit(id, draft);
+}
+
+function moveHabit(id, delta) {
+	const current = orderedHabits(state.doc?.habits || []);
+	const from = current.findIndex((habit) => habit.id === id);
+	if (from < 0) return;
+	const to = from + delta;
+	if (to < 0 || to >= current.length) return;
+	holdSync('order');
+	mutate({ habits: moveHabits(state.doc.habits || [], from, to, Date.now()) });
 }
 
 function updateHabit(id, draft) {
