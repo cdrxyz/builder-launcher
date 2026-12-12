@@ -402,6 +402,84 @@ export function extractArticle(html, pageUrl) {
 	};
 }
 
+// Some sites block datacenter readers but serve the full page to social
+// crawlers, and the Wayback Machine keeps public copies of paywalled pages.
+export const SOCIAL_CRAWLER_UA = 'facebookexternalhit/1.1 (+http://www.facebook.com/externalhit_uatext.php)';
+
+export function waybackLookupUrl(pageUrl) {
+	const url = fetchUrl(pageUrl);
+	return url ? `https://web.archive.org/web/2/${url}` : null;
+}
+
+export function isWaybackSnapshotUrl(raw) {
+	let url;
+	try {
+		url = new URL(String(raw || ''));
+	} catch {
+		return false;
+	}
+	return url.hostname === 'web.archive.org' && /^\/web\/\d{6,14}\//.test(url.pathname);
+}
+
+const BLOCK_TITLE_START = /^(?:404|403|error|not found|access denied|attention required|just a moment|wayback machine)\b/i;
+const BLOCK_TITLE_ANY = /\b(?:not found|page not found|access denied|access has been blocked)\b/i;
+const BLOCK_HEAD = /cf-chl|challenge-platform|px-captcha|please enable js/i;
+const BLOCK_PHRASES = [
+	'please enable js',
+	'enable javascript',
+	'access denied',
+	'access has been blocked',
+	'just a moment',
+	'attention required',
+	'verify you are human',
+	'are you a robot',
+	'checking your browser',
+	'captcha',
+	'page not found',
+	'404 not found',
+];
+
+export function looksBlocked(html, text, title = '') {
+	const name = String(title || '');
+	if (BLOCK_TITLE_START.test(name) || BLOCK_TITLE_ANY.test(name)) return true;
+	const body = String(text || '').toLowerCase();
+	if (body.length < 400 && BLOCK_PHRASES.some((phrase) => body.includes(phrase))) return true;
+	return BLOCK_HEAD.test(String(html || '').slice(0, 4000));
+}
+
+const PAYWALL_PHRASES = [
+	'subscribe to continue',
+	'subscribe to read',
+	'subscribe to keep reading',
+	'subscribe to unlock',
+	'already a subscriber',
+	'sign in to continue reading',
+	'sign in to read this',
+	'this article is for subscribers',
+	'this content is for subscribers',
+	'for subscribers only',
+	'exclusive to subscribers',
+	'subscription required',
+	'continue reading with a subscription',
+	'to continue reading, subscribe',
+	'reached your article limit',
+	'reached your limit of',
+	'create an account to continue reading',
+];
+
+export function looksPaywalled(html, text) {
+	if (wordCount(text) >= 250) return false;
+	const body = String(text || '').toLowerCase();
+	const page = String(html || '').toLowerCase();
+	return PAYWALL_PHRASES.some((phrase) => body.includes(phrase) || page.includes(phrase));
+}
+
+export function stripArchiveChrome(html) {
+	return String(html || '')
+		.replace(/<!--\s*BEGIN WAYBACK TOOLBAR INSERT\s*-->[\s\S]*?<!--\s*END WAYBACK TOOLBAR INSERT\s*-->/gi, ' ')
+		.replace(/<div\b[^>]*\bid=["']wm-ipp-base["'][^>]*>[\s\S]*?<\/div>/gi, ' ');
+}
+
 function meta(html, key) {
 	const tags = html.match(/<meta\b[^>]*>/gi) || [];
 	for (const tag of tags) {

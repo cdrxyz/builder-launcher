@@ -1,5 +1,7 @@
 package xyz.cdr.builderlauncher.read
 
+import java.util.Locale
+
 object ArticleExtract {
     data class Article(val title: String, val publication: String, val text: String)
 
@@ -33,6 +35,76 @@ object ArticleExtract {
             text = text,
         )
     }
+
+    private val BLOCK_TITLE_START = Regex(
+        """^(?:404|403|error|not found|access denied|attention required|just a moment|wayback machine)\b""",
+        RegexOption.IGNORE_CASE,
+    )
+    private val BLOCK_TITLE_ANY = Regex(
+        """\b(?:not found|page not found|access denied|access has been blocked)\b""",
+        RegexOption.IGNORE_CASE,
+    )
+    private val BLOCK_HEAD = Regex("""cf-chl|challenge-platform|px-captcha|please enable js""", RegexOption.IGNORE_CASE)
+    private val BLOCK_PHRASES = listOf(
+        "please enable js",
+        "enable javascript",
+        "access denied",
+        "access has been blocked",
+        "just a moment",
+        "attention required",
+        "verify you are human",
+        "are you a robot",
+        "checking your browser",
+        "captcha",
+        "page not found",
+        "404 not found",
+    )
+
+    fun looksBlocked(html: String, text: String, title: String = ""): Boolean {
+        if (BLOCK_TITLE_START.containsMatchIn(title) || BLOCK_TITLE_ANY.containsMatchIn(title)) return true
+        val body = text.lowercase(Locale.ROOT)
+        if (body.length < 400 && BLOCK_PHRASES.any { body.contains(it) }) return true
+        return BLOCK_HEAD.containsMatchIn(html.take(4000))
+    }
+
+    private val PAYWALL_PHRASES = listOf(
+        "subscribe to continue",
+        "subscribe to read",
+        "subscribe to keep reading",
+        "subscribe to unlock",
+        "already a subscriber",
+        "sign in to continue reading",
+        "sign in to read this",
+        "this article is for subscribers",
+        "this content is for subscribers",
+        "for subscribers only",
+        "exclusive to subscribers",
+        "subscription required",
+        "continue reading with a subscription",
+        "to continue reading, subscribe",
+        "reached your article limit",
+        "reached your limit of",
+        "create an account to continue reading",
+    )
+
+    fun looksPaywalled(html: String, text: String): Boolean {
+        if (Reads.wordCount(text) >= 250) return false
+        val body = text.lowercase(Locale.ROOT)
+        val page = html.lowercase(Locale.ROOT)
+        return PAYWALL_PHRASES.any { body.contains(it) || page.contains(it) }
+    }
+
+    private val WAYBACK_TOOLBAR = Regex(
+        """<!--\s*BEGIN WAYBACK TOOLBAR INSERT\s*-->[\s\S]*?<!--\s*END WAYBACK TOOLBAR INSERT\s*-->""",
+        RegexOption.IGNORE_CASE,
+    )
+    private val WAYBACK_IPP = Regex(
+        """<div\b[^>]*\bid=["']wm-ipp-base["'][^>]*>[\s\S]*?</div>""",
+        RegexOption.IGNORE_CASE,
+    )
+
+    fun stripArchiveChrome(html: String): String =
+        WAYBACK_IPP.replace(WAYBACK_TOOLBAR.replace(html, " "), " ")
 
     private fun meta(html: String, key: String): String? {
         for (match in META.findAll(html)) {

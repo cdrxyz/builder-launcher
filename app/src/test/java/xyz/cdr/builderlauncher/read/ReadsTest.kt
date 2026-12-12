@@ -86,6 +86,49 @@ class ReadsTest {
     }
 
     @Test
+    fun paywallFallbackHelpersMatchTheWebApp() {
+        assertTrue(Reads.SOCIAL_CRAWLER_UA.startsWith("facebookexternalhit/"))
+        assertEquals(
+            "https://web.archive.org/web/2/https://www.theatlantic.com/newsletters/archive/2025/01/choices-isolation-america/681293/",
+            Reads.waybackLookupUrl("https://www.theatlantic.com/newsletters/archive/2025/01/choices-isolation-america/681293/"),
+        )
+        assertNull(Reads.waybackLookupUrl("not a url"))
+        assertTrue(Reads.isWaybackSnapshotUrl("https://web.archive.org/web/20260424040514/https://www.theatlantic.com/story"))
+        assertTrue(!Reads.isWaybackSnapshotUrl("https://web.archive.org/web/2/https://www.theatlantic.com/story"))
+        assertTrue(!Reads.isWaybackSnapshotUrl("https://example.com/web/20260424040514/https://www.theatlantic.com/story"))
+
+        assertTrue(ArticleExtract.looksBlocked("", "Please enable JS and disable any ad blocker", "nytimes.com"))
+        assertTrue(ArticleExtract.looksBlocked("", "Terms of service apply to this content.", "Not Found - The New York Times"))
+        assertTrue(ArticleExtract.looksBlocked("", "Your access has been blocked.", "Your access has been blocked – The Atlantic"))
+        assertTrue(
+            ArticleExtract.looksBlocked(
+                "<html><head><script src=\"/cdn-cgi/challenge-platform/x.js\"></script></head></html>",
+                "A real paragraph.",
+                "Story",
+            ),
+        )
+        val fullText = "The full body of the story. ".repeat(60)
+        assertTrue(!ArticleExtract.looksBlocked("", fullText, "The Choices That Create Isolation"))
+        assertTrue(ArticleExtract.looksBlocked("", "Keep the news in the Wayback Machine. Sign up.", "Wayback Machine"))
+
+        assertTrue(ArticleExtract.looksPaywalled("<div>Subscribe to continue reading.</div>", "A short teaser paragraph."))
+        assertTrue(ArticleExtract.looksPaywalled("", "You have reached your article limit for this month."))
+        assertTrue(!ArticleExtract.looksPaywalled("", "A short story with no markers at all."))
+        assertTrue(!ArticleExtract.looksPaywalled("<div>subscribe to continue</div>", fullText))
+
+        val snapshot =
+            "<!-- BEGIN WAYBACK TOOLBAR INSERT --><div id=\"wm-ipp-base\"><div>toolbar chrome</div></div><!-- END WAYBACK TOOLBAR INSERT -->" +
+                "<article><p>First paragraph of the piece, with enough words to count as an article.</p></article>"
+        val stripped = ArticleExtract.stripArchiveChrome(snapshot)
+        assertTrue(!stripped.contains("toolbar chrome"))
+        assertTrue(!stripped.contains("WAYBACK TOOLBAR"))
+        assertTrue(stripped.contains("First paragraph of the piece"))
+        val extracted = ArticleExtract.extract(stripped, "https://www.theatlantic.com/story")
+        assertTrue(extracted!!.text.contains("First paragraph of the piece"))
+        assertTrue(!extracted.text.contains("toolbar chrome"))
+    }
+
+    @Test
     fun durationAndIndex() {
         val words = (1..160).joinToString(" ") { "word" }
         assertEquals(60_000L, Reads.durationMs(words))

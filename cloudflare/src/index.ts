@@ -21,7 +21,17 @@ import {
 } from './safe.ts';
 import { FEED_CACHE_CONTROL } from '../../website/public/web/media.js';
 import { fyydToItunes, trimOversizedFeed } from './podcasts.ts';
-import { extractArticle, fetchUrl, nextFetchUrl } from '../../website/public/web/reads.js';
+import {
+	extractArticle,
+	fetchUrl,
+	nextFetchUrl,
+	SOCIAL_CRAWLER_UA,
+	waybackLookupUrl,
+	isWaybackSnapshotUrl,
+	looksBlocked,
+	looksPaywalled,
+	stripArchiveChrome,
+} from '../../website/public/web/reads.js';
 import { handleAi } from './ai.ts';
 import { handleArticleAudio, refreshSpeechSession } from './article-audio.ts';
 import { handleVideos } from './videos.ts';
@@ -380,49 +390,87 @@ async function proxyJson(target: string, expectedHost: string): Promise<Response
 	});
 }
 
+type ArticleHtml = { html: string; url: string } | { error: string; status: number };
+
+async function fetchArticleHtml(start: string, ua: string): Promise<ArticleHtml> {
+	let current = start;
+	const seen = new Set<string>();
+	for (let hop = 0; hop < 8; hop++) {
+		if (seen.has(current)) return { error: 'Too many redirects', status: 502 };
+		seen.add(current);
+		const res = await fetch(current, {
+			headers: { 'user-agent': ua, accept: 'text/html,application/xhtml+xml' },
+			redirect: 'manual',
+			signal: AbortSignal.timeout(UPSTREAM_TIMEOUT_MS),
+		});
+		if (res.status >= 300 && res.status < 400) {
+			const loc = res.headers.get('location');
+			try { await res.body?.cancel(); } catch { /* ignore */ }
+			if (!loc) return { error: 'Article redirect had no location', status: 502 };
+			const next = nextFetchUrl(current, loc);
+			if (!next) return { error: 'Article redirect left the public web', status: 502 };
+			current = next;
+			continue;
+		}
+		if (!res.ok) {
+			try { await res.body?.cancel(); } catch { /* ignore */ }
+			return { error: `Article HTTP ${res.status}`, status: 502 };
+		}
+		const type = res.headers.get('content-type') || '';
+		if (/pdf|image\//i.test(type)) {
+			try { await res.body?.cancel(); } catch { /* ignore */ }
+			return { error: 'That link is not an article', status: 400 };
+		}
+		const buf = await readBoundedBytes(res, 1_500_000);
+		if (!buf) return { error: 'Article too large', status: 413 };
+		return { html: new TextDecoder().decode(buf), url: current };
+	}
+	return { error: 'Too many redirects', status: 502 };
+}
+
 async function fetchArticle(raw: string): Promise<Response> {
 	const start = fetchUrl(raw);
 	if (!start) return jsonError('Article URL must be http or https on a public host');
-	let current = start;
-	const seen = new Set<string>();
+	const wayback = waybackLookupUrl(start);
+	const attempts = [
+		{ url: start, ua: USER_AGENT, archive: false },
+		{ url: start, ua: SOCIAL_CRAWLER_UA, archive: false },
+		...(wayback ? [{ url: wayback, ua: USER_AGENT, archive: true }] : []),
+	];
+	let firstError: { error: string; status: number } | null = null;
+	let teaser: { url: string; title: string; publication: string; text: string } | null = null;
+	let canonical = start;
 	try {
-		for (let hop = 0; hop < 8; hop++) {
-			if (seen.has(current)) return jsonError('Too many redirects', 502);
-			seen.add(current);
-			const res = await fetch(current, {
-				headers: { 'user-agent': USER_AGENT, accept: 'text/html,application/xhtml+xml' },
-				redirect: 'manual',
-				signal: AbortSignal.timeout(UPSTREAM_TIMEOUT_MS),
-			});
-			if (res.status >= 300 && res.status < 400) {
-				const loc = res.headers.get('location');
-				try { await res.body?.cancel(); } catch { /* ignore */ }
-				if (!loc) return jsonError('Article redirect had no location', 502);
-				const next = nextFetchUrl(current, loc);
-				if (!next) return jsonError('Article redirect left the public web');
-				current = next;
+		for (const attempt of attempts) {
+			const res = await fetchArticleHtml(attempt.url, attempt.ua);
+			if ('error' in res) {
+				if (res.error === 'That link is not an article' || res.error === 'Article too large') {
+					return jsonError(res.error, res.status);
+				}
+				if (!firstError) firstError = res;
 				continue;
 			}
-			if (!res.ok) {
-				try { await res.body?.cancel(); } catch { /* ignore */ }
-				return jsonError(`Article HTTP ${res.status}`, 502);
+			if (!attempt.archive) canonical = res.url;
+			if (attempt.archive && !isWaybackSnapshotUrl(res.url)) continue;
+			const html = attempt.archive ? stripArchiveChrome(res.html) : res.html;
+			const article = extractArticle(html, attempt.archive ? start : res.url);
+			if (!article) continue;
+			if (looksBlocked(html, article.text, article.title)) continue;
+			const url = attempt.archive ? canonical : res.url;
+			if (looksPaywalled(html, article.text)) {
+				if (!teaser) teaser = { url, ...article };
+				continue;
 			}
-			const type = res.headers.get('content-type') || '';
-			if (/pdf|image\//i.test(type)) {
-				try { await res.body?.cancel(); } catch { /* ignore */ }
-				return jsonError('That link is not an article');
-			}
-			const buf = await readBoundedBytes(res, 1_500_000);
-			if (!buf) return jsonError('Article too large', 413);
-			const html = new TextDecoder().decode(buf);
-			const article = extractArticle(html, current);
-			if (!article) return jsonError('Could not read that page', 422);
 			return Response.json(
-				{ url: current, title: article.title, publication: article.publication, text: article.text },
+				{ url, title: article.title, publication: article.publication, text: article.text },
 				{ headers: { 'cache-control': 'no-store' } },
 			);
 		}
-		return jsonError('Too many redirects', 502);
+		if (teaser) {
+			return Response.json(teaser, { headers: { 'cache-control': 'no-store' } });
+		}
+		if (firstError) return jsonError(firstError.error, firstError.status);
+		return jsonError('Could not read that page', 422);
 	} catch {
 		return jsonError('Article timed out', 504);
 	}

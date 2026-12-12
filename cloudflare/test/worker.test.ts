@@ -267,3 +267,102 @@ test('/api/feed trims oversized RSS feeds instead of failing with 413, and still
 		globalThis.fetch = origFetch;
 	}
 });
+
+test('articles fall back to the social crawler and the Wayback Machine when blocked or paywalled', async () => {
+	const origFetch = globalThis.fetch;
+	const env = { ASSETS: { fetch: async () => new Response('ok') } };
+	const ctx = { waitUntil() {} } as unknown as ExecutionContext;
+	const page = 'https://www.example.com/story';
+	const lookup = `https://web.archive.org/web/2/${page}`;
+	const snapshot = `https://web.archive.org/web/20260101000000/${page}`;
+	const fullHtml =
+		'<!doctype html><html><head><meta property="og:title" content="Full Story">' +
+		'<meta property="og:site_name" content="Example"></head><body><article><p>' +
+		'The full body of the story. '.repeat(40) +
+		'</p></article></body></html>';
+	const teaserHtml =
+		'<!doctype html><html><head><meta property="og:title" content="Full Story"></head>' +
+		'<body><article><p>A short teaser paragraph.</p><div>Subscribe to continue reading.</div></article></body></html>';
+	const snapshotHtml =
+		'<!doctype html><html><head><meta property="og:title" content="Full Story">' +
+		'<meta property="og:site_name" content="Example"></head><body>' +
+		'<!-- BEGIN WAYBACK TOOLBAR INSERT --><div id="wm-ipp-base">Wayback toolbar chrome</div><!-- END WAYBACK TOOLBAR INSERT -->' +
+		'<p>' + 'The full body of the story. '.repeat(40) + '</p></body></html>';
+	const htmlResponse = (html: string) => new Response(html, { status: 200, headers: { 'content-type': 'text/html' } });
+	const ask = () =>
+		worker.fetch(new Request(`https://builder.cdr.xyz/api/articles?url=${encodeURIComponent(page)}`), env, ctx);
+
+	try {
+		// A clean direct fetch stays a single request.
+		let calls: string[] = [];
+		globalThis.fetch = (async (input: RequestInfo | URL) => {
+			calls.push(String(input));
+			return htmlResponse(fullHtml);
+		}) as typeof fetch;
+		let res = await ask();
+		assert.equal(res.status, 200);
+		let body = (await res.json()) as { url: string; text: string };
+		assert.equal(body.url, page);
+		assert.match(body.text, /The full body of the story/);
+		assert.equal(calls.length, 1);
+
+		// A 403 bot block retries with the social crawler UA.
+		calls = [];
+		globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+			const url = String(input);
+			const ua = String((init?.headers as Record<string, string>)?.['user-agent'] || '');
+			calls.push(`${ua.includes('facebookexternalhit') ? 'social' : 'plain'} ${url}`);
+			if (url === page && !ua.includes('facebookexternalhit')) return new Response('blocked', { status: 403 });
+			if (url === page) return htmlResponse(fullHtml);
+			return new Response('not found', { status: 404 });
+		}) as typeof fetch;
+		res = await ask();
+		assert.equal(res.status, 200);
+		body = (await res.json()) as { url: string; text: string };
+		assert.equal(body.url, page);
+		assert.match(body.text, /The full body of the story/);
+		assert.deepEqual(calls, [`plain ${page}`, `social ${page}`]);
+
+		// A paywall teaser falls through to a Wayback snapshot, keeping the original URL.
+		calls = [];
+		globalThis.fetch = (async (input: RequestInfo | URL) => {
+			const url = String(input);
+			calls.push(url);
+			if (url === page) return htmlResponse(teaserHtml);
+			if (url === lookup) {
+				return new Response(null, { status: 302, headers: { location: snapshot } });
+			}
+			if (url === snapshot) return htmlResponse(snapshotHtml);
+			return new Response('not found', { status: 404 });
+		}) as typeof fetch;
+		res = await ask();
+		assert.equal(res.status, 200);
+		body = (await res.json()) as { url: string; text: string };
+		assert.equal(body.url, page);
+		assert.match(body.text, /The full body of the story/);
+		assert.doesNotMatch(body.text, /Wayback toolbar chrome|Subscribe to continue/);
+		assert.deepEqual(calls, [page, page, lookup, snapshot]);
+
+		// No snapshot anywhere keeps the original block error.
+		globalThis.fetch = (async (input: RequestInfo | URL) => {
+			const url = String(input);
+			if (url === page) return new Response('blocked', { status: 403 });
+			return new Response('not found', { status: 404 });
+		}) as typeof fetch;
+		res = await ask();
+		assert.equal(res.status, 502);
+		assert.deepEqual(await res.json(), { error: 'Article HTTP 403' });
+
+		// A Wayback page that is not a timestamped snapshot is never accepted.
+		globalThis.fetch = (async (input: RequestInfo | URL) => {
+			const url = String(input);
+			if (url === page) return new Response('blocked', { status: 403 });
+			if (url === lookup) return htmlResponse(snapshotHtml);
+			return new Response('not found', { status: 404 });
+		}) as typeof fetch;
+		res = await ask();
+		assert.equal(res.status, 502);
+	} finally {
+		globalThis.fetch = origFetch;
+	}
+});
