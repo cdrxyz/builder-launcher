@@ -1465,9 +1465,12 @@ fun BuilderRoot(
                     if (editingHabitId == id) editingHabitId = null
                     HabitScheduler.reconcile(ctx, habits)
                 },
-                onEdit = { habit ->
-                    editingHabitId = habit.id
-                    applyMode(PrefixCommands.Mode(prompt = '-', input = Habits.phrase(habit)))
+                onUpdate = { id, draft ->
+                    habits.update(id, draft)
+                    HabitScheduler.reconcile(ctx, habits)
+                },
+                onMove = { from, to ->
+                    habits.move(from, to)
                 },
                 onValue = { applyMode(PrefixCommands.type(mode(), it)) },
                 onPick = { applyMode(PrefixCommands.pick(mode(), it)) },

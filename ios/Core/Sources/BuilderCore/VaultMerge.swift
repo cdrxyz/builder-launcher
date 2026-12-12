@@ -1644,12 +1644,34 @@ public enum VaultMerge {
     private static func mergeHabit(_ a: [String: JsonValue], _ b: [String: JsonValue]) -> [String: JsonValue] {
         let au = max(orNum(a, "updatedAt"), orNum(a, "createdAt"))
         let bu = max(orNum(b, "updatedAt"), orNum(b, "createdAt"))
-        if au != bu { return au > bu ? a : b }
         let aOff = isFalse(a["enabled"])
         let bOff = isFalse(b["enabled"])
-        if aOff && !bOff { return a }
-        if bOff && !aOff { return b }
-        return b
+        let contentIsA = (au != bu) ? (au > bu) : (aOff && !bOff)
+        let content = contentIsA ? a : b
+
+        let ao = orNum(a, "orderedAt")
+        let bo = orNum(b, "orderedAt")
+        let aOrd = orNum(a, "order")
+        let bOrd = orNum(b, "order")
+        let orderSourceIsA: Bool?
+        if ao != bo {
+            orderSourceIsA = ao > bo
+        } else if aOrd != 0 && bOrd == 0 {
+            orderSourceIsA = true
+        } else if bOrd != 0 && aOrd == 0 {
+            orderSourceIsA = false
+        } else {
+            orderSourceIsA = nil
+        }
+
+        guard let pickA = orderSourceIsA, pickA != contentIsA else {
+            return content
+        }
+        let orderSource = pickA ? a : b
+        var out = content
+        out["order"] = .number(orNum(orderSource, "order"))
+        out["orderedAt"] = .number(orNum(orderSource, "orderedAt"))
+        return out
     }
 
     private static func mergeHabitList(_ a: [JsonValue], _ b: [JsonValue]) -> [JsonValue] {

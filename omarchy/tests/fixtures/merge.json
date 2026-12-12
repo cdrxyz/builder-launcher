@@ -5411,5 +5411,209 @@
         "deletedAt": {}
       }
     }
+  },
+  {
+    "name": "habit order stamp is independent of habit settings",
+    "a": {
+      "exportedAt": 50,
+      "habits": [
+        {
+          "id": "h1",
+          "name": "stretch",
+          "kind": "daily",
+          "everyMinutes": 0,
+          "times": [
+            480
+          ],
+          "remind": true,
+          "createdAt": 1,
+          "updatedAt": 5,
+          "enabled": true,
+          "order": 99,
+          "orderedAt": 50
+        }
+      ]
+    },
+    "b": {
+      "exportedAt": 40,
+      "habits": [
+        {
+          "id": "h1",
+          "name": "morning stretch",
+          "kind": "daily",
+          "everyMinutes": 0,
+          "times": [
+            540
+          ],
+          "remind": false,
+          "createdAt": 1,
+          "updatedAt": 40,
+          "enabled": true,
+          "order": 1,
+          "orderedAt": 10
+        }
+      ]
+    },
+    "ab": {
+      "exportedAt": 50,
+      "habits": [
+        {
+          "id": "h1",
+          "name": "morning stretch",
+          "kind": "daily",
+          "everyMinutes": 0,
+          "times": [
+            540
+          ],
+          "remind": false,
+          "createdAt": 1,
+          "updatedAt": 40,
+          "enabled": true,
+          "order": 99,
+          "orderedAt": 50
+        }
+      ],
+      "version": 1,
+      "items": [],
+      "deletedIds": [],
+      "chats": [],
+      "deletedChatIds": [],
+      "pins": [],
+      "pinChanges": [],
+      "watchlist": [],
+      "deletedWatchAt": {},
+      "podcasts": {
+        "shows": [],
+        "episodes": [],
+        "progress": [],
+        "cacheBytes": 0,
+        "deletedShowAt": {}
+      },
+      "reads": {
+        "articles": [],
+        "progress": [],
+        "deletedIds": [],
+        "deletedAt": {}
+      },
+      "videos": {
+        "videos": [],
+        "progress": [],
+        "deletedIds": [],
+        "deletedAt": {},
+        "channels": [],
+        "deletedChannelIds": [],
+        "deletedChannelsAt": {}
+      },
+      "alarms": [],
+      "zones": [],
+      "deletedZoneIds": [],
+      "habitMarks": [],
+      "deletedHabitIds": [],
+      "settings": {},
+      "deletedAlarmIds": []
+    },
+    "ba": {
+      "exportedAt": 50,
+      "habits": [
+        {
+          "id": "h1",
+          "name": "morning stretch",
+          "kind": "daily",
+          "everyMinutes": 0,
+          "times": [
+            540
+          ],
+          "remind": false,
+          "createdAt": 1,
+          "updatedAt": 40,
+          "enabled": true,
+          "order": 99,
+          "orderedAt": 50
+        }
+      ],
+      "version": 1,
+      "items": [],
+      "deletedIds": [],
+      "chats": [],
+      "deletedChatIds": [],
+      "pins": [],
+      "pinChanges": [],
+      "watchlist": [],
+      "deletedWatchAt": {},
+      "podcasts": {
+        "shows": [],
+        "episodes": [],
+        "progress": [],
+        "cacheBytes": 0,
+        "deletedShowAt": {}
+      },
+      "reads": {
+        "articles": [],
+        "progress": [],
+        "deletedIds": [],
+        "deletedAt": {}
+      },
+      "videos": {
+        "videos": [],
+        "progress": [],
+        "deletedIds": [],
+        "deletedAt": {},
+        "channels": [],
+        "deletedChannelIds": [],
+        "deletedChannelsAt": {}
+      },
+      "alarms": [],
+      "zones": [],
+      "deletedZoneIds": [],
+      "habitMarks": [],
+      "deletedHabitIds": [],
+      "settings": {},
+      "deletedAlarmIds": []
+    },
+    "slimA": {
+      "exportedAt": 50,
+      "habits": [
+        {
+          "id": "h1",
+          "name": "stretch",
+          "kind": "daily",
+          "everyMinutes": 0,
+          "times": [
+            480
+          ],
+          "remind": true,
+          "createdAt": 1,
+          "updatedAt": 5,
+          "enabled": true,
+          "order": 99,
+          "orderedAt": 50
+        }
+      ],
+      "watchlist": [],
+      "deletedWatchAt": {},
+      "deletedChatIds": [],
+      "deletedZoneIds": [],
+      "podcasts": {
+        "shows": [],
+        "episodes": [],
+        "progress": [],
+        "deletedShowAt": {}
+      },
+      "reads": {
+        "articles": [],
+        "progress": [],
+        "deletedIds": [],
+        "deletedAt": {}
+      },
+      "videos": {
+        "videos": [],
+        "progress": [],
+        "deletedIds": [],
+        "deletedAt": {},
+        "channels": [],
+        "deletedChannelIds": [],
+        "deletedChannelsAt": {}
+      }
+    }
   }
 ]

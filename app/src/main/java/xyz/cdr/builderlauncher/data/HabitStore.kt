@@ -55,6 +55,13 @@ class HabitStore internal constructor(
         persist(snap.copy(habits = next))
     }
 
+    fun move(from: Int, to: Int, now: Long = System.currentTimeMillis()) {
+        val snap = _state.value
+        val next = Habits.move(snap.habits, from, to, now)
+        if (next == snap.habits) return
+        persist(snap.copy(habits = next))
+    }
+
     fun remove(id: String) {
         val snap = _state.value
         persist(
