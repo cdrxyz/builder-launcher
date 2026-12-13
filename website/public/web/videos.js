@@ -37,6 +37,33 @@ export function canonicalUrl(id) {
 	return ID.test(id) ? `https://www.youtube.com/watch?v=${id}` : '';
 }
 
+export function safeVideoUrl(video) {
+	const raw = String(video?.url || '').trim();
+	if (raw) {
+		try {
+			const parsed = new URL(raw);
+			if (parsed.protocol === 'https:' || parsed.protocol === 'http:') return parsed.toString();
+		} catch {
+			/* fall back to canonical YouTube URL */
+		}
+	}
+	const rawId = String(video?.id || '').replace(/^v(?=[A-Za-z0-9_-]{11}$)/, '');
+	return canonicalUrl(youtubeId(raw) || youtubeId(rawId));
+}
+
+export function streamUserAgentForUrl(rawUrl) {
+	try {
+		const client = (new URL(String(rawUrl || '')).searchParams.get('c') || '').trim().toUpperCase();
+		if (client === 'ANDROID_VR') return ANDROID_VR_UA;
+		if (client === 'IOS') return IOS_UA;
+		if (client === 'TVHTML5_SIMPLY_EMBEDDED_PLAYER' || client === 'TV_EMBEDDED') return TV_EMBEDDED_UA;
+		if (client === 'WEB' || client === 'MWEB') return WEB_UA;
+	} catch {
+		/* fall back to default Android player UA */
+	}
+	return PLAYER_UA;
+}
+
 export function playerRequest(id, client = 'ANDROID_VR') {
 	const kind = String(client || 'ANDROID_VR').toUpperCase();
 	let userAgent = ANDROID_VR_UA;
@@ -227,6 +254,45 @@ function formatHeight(format) {
 	return match ? Number(match[1]) : 0;
 }
 
+function audioCodecRank(format) {
+	const raw = `${format?.mimeType || ''} ${format?.codec || ''}`.toLowerCase();
+	const type = mime(format);
+	// Prefer browser-universal stereo AAC in MP4 (mp4a), then WebM Opus.
+	// Demote surround Dolby codecs (ec-3 / ac-3 / dtse) that fail in browser <audio>.
+	if (/ec-3|ac-3|dtse|flac/.test(raw)) return 0;
+	if (type === 'audio/mp4' && /mp4a/.test(raw)) return 4;
+	if (type === 'audio/mp4') return 3;
+	if (type === 'audio/webm' && /opus/.test(raw)) return 2;
+	if (type.startsWith('audio/')) return 1;
+	return 0;
+}
+
+function bestAudio(formats) {
+	const list = playable(formats).filter((format) => mime(format).startsWith('audio/') || format?.audioOnly || (!mime(format) && format?.url));
+	if (!list.length) return null;
+	return list.sort((a, b) => {
+		const rankDiff = audioCodecRank(b) - audioCodecRank(a);
+		if (rankDiff !== 0) return rankDiff;
+		return (Number(b.bitrate || 0) || 0) - (Number(a.bitrate || 0) || 0);
+	})[0] || null;
+}
+
+function bestAutoVideo(formats) {
+	const list = playable(formats).filter((format) => mime(format).startsWith('video/') || (!mime(format) && format?.url));
+	if (!list.length) return null;
+	return list.sort((a, b) => {
+		const rankDiff = videoCodecRank(b) - videoCodecRank(a);
+		if (rankDiff !== 0) return rankDiff;
+		const ah = formatHeight(a);
+		const bh = formatHeight(b);
+		const aCap = ah > 0 && ah <= 1080 ? 1 : 0;
+		const bCap = bh > 0 && bh <= 1080 ? 1 : 0;
+		if (aCap !== bCap) return bCap - aCap;
+		if (bh !== ah) return bh - ah;
+		return (Number(b.bitrate || 0) || 0) - (Number(a.bitrate || 0) || 0);
+	})[0] || null;
+}
+
 function videoCodecRank(format) {
 	const raw = `${format?.mimeType || ''} ${format?.codec || ''}`.toLowerCase();
 	const type = mime(format);
@@ -306,12 +372,10 @@ export function pickStreams(player) {
 	const details = player.videoDetails || {};
 	const streaming = player.streamingData || {};
 	const formats = [...(streaming.formats || []), ...(streaming.adaptiveFormats || [])];
-	const audio = best(formats, (format) => mime(format) === 'audio/mp4')
-		|| best(formats, (format) => mime(format).startsWith('audio/'));
+	const audio = bestAudio(formats.filter((format) => mime(format).startsWith('audio/')));
 	const isMuxedFormat = (format) => mime(format).startsWith('video/') && /mp4a|opus/.test(String(format.mimeType || ''));
 	const muxed = best(formats, isMuxedFormat);
-	const picture = muxed || best(formats, (format) => mime(format) === 'video/mp4')
-		|| best(formats, (format) => mime(format).startsWith('video/'));
+	const picture = muxed || bestAutoVideo(formats.filter((format) => mime(format).startsWith('video/')));
 	if (!audio && !picture) return { ok: false, reason: 'No playable stream.' };
 	const seconds = Number(details.lengthSeconds || 0);
 	const durationMs = Number.isFinite(seconds) && seconds > 0 ? Math.round(seconds * 1000) : 0;
@@ -424,15 +488,11 @@ export function parsePipedStreams(id, body) {
 	}
 	const audioFormats = (Array.isArray(data.audioStreams) ? data.audioStreams : []).filter((s) => s?.url);
 	const videoFormats = (Array.isArray(data.videoStreams) ? data.videoStreams : []).filter((s) => s?.url);
-	const audio = best(audioFormats, (format) => mime(format) === 'audio/mp4')
-		|| best(audioFormats, (format) => mime(format).startsWith('audio/'))
-		|| best(audioFormats, () => true);
+	const audio = bestAudio(audioFormats);
 	const isMuxedPiped = (format) => format?.videoOnly === false;
 	const muxed = best(videoFormats, (format) => isMuxedPiped(format) && mime(format) === 'video/mp4')
 		|| best(videoFormats, isMuxedPiped);
-	const picture = muxed
-		|| best(videoFormats, (format) => mime(format) === 'video/mp4')
-		|| best(videoFormats, () => true);
+	const picture = muxed || bestAutoVideo(videoFormats);
 	if (!audio && !picture) return { ok: false, reason: 'No playable stream.' };
 	const seconds = Number(data.duration || 0);
 	const durationMs = Number.isFinite(seconds) && seconds > 0 ? Math.round(seconds * 1000) : 0;

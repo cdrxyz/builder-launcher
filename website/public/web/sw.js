@@ -1,4 +1,4 @@
-const CACHE = 'builder-launcher-web-v83';
+const CACHE = 'builder-launcher-web-v84';
 const SHELL = [
 	'./',
 	'./index.html',

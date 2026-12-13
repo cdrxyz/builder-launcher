@@ -47,7 +47,11 @@ test('resolve tries ANDROID_VR first, signs googlevideo audio/video/qualities, a
 	const origFetch = globalThis.fetch;
 	const seenClients: string[] = [];
 	const seenUserAgents: string[] = [];
-	globalThis.fetch = (async (_input: RequestInfo | URL, init?: RequestInit) => {
+	globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+		const target = String(input);
+		if (target.startsWith('https://rr1.googlevideo.com/')) {
+			return new Response(new Uint8Array([0]), { status: 206, headers: { 'content-type': 'video/mp4' } });
+		}
 		const headers = new Headers(init?.headers);
 		seenUserAgents.push(headers.get('user-agent') || '');
 		const parsed = JSON.parse(String(init?.body || '{}')) as { context?: { client?: { clientName?: string } } };
@@ -590,6 +594,83 @@ test('streamVideo enforces HMAC signature even for logged-in users and clears he
 		assert.equal(capturedSignal.aborted, false);
 		const bytes = new Uint8Array(await streamRes!.arrayBuffer());
 		assert.deepEqual([...bytes], [1, 2, 3, 4]);
+	} finally {
+		globalThis.fetch = origFetch;
+	}
+});
+
+test('resolve falls back when a client googlevideo stream returns 403, and streamVideo matches client UA, HEAD, and content-type', async () => {
+	const origFetch = globalThis.fetch;
+	const streamUas: string[] = [];
+	const streamMethods: string[] = [];
+	globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+		const target = String(input);
+		const headers = new Headers(init?.headers);
+		if (target.includes('youtubei/v1/player')) {
+			const parsed = JSON.parse(String(init?.body || '{}')) as { context?: { client?: { clientName?: string } } };
+			const client = parsed.context?.client?.clientName || '';
+			if (client === 'ANDROID_VR') {
+				return Response.json({
+					playabilityStatus: { status: 'OK' },
+					videoDetails: { videoId: 'dQw4w9WgXcQ', title: 'Blocked VR', author: 'A', lengthSeconds: '60' },
+					streamingData: {
+						adaptiveFormats: [
+							{
+								mimeType: 'audio/mp4; codecs="mp4a.40.2"',
+								bitrate: 128_000,
+								url: 'https://rr1.googlevideo.com/videoplayback?c=ANDROID_VR&mime=audio%2Fmp4',
+							},
+						],
+					},
+				});
+			}
+			return Response.json({
+				playabilityStatus: { status: 'OK' },
+				videoDetails: { videoId: 'dQw4w9WgXcQ', title: 'Working iOS', author: 'A', lengthSeconds: '60' },
+				streamingData: {
+					adaptiveFormats: [
+						{
+							mimeType: 'audio/mp4; codecs="mp4a.40.2"',
+							bitrate: 128_000,
+							url: 'https://rr1.googlevideo.com/videoplayback?c=IOS&mime=audio%2Fmp4',
+						},
+					],
+				},
+			});
+		}
+		if (target.includes('c=ANDROID_VR')) {
+			return new Response('forbidden', { status: 403 });
+		}
+		if (target.includes('c=IOS')) {
+			streamUas.push(headers.get('user-agent') || '');
+			streamMethods.push(init?.method || 'GET');
+			return new Response(init?.method === 'HEAD' ? null : new Uint8Array([9, 8]), {
+				status: 206,
+				headers: { 'content-type': 'application/octet-stream', 'content-length': '2' },
+			});
+		}
+		return new Response('not found', { status: 404 });
+	}) as typeof fetch;
+
+	try {
+		const { env, req } = await setupAuthed('ua-fallback-secret');
+		const resolveUrl = new URL('https://builder.cdr.xyz/api/videos/resolve?id=dQw4w9WgXcQ');
+		const resolveRes = await handleVideos(req(resolveUrl), resolveUrl, env);
+		assert.equal(resolveRes?.status, 200);
+		const resolved = (await resolveRes!.json()) as { title: string; audioUrl: string };
+		assert.equal(resolved.title, 'Working iOS');
+
+		const signedAudio = new URL(`https://builder.cdr.xyz${resolved.audioUrl}`);
+		const headRes = await handleVideos(new Request(signedAudio, { method: 'HEAD' }), signedAudio, env);
+		assert.equal(headRes?.status, 206);
+		assert.equal(headRes?.headers.get('content-type'), 'audio/mp4');
+		assert.equal(headRes?.headers.get('accept-ranges'), 'bytes');
+
+		const getRes = await handleVideos(new Request(signedAudio, { method: 'GET' }), signedAudio, env);
+		assert.equal(getRes?.status, 206);
+		assert.equal(getRes?.headers.get('content-type'), 'audio/mp4');
+		assert.match(streamUas[streamUas.length - 1], /com\.google\.ios\.youtube/);
+		assert.ok(streamMethods.includes('HEAD'));
 	} finally {
 		globalThis.fetch = origFetch;
 	}

@@ -748,5 +748,62 @@ test('video re-process drops the cached pick and forces a fresh resolve', async 
 	assert.match(ui, /button\('↻', \(\) => onReprocessVideo\?\.\(video\), 'ghost video-reprocess'\)/);
 	assert.match(ui, /reprocess\.setAttribute\('aria-label', 're-process video'\)/);
 	assert.match(ui, /line\.append\(open, reprocess, del\)/);
+	assert.match(ui, /button\('open in browser', \(\) => onOpenInBrowser\?\.\(video\), 'ghost video-open-browser'\)/);
+	assert.match(ui, /button\('copy link', \(\) => onCopyLink\?\.\(video\), 'ghost video-copy-link'\)/);
 	assert.match(ui, /button\('re-process', \(\) => onReprocess\?\.\(video\), 'ghost video-reprocess'\)/);
+});
+
+test('pickStreams prefers browser-playable AAC audio over Dolby ec-3 and H.264 1080p over 4K AV1', async () => {
+	const v = await import('../public/web/videos.js');
+	const picked = v.pickStreams({
+		playabilityStatus: { status: 'OK' },
+		videoDetails: { videoId: 'dQw4w9WgXcQ', title: 'Test', author: 'Author', lengthSeconds: '120' },
+		streamingData: {
+			adaptiveFormats: [
+				{
+					mimeType: 'audio/mp4; codecs="ec-3"',
+					bitrate: 384_000,
+					url: 'https://rr1.googlevideo.com/videoplayback?id=ec3',
+				},
+				{
+					mimeType: 'audio/mp4; codecs="mp4a.40.2"',
+					bitrate: 128_000,
+					url: 'https://rr1.googlevideo.com/videoplayback?id=aac',
+				},
+				{
+					mimeType: 'video/mp4; codecs="av01.0.12M.08"',
+					height: 2160,
+					bitrate: 17_400_000,
+					url: 'https://rr1.googlevideo.com/videoplayback?id=av1',
+				},
+				{
+					mimeType: 'video/mp4; codecs="avc1.640028"',
+					height: 1080,
+					bitrate: 2_500_000,
+					url: 'https://rr1.googlevideo.com/videoplayback?id=h264',
+				},
+			],
+		},
+	});
+	assert.equal(picked.ok, true);
+	assert.equal(picked.audioUrl, 'https://rr1.googlevideo.com/videoplayback?id=aac');
+	assert.equal(picked.videoUrl, 'https://rr1.googlevideo.com/videoplayback?id=h264');
+});
+
+test('safeVideoUrl validates http(s) URLs and falls back to canonical YouTube URL; streamUserAgentForUrl matches client param', async () => {
+	const v = await import('../public/web/videos.js');
+	assert.equal(
+		v.safeVideoUrl({ id: 'vdQw4w9WgXcQ', url: 'https://www.youtube.com/watch?v=dQw4w9WgXcQ' }),
+		'https://www.youtube.com/watch?v=dQw4w9WgXcQ',
+	);
+	assert.equal(
+		v.safeVideoUrl({ id: 'vdQw4w9WgXcQ', url: 'javascript:alert(1)' }),
+		'https://www.youtube.com/watch?v=dQw4w9WgXcQ',
+	);
+	assert.equal(v.safeVideoUrl({ id: 'bad', url: 'javascript:alert(1)' }), '');
+
+	assert.equal(v.streamUserAgentForUrl('https://rr1.googlevideo.com/videoplayback?c=ANDROID_VR'), v.ANDROID_VR_UA);
+	assert.equal(v.streamUserAgentForUrl('https://rr1.googlevideo.com/videoplayback?c=IOS'), v.IOS_UA);
+	assert.equal(v.streamUserAgentForUrl('https://rr1.googlevideo.com/videoplayback?c=ANDROID'), v.PLAYER_UA);
+	assert.equal(v.streamUserAgentForUrl('https://rr1.googlevideo.com/videoplayback?id=1'), v.PLAYER_UA);
 });

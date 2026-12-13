@@ -32,6 +32,7 @@ import {
 	deleteVideo,
 	deletedAtAfterAdd as deletedVideoAtAfterAdd,
 	deletedIdsAfterAdd as deletedVideoIdsAfterAdd,
+	safeVideoUrl,
 	sponsorBlockEnabled,
 	upsertChannel,
 	upsertVideoProgress,
@@ -43,6 +44,7 @@ import {
 export const VIDEO_SPEED_KEY = 'builder-launcher-web-video-speed';
 export const VIDEO_CAPTION_LANG_KEY = 'builder-launcher-web-video-caption-lang';
 const CHANNEL_FEED_STALE_MS = 15 * 60_000;
+const VIDEO_AUDIO_HOLD = 'data:audio/wav;base64,UklGRiQAAABXQVZFZm10IBAAAAABAAEARKwAAIhYAQACABAAZGF0YQAAAAA=';
 
 function loadVideoSpeed() {
 	try {
@@ -109,7 +111,91 @@ export function createVideoController({
 		lastSyncedAt: 0,
 	};
 	let syncingVideo = false;
+	let videoBuffering = false;
+	let ignoreVideoPause = 0;
+	let ignoreAudioPause = 0;
 	let floatingVideoCtrl = null;
+
+	function isAudioHoldSrc() {
+		return Boolean(videoAudio.src && sameMediaSrc(videoAudio, VIDEO_AUDIO_HOLD));
+	}
+
+	function pauseQuietly(el, kind) {
+		if (!el || el.paused) return;
+		if (kind === 'video') ignoreVideoPause += 1;
+		else ignoreAudioPause += 1;
+		el.pause();
+	}
+
+	function unlockVideoAudioGesture() {
+		if (!videoAudio.paused && videoAudio.src && !isAudioHoldSrc()) return;
+		try {
+			videoAudio.loop = true;
+			videoAudio.volume = 0;
+			if (!sameMediaSrc(videoAudio, VIDEO_AUDIO_HOLD)) videoAudio.src = VIDEO_AUDIO_HOLD;
+			const pending = videoAudio.play();
+			if (pending && typeof pending.catch === 'function') pending.catch(() => {});
+		} catch {
+			/* ignore autoplay unlock errors */
+		}
+	}
+
+	function setMediaSrc(el, url) {
+		if (!el || !url) return;
+		const hadError = Boolean(el.error);
+		if (!sameMediaSrc(el, url) || hadError) {
+			el.src = url;
+			if (hadError && typeof el.load === 'function') {
+				try { el.load(); } catch { /* ignore */ }
+			}
+		}
+	}
+
+	function openVideoInBrowser(video) {
+		const url = safeVideoUrl(video);
+		if (!url) {
+			setStatus('No video link available.');
+			return;
+		}
+		window.open(url, '_blank', 'noopener,noreferrer');
+	}
+
+	async function copyVideoLink(video) {
+		const url = safeVideoUrl(video);
+		if (!url) {
+			setStatus('No video link available.');
+			return;
+		}
+		try {
+			if (navigator?.clipboard?.writeText) {
+				await navigator.clipboard.writeText(url);
+				noteStatus('Copied video link.');
+				return;
+			}
+		} catch {
+			/* fall through to textarea fallback */
+		}
+		try {
+			if (typeof document !== 'undefined' && document.body) {
+				const area = document.createElement('textarea');
+				area.value = url;
+				area.setAttribute('readonly', 'true');
+				area.style.position = 'fixed';
+				area.style.opacity = '0';
+				document.body.append(area);
+				area.select();
+				const ok = document.execCommand?.('copy');
+				area.remove();
+				if (ok) {
+					noteStatus('Copied video link.');
+					return;
+				}
+			}
+		} catch {
+			/* ignore */
+		}
+		setStatus('Could not copy video link.');
+	}
 
 	function getFloatingVideo() {
 		if (!floatingVideoCtrl) {
@@ -446,10 +532,11 @@ export function createVideoController({
 	}
 
 	function pauseSavedVideo() {
+		videoBuffering = false;
 		syncingVideo = true;
 		try {
-			videoEl.pause();
-			videoAudio.pause();
+			pauseQuietly(videoEl, 'video');
+			pauseQuietly(videoAudio, 'audio');
 		} finally {
 			syncingVideo = false;
 		}
@@ -462,19 +549,24 @@ export function createVideoController({
 		setPlaybackOwner('video');
 		readStop(true);
 		audio.pause();
+		videoBuffering = false;
 		videoEl.playbackRate = videoSpeak.speed;
 		videoAudio.playbackRate = videoSpeak.speed;
 		if (videoUsesMuxed()) {
-			videoAudio.pause();
+			pauseQuietly(videoAudio, 'audio');
 			return videoEl.play();
 		}
 		if (videoUsesSplit()) {
 			videoEl.muted = true;
+			videoAudio.loop = false;
+			videoAudio.volume = 1;
 			if (Math.abs(videoAudio.currentTime - videoEl.currentTime) > 0.3) {
 				try { videoAudio.currentTime = videoEl.currentTime; } catch { /* ignore */ }
 			}
 			return Promise.all([videoEl.play().catch(() => {}), videoAudio.play()]);
 		}
+		videoAudio.loop = false;
+		videoAudio.volume = 1;
 		return videoAudio.play();
 	}
 
@@ -503,10 +595,13 @@ export function createVideoController({
 		}
 	});
 	videoEl.addEventListener('play', () => {
+		videoBuffering = false;
 		videoEl.playbackRate = videoSpeak.speed;
 		if (videoUsesSplit() && !syncingVideo) {
 			syncingVideo = true;
 			try {
+				videoAudio.loop = false;
+				videoAudio.volume = 1;
 				videoAudio.playbackRate = videoSpeak.speed;
 				if (Math.abs(videoAudio.currentTime - videoEl.currentTime) > 0.3) {
 					try { videoAudio.currentTime = videoEl.currentTime; } catch { /* ignore */ }
@@ -519,10 +614,15 @@ export function createVideoController({
 		if (videoUsesMuxed() || videoUsesSplit()) notifyVideoState(true);
 	});
 	videoEl.addEventListener('pause', () => {
+		if (ignoreVideoPause > 0) {
+			ignoreVideoPause -= 1;
+			return;
+		}
+		videoBuffering = false;
 		if (videoUsesSplit() && !syncingVideo) {
 			syncingVideo = true;
 			try {
-				if (!videoAudio.paused) videoAudio.pause();
+				pauseQuietly(videoAudio, 'audio');
 			} finally {
 				syncingVideo = false;
 			}
@@ -547,9 +647,10 @@ export function createVideoController({
 		}
 	});
 	videoEl.addEventListener('ended', () => {
+		videoBuffering = false;
 		if (videoUsesSplit() && !syncingVideo && !videoAudio.paused) {
 			syncingVideo = true;
-			try { videoAudio.pause(); } finally { syncingVideo = false; }
+			try { pauseQuietly(videoAudio, 'audio'); } finally { syncingVideo = false; }
 		}
 		if (videoUsesMuxed() || videoUsesSplit()) {
 			checkpointVideo(true, true);
@@ -559,14 +660,18 @@ export function createVideoController({
 	});
 	videoEl.addEventListener('waiting', () => {
 		if (videoUsesSplit() && !syncingVideo && !videoAudio.paused) {
+			videoBuffering = true;
 			syncingVideo = true;
-			try { videoAudio.pause(); } finally { syncingVideo = false; }
+			try { pauseQuietly(videoAudio, 'audio'); } finally { syncingVideo = false; }
 		}
 	});
 	videoEl.addEventListener('playing', () => {
+		videoBuffering = false;
 		if (videoUsesSplit() && !syncingVideo) {
 			syncingVideo = true;
 			try {
+				videoAudio.loop = false;
+				videoAudio.volume = 1;
 				videoAudio.playbackRate = videoSpeak.speed;
 				if (Math.abs(videoAudio.currentTime - videoEl.currentTime) > 0.3) {
 					try { videoAudio.currentTime = videoEl.currentTime; } catch { /* ignore */ }
@@ -576,6 +681,13 @@ export function createVideoController({
 				syncingVideo = false;
 			}
 		}
+	});
+	videoEl.addEventListener('error', () => {
+		if (!videoSpeak.id || (!videoUsesMuxed() && !videoUsesSplit())) return;
+		videoBuffering = false;
+		videoSpeak.picked = null;
+		notifyVideoState(false);
+		setStatus('Could not play video — try Audio only, Re-process, or Open in browser.');
 	});
 	videoEl.addEventListener('ratechange', () => {
 		if (videoUsesSplit()) videoAudio.playbackRate = videoEl.playbackRate;
@@ -600,10 +712,12 @@ export function createVideoController({
 	});
 
 	videoAudio.addEventListener('loadedmetadata', () => {
+		if (isAudioHoldSrc()) return;
 		videoAudio.playbackRate = videoSpeak.speed;
 		updateVideoChrome();
 	});
 	videoAudio.addEventListener('timeupdate', () => {
+		if (isAudioHoldSrc()) return;
 		if (!videoUsesMuxed() && !videoUsesSplit()) {
 			checkSponsorBlockSkip();
 			checkpointVideo(false);
@@ -611,6 +725,7 @@ export function createVideoController({
 		}
 	});
 	videoAudio.addEventListener('play', () => {
+		if (isAudioHoldSrc()) return;
 		videoAudio.playbackRate = videoSpeak.speed;
 		if (videoUsesSplit() && !syncingVideo && videoEl.paused) {
 			syncingVideo = true;
@@ -626,9 +741,15 @@ export function createVideoController({
 		if (!videoUsesMuxed()) notifyVideoState(true);
 	});
 	videoAudio.addEventListener('pause', () => {
+		if (ignoreAudioPause > 0) {
+			ignoreAudioPause -= 1;
+			return;
+		}
+		if (isAudioHoldSrc()) return;
+		if (videoBuffering) return;
 		if (videoUsesSplit() && !syncingVideo && !videoEl.paused) {
 			syncingVideo = true;
-			try { videoEl.pause(); } finally { syncingVideo = false; }
+			try { pauseQuietly(videoEl, 'video'); } finally { syncingVideo = false; }
 		}
 		if (!videoUsesMuxed()) {
 			checkpointVideo(true);
@@ -636,17 +757,25 @@ export function createVideoController({
 		}
 	});
 	videoAudio.addEventListener('seeked', () => {
+		if (isAudioHoldSrc()) return;
 		if (!videoUsesMuxed() && !videoUsesSplit()) {
 			checkpointVideo(true);
 			updateVideoChrome();
 		}
 	});
 	videoAudio.addEventListener('ended', () => {
+		if (isAudioHoldSrc()) return;
 		if (!videoUsesMuxed() && !videoUsesSplit()) {
 			checkpointVideo(true, true);
 			notifyVideoState(false);
 			updateVideoChrome();
 		}
+	});
+	videoAudio.addEventListener('error', () => {
+		if (isAudioHoldSrc() || !videoSpeak.id || videoUsesMuxed()) return;
+		videoSpeak.picked = null;
+		notifyVideoState(false);
+		setStatus('Could not play audio stream — try Re-process or Open in browser.');
 	});
 
 	async function resolveVideo(raw) {
@@ -869,28 +998,35 @@ export function createVideoController({
 		}
 	}
 
-	async function playSavedVideo(video, audioOnly = false, resolved = null) {
+	async function playSavedVideo(video, audioOnly = false, resolved = null, allowRetry = true) {
 		if (!video) return;
 		setPlaybackOwner('video');
 		readStop(true);
 		audio.pause();
 		const freshVideo = videoSpeak.id !== video.id;
 		let picked = resolved || (videoSpeak.id === video.id ? videoSpeak.picked : null);
+		const resolvedFresh = Boolean(!picked);
 		if (!picked) {
+			unlockVideoAudioGesture();
 			try {
 				picked = await resolveVideo(video.url);
 			} catch (err) {
+				pauseQuietly(videoAudio, 'audio');
 				if (getPlaybackOwner() !== 'video') return;
 				throw err;
 			}
 		}
-		if (getPlaybackOwner() !== 'video') return;
+		if (getPlaybackOwner() !== 'video') {
+			pauseQuietly(videoAudio, 'audio');
+			return;
+		}
 		if (freshVideo) {
 			syncVideoCaptionTracks(videoEl, { tracks: [], enabled: false });
 			loadSponsorBlockSegments(picked.id || youtubeId(video.url)).catch(() => {});
 		}
 		const desiredQuality = freshVideo ? (audioOnly ? 'audio' : 'auto') : (audioOnly ? 'audio' : videoSpeak.quality);
 		const plan = selectVideoQualityPlan(picked, desiredQuality, audioOnly);
+		videoBuffering = false;
 		videoSpeak.id = video.id;
 		videoSpeak.title = video.title;
 		videoSpeak.audioOnly = Boolean(plan.audioOnly);
@@ -906,26 +1042,42 @@ export function createVideoController({
 		if (plan.useVideo) {
 			videoEl.muted = plan.muteVideo;
 			videoEl.playbackRate = videoSpeak.speed;
-			if (!sameMediaSrc(videoEl, plan.videoUrl)) videoEl.src = plan.videoUrl;
+			setMediaSrc(videoEl, plan.videoUrl);
 			if (resumeSec > 0) seekVideoWhenReady(videoEl, resumeSec);
 		} else {
-			videoEl.pause();
+			pauseQuietly(videoEl, 'video');
 		}
 		if (plan.useAudio) {
+			videoAudio.loop = false;
+			videoAudio.volume = 1;
 			videoAudio.playbackRate = videoSpeak.speed;
-			if (!sameMediaSrc(videoAudio, plan.audioUrl)) videoAudio.src = plan.audioUrl;
+			setMediaSrc(videoAudio, plan.audioUrl);
 			if (resumeSec > 0) seekVideoWhenReady(videoAudio, resumeSec);
 		} else {
-			videoAudio.pause();
+			pauseQuietly(videoAudio, 'audio');
 		}
 		applyVideoCaptions();
 		render();
-		if (plan.useVideo && !plan.useAudio) {
-			await videoEl.play();
-		} else if (plan.useVideo && plan.useAudio) {
-			await Promise.all([videoEl.play().catch(() => {}), videoAudio.play()]);
-		} else if (plan.useAudio) {
-			await videoAudio.play();
+		try {
+			if (plan.useVideo && !plan.useAudio) {
+				await videoEl.play();
+			} else if (plan.useVideo && plan.useAudio) {
+				await Promise.all([videoEl.play().catch(() => {}), videoAudio.play()]);
+			} else if (plan.useAudio) {
+				await videoAudio.play();
+			} else {
+				throw new Error('No playable stream.');
+			}
+		} catch (err) {
+			const name = String(err?.name || '');
+			if (name !== 'AbortError' && name !== 'NotAllowedError') {
+				videoSpeak.picked = null;
+				if (allowRetry && !resolvedFresh) {
+					return playSavedVideo(video, audioOnly, null, false);
+				}
+			}
+			notifyVideoState(false);
+			throw err;
 		}
 		if (getPlaybackOwner() !== 'video') {
 			pauseSavedVideo();
@@ -935,7 +1087,7 @@ export function createVideoController({
 		updateVideoChrome();
 	}
 
-	async function selectVideoQuality(video, qualityId) {
+	async function selectVideoQuality(video, qualityId, { autoPlay = false } = {}) {
 		if (!video) return;
 		const wantAudio = qualityId === 'audio';
 		const active = videoSpeak.id === video.id && videoSpeak.picked;
@@ -943,6 +1095,9 @@ export function createVideoController({
 			videoSpeak.audioOnly = wantAudio;
 			videoSpeak.quality = qualityId || 'auto';
 			render();
+			if (autoPlay) {
+				await playSavedVideo(video, wantAudio);
+			}
 			return;
 		}
 		const pos = videoCurrentTimeSec();
@@ -958,29 +1113,43 @@ export function createVideoController({
 		if (plan.useVideo) {
 			videoEl.muted = plan.muteVideo;
 			videoEl.playbackRate = videoSpeak.speed;
-			if (!sameMediaSrc(videoEl, plan.videoUrl)) videoEl.src = plan.videoUrl;
+			setMediaSrc(videoEl, plan.videoUrl);
 			seekVideoWhenReady(videoEl, pos);
 		} else {
-			videoEl.pause();
+			pauseQuietly(videoEl, 'video');
 		}
 		if (plan.useAudio) {
+			videoAudio.loop = false;
+			videoAudio.volume = 1;
 			videoAudio.playbackRate = videoSpeak.speed;
-			if (!sameMediaSrc(videoAudio, plan.audioUrl)) videoAudio.src = plan.audioUrl;
+			setMediaSrc(videoAudio, plan.audioUrl);
 			seekVideoWhenReady(videoAudio, pos);
 		} else {
-			videoAudio.pause();
+			pauseQuietly(videoAudio, 'audio');
 		}
 		applyVideoCaptions();
 		render();
-		if (wasPlaying) {
-			await resumeSavedVideo().catch((err) => setStatus(err.message || 'Could not play that video.'));
+		if (wasPlaying || autoPlay) {
+			try {
+				await resumeSavedVideo();
+			} catch (err) {
+				const name = String(err?.name || '');
+				if (name !== 'AbortError' && name !== 'NotAllowedError') {
+					videoSpeak.picked = null;
+					await playSavedVideo(video, wantAudio, null, false).catch((retryErr) => {
+						setStatus(retryErr.message || 'Could not play that video.');
+					});
+				} else {
+					setStatus(err.message || 'Could not play that video.');
+				}
+			}
 		}
 		updateVideoChrome();
 	}
 
 	async function toggleVideoAudioOnly(video) {
 		const nextQuality = videoSpeak.audioOnly ? 'auto' : 'audio';
-		await selectVideoQuality(video, nextQuality);
+		await selectVideoQuality(video, nextQuality, { autoPlay: nextQuality === 'audio' });
 	}
 
 	function removeVideo(id) {
@@ -1103,6 +1272,10 @@ export function createVideoController({
 				toggleVideoPip().catch((err) => setStatus(err.message || 'Could not toggle Picture-in-Picture.'));
 			},
 			onFullscreen: () => requestVideoFullscreen(),
+			onOpenInBrowser: (item) => openVideoInBrowser(item),
+			onCopyLink: (item) => {
+				void copyVideoLink(item);
+			},
 			onRemove: (id) => removeVideo(id),
 			onReprocess: (video) => {
 				void reprocessVideo(video);

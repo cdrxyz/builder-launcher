@@ -1,6 +1,10 @@
 package xyz.cdr.builderlauncher.ui
 
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Context
+import android.content.Intent
+import android.net.Uri
 import android.view.SurfaceView
 import android.widget.Toast
 import androidx.compose.foundation.background
@@ -519,13 +523,13 @@ fun VideosHost(
                     Spacer(Modifier.height(4.dp))
                     controlsContent()
 
-                    if (isThis) {
+                    if (isThis || video != null) {
                         Spacer(Modifier.height(8.dp))
                         LazyRow(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
-                            if (playback.hasPicture) {
+                            if (isThis && playback.hasPicture) {
                                 item(key = "q-auto") {
                                     val autoLabel = when {
                                         playback.offline -> VideoPlayer.LABEL_OFFLINE
@@ -555,21 +559,39 @@ fun VideosHost(
                                     )
                                 }
                             }
-                            item(key = "q-audio") {
-                                VideoChip(
-                                    label = "Audio only",
-                                    selected = playback.audioOnly,
-                                    onClick = { player.setAudioOnly(true) },
-                                )
+                            if (isThis) {
+                                item(key = "q-audio") {
+                                    VideoChip(
+                                        label = "Audio only",
+                                        selected = playback.audioOnly,
+                                        onClick = { player.setAudioOnly(true) },
+                                    )
+                                }
                             }
-                            item(key = "reprocess") {
-                                VideoChip(
-                                    label = "Re-process",
-                                    selected = false,
-                                    onClick = { video?.let { reprocess(it) } },
-                                )
+                            if (video != null) {
+                                item(key = "open-browser") {
+                                    VideoChip(
+                                        label = "Open in browser",
+                                        selected = false,
+                                        onClick = { openVideoInBrowser(ctx, video.url) },
+                                    )
+                                }
+                                item(key = "copy-link") {
+                                    VideoChip(
+                                        label = "Copy link",
+                                        selected = false,
+                                        onClick = { copyVideoLink(ctx, video.url) },
+                                    )
+                                }
+                                item(key = "reprocess") {
+                                    VideoChip(
+                                        label = "Re-process",
+                                        selected = false,
+                                        onClick = { reprocess(video) },
+                                    )
+                                }
                             }
-                            if (downloads != null && video != null && !playback.isLive) {
+                            if (isThis && downloads != null && video != null && !playback.isLive) {
                                 item(key = "q-download") {
                                     val dlLabel = when {
                                         dlFraction != null -> "Downloading ${(dlFraction * 100f).toInt().coerceIn(0, 100)}%"
@@ -607,7 +629,7 @@ fun VideosHost(
                             }
                         }
 
-                        if (playback.captionTracks.isNotEmpty()) {
+                    if (isThis && playback.captionTracks.isNotEmpty()) {
                             Spacer(Modifier.height(8.dp))
                             LazyRow(
                                 modifier = Modifier.fillMaxWidth(),
@@ -634,7 +656,7 @@ fun VideosHost(
                             }
                         }
 
-                        if (playback.chapters.isNotEmpty()) {
+                        if (isThis && playback.chapters.isNotEmpty()) {
                             Spacer(Modifier.height(14.dp))
                             HorizontalDivider(color = Line)
                             Spacer(Modifier.height(10.dp))
@@ -666,7 +688,7 @@ fun VideosHost(
                             }
                         }
 
-                        if (playback.description.isNotBlank()) {
+                        if (isThis && playback.description.isNotBlank()) {
                             Spacer(Modifier.height(14.dp))
                             HorizontalDivider(color = Line)
                             Spacer(Modifier.height(10.dp))
@@ -1128,6 +1150,36 @@ internal fun pauseOtherMedia(context: Context) {
     ArticleMedia.player?.pause()
     ArticleMedia.speaker?.pause()
     ArticlePlaybackService.stop(context)
+}
+
+internal fun openVideoInBrowser(ctx: Context, url: String) {
+    val parsed = Uri.parse(url.trim())
+    val scheme = parsed.scheme?.lowercase()
+    if (scheme != "http" && scheme != "https") {
+        Toast.makeText(ctx, "Unsupported video URL", Toast.LENGTH_SHORT).show()
+        return
+    }
+    val intent = Intent(Intent.ACTION_VIEW, parsed).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+    try {
+        ctx.startActivity(intent)
+    } catch (_: Exception) {
+        Toast.makeText(ctx, "No browser available", Toast.LENGTH_SHORT).show()
+    }
+}
+
+internal fun copyVideoLink(ctx: Context, url: String) {
+    val clean = url.trim()
+    if (clean.isEmpty()) {
+        Toast.makeText(ctx, "No video link available", Toast.LENGTH_SHORT).show()
+        return
+    }
+    val cm = ctx.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+    if (cm == null) {
+        Toast.makeText(ctx, "Clipboard unavailable", Toast.LENGTH_SHORT).show()
+        return
+    }
+    cm.setPrimaryClip(ClipData.newPlainText("Video URL", clean))
+    Toast.makeText(ctx, "Copied video link", Toast.LENGTH_SHORT).show()
 }
 
 internal fun handleVideosCommandInput(
