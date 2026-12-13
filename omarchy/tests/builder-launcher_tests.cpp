@@ -4288,6 +4288,38 @@ void BuilderLauncherTests::parseHermesSseReplyErrorHandling() {
         &err);
     QVERIFY(failed.isEmpty());
     QCOMPARE(err, QStringLiteral("Model overloaded"));
+
+    const auto sel = parseHermesModelValue(QStringLiteral("@anthropic:claude-sonnet-4-5"));
+    QCOMPARE(sel.model, QStringLiteral("claude-sonnet-4-5"));
+    QCOMPARE(sel.providerId, QStringLiteral("anthropic"));
+    QCOMPARE(formatHermesModelValue(QStringLiteral("gpt-4.1"), QStringLiteral("openai")),
+             QStringLiteral("@openai:gpt-4.1"));
+
+    const QVariantMap catalog = parseHermesModelsCatalog(QByteArrayLiteral(
+        "{\"default_model\":\"claude-sonnet-4-5\",\"groups\":["
+        "{\"provider_id\":\"anthropic\",\"name\":\"Anthropic\",\"models\":[{\"id\":\"claude-sonnet-4-5\",\"name\":\"Claude Sonnet 4.5\"},{\"id\":\"claude-opus-4\",\"name\":\"Claude Opus 4\"}]},"
+        "{\"provider_id\":\"openai\",\"name\":\"OpenAI\",\"models\":[{\"id\":\"gpt-4.1\",\"name\":\"GPT-4.1\"}]}"
+        "]}"));
+    const QVariantList groups = catalog.value(QStringLiteral("groups")).toList();
+    QCOMPARE(groups.size(), 2);
+    QCOMPARE(hermesModelDisplayLabel(QStringLiteral("@anthropic:claude-sonnet-4-5"), groups, QStringLiteral("claude-sonnet-4-5")),
+             QStringLiteral("Claude Sonnet 4.5 (Anthropic)"));
+
+    const QVariantList filtered = filterHermesModelGroups(groups, QStringLiteral("anthropic opus"));
+    QCOMPARE(filtered.size(), 1);
+    QCOMPARE(filtered.first().toMap().value(QStringLiteral("models")).toList().size(), 1);
+
+    const QVariantMap toolEv = parseHermesStreamEvent(
+        QStringLiteral("tool"), QStringLiteral("{\"tid\":\"t1\",\"name\":\"terminal\",\"args\":{\"command\":\"git status\"}}"));
+    QCOMPARE(toolEv.value(QStringLiteral("type")).toString(), QStringLiteral("tool"));
+    QCOMPARE(toolEv.value(QStringLiteral("summary")).toString(), QStringLiteral("git status"));
+
+    const QVariantMap appEv = parseHermesStreamEvent(
+        QStringLiteral("approval"),
+        QStringLiteral("{\"pending\":{\"approval_id\":\"a1\",\"command\":\"rm -rf tmp\",\"description\":\"clean\"}}"));
+    QCOMPARE(appEv.value(QStringLiteral("type")).toString(), QStringLiteral("approval"));
+    QCOMPARE(appEv.value(QStringLiteral("pending")).toMap().value(QStringLiteral("approvalId")).toString(),
+             QStringLiteral("a1"));
 }
 
 void BuilderLauncherTests::settingsParityPodcastsArticlesAndStocks() {

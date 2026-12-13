@@ -4,8 +4,11 @@ import {
 	accessLabel,
 	defaultModelOf,
 	effectiveProvider,
+	filterHermesModelGroups,
 	hermesApiBaseFromWeb,
+	hermesModelDisplayLabel,
 	hermesResolvedUrls,
+	parseHermesModelsCatalog,
 	providerLabel,
 	providerNeedsBaseUrl,
 } from './ai.js';
@@ -68,6 +71,62 @@ export async function probeHermesAccess({ webUrl = '', apiBase = '', apiKey = ''
 			status: 0,
 			mode: 'network',
 			message: err?.message || 'Could not reach the probe endpoint.',
+		};
+	}
+}
+
+export async function fetchHermesModels({ webUrl = '', apiBase = '', apiKey = '', token = '', fetchFn = fetch } = {}) {
+	const cleanWeb = String(webUrl || '').trim();
+	const cleanApi = String(apiBase || '').trim();
+	if (!cleanWeb && !cleanApi) {
+		return { ok: false, defaultModel: '', activeProvider: '', groups: [], message: 'Enter a Hermes Web UI or API URL first.' };
+	}
+	const headers = { 'content-type': 'application/json', accept: 'application/json' };
+	if (token) headers.authorization = `Bearer ${token}`;
+	try {
+		const res = await fetchFn('/api/ai/hermes/models', {
+			method: 'POST',
+			credentials: 'same-origin',
+			headers,
+			body: JSON.stringify({
+				webUrl: cleanWeb,
+				apiBase: cleanApi,
+				apiKey: String(apiKey || '').trim(),
+			}),
+		});
+		const data = await res.json().catch(() => ({}));
+		if (res.status === 401) {
+			return {
+				ok: false,
+				defaultModel: '',
+				activeProvider: '',
+				groups: [],
+				message: 'Sign in to a Builder account to load models via the Worker.',
+			};
+		}
+		if (!res.ok || !data.ok) {
+			return {
+				ok: false,
+				defaultModel: '',
+				activeProvider: '',
+				groups: [],
+				message: String(data.message || data.error || `HTTP ${res.status}`),
+			};
+		}
+		const catalog = parseHermesModelsCatalog(data);
+		const total = catalog.groups.reduce((sum, g) => sum + g.models.length, 0);
+		return {
+			ok: true,
+			...catalog,
+			message: total ? `${total} models across ${catalog.groups.length} provider${catalog.groups.length === 1 ? '' : 's'}.` : 'No models returned.',
+		};
+	} catch (err) {
+		return {
+			ok: false,
+			defaultModel: '',
+			activeProvider: '',
+			groups: [],
+			message: err?.message || 'Could not load Hermes models.',
 		};
 	}
 }
@@ -356,9 +415,13 @@ export function buildIncludeAiCard({ includeAi = false, onToggleIncludeAi }) {
 export function buildAiAccessCard({
 	view = {},
 	probeStatus = '',
+	hermesModels = null,
+	hermesModelsLoading = false,
+	hermesModelsError = '',
 	onSaveAi,
 	onClearKey,
 	onProbeHermes,
+	onFetchHermesModels,
 }) {
 	const wrap = document.createElement('div');
 	wrap.className = 'settings';
@@ -389,6 +452,65 @@ export function buildAiAccessCard({
 
 	const modelField = field('Model', 'model', view.model || '', defaultModelOf(currentProvider) || 'model name');
 	const modelInput = modelField.querySelector('input');
+
+	let catalog = hermesModels && typeof hermesModels === 'object' ? hermesModels : { defaultModel: '', activeProvider: '', groups: [] };
+	let pickerOpen = false;
+	let searchQuery = '';
+	let loadingModels = Boolean(hermesModelsLoading);
+	let modelsHintText = String(hermesModelsError || '');
+	let activeOptionIndex = -1;
+
+	const hermesModelWrap = document.createElement('div');
+	hermesModelWrap.id = 'hermes-model-picker';
+	hermesModelWrap.className = 'hermes-model-picker';
+
+	const hermesModelHeader = document.createElement('div');
+	hermesModelHeader.className = 'hermes-model-header';
+	const hermesModelTitle = document.createElement('span');
+	hermesModelTitle.className = 'hermes-model-label';
+	hermesModelTitle.textContent = 'Model';
+	const refreshModelsBtn = button('refresh models', () => {
+		void loadModels(true);
+	}, 'ghost hermes-models-refresh');
+	refreshModelsBtn.id = 'hermes-models-refresh';
+	hermesModelHeader.append(hermesModelTitle, refreshModelsBtn);
+
+	const modelTrigger = document.createElement('button');
+	modelTrigger.type = 'button';
+	modelTrigger.id = 'hermes-model-trigger';
+	modelTrigger.className = 'hermes-model-trigger';
+	modelTrigger.setAttribute('aria-haspopup', 'listbox');
+	modelTrigger.setAttribute('aria-expanded', 'false');
+	const triggerLabel = document.createElement('span');
+	triggerLabel.className = 'hermes-model-trigger-text';
+	const triggerCaret = document.createElement('span');
+	triggerCaret.className = 'hermes-model-caret';
+	triggerCaret.textContent = '▾';
+	modelTrigger.append(triggerLabel, triggerCaret);
+
+	const modelDropdown = document.createElement('div');
+	modelDropdown.id = 'hermes-model-dropdown';
+	modelDropdown.className = 'hermes-model-dropdown hidden';
+
+	const modelSearch = document.createElement('input');
+	modelSearch.type = 'search';
+	modelSearch.id = 'hermes-model-search';
+	modelSearch.className = 'hermes-model-search';
+	modelSearch.placeholder = 'Search models or providers…';
+	modelSearch.autocomplete = 'off';
+	modelSearch.setAttribute('aria-label', 'Search Hermes models');
+
+	const modelList = document.createElement('div');
+	modelList.id = 'hermes-model-list';
+	modelList.className = 'hermes-model-list';
+	modelList.setAttribute('role', 'listbox');
+
+	const modelsStatusEl = document.createElement('p');
+	modelsStatusEl.id = 'hermes-models-status';
+	modelsStatusEl.className = 'hint';
+
+	modelDropdown.append(modelSearch, modelList);
+	hermesModelWrap.append(hermesModelHeader, modelTrigger, modelDropdown, modelsStatusEl);
 
 	const hermesWebField = field(
 		'Hermes Web UI URL',
@@ -426,11 +548,228 @@ export function buildAiAccessCard({
 	probeStatusEl.textContent = probeStatus || '';
 	probeStatusEl.classList.toggle('hidden', !probeStatus);
 
-	const probeBtn = button('Test Hermes access', async () => {
-		const webUrl = hermesWebInput.value.trim();
-		const apiBase = hermesApiInput.value.trim();
+	const getCurrentHermesCreds = () => {
 		const keyInput = form.querySelector('input[name="apiKey"]');
-		const apiKey = (keyInput?.value || '').trim() || String(view.apiKey || '').trim();
+		return {
+			webUrl: hermesWebInput.value.trim(),
+			apiBase: hermesApiInput.value.trim(),
+			apiKey: (keyInput?.value || '').trim() || String(view.apiKey || '').trim(),
+		};
+	};
+
+	const updateTriggerText = () => {
+		triggerLabel.textContent = hermesModelDisplayLabel(modelInput.value, catalog);
+		modelTrigger.setAttribute('aria-expanded', pickerOpen ? 'true' : 'false');
+		triggerCaret.textContent = pickerOpen ? '▴' : '▾';
+	};
+
+	const updateModelsStatus = () => {
+		refreshModelsBtn.disabled = loadingModels;
+		refreshModelsBtn.textContent = loadingModels ? 'loading…' : 'refresh models';
+		if (loadingModels) {
+			modelsStatusEl.textContent = 'Loading available models from Hermes…';
+			modelsStatusEl.classList.remove('hidden');
+		} else if (modelsHintText) {
+			modelsStatusEl.textContent = modelsHintText;
+			modelsStatusEl.classList.remove('hidden');
+		} else {
+			modelsStatusEl.textContent = '';
+			modelsStatusEl.classList.add('hidden');
+		}
+	};
+
+	const selectHermesModel = (nextValue) => {
+		modelInput.value = String(nextValue || '').trim();
+		pickerOpen = false;
+		modelDropdown.classList.add('hidden');
+		updateTriggerText();
+	};
+
+	const renderModelList = () => {
+		modelList.innerHTML = '';
+		const filteredGroups = filterHermesModelGroups(catalog?.groups || [], searchQuery);
+		const currentVal = String(modelInput.value || '').trim();
+		const q = searchQuery.trim();
+		const optionButtons = [];
+
+		const appendOption = ({ value, title, sub = '', selected = false, custom = false }) => {
+			const optBtn = document.createElement('button');
+			optBtn.type = 'button';
+			optBtn.className = `hermes-model-option${selected ? ' selected' : ''}${custom ? ' custom' : ''}`;
+			optBtn.setAttribute('role', 'option');
+			optBtn.setAttribute('aria-selected', selected ? 'true' : 'false');
+			optBtn.dataset.value = value;
+			const titleSpan = document.createElement('span');
+			titleSpan.className = 'hermes-model-option-name';
+			titleSpan.textContent = title;
+			optBtn.append(titleSpan);
+			if (sub) {
+				const subSpan = document.createElement('span');
+				subSpan.className = 'hermes-model-option-id';
+				subSpan.textContent = sub;
+				optBtn.append(subSpan);
+			}
+			optBtn.addEventListener('click', () => selectHermesModel(value));
+			optionButtons.push(optBtn);
+			return optBtn;
+		};
+
+		if (!q || 'default server default'.includes(q.toLowerCase())) {
+			const defLabel = catalog?.defaultModel ? `Server default (${catalog.defaultModel})` : 'Server default';
+			modelList.append(
+				appendOption({
+					value: '',
+					title: defLabel,
+					sub: 'default',
+					selected: !currentVal || currentVal.toLowerCase() === 'default',
+				}),
+			);
+		}
+
+		let exactMatch = false;
+		for (const group of filteredGroups) {
+			const groupEl = document.createElement('div');
+			groupEl.className = 'hermes-model-group';
+			const groupHeader = document.createElement('div');
+			groupHeader.className = 'hermes-model-group-label';
+			groupHeader.textContent = group.name;
+			groupEl.append(groupHeader);
+			for (const item of group.models) {
+				if (q && (item.bareId.toLowerCase() === q.toLowerCase() || item.value.toLowerCase() === q.toLowerCase())) {
+					exactMatch = true;
+				}
+				const isSelected =
+					Boolean(currentVal) &&
+					(currentVal === item.value ||
+						currentVal === item.id ||
+						currentVal === item.bareId);
+				groupEl.append(
+					appendOption({
+						value: item.value,
+						title: item.name,
+						sub: item.bareId !== item.name ? item.bareId : '',
+						selected: isSelected,
+					}),
+				);
+			}
+			modelList.append(groupEl);
+		}
+
+		if (q && !exactMatch) {
+			modelList.append(
+				appendOption({
+					value: q,
+					title: `Use custom model “${q}”`,
+					sub: 'custom',
+					selected: currentVal === q,
+					custom: true,
+				}),
+			);
+		}
+
+		if (!optionButtons.length) {
+			const none = document.createElement('p');
+			none.className = 'hint hermes-model-empty';
+			none.textContent = loadingModels
+				? 'Loading models…'
+				: 'No matching models. Type a custom model ID to use it.';
+			modelList.append(none);
+		}
+
+		activeOptionIndex = -1;
+		modelList._optionButtons = optionButtons;
+	};
+
+	const loadModels = async (force = false) => {
+		if (!onFetchHermesModels) return;
+		if (loadingModels) return;
+		if (!force && catalog?.groups?.length) return;
+		const creds = getCurrentHermesCreds();
+		if (!creds.webUrl && !creds.apiBase) {
+			modelsHintText = 'Set a Hermes Web UI or API URL to load models.';
+			updateModelsStatus();
+			return;
+		}
+		loadingModels = true;
+		modelsHintText = '';
+		updateModelsStatus();
+		renderModelList();
+		try {
+			const res = await onFetchHermesModels(creds);
+			if (res && res.ok) {
+				catalog = {
+					defaultModel: res.defaultModel || '',
+					activeProvider: res.activeProvider || '',
+					groups: Array.isArray(res.groups) ? res.groups : [],
+				};
+				modelsHintText = res.message || '';
+			} else if (res) {
+				modelsHintText = res.message || 'Could not load models.';
+			}
+		} finally {
+			loadingModels = false;
+			updateTriggerText();
+			updateModelsStatus();
+			renderModelList();
+		}
+	};
+
+	modelTrigger.addEventListener('click', () => {
+		pickerOpen = !pickerOpen;
+		modelDropdown.classList.toggle('hidden', !pickerOpen);
+		updateTriggerText();
+		if (pickerOpen) {
+			renderModelList();
+			modelSearch.focus?.();
+			if (!catalog?.groups?.length && !loadingModels) {
+				void loadModels(false);
+			}
+		}
+	});
+
+	modelSearch.addEventListener('input', () => {
+		searchQuery = modelSearch.value;
+		renderModelList();
+	});
+
+	modelSearch.addEventListener('keydown', (event) => {
+		const buttons = modelList._optionButtons || [];
+		if (event.key === 'Escape') {
+			event.preventDefault();
+			pickerOpen = false;
+			modelDropdown.classList.add('hidden');
+			updateTriggerText();
+			modelTrigger.focus?.();
+			return;
+		}
+		if (event.key === 'ArrowDown' && buttons.length) {
+			event.preventDefault();
+			activeOptionIndex = (activeOptionIndex + 1) % buttons.length;
+			buttons.forEach((b, idx) => b.classList.toggle('focused', idx === activeOptionIndex));
+			buttons[activeOptionIndex]?.scrollIntoView?.({ block: 'nearest' });
+			return;
+		}
+		if (event.key === 'ArrowUp' && buttons.length) {
+			event.preventDefault();
+			activeOptionIndex = (activeOptionIndex - 1 + buttons.length) % buttons.length;
+			buttons.forEach((b, idx) => b.classList.toggle('focused', idx === activeOptionIndex));
+			buttons[activeOptionIndex]?.scrollIntoView?.({ block: 'nearest' });
+			return;
+		}
+		if (event.key === 'Enter') {
+			event.preventDefault();
+			if (activeOptionIndex >= 0 && buttons[activeOptionIndex]) {
+				selectHermesModel(buttons[activeOptionIndex].dataset.value || '');
+			} else if (buttons.length === 1) {
+				selectHermesModel(buttons[0].dataset.value || '');
+			} else if (searchQuery.trim()) {
+				selectHermesModel(searchQuery.trim());
+			}
+		}
+	});
+
+	const probeBtn = button('Test Hermes access', async () => {
+		const { webUrl, apiBase, apiKey } = getCurrentHermesCreds();
 		probeBtn.disabled = true;
 		probeStatusEl.classList.remove('hidden');
 		probeStatusEl.classList.remove('up', 'down');
@@ -441,6 +780,9 @@ export function buildAiAccessCard({
 				probeStatusEl.textContent = res.message || (res.ok ? 'Hermes reachable.' : 'Probe failed.');
 				probeStatusEl.classList.toggle('up', Boolean(res.ok));
 				probeStatusEl.classList.toggle('down', !res.ok);
+				if (res.ok) {
+					void loadModels(true);
+				}
 			}
 		} finally {
 			probeBtn.disabled = false;
@@ -475,10 +817,19 @@ export function buildAiAccessCard({
 		const picked = provSelect.value;
 		const isHermes = picked === 'HERMES';
 		modelInput.placeholder = defaultModelOf(picked) || 'model name';
+		modelField.classList.toggle('hidden', isHermes);
+		hermesModelWrap.classList.toggle('hidden', !isHermes);
 		hermesWebField.classList.toggle('hidden', !isHermes);
 		hermesApiField.classList.toggle('hidden', !isHermes);
 		probeBtn.classList.toggle('hidden', !isHermes);
-		if (!isHermes) probeStatusEl.classList.add('hidden');
+		if (!isHermes) {
+			probeStatusEl.classList.add('hidden');
+			pickerOpen = false;
+			modelDropdown.classList.add('hidden');
+		} else {
+			updateTriggerText();
+			updateModelsStatus();
+		}
 		baseField.classList.toggle('hidden', isHermes || !providerNeedsBaseUrl(picked));
 		updateDerivedHint();
 	};
@@ -486,6 +837,8 @@ export function buildAiAccessCard({
 	hermesWebInput.addEventListener('input', updateDerivedHint);
 	hermesApiInput.addEventListener('input', updateDerivedHint);
 	syncBaseVisibility();
+	updateTriggerText();
+	updateModelsStatus();
 
 	form.addEventListener('submit', (event) => {
 		event.preventDefault();
@@ -517,7 +870,7 @@ export function buildAiAccessCard({
 	save.textContent = 'save AI';
 	const clearKey = button('clear key', () => onClearKey?.(), 'ghost');
 	actions.append(save, probeBtn, clearKey);
-	form.append(provLabel, modelField, hermesWebField, hermesApiField, hermesDerivedHint, baseField, keyField, actions, probeStatusEl);
+	form.append(provLabel, modelField, hermesModelWrap, hermesWebField, hermesApiField, hermesDerivedHint, baseField, keyField, actions, probeStatusEl);
 	const hint = document.createElement('p');
 	hint.className = 'hint';
 	hint.textContent = 'Type ? and a question, or /ai. The Worker forwards the key or OAuth token to the provider and does not store it. A home Hermes box on the LAN stays on the phone.';

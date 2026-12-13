@@ -48,6 +48,9 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import xyz.cdr.builderlauncher.ai.HermesActivityItem
+import xyz.cdr.builderlauncher.ai.HermesActivityKind
+import xyz.cdr.builderlauncher.ai.HermesActivityState
 import xyz.cdr.builderlauncher.ai.LlmClient
 import xyz.cdr.builderlauncher.ai.oauth.OAuthService
 import xyz.cdr.builderlauncher.apps.InstalledApps
@@ -197,6 +200,9 @@ fun BuilderRoot(
     var askToken by remember { mutableIntStateOf(0) }
     var streamDraft by remember { mutableStateOf("") }
     var searchLines by remember { mutableStateOf<List<String>>(emptyList()) }
+    var hermesActivity by remember { mutableStateOf(HermesActivityState()) }
+    var hermesActionBusy by remember { mutableStateOf(false) }
+    var messageActivities by remember { mutableStateOf<Map<Long, List<HermesActivityItem>>>(emptyMap()) }
     var choices by remember { mutableStateOf<List<LaunchableApp>>(emptyList()) }
     var appQuery by remember { mutableStateOf(false) }
     var appMiss by remember { mutableStateOf(AppTaskFallback.State()) }
@@ -488,6 +494,8 @@ fun BuilderRoot(
         chatBusy = true
         streamDraft = ""
         searchLines = emptyList()
+        hermesActivity = HermesActivityState()
+        hermesActionBusy = false
         val snapshot = chats.get(thread.id) ?: thread
         val token = ++askToken
         askJob?.cancel()
@@ -501,13 +509,78 @@ fun BuilderRoot(
             currentToken = { askToken },
             onDelta = { streamDraft = it },
             onSearch = { searchLines = it },
+            onHermesActivity = { next ->
+                val settled = hermesActivity.items.filter {
+                    it.kind == HermesActivityKind.APPROVAL || it.kind == HermesActivityKind.CLARIFY
+                }
+                hermesActivity = if (settled.isEmpty()) next else next.copy(items = next.items + settled)
+            },
+            onAssistantAdded = { createdAt ->
+                val items = hermesActivity.items.map { if (it.running) it.copy(running = false) else it }
+                if (items.isNotEmpty()) {
+                    messageActivities = messageActivities + (createdAt to items)
+                }
+            },
             onDone = {
                 streamDraft = ""
                 searchLines = emptyList()
+                hermesActivity = HermesActivityState()
+                hermesActionBusy = false
                 chatBusy = false
                 askJob = null
             },
         )
+    }
+
+    fun respondHermesApproval(choice: String) {
+        val pending = hermesActivity.pendingApproval ?: return
+        val sessionId = pending.sessionId.ifBlank { hermesActivity.sessionId }
+        if (sessionId.isBlank() || hermesActionBusy) return
+        hermesActionBusy = true
+        scope.launch {
+            val ok = llm.respondHermesApproval(sessionId, choice, pending.approvalId)
+            if (ok) {
+                val label = if (choice == "deny") "Denied approval" else "Approved ($choice)"
+                val recorded = HermesActivityItem(
+                    kind = HermesActivityKind.APPROVAL,
+                    title = label,
+                    detail = pending.command.ifBlank { pending.description },
+                    isError = choice == "deny",
+                )
+                hermesActivity = hermesActivity.copy(
+                    items = hermesActivity.items + recorded,
+                    pendingApproval = null,
+                )
+            } else {
+                Toast.makeText(ctx, "Could not send approval response.", Toast.LENGTH_SHORT).show()
+            }
+            hermesActionBusy = false
+        }
+    }
+
+    fun respondHermesClarify(answer: String) {
+        val pending = hermesActivity.pendingClarify ?: return
+        val sessionId = pending.sessionId.ifBlank { hermesActivity.sessionId }
+        val clean = answer.trim()
+        if (sessionId.isBlank() || clean.isEmpty() || hermesActionBusy) return
+        hermesActionBusy = true
+        scope.launch {
+            val ok = llm.respondHermesClarify(sessionId, clean, pending.clarifyId)
+            if (ok) {
+                val recorded = HermesActivityItem(
+                    kind = HermesActivityKind.CLARIFY,
+                    title = "Answered Hermes",
+                    detail = clean,
+                )
+                hermesActivity = hermesActivity.copy(
+                    items = hermesActivity.items + recorded,
+                    pendingClarify = null,
+                )
+            } else {
+                Toast.makeText(ctx, "Could not send reply to Hermes.", Toast.LENGTH_SHORT).show()
+            }
+            hermesActionBusy = false
+        }
     }
 
     fun openAsk(question: String, id: String? = null) {
@@ -518,6 +591,8 @@ fun BuilderRoot(
         chatBusy = false
         streamDraft = ""
         searchLines = emptyList()
+        hermesActivity = HermesActivityState()
+        hermesActionBusy = false
         prompt = '?'
         input = ""
         choices = emptyList()
@@ -1344,6 +1419,11 @@ fun BuilderRoot(
                 chatBusy = chatBusy,
                 streamDraft = streamDraft,
                 searchLines = searchLines,
+                hermesActivity = hermesActivity,
+                hermesActionBusy = hermesActionBusy,
+                messageActivities = messageActivities,
+                onRespondApproval = { respondHermesApproval(it) },
+                onRespondClarify = { respondHermesClarify(it) },
                 input = input,
                 hardware = hardware,
                 onBack = {
@@ -1381,6 +1461,8 @@ fun BuilderRoot(
                         chatBusy = false
                         streamDraft = ""
                         searchLines = emptyList()
+                        hermesActivity = HermesActivityState()
+                        hermesActionBusy = false
                     }
                 },
             )

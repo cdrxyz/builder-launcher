@@ -569,38 +569,357 @@ export function parseRefresh(raw, now, previousRefresh) {
 	};
 }
 
+export function parseHermesModelValue(raw) {
+	const trimmed = String(raw || '').trim();
+	if (!trimmed || trimmed.toLowerCase() === 'default') {
+		return { model: '', providerId: '', raw: '' };
+	}
+	if (trimmed.startsWith('@')) {
+		const sep = trimmed.indexOf(':');
+		if (sep > 1 && sep < trimmed.length - 1) {
+			const providerId = trimmed.slice(1, sep).trim();
+			const model = trimmed.slice(sep + 1).trim();
+			if (providerId && model) return { model, providerId, raw: `@${providerId}:${model}` };
+		}
+	}
+	return { model: trimmed, providerId: '', raw: trimmed };
+}
+
+export function formatHermesModelValue(modelId, providerId = '') {
+	const parsed = parseHermesModelValue(modelId);
+	if (!parsed.model) return '';
+	const prov = String(providerId || parsed.providerId || '').trim();
+	return prov ? `@${prov}:${parsed.model}` : parsed.model;
+}
+
+export function hermesModelDisplayLabel(rawValue, catalog = null) {
+	const parsed = parseHermesModelValue(rawValue);
+	if (!parsed.model) {
+		const def = parseHermesModelValue(catalog?.defaultModel || '');
+		return def.model ? `default (${def.model})` : 'default (server default)';
+	}
+	const groups = Array.isArray(catalog?.groups) ? catalog.groups : [];
+	for (const group of groups) {
+		for (const item of group?.models || []) {
+			const sameValue = item.value === parsed.raw || item.id === parsed.raw;
+			const sameBare =
+				item.bareId === parsed.model &&
+				(!parsed.providerId || item.providerId === parsed.providerId || group.providerId === parsed.providerId);
+			if (sameValue || sameBare) {
+				const provName = item.providerName || group.name || group.providerId || parsed.providerId;
+				return provName ? `${item.name} (${provName})` : item.name;
+			}
+		}
+	}
+	return parsed.providerId ? `${parsed.model} (${parsed.providerId})` : parsed.model;
+}
+
+function titleCaseProvider(raw) {
+	const text = String(raw || '').trim();
+	if (!text) return 'Models';
+	const known = {
+		openai: 'OpenAI',
+		anthropic: 'Anthropic',
+		xai: 'xAI',
+		google: 'Google',
+		gemini: 'Google Gemini',
+		openrouter: 'OpenRouter',
+		deepseek: 'DeepSeek',
+		groq: 'Groq',
+		mistral: 'Mistral',
+		nous: 'Nous Portal',
+		ollama: 'Ollama',
+		lmstudio: 'LM Studio',
+		together: 'Together',
+		fireworks: 'Fireworks',
+		perplexity: 'Perplexity',
+		cohere: 'Cohere',
+		bedrock: 'AWS Bedrock',
+		azure: 'Azure OpenAI',
+		vertex: 'Google Vertex',
+		github: 'GitHub Models',
+		huggingface: 'Hugging Face',
+		cerebras: 'Cerebras',
+	};
+	const lower = text.toLowerCase();
+	if (known[lower]) return known[lower];
+	return text
+		.split(/[-_\s]+/)
+		.filter(Boolean)
+		.map((part) => part.charAt(0).toUpperCase() + part.slice(1))
+		.join(' ');
+}
+
+function normalizeHermesModelEntry(entry, providerId, providerName) {
+	if (typeof entry === 'string') {
+		const parsed = parseHermesModelValue(entry);
+		if (!parsed.model) return null;
+		const pId = providerId || parsed.providerId || '';
+		const pName = providerName || (pId ? titleCaseProvider(pId) : 'Models');
+		return {
+			id: entry.trim(),
+			bareId: parsed.model,
+			name: parsed.model,
+			providerId: pId,
+			providerName: pName,
+			value: formatHermesModelValue(parsed.model, pId),
+		};
+	}
+	if (!entry || typeof entry !== 'object') return null;
+	const rawId = String(entry.id || entry.model || '').trim();
+	const parsed = parseHermesModelValue(rawId);
+	if (!parsed.model) return null;
+	const pId = String(entry.provider_id || entry.providerId || providerId || parsed.providerId || '').trim();
+	const pName = String(entry.provider_name || entry.providerName || providerName || (pId ? titleCaseProvider(pId) : 'Models')).trim();
+	const name = String(entry.name || entry.label || parsed.model).trim() || parsed.model;
+	return {
+		id: rawId,
+		bareId: parsed.model,
+		name,
+		providerId: pId,
+		providerName: pName,
+		value: formatHermesModelValue(parsed.model, pId),
+	};
+}
+
+export function parseHermesModelsCatalog(raw) {
+	let obj = raw;
+	if (typeof raw === 'string') {
+		try {
+			obj = JSON.parse(raw);
+		} catch {
+			return { defaultModel: '', activeProvider: '', groups: [] };
+		}
+	}
+	if (!obj || typeof obj !== 'object') return { defaultModel: '', activeProvider: '', groups: [] };
+	const defaultModel = String(obj.default_model || obj.defaultModel || obj.model || '').trim();
+	const activeProvider = String(obj.active_provider || obj.activeProvider || obj.provider || '').trim();
+	const groups = [];
+	const pushGroup = (providerId, name, entries, unavailable = null) => {
+		const pId = String(providerId || '').trim();
+		const pName = String(name || (pId ? titleCaseProvider(pId) : 'Models')).trim() || 'Models';
+		const blocked = new Set(Array.isArray(unavailable) ? unavailable.map((x) => String(x || '').trim()) : []);
+		const seen = new Set();
+		const models = [];
+		for (const item of entries || []) {
+			const norm = normalizeHermesModelEntry(item, pId, pName);
+			if (!norm) continue;
+			if (blocked.has(norm.id) || blocked.has(norm.bareId)) continue;
+			const key = `${norm.providerId}:${norm.bareId}`;
+			if (seen.has(key)) continue;
+			seen.add(key);
+			models.push(norm);
+		}
+		if (models.length) groups.push({ providerId: pId, name: pName, models });
+	};
+
+	if (Array.isArray(obj.groups) && obj.groups.length) {
+		for (const g of obj.groups) {
+			if (!g || typeof g !== 'object') continue;
+			const pId = String(g.provider_id || g.providerId || g.slug || g.id || '').trim();
+			const name = String(g.name || g.display_name || g.label || (pId ? titleCaseProvider(pId) : 'Models')).trim();
+			const combined = [
+				...(Array.isArray(g.models) ? g.models : []),
+				...(Array.isArray(g.extra_models) ? g.extra_models : []),
+				...(Array.isArray(g.extraModels) ? g.extraModels : []),
+			];
+			pushGroup(pId, name, combined, g.unavailable_models);
+		}
+	} else if (Array.isArray(obj.providers) && obj.providers.length) {
+		for (const p of obj.providers) {
+			if (!p || typeof p !== 'object') continue;
+			if (p.authenticated === false || p.has_key === false) continue;
+			const pId = String(p.slug || p.id || p.provider_id || '').trim();
+			const name = String(p.display_name || p.name || p.label || (pId ? titleCaseProvider(pId) : 'Models')).trim();
+			pushGroup(pId, name, Array.isArray(p.models) ? p.models : [], p.unavailable_models);
+		}
+	} else {
+		const flat = Array.isArray(obj.data) ? obj.data : Array.isArray(obj.models) ? obj.models : [];
+		const buckets = new Map();
+		for (const item of flat) {
+			const rawId = typeof item === 'string' ? item : String(item?.id || item?.model || '').trim();
+			const parsed = parseHermesModelValue(rawId);
+			if (!parsed.model) continue;
+			let pId = String((typeof item === 'object' && (item.provider_id || item.providerId || item.owned_by)) || parsed.providerId || '').trim();
+			if ((!pId || pId === 'system' || pId === 'organization-owner') && parsed.model.includes('/')) {
+				pId = parsed.model.split('/')[0].trim();
+			}
+			const key = pId.toLowerCase() || 'models';
+			if (!buckets.has(key)) buckets.set(key, { providerId: pId, name: pId ? titleCaseProvider(pId) : 'Models', items: [] });
+			buckets.get(key).items.push(item);
+		}
+		for (const bucket of buckets.values()) {
+			pushGroup(bucket.providerId, bucket.name, bucket.items);
+		}
+	}
+
+	return { defaultModel, activeProvider, groups };
+}
+
+export function filterHermesModelGroups(groups, query = '') {
+	const list = Array.isArray(groups) ? groups : [];
+	const tokens = String(query || '')
+		.trim()
+		.toLowerCase()
+		.split(/\s+/)
+		.filter(Boolean);
+	if (!tokens.length) return list;
+	const out = [];
+	for (const group of list) {
+		const gText = `${group?.name || ''} ${group?.providerId || ''}`.toLowerCase();
+		const matched = (group?.models || []).filter((item) => {
+			const hay = `${gText} ${item?.name || ''} ${item?.bareId || ''} ${item?.id || ''}`.toLowerCase();
+			return tokens.every((tok) => hay.includes(tok));
+		});
+		if (matched.length) out.push({ ...group, models: matched });
+	}
+	return out;
+}
+
+export function summarizeHermesToolArgs(args) {
+	if (!args) return '';
+	if (typeof args === 'string') return args.replace(/\s+/g, ' ').trim().slice(0, 120);
+	if (typeof args !== 'object') return '';
+	const priority = ['command', 'cmd', 'path', 'file_path', 'file', 'query', 'q', 'url', 'pattern', 'prompt', 'message', 'text', 'title', 'name'];
+	for (const key of priority) {
+		const val = args[key];
+		if (typeof val === 'string' && val.trim()) {
+			return val.replace(/\s+/g, ' ').trim().slice(0, 120);
+		}
+	}
+	for (const val of Object.values(args)) {
+		if (typeof val === 'string' && val.trim()) {
+			return val.replace(/\s+/g, ' ').trim().slice(0, 120);
+		}
+	}
+	return '';
+}
+
+function normalizePendingApprovalPayload(obj) {
+	if (!obj || typeof obj !== 'object') return { pending: null, pendingCount: 0 };
+	const candidate = obj.pending && typeof obj.pending === 'object' ? obj.pending : (!('pending' in obj) && (obj.approval_id || obj.approvalId || obj.command || obj.description) ? obj : null);
+	const count = Number(obj.pending_count ?? obj.pendingCount ?? (candidate ? 1 : 0)) || 0;
+	if (!candidate) return { pending: null, pendingCount: count };
+	const approvalId = String(candidate.approval_id || candidate.approvalId || candidate.id || '').trim();
+	const command = String(candidate.command || '').trim();
+	const description = String(candidate.description || '').trim();
+	const keys = Array.isArray(candidate.pattern_keys || candidate.patternKeys)
+		? (candidate.pattern_keys || candidate.patternKeys).map((x) => String(x || '').trim()).filter(Boolean)
+		: candidate.pattern_key || candidate.patternKey
+			? [String(candidate.pattern_key || candidate.patternKey).trim()]
+			: [];
+	if (!approvalId && !command && !description && !keys.length) return { pending: null, pendingCount: count };
+	return {
+		pending: { approvalId, command, description, patternKeys: keys },
+		pendingCount: Math.max(count, 1),
+	};
+}
+
+function normalizePendingClarifyPayload(obj) {
+	if (!obj || typeof obj !== 'object') return { pending: null, pendingCount: 0 };
+	const candidate = obj.pending && typeof obj.pending === 'object' ? obj.pending : (!('pending' in obj) && (obj.clarify_id || obj.clarifyId || obj.question || obj.choices_offered) ? obj : null);
+	const count = Number(obj.pending_count ?? obj.pendingCount ?? (candidate ? 1 : 0)) || 0;
+	if (!candidate) return { pending: null, pendingCount: count };
+	const clarifyId = String(candidate.clarify_id || candidate.clarifyId || candidate.id || '').trim();
+	const question = String(candidate.question || '').trim();
+	const rawChoices = candidate.choices_offered || candidate.choicesOffered || candidate.choices;
+	const choices = Array.isArray(rawChoices) ? rawChoices.map((x) => String(x || '').trim()).filter(Boolean) : [];
+	if (!clarifyId && !question && !choices.length) return { pending: null, pendingCount: count };
+	return {
+		pending: {
+			clarifyId,
+			question: question || 'Hermes needs more information before continuing.',
+			choices,
+			kind: String(candidate.kind || '').trim(),
+		},
+		pendingCount: Math.max(count, 1),
+	};
+}
+
+export function parseHermesStreamEvent(eventName, rawData) {
+	const type = String(eventName || 'message').trim().toLowerCase();
+	let obj = null;
+	if (rawData && typeof rawData === 'string') {
+		try {
+			obj = JSON.parse(rawData);
+		} catch {
+			obj = null;
+		}
+	} else if (rawData && typeof rawData === 'object') {
+		obj = rawData;
+	}
+
+	if (type === 'token' || type === 'message') {
+		const text = typeof obj?.text === 'string' ? obj.text : '';
+		return text ? { type: 'token', text } : { type: 'ignore' };
+	}
+	if (type === 'interim_assistant') {
+		const text = typeof obj?.text === 'string' ? obj.text : '';
+		return text ? { type: 'interim', text, alreadyStreamed: Boolean(obj?.already_streamed) } : { type: 'ignore' };
+	}
+	if (type === 'reasoning') {
+		const text = typeof obj?.text === 'string' ? obj.text : '';
+		return text ? { type: 'reasoning', text } : { type: 'ignore' };
+	}
+	if (type === 'tool' || type === 'tool_complete') {
+		const name = String(obj?.name || 'tool').trim();
+		const id = String(obj?.tid || obj?.tool_call_id || obj?.tool_use_id || obj?.call_id || obj?.id || '').trim();
+		const summary = summarizeHermesToolArgs(obj?.args);
+		const preview = String(obj?.preview || '').trim().slice(0, 300);
+		const duration = typeof obj?.duration === 'number' && Number.isFinite(obj.duration) ? obj.duration : null;
+		const isError = Boolean(obj?.is_error);
+		return {
+			type,
+			id,
+			name,
+			summary,
+			preview,
+			duration,
+			isError,
+		};
+	}
+	if (type === 'approval') {
+		return { type: 'approval', ...normalizePendingApprovalPayload(obj) };
+	}
+	if (type === 'clarify') {
+		return { type: 'clarify', ...normalizePendingClarifyPayload(obj) };
+	}
+	if (type === 'initial') {
+		if (obj && (obj.pending?.clarify_id || obj.pending?.question || obj.clarify_id || obj.question || obj.choices_offered)) {
+			return { type: 'clarify', ...normalizePendingClarifyPayload(obj) };
+		}
+		return { type: 'approval', ...normalizePendingApprovalPayload(obj) };
+	}
+	if (type === 'error' || type === 'apperror') {
+		const msg = obj?.error || obj?.message || (typeof rawData === 'string' ? rawData.trim() : '') || 'Web UI stream error.';
+		return { type: 'error', message: String(msg) };
+	}
+	if (type === 'done') {
+		return { type: 'done', sessionId: String(obj?.session_id || obj?.session?.session_id || '').trim() };
+	}
+	if (type === 'cancel') {
+		return { type: 'cancel' };
+	}
+	return { type: 'ignore' };
+}
+
 export function readHermesSse(raw) {
-	const frames = String(raw || '').split(/\n\n+/);
+	const frames = String(raw || '').split(/\r?\n\r?\n+/);
 	let text = '';
 	let error = '';
 	for (const frame of frames) {
 		if (!frame.trim()) continue;
-		const event = frame
-			.split('\n')
-			.find((line) => line.startsWith('event:'))
-			?.slice(6)
-			.trim() || 'message';
-		const data = frame
-			.split('\n')
+		const lines = frame.split(/\r?\n/);
+		const event = lines.find((line) => line.startsWith('event:'))?.slice(6).trim() || 'message';
+		const data = lines
 			.filter((line) => line.startsWith('data:'))
 			.map((line) => line.slice(5).trimStart())
 			.join('\n');
-		if (event === 'error') {
-			try {
-				const obj = JSON.parse(data);
-				error = obj.error || obj.message || 'Web UI stream error.';
-			} catch {
-				error = data || 'Web UI stream error.';
-			}
-			continue;
-		}
-		if (event === 'token' || event === 'message') {
-			try {
-				const piece = JSON.parse(data)?.text;
-				if (typeof piece === 'string') text += piece;
-			} catch {
-				/* ignore non-json keepalive */
-			}
+		const parsed = parseHermesStreamEvent(event, data);
+		if (parsed.type === 'error') {
+			error = parsed.message;
+		} else if (parsed.type === 'token') {
+			text += parsed.text;
 		}
 	}
 	if (error) return error;

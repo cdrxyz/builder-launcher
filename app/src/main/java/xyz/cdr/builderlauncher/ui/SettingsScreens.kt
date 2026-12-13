@@ -12,6 +12,7 @@ import android.provider.Settings
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -20,9 +21,11 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
@@ -35,6 +38,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -66,9 +70,14 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import xyz.cdr.builderlauncher.ai.AccessCheck
 import xyz.cdr.builderlauncher.ai.AiPlatforms
+import xyz.cdr.builderlauncher.ai.HermesModelCatalog
+import xyz.cdr.builderlauncher.ai.HermesModels
 import xyz.cdr.builderlauncher.ai.HermesUrls
+import xyz.cdr.builderlauncher.ai.HermesWebUi
+import xyz.cdr.builderlauncher.ai.MemoryCookieJar
 import xyz.cdr.builderlauncher.ai.OAuthSpec
 import xyz.cdr.builderlauncher.ai.ProviderAccess
+import xyz.cdr.builderlauncher.net.HttpClients
 import xyz.cdr.builderlauncher.ai.oauth.DevicePending
 import xyz.cdr.builderlauncher.ai.oauth.OAuthService
 import xyz.cdr.builderlauncher.ai.oauth.PkceSession
@@ -1403,6 +1412,9 @@ internal fun AiProvidersPage(
     val scope = rememberCoroutineScope()
     val platform = AiPlatforms.of(settings.provider)
     val accessClient = remember { ProviderAccess(repo, oauth) }
+    val hermesHttp = remember {
+        HttpClients.derived(connectSec = 10, readSec = 15, cookieJar = MemoryCookieJar())
+    }
     var baseUrl by remember { mutableStateOf(settings.hermesBaseUrl) }
     var webUrl by remember { mutableStateOf(settings.hermesWebUrl) }
     var key by remember { mutableStateOf(settings.apiKey) }
@@ -1413,6 +1425,10 @@ internal fun AiProvidersPage(
     var pkce by remember { mutableStateOf<PkceSession?>(null) }
     var pollJob by remember { mutableStateOf<Job?>(null) }
     var access by remember { mutableStateOf<AccessCheck>(AccessCheck.Testing) }
+    var hermesCatalog by remember { mutableStateOf(HermesModelCatalog()) }
+    var hermesModelsLoading by remember { mutableStateOf(false) }
+    var hermesModelsMessage by remember { mutableStateOf("") }
+    var hermesModelsNonce by remember { mutableIntStateOf(0) }
     LaunchedEffect(settings.provider, settings.hermesBaseUrl, settings.hermesWebUrl, settings.apiKey, settings.model) {
         baseUrl = settings.hermesBaseUrl
         webUrl = settings.hermesWebUrl
@@ -1431,6 +1447,41 @@ internal fun AiProvidersPage(
         access = AccessCheck.Testing
         delay(700)
         access = accessClient.check(settings)
+    }
+    LaunchedEffect(
+        settings.provider,
+        settings.hermesWebUrl,
+        settings.hermesBaseUrl,
+        settings.apiKey,
+        hermesModelsNonce,
+    ) {
+        if (settings.provider != LlmProvider.HERMES) {
+            hermesCatalog = HermesModelCatalog()
+            hermesModelsLoading = false
+            hermesModelsMessage = ""
+            return@LaunchedEffect
+        }
+        val resolvedWeb = HermesUrls.webUi(settings)
+        val resolvedApi = HermesUrls.apiBase(settings)
+        if (resolvedWeb.isBlank() && resolvedApi.isBlank()) {
+            hermesCatalog = HermesModelCatalog()
+            hermesModelsLoading = false
+            hermesModelsMessage = ""
+            return@LaunchedEffect
+        }
+        if (hermesModelsNonce == 0) delay(700)
+        hermesModelsLoading = true
+        hermesModelsMessage = ""
+        val loaded = withContext(Dispatchers.IO) {
+            HermesWebUi.fetchModels(hermesHttp, resolvedWeb, resolvedApi, settings.apiKey)
+        }
+        hermesModelsLoading = false
+        if (loaded != null && loaded.groups.isNotEmpty()) {
+            hermesCatalog = loaded
+            hermesModelsMessage = "${loaded.totalModels} models across ${loaded.groups.size} provider${if (loaded.groups.size == 1) "" else "s"}"
+        } else {
+            hermesModelsMessage = if (hermesCatalog.groups.isEmpty()) "Could not load model list (you can still type a model)." else ""
+        }
     }
 
     fun cancelAuth() {
@@ -1622,9 +1673,23 @@ internal fun AiProvidersPage(
             key = it
             repo.update { s -> s.copy(apiKey = it) }
         }
-        LabeledField("Model", model, platform.defaultModel) {
-            model = it
-            repo.update { s -> s.copy(model = it) }
+        if (settings.provider == LlmProvider.HERMES) {
+            HermesModelPicker(
+                selectedModel = model,
+                catalog = hermesCatalog,
+                loading = hermesModelsLoading,
+                statusLine = hermesModelsMessage,
+                onSelect = { picked ->
+                    model = picked
+                    repo.update { s -> s.copy(model = picked) }
+                },
+                onRefresh = { hermesModelsNonce += 1 },
+            )
+        } else {
+            LabeledField("Model", model, platform.defaultModel) {
+                model = it
+                repo.update { s -> s.copy(model = it) }
+            }
         }
         Spacer(Modifier.height(12.dp))
         when (val result = access) {
@@ -1640,6 +1705,210 @@ internal fun AiProvidersPage(
             "Each provider keeps its own sign-in. Tokens stay on the device and are sent only as a Bearer token.",
             color = Dim,
             style = MaterialTheme.typography.bodyMedium,
+        )
+    }
+}
+
+@Composable
+internal fun HermesModelPicker(
+    selectedModel: String,
+    catalog: HermesModelCatalog,
+    loading: Boolean,
+    statusLine: String,
+    onSelect: (String) -> Unit,
+    onRefresh: () -> Unit,
+    initiallyExpanded: Boolean = false,
+    initialQuery: String = "",
+) {
+    var expanded by remember { mutableStateOf(initiallyExpanded) }
+    var query by remember { mutableStateOf(initialQuery) }
+    val filteredGroups = remember(catalog.groups, query) {
+        HermesModels.filterGroups(catalog.groups, query)
+    }
+    val selectedTrimmed = selectedModel.trim()
+    val displayText = remember(selectedTrimmed, catalog) {
+        HermesModels.displayLabel(selectedTrimmed, catalog)
+    }
+
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween,
+        modifier = Modifier.fillMaxWidth().padding(top = 10.dp),
+    ) {
+        Text("Model", color = Dim, style = MaterialTheme.typography.labelSmall)
+        Text(
+            if (loading) "loading…" else "refresh",
+            color = if (loading) Dim else Accent,
+            style = MaterialTheme.typography.labelSmall,
+            modifier = Modifier
+                .clickable(enabled = !loading) { onRefresh() }
+                .padding(vertical = 2.dp),
+        )
+    }
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween,
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable {
+                expanded = !expanded
+                if (expanded && catalog.groups.isEmpty() && !loading) onRefresh()
+            }
+            .padding(vertical = 8.dp),
+    ) {
+        Text(
+            displayText,
+            color = if (selectedTrimmed.isEmpty() || selectedTrimmed.equals("default", ignoreCase = true)) Dim else Paper,
+            style = MaterialTheme.typography.bodyMedium,
+            modifier = Modifier.weight(1f),
+        )
+        Text(
+            if (expanded) "▴" else "▾",
+            color = Dim,
+            style = MaterialTheme.typography.bodyMedium,
+        )
+    }
+    FieldRule()
+
+    if (expanded) {
+        Column(
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(top = 8.dp)
+                .border(1.dp, Dim.copy(alpha = 0.35f), RoundedCornerShape(4.dp))
+                .padding(10.dp),
+        ) {
+            BasicTextField(
+                value = query,
+                onValueChange = { query = it },
+                singleLine = true,
+                cursorBrush = SolidColor(Accent),
+                textStyle = MaterialTheme.typography.bodyMedium.copy(color = Paper),
+                keyboardOptions = KeyboardOptions(
+                    capitalization = KeyboardCapitalization.None,
+                    autoCorrectEnabled = false,
+                ),
+                decorationBox = { inner ->
+                    if (query.isEmpty()) {
+                        Text("Search models or providers…", color = Dim, style = MaterialTheme.typography.bodyMedium)
+                    }
+                    inner()
+                },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .inputChrome()
+                    .padding(vertical = 6.dp),
+            )
+            FieldRule()
+
+            Column(
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 260.dp)
+                    .verticalScroll(rememberScrollState()),
+            ) {
+                val q = query.trim()
+                if (q.isEmpty() || "default server default".contains(q.lowercase())) {
+                    val isDefault = selectedTrimmed.isEmpty() || selectedTrimmed.equals("default", ignoreCase = true)
+                    val defaultText = if (catalog.defaultModel.isNotBlank()) {
+                        "Server default (${catalog.defaultModel})"
+                    } else {
+                        "Server default"
+                    }
+                    Text(
+                        defaultText,
+                        color = if (isDefault) Accent else Paper,
+                        style = MaterialTheme.typography.bodyMedium,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable {
+                                onSelect("")
+                                expanded = false
+                                query = ""
+                            }
+                            .padding(vertical = 6.dp),
+                    )
+                }
+
+                var exactMatch = false
+                filteredGroups.forEach { group ->
+                    Text(
+                        group.name.uppercase(),
+                        color = Dim,
+                        style = MaterialTheme.typography.labelSmall,
+                        modifier = Modifier.padding(top = 8.dp, bottom = 2.dp),
+                    )
+                    group.models.forEach { option ->
+                        if (q.isNotEmpty() && (option.bareId.equals(q, ignoreCase = true) || option.value.equals(q, ignoreCase = true))) {
+                            exactMatch = true
+                        }
+                        val isSelected = selectedTrimmed.isNotEmpty() && (
+                            selectedTrimmed == option.value ||
+                                selectedTrimmed == option.id ||
+                                selectedTrimmed == option.bareId
+                            )
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable {
+                                    onSelect(option.value)
+                                    expanded = false
+                                    query = ""
+                                }
+                                .padding(vertical = 5.dp, horizontal = 4.dp),
+                        ) {
+                            Text(
+                                option.name,
+                                color = if (isSelected) Accent else Paper,
+                                style = MaterialTheme.typography.bodyMedium,
+                            )
+                            if (option.bareId != option.name) {
+                                Text(
+                                    option.bareId,
+                                    color = Dim,
+                                    style = MaterialTheme.typography.labelSmall,
+                                )
+                            }
+                        }
+                    }
+                }
+
+                if (q.isNotEmpty() && !exactMatch) {
+                    Text(
+                        "Use custom model \"$q\"",
+                        color = Accent,
+                        style = MaterialTheme.typography.bodyMedium,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable {
+                                onSelect(q)
+                                expanded = false
+                                query = ""
+                            }
+                            .padding(vertical = 6.dp),
+                    )
+                }
+
+                if (filteredGroups.isEmpty() && q.isEmpty()) {
+                    Text(
+                        if (loading) "Loading available models…" else "No models returned. Type a model ID above to set it manually.",
+                        color = Dim,
+                        style = MaterialTheme.typography.bodyMedium,
+                        modifier = Modifier.padding(vertical = 6.dp),
+                    )
+                }
+            }
+        }
+    }
+
+    if (statusLine.isNotBlank()) {
+        Text(
+            statusLine,
+            color = Dim,
+            style = MaterialTheme.typography.labelSmall,
+            modifier = Modifier.padding(top = 4.dp),
         )
     }
 }

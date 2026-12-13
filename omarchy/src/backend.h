@@ -77,6 +77,16 @@ class Backend : public QObject {
     Q_PROPERTY(QString hermesBaseUrl READ hermesBaseUrl NOTIFY changed)
     Q_PROPERTY(QString hermesProbeStatus READ hermesProbeStatus NOTIFY changed)
     Q_PROPERTY(bool hermesProbing READ hermesProbing NOTIFY changed)
+    Q_PROPERTY(QVariantList hermesModelGroups READ hermesModelGroups NOTIFY changed)
+    Q_PROPERTY(QString hermesDefaultModel READ hermesDefaultModel NOTIFY changed)
+    Q_PROPERTY(QString hermesModelLabel READ hermesModelLabel NOTIFY changed)
+    Q_PROPERTY(bool hermesModelsLoading READ hermesModelsLoading NOTIFY changed)
+    Q_PROPERTY(QString hermesModelsStatus READ hermesModelsStatus NOTIFY changed)
+    Q_PROPERTY(QVariantList hermesActivity READ hermesActivity NOTIFY changed)
+    Q_PROPERTY(QString hermesStreamDraft READ hermesStreamDraft NOTIFY changed)
+    Q_PROPERTY(QVariantMap hermesPendingApproval READ hermesPendingApproval NOTIFY changed)
+    Q_PROPERTY(QVariantMap hermesPendingClarify READ hermesPendingClarify NOTIFY changed)
+    Q_PROPERTY(bool hermesActionBusy READ hermesActionBusy NOTIFY changed)
     Q_PROPERTY(QString articleAudioStatus READ articleAudioStatus NOTIFY playbackChanged)
     Q_PROPERTY(QString articleAudioError READ articleAudioError NOTIFY playbackChanged)
     Q_PROPERTY(QString articleVoice READ articleVoice NOTIFY changed)
@@ -201,6 +211,16 @@ public:
     QString hermesBaseUrl() const;
     QString hermesProbeStatus() const { return m_hermesProbeStatus; }
     bool hermesProbing() const { return m_hermesProbing; }
+    QVariantList hermesModelGroups() const { return m_hermesModelGroups; }
+    QString hermesDefaultModel() const { return m_hermesDefaultModel; }
+    QString hermesModelLabel() const;
+    bool hermesModelsLoading() const { return m_hermesModelsLoading; }
+    QString hermesModelsStatus() const { return m_hermesModelsStatus; }
+    QVariantList hermesActivity() const { return m_hermesActivity; }
+    QString hermesStreamDraft() const { return m_hermesStreamDraft; }
+    QVariantMap hermesPendingApproval() const { return m_hermesPendingApproval; }
+    QVariantMap hermesPendingClarify() const { return m_hermesPendingClarify; }
+    bool hermesActionBusy() const { return m_hermesActionBusy; }
     QString articleAudioStatus() const { return m_articleAudioStatus; }
     QString articleAudioError() const { return m_articleAudioError; }
     QString articleVoice() const;
@@ -337,6 +357,10 @@ public:
     Q_INVOKABLE void copyText(const QString &text);
     Q_INVOKABLE void setHermesUrls(const QString &webUrl, const QString &apiBase);
     Q_INVOKABLE void probeHermesAccess();
+    Q_INVOKABLE void fetchHermesModels();
+    Q_INVOKABLE QVariantList filteredHermesModels(const QString &query) const;
+    Q_INVOKABLE void respondHermesApproval(const QString &choice);
+    Q_INVOKABLE void respondHermesClarify(const QString &answer);
     Q_INVOKABLE void openInHermes(const QString &prompt = {});
     Q_INVOKABLE void playArticleAudio();
     Q_INVOKABLE void prepareArticleAudio();
@@ -542,6 +566,11 @@ private:
     void probeHermesDirect(const QString &webUrl, const QString &apiBase, const QString &apiKey, bool apiFirst, int gen);
     void probeHermesDirectWebUi(const QString &webUrl, const QString &apiKey, const std::function<void(bool, const QString &)> &done);
     void probeHermesDirectApi(const QString &apiBase, const QString &apiKey, const std::function<void(bool, const QString &)> &done);
+    void fetchHermesModelsDirect(const QString &webUrl, const QString &apiBase, const QString &apiKey, int gen);
+    void applyHermesStreamEvent(const QVariantMap &ev);
+    void clearHermesLiveState();
+    void startHermesPendingPoll(const QString &root, const QString &apiKey, const QString &sessionId);
+    void stopHermesPendingPoll();
     void probeArticleAudio(const QString &articleId, bool autoPrepare);
     void requestNextArticlePiece(const QString &articleId, const QString &voice, const QString &hash, int gen);
     void downloadAndPlayArticlePiece(const QString &articleId, const QString &voice, const QString &hash,
@@ -688,6 +717,21 @@ private:
     QString m_hermesProbeStatus;
     bool m_hermesProbing = false;
     int m_hermesProbeGen = 0;
+    QVariantList m_hermesModelGroups;
+    QString m_hermesDefaultModel;
+    bool m_hermesModelsLoading = false;
+    QString m_hermesModelsStatus;
+    int m_hermesModelsGen = 0;
+    QString m_hermesSessionId;
+    QString m_hermesActiveRoot;
+    QString m_hermesActiveKey;
+    bool m_hermesActiveDirect = false;
+    QVariantList m_hermesActivity;
+    QString m_hermesStreamDraft;
+    QVariantMap m_hermesPendingApproval;
+    QVariantMap m_hermesPendingClarify;
+    bool m_hermesActionBusy = false;
+    QTimer m_hermesPollTimer;
     QString m_lastHermesOpenedUrl;
     QString m_articleAudioStatus;
     QString m_articleAudioError;
