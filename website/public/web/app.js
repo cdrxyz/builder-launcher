@@ -40,6 +40,7 @@ import {
 	AI_TIMEOUT_MS,
 	accessLabel,
 	applyRefresh,
+	chatDisplay,
 	chatPlan,
 	dropThread,
 	effectiveProvider,
@@ -2991,6 +2992,10 @@ async function askAi(question) {
 		finishAsk(thread, chatDisplay(data?.text || 'Empty reply from the model.'));
 	} catch (err) {
 		finishAsk(thread, chatDisplay(err?.message || 'Could not reach the model.'));
+	} finally {
+		// Never wedge the composer: if a throw escaped finishAsk, clear asking
+		// so the next send is not ignored.
+		state.asking = false;
 	}
 }
 
