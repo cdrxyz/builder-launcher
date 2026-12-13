@@ -179,4 +179,65 @@ class ActiveMediaRegistryTest {
         assertTrue(ActiveMediaRegistry.shouldKeepRunningOnTaskRemoved(isPlaying = false, playWhenReady = true))
         assertFalse(ActiveMediaRegistry.shouldKeepRunningOnTaskRemoved(isPlaying = false, playWhenReady = false))
     }
+
+    @Test
+    fun stopsIdleStickyOrStopStartsAndRecognizesTrustedControllers() {
+        assertTrue(
+            BuilderMediaSessionService.shouldStopOnStart(
+                action = null,
+                hasActiveMedia = false,
+                isAnyPlaying = false,
+            ),
+        )
+        assertTrue(
+            BuilderMediaSessionService.shouldStopOnStart(
+                action = BuilderMediaSessionService.ACTION_STOP,
+                hasActiveMedia = false,
+                isAnyPlaying = false,
+            ),
+        )
+        assertFalse(
+            BuilderMediaSessionService.shouldStopOnStart(
+                action = BuilderMediaSessionService.ACTION_SYNC,
+                hasActiveMedia = false,
+                isAnyPlaying = false,
+            ),
+        )
+        assertFalse(
+            BuilderMediaSessionService.shouldStopOnStart(
+                action = null,
+                hasActiveMedia = true,
+                isAnyPlaying = false,
+            ),
+        )
+        assertFalse(
+            BuilderMediaSessionService.shouldStopOnStart(
+                action = BuilderMediaSessionService.ACTION_STOP,
+                hasActiveMedia = false,
+                isAnyPlaying = true,
+            ),
+        )
+
+        assertTrue(
+            BuilderMediaSessionService.isTrustedController(
+                isMediaNotificationController = true,
+                controllerPackage = "com.android.systemui",
+                ownPackage = "xyz.cdr.builderlauncher",
+            ),
+        )
+        assertTrue(
+            BuilderMediaSessionService.isTrustedController(
+                isMediaNotificationController = false,
+                controllerPackage = "xyz.cdr.builderlauncher",
+                ownPackage = "xyz.cdr.builderlauncher",
+            ),
+        )
+        assertFalse(
+            BuilderMediaSessionService.isTrustedController(
+                isMediaNotificationController = false,
+                controllerPackage = "com.android.systemui",
+                ownPackage = "xyz.cdr.builderlauncher",
+            ),
+        )
+    }
 }

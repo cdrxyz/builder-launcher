@@ -6,6 +6,7 @@ import android.content.Intent
 import android.net.Uri
 import android.os.Looper
 import android.os.SystemClock
+import android.util.Log
 import androidx.annotation.OptIn
 import androidx.core.content.ContextCompat
 import androidx.media3.common.C
@@ -171,7 +172,6 @@ class BuilderMediaSessionService : MediaSessionService() {
         override fun onPause() {
             persistActivePlayback()
             AccountSync.pulse()
-            mediaSession?.let { onUpdateNotification(it, false) }
         }
 
         override fun onStop(): Boolean {
@@ -250,6 +250,11 @@ class BuilderMediaSessionService : MediaSessionService() {
             .build()
         notificationProvider.setSmallIcon(R.drawable.ic_launcher_fg)
         setMediaNotificationProvider(notificationProvider)
+        setListener(object : Listener {
+            override fun onForegroundServiceStartNotAllowedException() {
+                Log.w(TAG, "Foreground media service start not allowed while backgrounded")
+            }
+        })
 
         val idle = ExoPlayer.Builder(this)
             .setLooper(Looper.getMainLooper())
@@ -271,7 +276,11 @@ class BuilderMediaSessionService : MediaSessionService() {
                     controller: MediaSession.ControllerInfo,
                 ): MediaSession.ConnectionResult {
                     val result = super.onConnect(session, controller)
-                    val isOwnApp = controller.packageName == packageName
+                    val isOwnApp = isTrustedController(
+                        isMediaNotificationController = session.isMediaNotificationController(controller),
+                        controllerPackage = controller.packageName,
+                        ownPackage = packageName,
+                    )
                     if (isOwnApp) return result
                     val restrictedPlayerCommands = result.availablePlayerCommands.buildUpon()
                         .remove(Player.COMMAND_SET_MEDIA_ITEM)
@@ -312,12 +321,28 @@ class BuilderMediaSessionService : MediaSessionService() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        if (intent?.action == ACTION_STOP && ActiveMediaRegistry.active.value == null) {
+        if (shouldStopOnStart(
+                action = intent?.action,
+                hasActiveMedia = ActiveMediaRegistry.active.value != null,
+                isAnyPlaying = isAnyMediaPlaying(),
+            )
+        ) {
             stopSelf()
             return START_NOT_STICKY
         }
         syncActivePlayer()
         return super.onStartCommand(intent, flags, startId)
+    }
+
+    override fun onUpdateNotification(session: MediaSession, startInForegroundRequired: Boolean) {
+        try {
+            super.onUpdateNotification(session, startInForegroundRequired)
+        } catch (err: RuntimeException) {
+            Log.w(TAG, "Media notification update failed (foreground=$startInForegroundRequired)", err)
+            if (startInForegroundRequired) {
+                runCatching { super.onUpdateNotification(session, false) }
+            }
+        }
     }
 
     override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaSession? = mediaSession
@@ -337,6 +362,7 @@ class BuilderMediaSessionService : MediaSessionService() {
     }
 
     override fun onDestroy() {
+        clearListener()
         scope?.cancel()
         scope = null
         persistActivePlayback()
@@ -365,9 +391,6 @@ class BuilderMediaSessionService : MediaSessionService() {
         if (attachedDelegate !== target) {
             attachedDelegate = target
             session.setPlayer(wrap(target))
-        }
-        if (kind != null) {
-            onUpdateNotification(session, isActivePlayerRunning() || isAnyMediaPlaying())
         }
     }
 
@@ -426,12 +449,25 @@ class BuilderMediaSessionService : MediaSessionService() {
     }
 
     companion object {
+        private const val TAG = "BuilderMediaSession"
         const val SESSION_ID = "builder-media"
         const val CHANNEL_ID = "builder-media"
         const val NOTIFICATION_ID = 44
         const val ACTION_SYNC = "xyz.cdr.builderlauncher.media.SYNC"
         const val ACTION_STOP = "xyz.cdr.builderlauncher.media.STOP"
         const val EXTRA_MEDIA_KIND = "xyz.cdr.builderlauncher.media.KIND"
+
+        internal fun shouldStopOnStart(
+            action: String?,
+            hasActiveMedia: Boolean,
+            isAnyPlaying: Boolean,
+        ): Boolean = (action == null || action == ACTION_STOP) && !hasActiveMedia && !isAnyPlaying
+
+        internal fun isTrustedController(
+            isMediaNotificationController: Boolean,
+            controllerPackage: String?,
+            ownPackage: String,
+        ): Boolean = isMediaNotificationController || controllerPackage == ownPackage
 
         private fun activeExoPlayer(): ExoPlayer? = when (ActiveMediaRegistry.activeKind) {
             MediaKind.PODCAST -> PodcastPlayer.currentExoPlayer()
