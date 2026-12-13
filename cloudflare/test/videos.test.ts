@@ -148,12 +148,12 @@ test('resolve tries ANDROID_VR first, signs googlevideo audio/video/qualities, a
 			{ title: 'Intro', startMs: 0 },
 			{ title: 'Cut', startMs: 150_000 },
 		]);
-		assert.match(body.audioUrl, /^\/api\/videos\/stream\?.*&exp=\d+&sig=[0-9a-f]{64}$/);
-		assert.match(body.videoUrl, /^\/api\/videos\/stream\?.*&exp=\d+&sig=[0-9a-f]{64}$/);
+		assert.match(body.audioUrl, /^\/api\/videos\/stream\?.*&uid=u1&exp=\d+&sig=[0-9a-f]{64}$/);
+		assert.match(body.videoUrl, /^\/api\/videos\/stream\?.*&uid=u1&exp=\d+&sig=[0-9a-f]{64}$/);
 		assert.equal(body.qualities.length, 2);
 		assert.equal(body.qualities[0].label, '1080p');
-		assert.match(body.qualities[0].videoUrl, /^\/api\/videos\/stream\?.*&exp=\d+&sig=[0-9a-f]{64}$/);
-		assert.match(body.qualities[0].audioUrl, /^\/api\/videos\/stream\?.*&exp=\d+&sig=[0-9a-f]{64}$/);
+		assert.match(body.qualities[0].videoUrl, /^\/api\/videos\/stream\?.*&uid=u1&exp=\d+&sig=[0-9a-f]{64}$/);
+		assert.match(body.qualities[0].audioUrl, /^\/api\/videos\/stream\?.*&uid=u1&exp=\d+&sig=[0-9a-f]{64}$/);
 	} finally {
 		globalThis.fetch = origFetch;
 	}

@@ -9,7 +9,9 @@
 #include <QCoreApplication>
 #include <QDate>
 #include <QDateTime>
+#include <QDesktopServices>
 #include <QDir>
+#include <QFile>
 #include <QFileDialog>
 #include <QGuiApplication>
 #include <QJsonArray>
@@ -245,11 +247,22 @@ void Backend::signOut() {
     ++m_authGen;
     cancelQuoteRefresh();
     m_sendIsPush = false;
+    m_noteSaveTimer.stop();
+    m_vaultPending = false;
     QJsonObject body{{QStringLiteral("refreshToken"), m_refresh}};
     const QString token = m_token;
     m_token.clear();
     m_refresh.clear();
     m_email.clear();
+    m_includeAi = false;
+    m_doc = emptyDoc(0);
+    m_undo.clear();
+    m_redo.clear();
+    m_revision = 0;
+    m_dirty = false;
+    m_detail.clear();
+    m_detailId.clear();
+    QFile::remove(deskDataDir() + QStringLiteral("/vault.json"));
     saveSession();
     m_backgroundSync.stop();
     if (!token.isEmpty() && token != QLatin1String("demo")) {
@@ -259,6 +272,16 @@ void Backend::signOut() {
     }
     setStatus(tr("Signed out."));
     rebuild();
+}
+
+bool Backend::openExternalUrl(const QString &url) {
+    const QUrl parsed(url.trimmed());
+    const QString scheme = parsed.scheme().toLower();
+    if (!parsed.isValid() || (scheme != QLatin1String("http") && scheme != QLatin1String("https")) ||
+        parsed.host().isEmpty() || !parsed.userInfo().isEmpty()) {
+        return false;
+    }
+    return QDesktopServices::openUrl(parsed);
 }
 
 void Backend::setIncludeAi(bool on) {
@@ -2503,7 +2526,9 @@ void Backend::setHabitSound(const QString &sound) {
 }
 
 void Backend::notify(const QString &title, const QString &body) {
-    QProcess::startDetached(QStringLiteral("notify-send"), {QStringLiteral("--urgency=critical"), title, body});
+    QProcess::startDetached(
+        QStringLiteral("notify-send"),
+        {QStringLiteral("--urgency=critical"), QStringLiteral("--"), title, body.toHtmlEscaped()});
 }
 
 bool looksLikeUrl(const QString &text) {

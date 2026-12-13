@@ -58,8 +58,9 @@ type PickedOk = {
 	qualities?: QualityStream[];
 };
 
-const STREAM_TTL_SEC = 6 * 60 * 60;
+const STREAM_TTL_SEC = 2 * 60 * 60;
 const STREAM_SECRET_KEY = 'stream-auth/secret.txt';
+const MAX_INNERTUBE_JSON_BYTES = 4_000_000;
 let cachedSecret: string | null = null;
 
 async function streamSecret(env: VideosEnv): Promise<string> {
@@ -98,10 +99,10 @@ function randomHex(bytes: number): string {
 	return [...buf].map((b) => b.toString(16).padStart(2, '0')).join('');
 }
 
-async function signStream(secret: string, kind: string, id: string, src: string, exp: number): Promise<string> {
+async function signStream(secret: string, uid: string, kind: string, id: string, src: string, exp: number): Promise<string> {
 	const enc = new TextEncoder();
 	const key = await crypto.subtle.importKey('raw', enc.encode(secret), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
-	const mac = await crypto.subtle.sign('HMAC', key, enc.encode(`${kind}\n${id}\n${src}\n${exp}`));
+	const mac = await crypto.subtle.sign('HMAC', key, enc.encode(`${uid}\n${kind}\n${id}\n${src}\n${exp}`));
 	return [...new Uint8Array(mac)].map((b) => b.toString(16).padStart(2, '0')).join('');
 }
 
@@ -112,30 +113,30 @@ function timingSafeEqualHex(a: string, b: string): boolean {
 	return diff === 0;
 }
 
-async function signedPageStreamUrl(env: VideosEnv, kind: string, id: string, upstream: string): Promise<string> {
+async function signedPageStreamUrl(env: VideosEnv, uid: string, kind: string, id: string, upstream: string): Promise<string> {
 	const base = pageStreamUrl(kind, id, upstream);
 	if (!upstream) return base;
 	const exp = Math.floor(Date.now() / 1000) + STREAM_TTL_SEC;
 	const secret = await streamSecret(env);
-	const sig = await signStream(secret, kind, id, upstream, exp);
-	return `${base}&exp=${exp}&sig=${sig}`;
+	const sig = await signStream(secret, uid, kind, id, upstream, exp);
+	return `${base}&uid=${encodeURIComponent(uid)}&exp=${exp}&sig=${sig}`;
 }
 
-async function formatStreamUrl(env: VideosEnv, kind: string, id: string, upstream: string): Promise<string> {
+async function formatStreamUrl(env: VideosEnv, uid: string, kind: string, id: string, upstream: string): Promise<string> {
 	if (!upstream) return '';
-	if (streamHostAllowed(upstream)) return signedPageStreamUrl(env, kind, id, upstream);
+	if (streamHostAllowed(upstream)) return signedPageStreamUrl(env, uid, kind, id, upstream);
 	return isSafeHttpsUrl(upstream) ? upstream : '';
 }
 
-async function signPickedStreams(env: VideosEnv, id: string, picked: PickedOk): Promise<PickedOk> {
-	const audioUrl = await formatStreamUrl(env, 'audio', id, picked.audioUrl);
-	const videoUrl = await formatStreamUrl(env, 'video', id, picked.videoUrl);
+async function signPickedStreams(env: VideosEnv, uid: string, id: string, picked: PickedOk): Promise<PickedOk> {
+	const audioUrl = await formatStreamUrl(env, uid, 'audio', id, picked.audioUrl);
+	const videoUrl = await formatStreamUrl(env, uid, 'video', id, picked.videoUrl);
 	const rawQualities = Array.isArray(picked.qualities) ? picked.qualities : [];
 	const signedQualities = await Promise.all(
 		rawQualities.map(async (q) => ({
 			...q,
-			videoUrl: await formatStreamUrl(env, 'video', id, q.videoUrl),
-			audioUrl: await formatStreamUrl(env, 'audio', id, q.audioUrl),
+			videoUrl: await formatStreamUrl(env, uid, 'video', id, q.videoUrl),
+			audioUrl: await formatStreamUrl(env, uid, 'audio', id, q.audioUrl),
 		})),
 	);
 	return {
@@ -156,11 +157,18 @@ function safeResolverBase(raw: string | null): string {
 	return parsed.toString().replace(/\/+$/, '');
 }
 
-async function gateVideosUser(request: Request, env: VideosEnv, bucket = 'videos', max = 60): Promise<Response | null> {
-	if (!env.DB) return jsonError('Account sync is not configured on this Worker', 503);
+async function gateVideosUser(
+	request: Request,
+	env: VideosEnv,
+	bucket = 'videos',
+	max = 60,
+): Promise<{ userId: string } | { error: Response }> {
+	if (!env.DB) return { error: jsonError('Account sync is not configured on this Worker', 503) };
 	const user = await currentUser(request, { DB: env.DB });
-	if (!user) return jsonError('Not signed in', 401);
-	return rateLimit(env.DB, `${bucket}:${user.id}`, max, 60 * 60);
+	if (!user) return { error: jsonError('Not signed in', 401) };
+	const limited = await rateLimit(env.DB, `${bucket}:${user.id}`, max, 60 * 60);
+	if (limited) return { error: limited };
+	return { userId: user.id };
 }
 
 export async function handleVideos(request: Request, url: URL, env: VideosEnv = {}): Promise<Response | null> {
@@ -175,7 +183,8 @@ export async function handleVideos(request: Request, url: URL, env: VideosEnv = 
 
 async function resolveVideo(request: Request, url: URL, env: VideosEnv): Promise<Response> {
 	const gated = await gateVideosUser(request, env);
-	if (gated) return gated;
+	if ('error' in gated) return gated.error;
+	const uid = gated.userId;
 	const id = youtubeId(url.searchParams.get('url') || url.searchParams.get('id') || '');
 	if (!id) return jsonError('Paste a YouTube URL.');
 	const rawResolver = (url.searchParams.get('resolver') || '').trim();
@@ -194,8 +203,13 @@ async function resolveVideo(request: Request, url: URL, env: VideosEnv): Promise
 				body: call.body,
 				signal: AbortSignal.timeout(20_000),
 			});
-			if (!res.ok) continue;
-			player = await res.json();
+			if (!res.ok) {
+				try { await res.body?.cancel(); } catch { /* ignore */ }
+				continue;
+			}
+			const raw = await readBoundedText(res, MAX_INNERTUBE_JSON_BYTES);
+			if (!raw) continue;
+			player = JSON.parse(raw);
 		} catch {
 			last = 'Could not reach YouTube.';
 			continue;
@@ -205,7 +219,7 @@ async function resolveVideo(request: Request, url: URL, env: VideosEnv): Promise
 			last = publicVideoError(picked.reason);
 			continue;
 		}
-		return Response.json(await signPickedStreams(env, id, picked as PickedOk), {
+		return Response.json(await signPickedStreams(env, uid, id, picked as PickedOk), {
 			headers: { 'cache-control': 'no-store' },
 		});
 	}
@@ -226,7 +240,7 @@ async function resolveVideo(request: Request, url: URL, env: VideosEnv): Promise
 					const data = JSON.parse(raw);
 					const picked = parsePipedStreams(id, data);
 					if (picked.ok) {
-						return Response.json(await signPickedStreams(env, id, picked as PickedOk), {
+						return Response.json(await signPickedStreams(env, uid, id, picked as PickedOk), {
 							headers: { 'cache-control': 'no-store' },
 						});
 					}
@@ -244,7 +258,7 @@ async function resolveVideo(request: Request, url: URL, env: VideosEnv): Promise
 
 async function searchVideos(request: Request, url: URL, env: VideosEnv): Promise<Response> {
 	const gated = await gateVideosUser(request, env);
-	if (gated) return gated;
+	if ('error' in gated) return gated.error;
 	const q = (url.searchParams.get('q') || '').trim().slice(0, 120);
 	if (!q) return jsonError('q is required', 400);
 	const rawResolver = (url.searchParams.get('resolver') || '').trim();
@@ -263,12 +277,17 @@ async function searchVideos(request: Request, url: URL, env: VideosEnv): Promise
 			signal: AbortSignal.timeout(15_000),
 		});
 		if (res.ok) {
-			const data = await res.json();
-			const results = parseSearchResults(data);
-			innerTubeOk = true;
-			if (results.length > 0 || !resolverBase) {
-				return Response.json({ results }, { headers: { 'cache-control': 'no-store' } });
+			const raw = await readBoundedText(res, MAX_INNERTUBE_JSON_BYTES);
+			if (raw) {
+				const data = JSON.parse(raw);
+				const results = parseSearchResults(data);
+				innerTubeOk = true;
+				if (results.length > 0 || !resolverBase) {
+					return Response.json({ results }, { headers: { 'cache-control': 'no-store' } });
+				}
 			}
+		} else {
+			try { await res.body?.cancel(); } catch { /* ignore */ }
 		}
 	} catch {
 		// Fall through to optional Piped resolver fallback.
@@ -304,19 +323,23 @@ async function searchVideos(request: Request, url: URL, env: VideosEnv): Promise
 
 async function streamAuthorized(request: Request, url: URL, env: VideosEnv): Promise<Response | null> {
 	if (!env.DB) return jsonError('Account sync is not configured on this Worker', 503);
+	const uid = url.searchParams.get('uid') || '';
 	const kind = url.searchParams.get('kind') || '';
 	const id = url.searchParams.get('id') || '';
 	const src = url.searchParams.get('src') || '';
 	const exp = Number(url.searchParams.get('exp') || 0);
 	const sig = url.searchParams.get('sig') || '';
-	if (!kind || !id || !src || !sig || !Number.isFinite(exp) || exp < Math.floor(Date.now() / 1000)) {
+	if (!uid || !kind || !id || !src || !sig || !Number.isFinite(exp) || exp < Math.floor(Date.now() / 1000)) {
 		return jsonError('Not signed in', 401);
 	}
-	const expected = await signStream(await streamSecret(env), kind, id, src, exp);
+	const expected = await signStream(await streamSecret(env), uid, kind, id, src, exp);
 	if (!timingSafeEqualHex(sig, expected)) return jsonError('Not signed in', 401);
 	const user = await currentUser(request, { DB: env.DB });
-	const key = user ? `videos-stream:${user.id}` : `videos-stream:ip:${clientIp(request) || 'anon'}`;
-	return rateLimit(env.DB, key, 600, 60 * 60);
+	if (user && user.id !== uid) return jsonError('Not signed in', 401);
+	const limited =
+		(await rateLimit(env.DB, `videos-stream:${uid}`, 300, 60 * 60)) ||
+		(await rateLimit(env.DB, `videos-stream-ip:${clientIp(request) || 'anon'}`, 300, 60 * 60));
+	return limited;
 }
 
 async function streamVideo(request: Request, url: URL, env: VideosEnv): Promise<Response> {
@@ -381,7 +404,7 @@ const MAX_CHANNEL_FEED_BYTES = 2_000_000;
 
 async function fetchCaptions(request: Request, url: URL, env: VideosEnv): Promise<Response> {
 	const gated = await gateVideosUser(request, env, 'videos-aux', 240);
-	if (gated) return gated;
+	if ('error' in gated) return gated.error;
 	const rawUrl = (url.searchParams.get('url') || '').trim();
 	if (!rawUrl) return jsonError('Caption url is required', 400);
 	const rawResolver = (url.searchParams.get('resolver') || '').trim();
@@ -409,7 +432,10 @@ async function fetchCaptions(request: Request, url: URL, env: VideosEnv): Promis
 			validateCaptionUrl,
 			3,
 		);
-		if (!res.ok) return jsonError('Could not load captions.', 502);
+		if (!res.ok) {
+			try { await res.body?.cancel(); } catch { /* ignore */ }
+			return jsonError('Could not load captions.', 502);
+		}
 		const buf = await readBoundedBytes(res, MAX_CAPTION_BYTES);
 		if (!buf) return jsonError('Captions too large.', 413);
 		const raw = new TextDecoder().decode(buf);
@@ -428,7 +454,7 @@ async function fetchCaptions(request: Request, url: URL, env: VideosEnv): Promis
 
 async function fetchSponsorBlock(request: Request, url: URL, env: VideosEnv): Promise<Response> {
 	const gated = await gateVideosUser(request, env, 'videos-aux', 240);
-	if (gated) return gated;
+	if ('error' in gated) return gated.error;
 	const id = youtubeId(url.searchParams.get('id') || url.searchParams.get('url') || '');
 	if (!id) return jsonError('Valid YouTube video id is required', 400);
 	const categories = '%5B%22sponsor%22%2C%22selfpromo%22%2C%22interaction%22%2C%22intro%22%2C%22outro%22%5D';
@@ -522,7 +548,10 @@ async function resolveChannelIdFromUrl(rawUrl: string): Promise<{ channelId?: st
 			isAllowedYouTubeChannelHost,
 			3,
 		);
-		if (!res.ok) return { error: 'Could not load YouTube channel page.', status: res.status === 404 ? 404 : 502 };
+		if (!res.ok) {
+			try { await res.body?.cancel(); } catch { /* ignore */ }
+			return { error: 'Could not load YouTube channel page.', status: res.status === 404 ? 404 : 502 };
+		}
 		const buf = await readBoundedBytes(res, MAX_CHANNEL_HTML_BYTES);
 		if (!buf) return { error: 'Channel page too large.', status: 413 };
 		const html = new TextDecoder().decode(buf);
@@ -536,7 +565,7 @@ async function resolveChannelIdFromUrl(rawUrl: string): Promise<{ channelId?: st
 
 async function fetchChannel(request: Request, url: URL, env: VideosEnv): Promise<Response> {
 	const gated = await gateVideosUser(request, env, 'videos-aux', 240);
-	if (gated) return gated;
+	if ('error' in gated) return gated.error;
 	const rawId = (url.searchParams.get('id') || '').trim();
 	const rawUrl = (url.searchParams.get('url') || '').trim();
 	let channelId = '';
@@ -560,7 +589,10 @@ async function fetchChannel(request: Request, url: URL, env: VideosEnv): Promise
 			},
 			signal: AbortSignal.timeout(12_000),
 		});
-		if (!res.ok) return jsonError('Could not load channel feed.', res.status === 404 ? 404 : 502);
+		if (!res.ok) {
+			try { await res.body?.cancel(); } catch { /* ignore */ }
+			return jsonError('Could not load channel feed.', res.status === 404 ? 404 : 502);
+		}
 		const buf = await readBoundedBytes(res, MAX_CHANNEL_FEED_BYTES);
 		if (!buf) return jsonError('Channel feed too large.', 413);
 		const xml = new TextDecoder().decode(buf);

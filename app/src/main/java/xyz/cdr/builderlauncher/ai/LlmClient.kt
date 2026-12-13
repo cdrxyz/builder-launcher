@@ -410,6 +410,7 @@ class LlmClient(
             .build()
         return runCatching {
             http.newBuilder()
+                .dns(HttpClients.publicOnlyDns)
                 .followRedirects(false)
                 .followSslRedirects(false)
                 .callTimeout(8, java.util.concurrent.TimeUnit.SECONDS)

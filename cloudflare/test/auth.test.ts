@@ -19,10 +19,18 @@ test('email and password bounds', () => {
 	assert.equal(isValidPassword('longenough'), true);
 });
 
-test('signup is closed and the waitlist stores an email', async () => {
+test('signup is closed unless SIGNUP_CODE secret is set, and the waitlist stores an email', async () => {
 	const db = new DatabaseSync(':memory:');
 	db.exec(readFileSync(new URL('../schema.sql', import.meta.url), 'utf8'));
-	const env = { DB: d1(db) };
+	const unsetEnv = { DB: d1(db) };
+	const unsetBlocked = await handleAuth(
+		jsonRequest('/api/auth/signup', { email: 'a@b.co', password: 'longenough', code: 'timetobuild' }),
+		new URL('https://builder.cdr.xyz/api/auth/signup'),
+		unsetEnv,
+	);
+	assert.equal(unsetBlocked?.status, 403);
+
+	const env = { DB: d1(db), SIGNUP_CODE: 'invite-secret-2026' };
 	const closed = await handleAuth(jsonRequest('/api/auth/signup', { email: 'a@b.co', password: 'longenough' }), new URL('https://builder.cdr.xyz/api/auth/signup'), env);
 	assert.ok(closed);
 	assert.equal(closed.status, 403);
@@ -31,13 +39,13 @@ test('signup is closed and the waitlist stores an email', async () => {
 	assert.ok(wrong);
 	assert.equal(wrong.status, 403);
 	assert.match(String(await wrong.text()), /waitlist/i);
-	const opened = await handleAuth(jsonRequest('/api/auth/signup', { email: 'New@Example.com', password: 'longenough', code: 'TimeToBuild' }), new URL('https://builder.cdr.xyz/api/auth/signup'), env);
+	const opened = await handleAuth(jsonRequest('/api/auth/signup', { email: 'New@Example.com', password: 'longenough', code: 'Invite-Secret-2026' }), new URL('https://builder.cdr.xyz/api/auth/signup'), env);
 	assert.ok(opened);
 	assert.equal(opened.status, 200);
 	const session = await opened.json();
 	assert.equal(session.email, 'new@example.com');
 	assert.ok(session.token);
-	const duplicate = await handleAuth(jsonRequest('/api/auth/signup', { email: 'new@example.com', password: 'longenough', code: 'timetobuild' }), new URL('https://builder.cdr.xyz/api/auth/signup'), env);
+	const duplicate = await handleAuth(jsonRequest('/api/auth/signup', { email: 'new@example.com', password: 'longenough', code: 'invite-secret-2026' }), new URL('https://builder.cdr.xyz/api/auth/signup'), env);
 	assert.ok(duplicate);
 	assert.equal(duplicate.status, 409);
 	const joined = await handleAuth(jsonRequest('/api/waitlist', { email: 'Wait@Example.com' }), new URL('https://builder.cdr.xyz/api/waitlist'), env);
@@ -113,11 +121,13 @@ test('refresh token rotation is atomic under concurrent reuse', async () => {
 	assert.equal(remaining, 1);
 });
 
-test('empty SIGNUP_CODE closes signup instead of falling back to timetobuild', async () => {
-	assert.equal(signupCodeOpens('timetobuild', undefined), true);
+test('unset or empty SIGNUP_CODE closes signup (fails closed)', async () => {
+	assert.equal(signupCodeOpens('timetobuild', undefined), false);
 	assert.equal(signupCodeOpens('timetobuild', ''), false);
 	assert.equal(signupCodeOpens('timetobuild', '   '), false);
 	assert.equal(signupCodeOpens('custom-invite', 'custom-invite'), true);
+	assert.equal(signupCodeOpens(' CUSTOM-INVITE ', 'custom-invite'), true);
+	assert.equal(signupCodeOpens('', 'custom-invite'), false);
 	assert.equal(canSubmitSignupCode('custom-invite'), true);
 	assert.equal(canSubmitSignupCode('   '), false);
 

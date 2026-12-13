@@ -56,6 +56,7 @@ object PodcastRss {
         val factory = DocumentBuilderFactory.newInstance()
         factory.isNamespaceAware = false
         factory.isExpandEntityReferences = false
+        runCatching { factory.setFeature("http://apache.org/xml/features/disallow-doctype-decl", true) }
         val builder = factory.newDocumentBuilder()
         builder.setEntityResolver { _, _ -> InputSource(StringReader("")) }
         builder.parse(InputSource(StringReader(xml)))

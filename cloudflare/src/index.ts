@@ -18,6 +18,7 @@ import {
 	s3EndpointOk,
 	textError,
 	USER_AGENT,
+	withApiSecurityHeaders,
 } from './safe.ts';
 import { FEED_CACHE_CONTROL } from '../../website/public/web/media.js';
 import { fyydToItunes, trimOversizedFeed } from './podcasts.ts';
@@ -57,11 +58,11 @@ export default {
 	async fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
 		const url = new URL(request.url);
 		if (url.pathname === '/api/up') {
-			return Response.json({ ok: true, service: 'builder-launcher' });
+			return withApiSecurityHeaders(Response.json({ ok: true, service: 'builder-launcher' }));
 		}
 		if (url.pathname.startsWith('/api/')) {
-			if (!apiAllowed(request)) return jsonError('Origin not allowed', 403);
-			return handleApi(request, url, env, ctx);
+			if (!apiAllowed(request)) return withApiSecurityHeaders(jsonError('Origin not allowed', 403));
+			return withApiSecurityHeaders(await handleApi(request, url, env, ctx));
 		}
 		if (STATIC.test(url.pathname) || url.pathname === '/sw.js' || url.pathname === '/manifest.webmanifest') {
 			const asset = await env.ASSETS.fetch(request);
@@ -105,41 +106,56 @@ async function handleApi(request: Request, url: URL, env: Env, ctx: ExecutionCon
 			return url.pathname === '/api/s3/get' ? s3Get(request) : s3Put(request);
 		}
 		if (url.pathname === '/api/yahoo/search' && request.method === 'GET') {
-			const limited = await publicIpLimit(request, env, 'yahoo', 120, 60);
+			const limited = await publicIpLimits(request, env, [
+				{ bucket: 'yahoo-m', max: 60, windowSec: 60 },
+				{ bucket: 'yahoo-h', max: 600, windowSec: 60 * 60 },
+			]);
 			if (limited) return limited;
-			return yahooSearch(url.searchParams.get('q') || '');
+			return yahooSearch(url.searchParams.get('q') || '', ctx);
 		}
 		if (url.pathname === '/api/yahoo/chart' && request.method === 'GET') {
-			const limited = await publicIpLimit(request, env, 'yahoo', 120, 60);
+			const limited = await publicIpLimits(request, env, [
+				{ bucket: 'yahoo-m', max: 60, windowSec: 60 },
+				{ bucket: 'yahoo-h', max: 600, windowSec: 60 * 60 },
+			]);
 			if (limited) return limited;
 			return yahooChart(
 				url.searchParams.get('symbol') || '',
 				url.searchParams.get('range') || '1d',
 				url.searchParams.get('interval') || '1d',
+				ctx,
 			);
 		}
 		if (url.pathname === '/api/yahoo/timeseries' && request.method === 'GET') {
-			const limited = await publicIpLimit(request, env, 'yahoo', 120, 60);
+			const limited = await publicIpLimits(request, env, [
+				{ bucket: 'yahoo-m', max: 60, windowSec: 60 },
+				{ bucket: 'yahoo-h', max: 600, windowSec: 60 * 60 },
+			]);
 			if (limited) return limited;
-			return yahooTimeseries(url.searchParams.get('symbol') || '');
+			return yahooTimeseries(url.searchParams.get('symbol') || '', ctx);
 		}
 		if (url.pathname === '/api/podcasts/search' && request.method === 'GET') {
-			const limited = await publicIpLimit(request, env, 'podcasts', 60, 60);
+			const limited = await publicIpLimits(request, env, [
+				{ bucket: 'podcasts-m', max: 20, windowSec: 60 },
+				{ bucket: 'podcasts-h', max: 120, windowSec: 60 * 60 },
+			]);
 			if (limited) return limited;
-			return itunesSearch(url.searchParams.get('q') || '');
+			return itunesSearch(url.searchParams.get('q') || '', ctx);
 		}
 		if (url.pathname === '/api/feed' && request.method === 'GET') {
-			const limited = await publicIpLimit(request, env, 'feed', 120, 60);
-			if (limited) return limited;
+			const gated = await requireUserAndLimit(request, env, 'feed', 180, 60 * 60);
+			if (gated) return gated;
 			return fetchFeed(url.searchParams.get('url') || '', request, ctx);
 		}
 		if ((url.pathname === '/api/articles' || url.pathname === '/api/read') && request.method === 'GET') {
-			const limited = await publicIpLimit(request, env, 'articles', 30, 60);
-			if (limited) return limited;
+			const gated = await requireUserAndLimit(request, env, 'articles', 60, 60 * 60);
+			if (gated) return gated;
 			return fetchArticle(url.searchParams.get('url') || '');
 		}
 		if (url.pathname === '/api/articles/extract' && request.method === 'POST') {
-			return extractClientArticle(request, env);
+			const gated = await requireUserAndLimit(request, env, 'articles-extract', 240, 60 * 60);
+			if (gated) return gated;
+			return extractClientArticle(request);
 		}
 		const videos = await handleVideos(request, url, { DB: env.DB, VAULT: env.VAULT, STREAM_SECRET: env.STREAM_SECRET });
 		if (videos) return videos;
@@ -154,22 +170,37 @@ async function handleApi(request: Request, url: URL, env: Env, ctx: ExecutionCon
 			if (audio) return audio;
 		}
 		if (url.pathname === '/api/weather/search' && request.method === 'GET') {
-			const limited = await publicIpLimit(request, env, 'weather', 60, 60);
+			const limited = await publicIpLimits(request, env, [
+				{ bucket: 'weather-m', max: 30, windowSec: 60 },
+				{ bucket: 'weather-h', max: 240, windowSec: 60 * 60 },
+			]);
 			if (limited) return limited;
-			return weatherSearch(url.searchParams.get('q') || '');
+			return weatherSearch(url.searchParams.get('q') || '', ctx);
 		}
 		if (url.pathname === '/api/weather/forecast' && request.method === 'GET') {
-			const limited = await publicIpLimit(request, env, 'weather', 60, 60);
+			const limited = await publicIpLimits(request, env, [
+				{ bucket: 'weather-m', max: 30, windowSec: 60 },
+				{ bucket: 'weather-h', max: 240, windowSec: 60 * 60 },
+			]);
 			if (limited) return limited;
-			return weatherForecast(url.searchParams.get('lat') || '', url.searchParams.get('lon') || '');
+			return weatherForecast(url.searchParams.get('lat') || '', url.searchParams.get('lon') || '', ctx);
 		}
 		if (url.pathname === '/api/weather/air' && request.method === 'GET') {
-			const limited = await publicIpLimit(request, env, 'weather', 60, 60);
+			const limited = await publicIpLimits(request, env, [
+				{ bucket: 'weather-m', max: 30, windowSec: 60 },
+				{ bucket: 'weather-h', max: 240, windowSec: 60 * 60 },
+			]);
 			if (limited) return limited;
-			return weatherAir(url.searchParams.get('lat') || '', url.searchParams.get('lon') || '');
+			return weatherAir(url.searchParams.get('lat') || '', url.searchParams.get('lon') || '', ctx);
 		}
-		if (url.pathname.startsWith('/api/ai/')) {
-			const gated = await requireUserAndLimit(request, env, 'ai', 60, 60 * 60);
+		if (url.pathname === '/api/ai/hermes/probe') {
+			const gated = await requireUserAndLimit(request, env, 'ai-probe', 30, 60 * 60);
+			if (gated) return gated;
+		} else if (url.pathname.startsWith('/api/ai/')) {
+			const gated = await requireUserAndLimits(request, env, [
+				{ bucket: 'ai', max: 60, windowSec: 60 * 60 },
+				{ bucket: 'ai-day', max: 300, windowSec: 24 * 60 * 60 },
+			]);
 			if (gated) return gated;
 		}
 		const ai = await handleAi(request, url);
@@ -181,6 +212,8 @@ async function handleApi(request: Request, url: URL, env: Env, ctx: ExecutionCon
 	}
 }
 
+type LimitWindow = { bucket: string; max: number; windowSec: number };
+
 async function requireUserAndLimit(
 	request: Request,
 	env: Env,
@@ -188,22 +221,36 @@ async function requireUserAndLimit(
 	max: number,
 	windowSec: number,
 ): Promise<Response | null> {
+	return requireUserAndLimits(request, env, [{ bucket, max, windowSec }]);
+}
+
+async function requireUserAndLimits(
+	request: Request,
+	env: Env,
+	windows: LimitWindow[],
+): Promise<Response | null> {
 	if (!env.DB) return jsonError('Account sync is not configured on this Worker', 503);
 	const user = await currentUser(request, { DB: env.DB });
 	if (!user) return jsonError('Not signed in', 401);
-	return rateLimit(env.DB, `${bucket}:${user.id}`, max, windowSec);
+	for (const w of windows) {
+		const limited = await rateLimit(env.DB, `${w.bucket}:${user.id}`, w.max, w.windowSec);
+		if (limited) return limited;
+	}
+	return null;
 }
 
-async function publicIpLimit(
+async function publicIpLimits(
 	request: Request,
 	env: Env,
-	bucket: string,
-	max: number,
-	windowSec: number,
+	windows: LimitWindow[],
 ): Promise<Response | null> {
 	if (!env.DB) return null;
 	const ip = clientIp(request) || 'anon';
-	return rateLimit(env.DB, `pub:${bucket}:${ip}`, max, windowSec);
+	for (const w of windows) {
+		const limited = await rateLimit(env.DB, `pub:${w.bucket}:${ip}`, w.max, w.windowSec);
+		if (limited) return limited;
+	}
+	return null;
 }
 
 type Creds = { endpoint: string; bucket: string; accessKey: string; secretKey: string };
@@ -331,24 +378,24 @@ export function safeYahooSymbol(raw: string): string {
 	return s;
 }
 
-async function yahooSearch(q: string): Promise<Response> {
+async function yahooSearch(q: string, ctx: ExecutionContext): Promise<Response> {
 	const query = q.trim().slice(0, 80);
 	if (!query) return jsonError('q is required');
 	const target = `https://query1.finance.yahoo.com/v1/finance/search?q=${encodeURIComponent(query)}&quotesCount=8&newsCount=0&listsCount=0`;
-	return proxyJson(target, 'query1.finance.yahoo.com');
+	return cachedPublicJson(`yahoo-search:${query.toLowerCase()}`, 300, ctx, () => proxyJson(target, 'query1.finance.yahoo.com'));
 }
 
-async function yahooChart(symbol: string, rangeRaw: string, intervalRaw: string): Promise<Response> {
+async function yahooChart(symbol: string, rangeRaw: string, intervalRaw: string, ctx: ExecutionContext): Promise<Response> {
 	if (!symbol.trim()) return jsonError('symbol is required');
 	const s = safeYahooSymbol(symbol);
 	if (!s) return jsonError('Invalid symbol', 400);
 	const range = ['1d', '5d', '1mo', '3mo', '1y', '5y', '10y'].includes(rangeRaw) ? rangeRaw : '1d';
 	const interval = ['5m', '15m', '1d', '1wk'].includes(intervalRaw) ? intervalRaw : '1d';
 	const target = `https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(s)}?interval=${interval}&range=${range}&includePrePost=true`;
-	return proxyJson(target, 'query1.finance.yahoo.com');
+	return cachedPublicJson(`yahoo-chart:${s}:${range}:${interval}`, 30, ctx, () => proxyJson(target, 'query1.finance.yahoo.com'));
 }
 
-async function yahooTimeseries(symbol: string): Promise<Response> {
+async function yahooTimeseries(symbol: string, ctx: ExecutionContext): Promise<Response> {
 	if (!symbol.trim()) return jsonError('symbol is required');
 	const s = safeYahooSymbol(symbol);
 	if (!s) return jsonError('Invalid symbol', 400);
@@ -356,28 +403,56 @@ async function yahooTimeseries(symbol: string): Promise<Response> {
 	const start = now - 400 * 86_400;
 	const types = 'trailingPeRatio,trailingMarketCap,trailingDividendYield,trailingDilutedEPS';
 	const target = `https://query1.finance.yahoo.com/ws/fundamentals-timeseries/v1/finance/timeseries/${encodeURIComponent(s)}?symbol=${encodeURIComponent(s)}&type=${types}&period1=${start}&period2=${now}`;
-	return proxyJson(target, 'query1.finance.yahoo.com');
+	return cachedPublicJson(`yahoo-ts:${s}`, 600, ctx, () => proxyJson(target, 'query1.finance.yahoo.com'));
 }
 
-async function itunesSearch(q: string): Promise<Response> {
+async function itunesSearch(q: string, ctx: ExecutionContext): Promise<Response> {
 	const query = q.trim().slice(0, 80);
 	if (!query) return jsonError('q is required');
-	// Cloudflare rate-limits Worker subrequests to itunes.apple.com (429
-	// "itunes-apple-com|general|<cf-ip>"). The PWA hits Apple from the
-	// browser (CORS *). This endpoint uses fyyd so search still works
-	// when Apple is blocked or the client cannot call itunes directly.
-	const target = `https://api.fyyd.de/0.2/search/podcast?term=${encodeURIComponent(query)}&count=8`;
-	const url = isSafeHttpsUrl(target);
-	if (!url || !isFyydHost(url.hostname)) return jsonError('Host not allowed');
-	const res = await fetch(url.toString(), {
-		headers: { 'user-agent': USER_AGENT, accept: 'application/json' },
-		signal: AbortSignal.timeout(UPSTREAM_TIMEOUT_MS),
+	return cachedPublicJson(`podcasts-search:${query.toLowerCase()}`, 300, ctx, async () => {
+		// Cloudflare rate-limits Worker subrequests to itunes.apple.com (429
+		// "itunes-apple-com|general|<cf-ip>"). The PWA hits Apple from the
+		// browser (CORS *). This endpoint uses fyyd so search still works
+		// when Apple is blocked or the client cannot call itunes directly.
+		const target = `https://api.fyyd.de/0.2/search/podcast?term=${encodeURIComponent(query)}&count=8`;
+		const url = isSafeHttpsUrl(target);
+		if (!url || !isFyydHost(url.hostname)) return jsonError('Host not allowed');
+		const res = await fetch(url.toString(), {
+			headers: { 'user-agent': USER_AGENT, accept: 'application/json' },
+			signal: AbortSignal.timeout(UPSTREAM_TIMEOUT_MS),
+		});
+		const text = await readBoundedText(res, MAX_PROXY_JSON_BYTES);
+		if (!res.ok || text === null) return jsonError('Podcast search failed', 502);
+		return new Response(fyydToItunes(text), {
+			headers: { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' },
+		});
 	});
-	const text = await readBoundedText(res, MAX_PROXY_JSON_BYTES);
-	if (!res.ok || text === null) return jsonError('Podcast search failed', 502);
-	return new Response(fyydToItunes(text), {
-		headers: { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' },
-	});
+}
+
+async function cachedPublicJson(
+	cacheKeyToken: string,
+	ttlSec: number,
+	ctx: ExecutionContext,
+	produce: () => Promise<Response>,
+): Promise<Response> {
+	const cache = workerCache();
+	const key = new Request(`https://cache.builder.internal/${encodeURIComponent(cacheKeyToken)}`, { method: 'GET' });
+	if (cache) {
+		const hit = await cache.match(key);
+		if (hit) {
+			const headers = new Headers(hit.headers);
+			headers.set('cache-control', 'no-store');
+			return new Response(hit.body, { status: hit.status, headers });
+		}
+	}
+	const res = await produce();
+	if (cache && res.status === 200) {
+		const storedHeaders = new Headers(res.headers);
+		storedHeaders.set('cache-control', `public, max-age=${ttlSec}`);
+		const toStore = new Response(res.clone().body, { status: 200, headers: storedHeaders });
+		ctx.waitUntil(cache.put(key, toStore).catch(() => {}));
+	}
+	return res;
 }
 
 async function proxyJson(target: string, expectedHost: string): Promise<Response> {
@@ -400,6 +475,7 @@ async function proxyJson(target: string, expectedHost: string): Promise<Response
 type ArticleHtml = { html: string; url: string } | { error: string; status: number };
 
 async function fetchArticleHtml(start: string, ua: string, referer = ''): Promise<ArticleHtml> {
+	if (!isSafePublicUrl(start)) return { error: 'Article URL must be http or https on a public host', status: 400 };
 	let current = start;
 	const seen = new Set<string>();
 	for (let hop = 0; hop < 8; hop++) {
@@ -419,7 +495,7 @@ async function fetchArticleHtml(start: string, ua: string, referer = ''): Promis
 			try { await res.body?.cancel(); } catch { /* ignore */ }
 			if (!loc) return { error: 'Article redirect had no location', status: 502 };
 			const next = nextFetchUrl(current, loc);
-			if (!next) return { error: 'Article redirect left the public web', status: 502 };
+			if (!next || !isSafePublicUrl(next)) return { error: 'Article redirect left the public web', status: 502 };
 			current = next;
 			continue;
 		}
@@ -472,9 +548,7 @@ async function waybackAttempts(start: string): Promise<ArticleAttempt[]> {
 // extraction. This reuses the one shared extractor and returns the same
 // block/paywall classification the server ladder uses, so the client can
 // decide whether to try the next strategy. Archives stay server-side.
-async function extractClientArticle(request: Request, env: Env): Promise<Response> {
-	const limited = await publicIpLimit(request, env, 'articles', 30, 60);
-	if (limited) return limited;
+async function extractClientArticle(request: Request): Promise<Response> {
 	const rawBytes = await readBoundedBytes(request, MAX_PROXY_JSON_BYTES);
 	if (!rawBytes) return jsonError('Request too large', 413);
 	let body: Record<string, unknown>;
@@ -484,10 +558,11 @@ async function extractClientArticle(request: Request, env: Env): Promise<Respons
 		return jsonError('Expected JSON body', 400);
 	}
 	const pageUrl = fetchUrl(String(body.url || ''));
-	if (!pageUrl) return jsonError('Article URL must be http or https on a public host');
+	if (!pageUrl || !isSafePublicUrl(pageUrl)) return jsonError('Article URL must be http or https on a public host');
 	const html = String(body.html || '');
 	if (!html) return jsonError('Missing html', 400);
-	const amp = ampUrl(html, pageUrl);
+	const rawAmp = ampUrl(html, pageUrl);
+	const amp = rawAmp && isSafePublicUrl(rawAmp) ? rawAmp : null;
 	const article = extractArticle(html, pageUrl);
 	if (!article) {
 		return Response.json(
@@ -513,7 +588,7 @@ async function extractClientArticle(request: Request, env: Env): Promise<Respons
 
 async function fetchArticle(raw: string): Promise<Response> {
 	const start = fetchUrl(raw);
-	if (!start) return jsonError('Article URL must be http or https on a public host');
+	if (!start || !isSafePublicUrl(start)) return jsonError('Article URL must be http or https on a public host');
 	let firstError: { error: string; status: number } | null = null;
 	let teaser: { url: string; title: string; publication: string; text: string } | null = null;
 	let canonical = start;
@@ -563,7 +638,9 @@ async function fetchArticle(raw: string): Promise<Response> {
 				continue;
 			}
 			const amp = ampUrl(res.html, res.url);
-			if (amp && !live.some((a) => a.url === amp)) live.push({ url: amp, ua: USER_AGENT, archive: false });
+			if (amp && isSafePublicUrl(amp) && !live.some((a) => a.url === amp)) {
+				live.push({ url: amp, ua: USER_AGENT, archive: false });
+			}
 			const out = consider(attempt, res);
 			if (out) return out;
 		}
@@ -641,16 +718,18 @@ function workerCache(): Cache | null {
 	}
 }
 
-async function weatherSearch(q: string): Promise<Response> {
+async function weatherSearch(q: string, ctx: ExecutionContext): Promise<Response> {
 	const query = q.trim().slice(0, 80);
 	if (query.length < 2) return jsonError('q is required');
 	const target = `https://geocoding-api.open-meteo.com/v1/search?name=${encodeURIComponent(query)}&count=6&language=en&format=json`;
-	return proxyOpenMeteo(target);
+	return cachedPublicJson(`weather-search:${query.toLowerCase()}`, 3600, ctx, () => proxyOpenMeteo(target));
 }
 
-async function weatherForecast(latRaw: string, lonRaw: string): Promise<Response> {
+async function weatherForecast(latRaw: string, lonRaw: string, ctx: ExecutionContext): Promise<Response> {
 	const coords = weatherCoords(latRaw, lonRaw);
 	if (!coords) return jsonError('lat and lon are required');
+	const latKey = coords.lat.toFixed(2);
+	const lonKey = coords.lon.toFixed(2);
 	const target =
 		`https://api.open-meteo.com/v1/forecast?latitude=${encodeURIComponent(String(coords.lat))}` +
 		`&longitude=${encodeURIComponent(String(coords.lon))}` +
@@ -658,17 +737,19 @@ async function weatherForecast(latRaw: string, lonRaw: string): Promise<Response
 		'&hourly=temperature_2m,weather_code,precipitation_probability,uv_index,is_day' +
 		'&daily=weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max,precipitation_sum,sunrise,sunset,uv_index_max' +
 		'&forecast_days=7&timezone=auto&temperature_unit=celsius&wind_speed_unit=kmh&precipitation_unit=mm';
-	return proxyOpenMeteo(target);
+	return cachedPublicJson(`weather-forecast:${latKey}:${lonKey}`, 600, ctx, () => proxyOpenMeteo(target));
 }
 
-async function weatherAir(latRaw: string, lonRaw: string): Promise<Response> {
+async function weatherAir(latRaw: string, lonRaw: string, ctx: ExecutionContext): Promise<Response> {
 	const coords = weatherCoords(latRaw, lonRaw);
 	if (!coords) return jsonError('lat and lon are required');
+	const latKey = coords.lat.toFixed(2);
+	const lonKey = coords.lon.toFixed(2);
 	const target =
 		`https://air-quality-api.open-meteo.com/v1/air-quality?latitude=${encodeURIComponent(String(coords.lat))}` +
 		`&longitude=${encodeURIComponent(String(coords.lon))}` +
 		'&current=us_aqi,european_aqi';
-	return proxyOpenMeteo(target);
+	return cachedPublicJson(`weather-air:${latKey}:${lonKey}`, 600, ctx, () => proxyOpenMeteo(target));
 }
 
 export function weatherCoords(latRaw: string, lonRaw: string): { lat: number; lon: number } | null {
@@ -697,6 +778,8 @@ async function proxyOpenMeteo(target: string): Promise<Response> {
 }
 
 function apiAllowed(request: Request): boolean {
+	const fetchSite = (request.headers.get('Sec-Fetch-Site') || '').trim().toLowerCase();
+	if (fetchSite === 'cross-site') return false;
 	const origin = request.headers.get('Origin');
 	if (!origin) return true;
 	try {
@@ -718,6 +801,7 @@ const PWA_CSP = [
 	"manifest-src 'self'",
 	"object-src 'none'",
 	"base-uri 'self'",
+	"form-action 'self'",
 	"frame-ancestors 'none'",
 ].join('; ');
 

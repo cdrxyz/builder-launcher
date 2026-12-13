@@ -1099,7 +1099,7 @@ ApplicationWindow {
                                             ? Text.MarkdownText
                                             : Text.PlainText
                                         linkColor: win.skin.accent
-                                        onLinkActivated: link => Qt.openUrlExternally(link)
+                                        onLinkActivated: link => backend.openExternalUrl(link)
                                         color: win.skin.fg
                                         font.family: win.skin.fontFamily
                                         font.strikeout: taskRow.phase === "hold" || taskRow.phase === "leave"

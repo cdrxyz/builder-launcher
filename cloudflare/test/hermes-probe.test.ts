@@ -52,10 +52,10 @@ test('hermes probe requires authentication when DB is configured', async () => {
 		new Request('https://builder.cdr.xyz/api/auth/signup', {
 			method: 'POST',
 			headers: { 'content-type': 'application/json' },
-			body: JSON.stringify({ email: 'builder@example.com', password: 'longenoughpassword', code: 'timetobuild' }),
+			body: JSON.stringify({ email: 'builder@example.com', password: 'longenoughpassword', code: 'test-invite' }),
 		}),
 		new URL('https://builder.cdr.xyz/api/auth/signup'),
-		{ DB: env.DB },
+		{ DB: env.DB, SIGNUP_CODE: 'test-invite' },
 	);
 	assert.equal(signup?.status, 200);
 	const session = (await signup!.json()) as { token: string };

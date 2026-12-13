@@ -3,6 +3,7 @@
 #include <QCoreApplication>
 #include <QNetworkReply>
 #include <QTimer>
+#include <algorithm>
 #include <memory>
 
 namespace {
@@ -85,6 +86,12 @@ void Http::dispatch(quint64 requestId, const QString &method, const QUrl &url, c
                     const QString &userAgent, const HeaderList &extraHeaders, bool bufferChunks, int redirectsLeft) {
     if (m_destroying)
         return;
+    const QString initialScheme = url.scheme().toLower();
+    if (!url.isValid() || (initialScheme != QLatin1String("http") && initialScheme != QLatin1String("https"))) {
+        if (done)
+            done(0, QString(), QByteArray(), QStringLiteral("URL scheme not allowed"));
+        return;
+    }
     QNetworkRequest request(url);
     request.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::ManualRedirectPolicy);
     request.setHeader(QNetworkRequest::UserAgentHeader,
@@ -179,6 +186,18 @@ void Http::dispatch(quint64 requestId, const QString &method, const QUrl &url, c
                              const QString scheme = nextUrl.scheme().toLower();
                              if (nextUrl.isValid() &&
                                  (scheme == QLatin1String("http") || scheme == QLatin1String("https"))) {
+                                 const bool downgrade =
+                                     url.scheme().compare(QLatin1String("https"), Qt::CaseInsensitive) == 0 &&
+                                     scheme == QLatin1String("http");
+                                 const bool hasCreds = !token.isEmpty() ||
+                                     std::any_of(extraHeaders.cbegin(), extraHeaders.cend(),
+                                                 [](const auto &h) { return isSensitiveHeader(h.first); });
+                                 if (downgrade && hasCreds) {
+                                     reply->deleteLater();
+                                     if (done)
+                                         done(0, QString(), QByteArray(), QStringLiteral("Blocked HTTPS to HTTP redirect"));
+                                     return;
+                                 }
                                  const bool keepCreds = sameOrigin(url, nextUrl);
                                  QString nextToken = keepCreds ? token : QString();
                                  HeaderList nextHeaders;

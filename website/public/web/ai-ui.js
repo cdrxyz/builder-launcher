@@ -314,7 +314,7 @@ export function buildChatScreen({
 		link.className = 'ghost hermes-handoff';
 		link.href = hermesHref;
 		link.target = '_blank';
-		link.rel = 'noopener';
+		link.rel = 'noopener noreferrer';
 		link.textContent = 'Open in Hermes';
 		bar.append(link);
 		wrap.append(bar);

@@ -63,6 +63,13 @@ object VideoProofWeb {
                 settings.javaScriptEnabled = true
                 settings.domStorageEnabled = true
                 settings.allowFileAccess = false
+                settings.allowContentAccess = false
+                webViewClient = object : android.webkit.WebViewClient() {
+                    override fun shouldOverrideUrlLoading(
+                        view: WebView?,
+                        request: android.webkit.WebResourceRequest?,
+                    ): Boolean = true
+                }
             }
             val session = Session(web, snapshot)
             val bridge = object {
@@ -164,8 +171,11 @@ object VideoProofWeb {
             when (ch) {
                 '\\' -> append("\\\\")
                 '"' -> append("\\\"")
+                '<' -> append("\\u003c")
                 '\n' -> append("\\n")
                 '\r' -> append("\\r")
+                '\u2028' -> append("\\u2028")
+                '\u2029' -> append("\\u2029")
                 else -> append(ch)
             }
         }

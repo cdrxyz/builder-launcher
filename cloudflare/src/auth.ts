@@ -8,7 +8,7 @@ import {
 	sha256Hex,
 	verifyPassword,
 } from './crypto.ts';
-import { jsonError } from './safe.ts';
+import { jsonError, readBoundedJson } from './safe.ts';
 
 export type AuthEnv = { DB: D1Database; SIGNUP_CODE?: string };
 
@@ -46,24 +46,32 @@ function signupClosed(): Response {
 	return jsonError('Join the waitlist.', 403);
 }
 
-export const SIGNUP_CODE = 'timetobuild';
+function constantTimeEqualString(a: string, b: string): boolean {
+	const enc = new TextEncoder();
+	const ba = enc.encode(a);
+	const bb = enc.encode(b);
+	const len = Math.max(ba.length, bb.length);
+	let diff = ba.length ^ bb.length;
+	for (let i = 0; i < len; i++) {
+		diff |= (ba[i] ?? 0) ^ (bb[i] ?? 0);
+	}
+	return diff === 0;
+}
 
-export function signupCodeOpens(code: string, expected: string | undefined = SIGNUP_CODE): boolean {
-	const rawExpected = expected === undefined ? SIGNUP_CODE : expected;
-	const want = String(rawExpected).trim().toLowerCase();
+export function signupCodeOpens(code: string, expected: string | undefined): boolean {
+	const want = String(expected || '').trim().toLowerCase();
 	if (!want) return false;
-	return String(code || '').trim().toLowerCase() === want;
+	const got = String(code || '').trim().toLowerCase();
+	if (!got) return false;
+	return constantTimeEqualString(got, want);
 }
 
 async function signup(request: Request, env: AuthEnv): Promise<Response> {
 	const limited = await rateLimit(env.DB, `signup:${clientIp(request)}`, 10, 60 * 60);
 	if (limited) return limited;
-	let raw: Record<string, unknown>;
-	try {
-		raw = (await request.json()) as Record<string, unknown>;
-	} catch {
-		return jsonError('JSON body required');
-	}
+	const parsed = await readBoundedJson<Record<string, unknown>>(request, 16_384);
+	if (!parsed.ok) return jsonError(parsed.status === 413 ? 'Request too large' : 'JSON body required', parsed.status);
+	const raw = parsed.value;
 	if (!signupCodeOpens(String(raw.code || ''), env.SIGNUP_CODE)) return signupClosed();
 	const email = normalizeEmail(String(raw.email || ''));
 	const password = String(raw.password || '');
@@ -88,7 +96,9 @@ async function signup(request: Request, env: AuthEnv): Promise<Response> {
 async function joinWaitlist(request: Request, env: AuthEnv): Promise<Response> {
 	const limited = await rateLimit(env.DB, `waitlist:${clientIp(request)}`, 10, 60 * 60);
 	if (limited) return limited;
-	const body = (await request.json().catch(() => null)) as { email?: string } | null;
+	const parsed = await readBoundedJson<{ email?: string }>(request, 4_096);
+	if (!parsed.ok && parsed.status === 413) return jsonError('Request too large', 413);
+	const body = parsed.ok ? parsed.value : null;
 	const email = normalizeEmail(String(body?.email || ''));
 	if (!isValidEmail(email)) return jsonError('Enter an email address.');
 	await env.DB.prepare('INSERT INTO waitlist (email) VALUES (?) ON CONFLICT(email) DO NOTHING').bind(email).run();
@@ -116,12 +126,15 @@ async function login(request: Request, env: AuthEnv): Promise<Response> {
 }
 
 async function logout(request: Request, env: AuthEnv): Promise<Response> {
+	const limited = await rateLimit(env.DB, `logout:${clientIp(request) || 'anon'}`, 30, 15 * 60);
+	if (limited) return limited;
 	const token = sessionToken(request);
 	if (token) {
 		const hash = await sha256Hex(token);
 		await env.DB.prepare('DELETE FROM sessions WHERE token_hash = ?').bind(hash).run();
 	}
-	const raw = await request.json().catch(() => null) as { refreshToken?: string } | null;
+	const parsed = await readBoundedJson<{ refreshToken?: string }>(request, 16_384);
+	const raw = parsed.ok ? parsed.value : null;
 	const refreshToken = String(raw?.refreshToken || '');
 	if (refreshToken) {
 		const hash = await sha256Hex(refreshToken);
@@ -135,7 +148,9 @@ async function logout(request: Request, env: AuthEnv): Promise<Response> {
 async function refresh(request: Request, env: AuthEnv): Promise<Response> {
 	const limited = await rateLimit(env.DB, `refresh:${clientIp(request)}`, 30, 15 * 60);
 	if (limited) return limited;
-	const raw = await request.json().catch(() => null) as { refreshToken?: string } | null;
+	const parsed = await readBoundedJson<{ refreshToken?: string }>(request, 16_384);
+	if (!parsed.ok && parsed.status === 413) return jsonError('Request too large', 413);
+	const raw = parsed.ok ? parsed.value : null;
 	const refreshToken = String(raw?.refreshToken || '');
 	if (!refreshToken) return jsonError('Not signed in', 401);
 	const hash = await sha256Hex(refreshToken);
@@ -186,6 +201,8 @@ async function pruneExpiredTokens(db: D1Database): Promise<void> {
 async function me(request: Request, env: AuthEnv): Promise<Response> {
 	const user = await currentUser(request, env);
 	if (!user) return jsonError('Not signed in', 401);
+	const limited = await rateLimit(env.DB, `auth-me:${user.id}`, 120, 60 * 60);
+	if (limited) return limited;
 	return jsonOk({ ok: true, email: user.email });
 }
 
@@ -216,12 +233,9 @@ async function issueAccess(
 }
 
 async function readAuthBody(request: Request): Promise<{ email: string; password: string } | Response> {
-	let raw: Record<string, unknown>;
-	try {
-		raw = (await request.json()) as Record<string, unknown>;
-	} catch {
-		return jsonError('JSON body required');
-	}
+	const parsed = await readBoundedJson<Record<string, unknown>>(request, 16_384);
+	if (!parsed.ok) return jsonError(parsed.status === 413 ? 'Request too large' : 'JSON body required', parsed.status);
+	const raw = parsed.value;
 	const email = normalizeEmail(String(raw.email || ''));
 	const password = String(raw.password || '');
 	if (!isValidEmail(email)) return jsonError('Enter a valid email');
@@ -267,6 +281,18 @@ function parseSqliteUtcMs(value: string | null | undefined): number {
 	return Date.parse(raw);
 }
 
+const MAX_COOLDOWN_ENTRIES = 5_000;
+const rateLimitCooldowns = new WeakMap<D1Database, Map<string, { resetAtMs: number; message: string }>>();
+
+function cooldownMapFor(db: D1Database): Map<string, { resetAtMs: number; message: string }> {
+	let map = rateLimitCooldowns.get(db);
+	if (!map) {
+		map = new Map();
+		rateLimitCooldowns.set(db, map);
+	}
+	return map;
+}
+
 export async function rateLimit(
 	db: D1Database,
 	key: string,
@@ -275,6 +301,16 @@ export async function rateLimit(
 	message = DEFAULT_RATE_LIMIT_MESSAGE,
 ): Promise<Response | null> {
 	const winSec = Math.max(1, Math.floor(windowSec));
+	const now = Date.now();
+	const cooldowns = cooldownMapFor(db);
+	const cached = cooldowns.get(key);
+	if (cached) {
+		if (cached.resetAtMs > now) {
+			const retryAfter = Math.max(1, Math.min(winSec, Math.ceil((cached.resetAtMs - now) / 1000)));
+			return jsonError(message || cached.message || DEFAULT_RATE_LIMIT_MESSAGE, 429, { 'retry-after': String(retryAfter) });
+		}
+		cooldowns.delete(key);
+	}
 	const cutoff = `-${winSec} seconds`;
 	const row = await db
 		.prepare(
@@ -289,9 +325,11 @@ export async function rateLimit(
 	if (row && row.count > max) {
 		const startMs = parseSqliteUtcMs(row.window_start);
 		const leftSec = Number.isFinite(startMs)
-			? Math.ceil((startMs + winSec * 1000 - Date.now()) / 1000)
+			? Math.ceil((startMs + winSec * 1000 - now) / 1000)
 			: winSec;
 		const retryAfter = Math.max(1, Math.min(winSec, leftSec));
+		if (cooldowns.size >= MAX_COOLDOWN_ENTRIES) cooldowns.clear();
+		cooldowns.set(key, { resetAtMs: now + retryAfter * 1000, message: message || DEFAULT_RATE_LIMIT_MESSAGE });
 		return jsonError(message || DEFAULT_RATE_LIMIT_MESSAGE, 429, { 'retry-after': String(retryAfter) });
 	}
 	return null;
@@ -314,5 +352,8 @@ export async function writeAudit(
 }
 
 export function clientIp(request: Request): string {
-	return request.headers.get('CF-Connecting-IP') || request.headers.get('X-Forwarded-For') || '';
+	const cf = (request.headers.get('CF-Connecting-IP') || '').trim();
+	if (cf) return cf.slice(0, 64);
+	const xff = (request.headers.get('X-Forwarded-For') || '').split(',')[0].trim();
+	return xff.slice(0, 64);
 }

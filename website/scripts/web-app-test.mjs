@@ -1039,7 +1039,7 @@ test('command dock keeps extra bottom space on iPhone standalone PWA', async () 
 		css,
 		/@media \(display-mode: standalone\) \{\s*\.command-dock \{\s*padding-bottom:\s*max\(3\.5rem, calc\(2\.25rem \+ env\(safe-area-inset-bottom, 0px\)\)\)/s,
 	);
-	assert.match(sw, /builder-launcher-web-v82/);
+	assert.match(sw, /builder-launcher-web-v83/);
 	assert.doesNotMatch(sw, /\/api\/articles\/live/);
 	assert.doesNotMatch(sw, /liveStreams/);
 });
@@ -1056,9 +1056,9 @@ test('chat imports chatDisplay and never wedges the composer', async () => {
 	assert.match(askAi, /finally \{[\s\S]*?state\.asking = false;/);
 });
 
-test('the web app fetches an article from /api/articles', async () => {
+test('the web app fetches an article from /api/articles with auth', async () => {
 	const js = await readFile(new URL('../public/web/app.js', import.meta.url), 'utf8');
-	assert.match(js, /fetch\(`\/api\/articles\?url=/);
+	assert.match(js, /apiFetch\(`\/api\/articles\?url=/);
 	assert.doesNotMatch(js, /\/api\/read/);
 	assert.match(js, /\/api\/articles\/audio/);
 	assert.doesNotMatch(js, /function ensureSpeech/);
@@ -2078,7 +2078,7 @@ test('article re-process re-fetches the URL, heals the text, and regenerates cha
 	const css = await readFile(new URL('../public/web/app.css', import.meta.url), 'utf8');
 	assert.match(js, /async function reprocessArticle\(/);
 	const body = js.slice(js.indexOf('async function reprocessArticle('), js.indexOf('function fillAudioState('));
-	assert.match(body, /fetch\(`\/api\/articles\?url=\$\{encodeURIComponent\(article\.url\)\}`\)/);
+	assert.match(body, /apiFetch\(`\/api\/articles\?url=\$\{encodeURIComponent\(article\.url\)\}`/);
 	assert.match(body, /refreshArticle\(prev,/);
 	assert.match(body, /addArticle\(bag\.articles, merged, now\)/);
 	assert.match(body, /deletedIdsAfterAdd\(bag\.deletedIds, article\.id, droppedIds\)/);
@@ -2750,4 +2750,32 @@ test('Hermes model catalog parsing, provider grouping, search filtering, and str
 	assert.match(aiUi, /buildHermesActivity/);
 	assert.match(aiUi, /hermes-approval-card/);
 	assert.match(aiUi, /hermes-clarify-card/);
+});
+
+test('security hardening: ReDoS-safe HTML stripping, markdown placeholders, and sign-out cleanup', async () => {
+	const { extractArticle } = await import('../public/web/reads.js');
+	const { stripHtml } = await import('../public/web/ai.js');
+	const { renderMarkdown } = await import('../public/web/markdown.js');
+
+	// Pathological unclosed <script> tags must finish quickly in linear time (no O(N^2) ReDoS).
+	const evilHtml = '<p>Start of a real article with enough words to be extracted cleanly.</p>' + '<script>'.repeat(15_000);
+	const t0 = Date.now();
+	const art = extractArticle(evilHtml, 'https://example.com/post');
+	const stripped = stripHtml(evilHtml);
+	const elapsedMs = Date.now() - t0;
+	assert.ok(elapsedMs < 1_000, `HTML stripping took too long: ${elapsedMs}ms`);
+	assert.ok(art && art.text.includes('Start of a real article'));
+	assert.ok(stripped.includes('Start of a real article'));
+
+	// Adjacent code spans around literal L0 must not collide with link placeholders.
+	const rendered = renderMarkdown('`a`L0`b` and [site](https://example.com)');
+	assert.match(rendered, /<code>a<\/code>L0<code>b<\/code>/);
+	assert.match(rendered, /href="https:\/\/example\.com"/);
+
+	// app.js imports chatDisplay & playPauseSvg and clears INCLUDE_AI_KEY on sign-out.
+	const app = await readFile(new URL('../public/web/app.js', import.meta.url), 'utf8');
+	assert.match(app, /\bchatDisplay,/);
+	assert.match(app, /\bplayPauseSvg,/);
+	assert.match(app, /localStorage\.removeItem\(INCLUDE_AI_KEY\)/);
+	assert.match(app, /allowRefresh:\s*false/);
 });

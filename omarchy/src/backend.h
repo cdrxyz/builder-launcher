@@ -323,6 +323,7 @@ public:
     Q_INVOKABLE void signUp(const QString &email, const QString &password, const QString &code);
     Q_INVOKABLE void joinWaitlist(const QString &email);
     Q_INVOKABLE void signOut();
+    Q_INVOKABLE bool openExternalUrl(const QString &url);
     Q_INVOKABLE void setIncludeAi(bool on);
     Q_INVOKABLE void setAutoSyncMode(const QString &mode);
     Q_INVOKABLE void saveApiKey(const QString &key);

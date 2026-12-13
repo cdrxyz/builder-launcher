@@ -1,4 +1,4 @@
-import { applyPasswordManagerAttrs, canSubmitSignupCode } from './account.js';
+import { apiFetch, applyPasswordManagerAttrs, canSubmitSignupCode } from './account.js';
 import {
 	WEB_PROVIDERS,
 	accessLabel,
@@ -28,25 +28,33 @@ import {
 import { videoResolverQuery } from './video-ui.js';
 import { sponsorBlockEnabled } from './videos.js';
 
-export async function probeHermesAccess({ webUrl = '', apiBase = '', apiKey = '', token = '', fetchFn = fetch } = {}) {
+export async function probeHermesAccess({ webUrl = '', apiBase = '', apiKey = '', token = '', fetchFn = null } = {}) {
 	const cleanWeb = String(webUrl || '').trim();
 	const cleanApi = String(apiBase || '').trim();
 	if (!cleanWeb && !cleanApi) {
 		return { ok: false, status: 0, mode: 'none', message: 'Enter a Hermes Web UI or API URL first.' };
 	}
 	const headers = { 'content-type': 'application/json', accept: 'application/json' };
-	if (token) headers.authorization = `Bearer ${token}`;
+	const payload = JSON.stringify({
+		webUrl: cleanWeb,
+		apiBase: cleanApi,
+		apiKey: String(apiKey || '').trim(),
+	});
 	try {
-		const res = await fetchFn('/api/ai/hermes/probe', {
-			method: 'POST',
-			credentials: 'same-origin',
-			headers,
-			body: JSON.stringify({
-				webUrl: cleanWeb,
-				apiBase: cleanApi,
-				apiKey: String(apiKey || '').trim(),
-			}),
-		});
+		const res = fetchFn
+			? await fetchFn('/api/ai/hermes/probe', {
+					method: 'POST',
+					credentials: 'same-origin',
+					headers: token ? { ...headers, authorization: `Bearer ${token}` } : headers,
+					body: payload,
+				})
+			: await apiFetch('/api/ai/hermes/probe', {
+					method: 'POST',
+					headers,
+					token,
+					body: payload,
+					timeout: 20_000,
+				});
 		const data = await res.json().catch(() => ({}));
 		if (res.status === 401) {
 			return {

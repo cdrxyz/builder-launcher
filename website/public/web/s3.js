@@ -25,7 +25,7 @@ export function credentialsReady(endpoint, bucket, accessKey, secretKey) {
 			bucket &&
 			accessKey &&
 			secretKey &&
-			(endpoint.startsWith('https://') || endpoint.startsWith('http://')),
+			endpoint.startsWith('https://'),
 	);
 }
 

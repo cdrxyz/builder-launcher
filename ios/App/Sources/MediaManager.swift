@@ -306,14 +306,23 @@ final class MediaManager: NSObject, ObservableObject {
         MPNowPlayingInfoCenter.default().nowPlayingInfo = cachedNowPlayingInfo
     }
 
+    private func isSafeRemoteMediaUrl(_ url: URL) -> Bool {
+        guard let scheme = url.scheme?.lowercased(), scheme == "https" || scheme == "http" else { return false }
+        guard let host = url.host, !host.isEmpty else { return false }
+        return !HermesCore.isLocalOrLanUrl(url.absoluteString)
+    }
+
     private func loadArtworkIfNeeded(_ urlStr: String) {
         let trimmed = urlStr.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty, trimmed != loadedArtworkUrl, let url = URL(string: trimmed) else {
+        guard !trimmed.isEmpty, trimmed != loadedArtworkUrl, let url = URL(string: trimmed), isSafeRemoteMediaUrl(url) else {
             return
         }
         loadedArtworkUrl = trimmed
         Task { [weak self] in
-            guard let (data, _) = try? await URLSession.shared.data(from: url),
+            guard let (data, resp) = try? await URLSession.shared.data(from: url),
+                  let http = resp as? HTTPURLResponse,
+                  (200..<300).contains(http.statusCode),
+                  data.count <= 5_000_000,
                   let image = UIImage(data: data)
             else { return }
             await MainActor.run { [weak self] in
@@ -838,10 +847,14 @@ final class MediaManager: NSObject, ObservableObject {
         }
     }
 
-    private func articleAudioCacheUrl(articleId: String, voice: String, hash: String, index: Int) -> URL {
+    private func articleAudioCacheUrl(articleId: String, voice: String, hash: String, index: Int) -> URL? {
+        guard ArticleAudioCore.isArticleId(articleId), index >= 0, index <= 80 else { return nil }
+        let safeVoice = ArticleAudioCore.normalizeArticleVoice(voice)
         let caches = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
-        return caches.appendingPathComponent("article-audio", isDirectory: true)
-            .appendingPathComponent("\(articleId)-\(voice)-\(hash)-\(index).mp3")
+        let baseDir = caches.appendingPathComponent("article-audio", isDirectory: true).standardizedFileURL
+        let candidate = baseDir.appendingPathComponent("\(articleId)-\(safeVoice)-\(hash)-\(index).mp3").standardizedFileURL
+        guard candidate.path.hasPrefix(baseDir.path + "/") else { return nil }
+        return candidate
     }
 
     private func prepareAndPlayArticlePiece(index: Int, offsetMs: Int64) async {
@@ -850,12 +863,16 @@ final class MediaManager: NSObject, ObservableObject {
         errorMessage = ""
         articlePieceIndex = index
 
-        let cacheUrl = articleAudioCacheUrl(
+        guard let cacheUrl = articleAudioCacheUrl(
             articleId: activeArticleId,
             voice: activeArticleVoice,
             hash: articleHash,
             index: index
-        )
+        ) else {
+            isLoading = false
+            errorMessage = "Invalid article identifier."
+            return
+        }
 
         if !FileManager.default.fileExists(atPath: cacheUrl.path) {
             do {
@@ -915,7 +932,7 @@ final class MediaManager: NSObject, ObservableObject {
         splitAudioPlayer.pause()
         if pipBridge.isPiPActive { pipBridge.stopPiP() }
 
-        guard let url = URL(string: episode.audioUrl) else {
+        guard let url = URL(string: episode.audioUrl), isSafeRemoteMediaUrl(url) else {
             errorMessage = "Invalid episode audio URL."
             return
         }

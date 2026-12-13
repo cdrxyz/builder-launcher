@@ -34,7 +34,16 @@ object VideoProofs {
         val globalName = field(blob, "globalName") ?: return null
         val url = if (interpreter.startsWith("//")) "https:$interpreter" else interpreter
         if (visitor.isBlank() || program.isBlank() || globalName.isBlank() || url.isBlank()) return null
+        if (!isAllowedInterpreterUrl(url)) return null
         return VideoChallenge(visitor, version, url, program, globalName)
+    }
+
+    internal fun isAllowedInterpreterUrl(raw: String): Boolean {
+        val uri = runCatching { java.net.URI(raw.trim()) }.getOrNull() ?: return false
+        if (!uri.scheme.equals("https", ignoreCase = true)) return false
+        if (!uri.userInfo.isNullOrEmpty()) return false
+        val host = uri.host?.lowercase()?.trimEnd('.') ?: return false
+        return host == "www.google.com" || host == "www.gstatic.com" || host == "www.youtube.com" || host.endsWith(".gstatic.com")
     }
 
     fun webPlayerBody(id: String, proof: VideoProof): String =
