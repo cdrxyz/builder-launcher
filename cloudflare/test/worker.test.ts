@@ -543,3 +543,73 @@ test('articles try site strategies and AMP copies before archives', async () => 
 		globalThis.fetch = origFetch;
 	}
 });
+
+test('POST /api/articles/extract classifies client-fetched HTML with the shared extractor', async () => {
+	const env = { ASSETS: { fetch: async () => new Response('ok') } };
+	const ctx = { waitUntil() {} } as unknown as ExecutionContext;
+	const post = (body: unknown) =>
+		worker.fetch(
+			new Request('https://builder.cdr.xyz/api/articles/extract', {
+				method: 'POST',
+				headers: { 'content-type': 'application/json' },
+				body: JSON.stringify(body),
+			}),
+			env,
+			ctx,
+		);
+	const full =
+		'<!doctype html><html><head><meta property="og:title" content="Full Story">' +
+		'<meta property="og:site_name" content="Example News">' +
+		'<link rel="amphtml" href="/amp/story"></head><body><article><p>' +
+		'The full body of the story. '.repeat(40) +
+		'</p></article></body></html>';
+	let res = await post({ url: 'https://example.com/story', html: full });
+	assert.equal(res.status, 200);
+	let body = (await res.json()) as Record<string, unknown>;
+	assert.equal(body.title, 'Full Story');
+	assert.equal(body.publication, 'Example News');
+	assert.match(String(body.text), /The full body of the story/);
+	assert.equal(body.blocked, false);
+	assert.equal(body.paywalled, false);
+	assert.equal(body.ampUrl, 'https://example.com/amp/story');
+
+	// A long sales pitch is flagged paywalled so the client tries the next strategy.
+	const teaser =
+		'<!doctype html><html><head><meta property="og:title" content="Full Story"></head><body><article><p>' +
+		'Subscribe to unlock this article. Then cancel anytime. '.repeat(60) +
+		'</p></article></body></html>';
+	res = await post({ url: 'https://example.com/story', html: teaser });
+	body = (await res.json()) as Record<string, unknown>;
+	assert.equal(body.paywalled, true);
+	assert.equal(body.blocked, false);
+
+	// A bot challenge is flagged blocked.
+	const challenge =
+		'<!doctype html><html><head><title>Client Challenge</title></head><body><article><p>' +
+		'A required part of this site couldn’t load. Please check your connection, disable any ad blockers.' +
+		'</p></article></body></html>';
+	res = await post({ url: 'https://example.com/story', html: challenge });
+	body = (await res.json()) as Record<string, unknown>;
+	assert.equal(body.blocked, true);
+
+	// JSON-LD island recovers full text from a teaser DOM.
+	const ldBody = 'The complete island body. '.repeat(120);
+	const ld =
+		'<!doctype html><html><head><script type="application/ld+json">' +
+		JSON.stringify({ '@type': 'NewsArticle', headline: 'Island', articleBody: ldBody }) +
+		'</script></head><body><article><p>Subscribe to continue reading. A short teaser.</p></article></body></html>';
+	res = await post({ url: 'https://example.com/story', html: ld });
+	body = (await res.json()) as Record<string, unknown>;
+	assert.equal(body.paywalled, false);
+	assert.match(String(body.text), /The complete island body/);
+
+	// Validation.
+	res = await post({ url: 'https://example.com/story' });
+	assert.equal(res.status, 400);
+	res = await post({ url: 'ftp://example.com/x', html: full });
+	assert.equal(res.status, 400);
+	res = await post({ url: 'https://example.com/story', html: '<html><body><p>tiny</p></body></html>' });
+	assert.equal(res.status, 200);
+	body = (await res.json()) as Record<string, unknown>;
+	assert.equal(body.text, '');
+});

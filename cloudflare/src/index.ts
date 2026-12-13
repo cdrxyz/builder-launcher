@@ -138,6 +138,9 @@ async function handleApi(request: Request, url: URL, env: Env, ctx: ExecutionCon
 			if (limited) return limited;
 			return fetchArticle(url.searchParams.get('url') || '');
 		}
+		if (url.pathname === '/api/articles/extract' && request.method === 'POST') {
+			return extractClientArticle(request, env);
+		}
 		const videos = await handleVideos(request, url, { DB: env.DB, VAULT: env.VAULT, STREAM_SECRET: env.STREAM_SECRET });
 		if (videos) return videos;
 		if (url.pathname === '/api/articles/audio') {
@@ -462,6 +465,50 @@ async function waybackAttempts(start: string): Promise<ArticleAttempt[]> {
 	const lookup = waybackLookupUrl(start);
 	if (lookup) out.push({ url: lookup, ua: USER_AGENT, archive: true });
 	return out.slice(0, 4);
+}
+
+// Native clients (iOS, Omarchy desk) fetch article HTML from their own
+// residential IP using the BPC-style strategy ladder, then POST it here for
+// extraction. This reuses the one shared extractor and returns the same
+// block/paywall classification the server ladder uses, so the client can
+// decide whether to try the next strategy. Archives stay server-side.
+async function extractClientArticle(request: Request, env: Env): Promise<Response> {
+	const limited = await publicIpLimit(request, env, 'articles', 30, 60);
+	if (limited) return limited;
+	const rawBytes = await readBoundedBytes(request, MAX_PROXY_JSON_BYTES);
+	if (!rawBytes) return jsonError('Request too large', 413);
+	let body: Record<string, unknown>;
+	try {
+		body = JSON.parse(new TextDecoder().decode(rawBytes)) as Record<string, unknown>;
+	} catch {
+		return jsonError('Expected JSON body', 400);
+	}
+	const pageUrl = fetchUrl(String(body.url || ''));
+	if (!pageUrl) return jsonError('Article URL must be http or https on a public host');
+	const html = String(body.html || '');
+	if (!html) return jsonError('Missing html', 400);
+	const amp = ampUrl(html, pageUrl);
+	const article = extractArticle(html, pageUrl);
+	if (!article) {
+		return Response.json(
+			{ url: pageUrl, title: '', publication: '', text: '', blocked: false, paywalled: false, ampUrl: amp },
+			{ headers: { 'cache-control': 'no-store' } },
+		);
+	}
+	const blocked = looksBlocked(html, article.text, article.title);
+	const paywalled = Boolean(article.paywalled) || looksPaywalled(html, article.text);
+	return Response.json(
+		{
+			url: pageUrl,
+			title: article.title,
+			publication: article.publication,
+			text: article.text,
+			blocked,
+			paywalled,
+			ampUrl: amp,
+		},
+		{ headers: { 'cache-control': 'no-store' } },
+	);
 }
 
 async function fetchArticle(raw: string): Promise<Response> {

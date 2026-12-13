@@ -1585,6 +1585,116 @@ QString articleIdForUrl(const QString &raw) {
     return QStringLiteral("r") + QString::number(hash, 16).rightJustified(16, QLatin1Char('0'));
 }
 
+QString articleAppUserAgent() {
+    return QStringLiteral("Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 BuilderLauncher");
+}
+QString articleGooglebotUserAgent() {
+    return QStringLiteral("Mozilla/5.0 (compatible; Googlebot/2.1; +http://www.google.com/bot.html)");
+}
+QString articleBingbotUserAgent() {
+    return QStringLiteral("Mozilla/5.0 (compatible; bingbot/2.0; +http://www.bing.com/bingbot.htm)");
+}
+QString articleSocialCrawlerUserAgent() {
+    return QStringLiteral("facebookexternalhit/1.1 (+http://www.facebook.com/externalhit_uatext.php)");
+}
+
+namespace {
+struct ArticleRuleGroup {
+    QString ua;
+    QString referer;
+    QStringList hosts;
+};
+const QList<ArticleRuleGroup> &articleRuleGroups() {
+    static const QList<ArticleRuleGroup> groups = {
+        {QString(), QStringLiteral("https://www.facebook.com/"),
+         {QStringLiteral("fd.nl"), QStringLiteral("intrafish.com"), QStringLiteral("law.com"),
+          QStringLiteral("rechargenews.com"), QStringLiteral("sloanreview.mit.edu"),
+          QStringLiteral("tradewindsnews.com"), QStringLiteral("upstreamonline.com")}},
+        {QString(), QStringLiteral("https://www.google.com/"),
+         {QStringLiteral("investorschronicle.co.uk"), QStringLiteral("lecho.be"), QStringLiteral("statista.com"),
+          QStringLiteral("the-tls.co.uk"), QStringLiteral("tijd.be")}},
+        {QString(), QStringLiteral("https://t.co/"), {QStringLiteral("law360.com")}},
+        {articleBingbotUserAgent(), QString(),
+         {QStringLiteral("haaretz.co.il"), QStringLiteral("haaretz.com"), QStringLiteral("nzherald.co.nz"),
+          QStringLiteral("stratfor.com"), QStringLiteral("themarker.com")}},
+        {articleGooglebotUserAgent(), QString(),
+         {QStringLiteral("aamulehti.fi"), QStringLiteral("abc.es"), QStringLiteral("abendblatt.de"),
+          QStringLiteral("adelaidenow.com.au"), QStringLiteral("aftonbladet.se"), QStringLiteral("aisnenouvelle.fr"),
+          QStringLiteral("ara.cat"), QStringLiteral("arabalears.cat"), QStringLiteral("arvopaperi.fi"),
+          QStringLiteral("azcentral.com"), QStringLiteral("barrons.com"), QStringLiteral("berlingske.dk"),
+          QStringLiteral("blogfolha.uol.com.br"), QStringLiteral("bnn.de"), QStringLiteral("bonappetit.com"),
+          QStringLiteral("braunschweiger-zeitung.de"), QStringLiteral("cairnspost.com.au"), QStringLiteral("cincinnati.com"),
+          QStringLiteral("codesports.com.au"), QStringLiteral("courier-journal.com"), QStringLiteral("couriermail.com.au"),
+          QStringLiteral("courrier-picard.fr"), QStringLiteral("dailytelegraph.com.au"), QStringLiteral("dallasnews.com"),
+          QStringLiteral("detroitnews.com"), QStringLiteral("deutsche-wirtschafts-nachrichten.de"), QStringLiteral("df.cl"),
+          QStringLiteral("di.se"), QStringLiteral("dn.se"), QStringLiteral("economictimes.com"),
+          QStringLiteral("economictimes.indiatimes.com"), QStringLiteral("editorialedomani.it"), QStringLiteral("elmercurio.com"),
+          QStringLiteral("euobserver.com"), QStringLiteral("eurekareport.com.au"), QStringLiteral("fnlondon.com"),
+          QStringLiteral("folha.uol.com.br"), QStringLiteral("freep.com"), QStringLiteral("ft.com"),
+          QStringLiteral("geelongadvertiser.com.au"), QStringLiteral("goldcoastbulletin.com.au"), QStringLiteral("gq.com"),
+          QStringLiteral("handelsblatt.com"), QStringLiteral("heraldsun.com.au"), QStringLiteral("hilltimes.com"),
+          QStringLiteral("hs.fi"), QStringLiteral("iltalehti.fi"), QStringLiteral("indystar.com"),
+          QStringLiteral("intelligentinvestor.com.au"), QStringLiteral("jsonline.com"), QStringLiteral("kauppalehti.fi"),
+          QStringLiteral("lalibre.be"), QStringLiteral("lardennais.fr"), QStringLiteral("lavoixdunord.fr"),
+          QStringLiteral("lenouveleconomiste.fr"), QStringLiteral("leparisien.fr"), QStringLiteral("lesoir.be"),
+          QStringLiteral("lest-eclair.fr"), QStringLiteral("liberation-champagne.fr"), QStringLiteral("lunion.fr"),
+          QStringLiteral("mainichi.jp"), QStringLiteral("marmai.fi"), QStringLiteral("mediuutiset.fi"),
+          QStringLiteral("mikrobitti.fi"), QStringLiteral("morgenpost.de"), QStringLiteral("nationalreview.com"),
+          QStringLiteral("newleftreview.org"), QStringLiteral("newyorker.com"), QStringLiteral("nordeclair.fr"),
+          QStringLiteral("nordlittoral.fr"), QStringLiteral("northjersey.com"), QStringLiteral("nouvelobs.com"),
+          QStringLiteral("nrz.de"), QStringLiteral("ntnews.com.au"), QStringLiteral("nzz.ch"), QStringLiteral("otz.de"),
+          QStringLiteral("paris-normandie.fr"), QStringLiteral("piqd.de"), QStringLiteral("quora.com"),
+          QStringLiteral("rhein-zeitung.de"), QStringLiteral("rheinpfalz.de"), QStringLiteral("statesman.com"),
+          QStringLiteral("sudinfo.be"), QStringLiteral("talouselama.fi"), QStringLiteral("tekniikkatalous.fi"),
+          QStringLiteral("telerama.fr"), QStringLiteral("tennessean.com"), QStringLiteral("theaustralian.com.au"),
+          QStringLiteral("thechronicle.com.au"), QStringLiteral("thelawyersdaily.ca"), QStringLiteral("themarket.ch"),
+          QStringLiteral("themercury.com.au"), QStringLiteral("thetimes.co.uk"), QStringLiteral("thueringer-allgemeine.de"),
+          QStringLiteral("timesofindia.com"), QStringLiteral("timesofindia.indiatimes.com"), QStringLiteral("tivi.fi"),
+          QStringLiteral("tlz.de"), QStringLiteral("townsvillebulletin.com.au"), QStringLiteral("usatoday.com"),
+          QStringLiteral("usinenouvelle.com"), QStringLiteral("uusisuomi.fi"), QStringLiteral("vanityfair.com"),
+          QStringLiteral("vogue.com"), QStringLiteral("voguebusiness.com"), QStringLiteral("waz.de"),
+          QStringLiteral("weeklytimesnow.com.au"), QStringLiteral("westfalen-blatt.de"), QStringLiteral("wired.com"),
+          QStringLiteral("wn.de"), QStringLiteral("worldpoliticsreview.com"), QStringLiteral("wp.de"),
+          QStringLiteral("wr.de"), QStringLiteral("wsj.com"), QStringLiteral("wz.de"), QStringLiteral("zeit.de")}},
+    };
+    return groups;
+}
+} // namespace
+
+QList<ArticleSiteStrategy> articleSiteStrategies(const QString &pageUrl) {
+    const QString host = QUrl(pageUrl).host().toLower();
+    QList<ArticleSiteStrategy> out;
+    if (host.isEmpty())
+        return out;
+    for (const auto &group : articleRuleGroups()) {
+        for (const auto &h : group.hosts) {
+            if (host == h || host.endsWith(QStringLiteral(".") + h)) {
+                out.append({group.ua, group.referer});
+                break;
+            }
+        }
+    }
+    return out;
+}
+
+QList<ArticleFetchAttempt> articleFetchAttemptQueue(const QString &pageUrl) {
+    QList<ArticleFetchAttempt> queue;
+    queue.append({pageUrl, articleAppUserAgent(), QString()});
+    for (const auto &strategy : articleSiteStrategies(pageUrl))
+        queue.append({pageUrl, strategy.ua.isEmpty() ? articleAppUserAgent() : strategy.ua, strategy.referer});
+    queue.append({pageUrl, articleSocialCrawlerUserAgent(), QString()});
+    QSet<QString> seen;
+    QList<ArticleFetchAttempt> deduped;
+    for (const auto &attempt : queue) {
+        const QString key = attempt.url + QLatin1Char('|') + attempt.userAgent + QLatin1Char('|') + attempt.referer;
+        if (seen.contains(key))
+            continue;
+        seen.insert(key);
+        deduped.append(attempt);
+    }
+    return deduped;
+}
+
 QString savedVideoId(const QString &raw) {
     const QString id = youtubeIdOf(raw);
     return id.isEmpty() ? QString() : QStringLiteral("v") + id;

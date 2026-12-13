@@ -27,48 +27,123 @@ bool articleOauthValid(const QJsonObject &settings, qint64 now) {
 
 void Backend::saveArticle(const QString &url) {
     setStatus(tr("Reading the article…"));
-    api(QStringLiteral("GET"), QStringLiteral("/api/articles?url=") + QString::fromUtf8(QUrl::toPercentEncoding(url)), {}, true,
-        [this, url](QJsonObject body, QString error) {
-            if (!error.isEmpty()) {
-                setStatus(error);
-                return;
-            }
-            const QString id = articleIdForUrl(body.value(QStringLiteral("url")).toString(url));
-            if (id.isEmpty()) {
-                setStatus(tr("That link is not a public article."));
-                return;
-            }
-            auto reads = m_doc.value(QStringLiteral("reads")).toObject();
-            auto articles = reads.value(QStringLiteral("articles")).toArray();
-            QJsonArray kept;
-            for (const auto &value : articles)
-                if (value.toObject().value(QStringLiteral("id")).toString() != id)
-                    kept.append(value);
-            QJsonObject article;
-            article.insert(QStringLiteral("id"), id);
-            article.insert(QStringLiteral("url"), body.value(QStringLiteral("url")).toString(url));
-            article.insert(QStringLiteral("title"), body.value(QStringLiteral("title")).toString());
-            article.insert(QStringLiteral("publication"), body.value(QStringLiteral("publication")).toString());
-            article.insert(QStringLiteral("text"), body.value(QStringLiteral("text")).toString());
-            article.insert(QStringLiteral("addedAt"), double(QDateTime::currentMSecsSinceEpoch()));
-            kept.prepend(article);
-            QJsonArray deleted;
-            for (const auto &value : reads.value(QStringLiteral("deletedIds")).toArray())
-                if (value.toString() != id)
-                    deleted.append(value);
-            auto deletedAt = reads.value(QStringLiteral("deletedAt")).toObject();
-            deletedAt.remove(id);
-            reads.insert(QStringLiteral("articles"), kept);
-            reads.insert(QStringLiteral("deletedIds"), deleted);
-            reads.insert(QStringLiteral("deletedAt"), deletedAt);
-            auto next = m_doc;
-            next.insert(QStringLiteral("reads"), reads);
-            mutate(touchExported(next, QDateTime::currentMSecsSinceEpoch()));
-            m_detailId = id;
-            m_page = QStringLiteral("article");
-            rebuild();
-            probeArticleAudio(id, true);
-        });
+    // Native residential-IP ladder: fetch the page with BPC-style strategies,
+    // extract through the shared Worker extractor, keep the first clean full
+    // text. AMP copies join the queue. When every live attempt is blocked or
+    // paywalled, fall back to the server ladder, which adds the archives.
+    tryArticleAttempt(url, articleFetchAttemptQueue(url), 0, QJsonObject());
+}
+
+void Backend::tryArticleAttempt(const QString &url, const QList<ArticleFetchAttempt> &queue, int index,
+                                const QJsonObject &teaser) {
+    if (index >= queue.size() || index >= 8) {
+        if (!teaser.isEmpty()) {
+            commitFetchedArticle(teaser, url);
+            return;
+        }
+        api(QStringLiteral("GET"), QStringLiteral("/api/articles?url=") + QString::fromUtf8(QUrl::toPercentEncoding(url)), {},
+            true, [this, url](QJsonObject body, QString error) {
+                if (!error.isEmpty()) {
+                    setStatus(error);
+                    return;
+                }
+                commitFetchedArticle(body, url);
+            });
+        return;
+    }
+    const ArticleFetchAttempt attempt = queue.at(index);
+    Http::HeaderList headers;
+    if (!attempt.referer.isEmpty())
+        headers.append({QByteArrayLiteral("Referer"), attempt.referer.toUtf8()});
+    m_http.request(QStringLiteral("GET"), QUrl(attempt.url), {}, {}, QByteArrayLiteral("text/html,application/xhtml+xml"),
+                   20000, nullptr,
+                   [this, url, queue, index, attempt, teaser](int status, const QString &, const QByteArray &body,
+                                                             const QString &error) {
+                       if (!error.isEmpty() || status < 200 || status >= 300 || body.isEmpty()) {
+                           tryArticleAttempt(url, queue, index + 1, teaser);
+                           return;
+                       }
+                       QJsonObject req;
+                       req.insert(QStringLiteral("url"), attempt.url);
+                       req.insert(QStringLiteral("html"), QString::fromUtf8(body));
+                       api(QStringLiteral("POST"), QStringLiteral("/api/articles/extract"), req, true,
+                           [this, url, queue, index, attempt, teaser](QJsonObject ex, QString exError) {
+                               if (!exError.isEmpty()) {
+                                   tryArticleAttempt(url, queue, index + 1, teaser);
+                                   return;
+                               }
+                               QList<ArticleFetchAttempt> nextQueue = queue;
+                               const QString amp = ex.value(QStringLiteral("ampUrl")).toString();
+                               if (!amp.isEmpty()) {
+                                   bool found = false;
+                                   for (const auto &a : nextQueue)
+                                       if (a.url == amp) {
+                                           found = true;
+                                           break;
+                                       }
+                                   if (!found)
+                                       nextQueue.append({amp, articleAppUserAgent(), QString()});
+                               }
+                               if (ex.value(QStringLiteral("blocked")).toBool()) {
+                                   tryArticleAttempt(url, nextQueue, index + 1, teaser);
+                                   return;
+                               }
+                               const QString text = ex.value(QStringLiteral("text")).toString();
+                               if (text.trimmed().isEmpty()) {
+                                   tryArticleAttempt(url, nextQueue, index + 1, teaser);
+                                   return;
+                               }
+                               QJsonObject article;
+                               article.insert(QStringLiteral("url"), ex.value(QStringLiteral("url")).toString(attempt.url));
+                               article.insert(QStringLiteral("title"), ex.value(QStringLiteral("title")).toString());
+                               article.insert(QStringLiteral("publication"), ex.value(QStringLiteral("publication")).toString());
+                               article.insert(QStringLiteral("text"), text);
+                               if (!ex.value(QStringLiteral("paywalled")).toBool()) {
+                                   commitFetchedArticle(article, url);
+                                   return;
+                               }
+                               tryArticleAttempt(url, nextQueue, index + 1, teaser.isEmpty() ? article : teaser);
+                           });
+                   },
+                   attempt.userAgent, headers);
+}
+
+void Backend::commitFetchedArticle(const QJsonObject &body, const QString &url) {
+    const QString id = articleIdForUrl(body.value(QStringLiteral("url")).toString(url));
+    if (id.isEmpty()) {
+        setStatus(tr("That link is not a public article."));
+        return;
+    }
+    auto reads = m_doc.value(QStringLiteral("reads")).toObject();
+    auto articles = reads.value(QStringLiteral("articles")).toArray();
+    QJsonArray kept;
+    for (const auto &value : articles)
+        if (value.toObject().value(QStringLiteral("id")).toString() != id)
+            kept.append(value);
+    QJsonObject article;
+    article.insert(QStringLiteral("id"), id);
+    article.insert(QStringLiteral("url"), body.value(QStringLiteral("url")).toString(url));
+    article.insert(QStringLiteral("title"), body.value(QStringLiteral("title")).toString());
+    article.insert(QStringLiteral("publication"), body.value(QStringLiteral("publication")).toString());
+    article.insert(QStringLiteral("text"), body.value(QStringLiteral("text")).toString());
+    article.insert(QStringLiteral("addedAt"), double(QDateTime::currentMSecsSinceEpoch()));
+    kept.prepend(article);
+    QJsonArray deleted;
+    for (const auto &value : reads.value(QStringLiteral("deletedIds")).toArray())
+        if (value.toString() != id)
+            deleted.append(value);
+    auto deletedAt = reads.value(QStringLiteral("deletedAt")).toObject();
+    deletedAt.remove(id);
+    reads.insert(QStringLiteral("articles"), kept);
+    reads.insert(QStringLiteral("deletedIds"), deleted);
+    reads.insert(QStringLiteral("deletedAt"), deletedAt);
+    auto next = m_doc;
+    next.insert(QStringLiteral("reads"), reads);
+    mutate(touchExported(next, QDateTime::currentMSecsSinceEpoch()));
+    m_detailId = id;
+    m_page = QStringLiteral("article");
+    rebuild();
+    probeArticleAudio(id, true);
 }
 
 QString Backend::xaiFallbackBearer() const {

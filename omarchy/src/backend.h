@@ -535,6 +535,8 @@ private:
     void deleteOpenStock();
     void searchPodcast(const QString &query);
     void saveArticle(const QString &url);
+    void tryArticleAttempt(const QString &url, const QList<ArticleFetchAttempt> &queue, int index, const QJsonObject &teaser);
+    void commitFetchedArticle(const QJsonObject &body, const QString &url);
     void saveVideo(const QString &url);
     void saveVideoWithMeta(const QString &url, const QString &title, const QString &author, qint64 durationMs);
     void resolveVideo(const QString &id);

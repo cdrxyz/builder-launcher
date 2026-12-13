@@ -484,6 +484,91 @@ final class ApiClient {
     // MARK: - Articles & Article TTS
 
     func fetchArticle(url: String) async throws -> ArticleFetchResult {
+        // Native residential-IP ladder: fetch the page with BPC-style strategies
+        // (crawler UA / social referer), extract through the shared Worker
+        // extractor, and keep the first clean full text. AMP copies advertised by
+        // a fetched page join the queue. When every live attempt is blocked or
+        // paywalled, fall back to the server ladder, which adds the archives.
+        var queue = ArticleFetchCore.attemptQueue(for: url)
+        var teaser: ArticleFetchResult?
+        var tried = Set<String>()
+        var i = 0
+        while i < queue.count && i < 8 {
+            let attempt = queue[i]
+            i += 1
+            let key = "\(attempt.url)|\(attempt.userAgent)|\(attempt.referer)"
+            if tried.contains(key) { continue }
+            tried.insert(key)
+            guard let html = await fetchRawHtml(url: attempt.url, userAgent: attempt.userAgent, referer: attempt.referer),
+                  !html.isEmpty,
+                  let extracted = try? await extractClientHtml(url: attempt.url, html: html)
+            else { continue }
+            if let amp = extracted.ampUrl, !amp.isEmpty, !queue.contains(where: { $0.url == amp }) {
+                queue.append(ArticleFetchCore.FetchAttempt(url: amp, userAgent: ArticleFetchCore.appUserAgent))
+            }
+            if extracted.blocked { continue }
+            let text = extracted.text.trimmingCharacters(in: .whitespacesAndNewlines)
+            if text.isEmpty { continue }
+            let result = ArticleFetchResult(
+                url: extracted.url.isEmpty ? attempt.url : extracted.url,
+                title: extracted.title.isEmpty ? "Article" : extracted.title,
+                publication: extracted.publication,
+                text: extracted.text
+            )
+            if !extracted.paywalled { return result }
+            if teaser == nil { teaser = result }
+        }
+        if let teaser { return teaser }
+        return try await fetchArticleViaWorker(url: url)
+    }
+
+    private func fetchRawHtml(url: String, userAgent: String, referer: String) async -> String? {
+        guard let u = URL(string: url) else { return nil }
+        var req = URLRequest(url: u)
+        req.httpMethod = "GET"
+        req.timeoutInterval = 20
+        req.setValue(userAgent, forHTTPHeaderField: "User-Agent")
+        req.setValue("text/html,application/xhtml+xml", forHTTPHeaderField: "Accept")
+        if !referer.isEmpty { req.setValue(referer, forHTTPHeaderField: "Referer") }
+        guard let (data, resp) = try? await urlSession.data(for: req),
+              let http = resp as? HTTPURLResponse,
+              (200..<300).contains(http.statusCode)
+        else { return nil }
+        return String(data: data, encoding: .utf8) ?? String(data: data, encoding: .isoLatin1)
+    }
+
+    private struct ExtractedArticle {
+        let url: String
+        let title: String
+        let publication: String
+        let text: String
+        let blocked: Bool
+        let paywalled: Bool
+        let ampUrl: String?
+    }
+
+    private func extractClientHtml(url: String, html: String) async throws -> ExtractedArticle {
+        let obj: [String: JsonValue] = ["url": .string(url), "html": .string(html)]
+        let data = try await sendWorkerRequest(
+            method: "POST",
+            path: "/api/articles/extract",
+            body: try JsonValue.object(obj).encodeData(),
+            authenticated: false,
+            timeout: 30
+        )
+        let root = try JsonValue.parse(data)
+        return ExtractedArticle(
+            url: root["url"]?.stringValue ?? url,
+            title: root["title"]?.stringValue ?? "",
+            publication: root["publication"]?.stringValue ?? "",
+            text: root["text"]?.stringValue ?? "",
+            blocked: root["blocked"]?.boolValue ?? false,
+            paywalled: root["paywalled"]?.boolValue ?? false,
+            ampUrl: root["ampUrl"]?.stringValue
+        )
+    }
+
+    private func fetchArticleViaWorker(url: String) async throws -> ArticleFetchResult {
         let data = try await sendWorkerRequest(
             method: "GET",
             path: "/api/articles?url=\(urlEncode(url))",

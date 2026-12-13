@@ -209,6 +209,7 @@ private slots:
     void evaluateMathHandles64BitIntegers();
     void themeHyprSocketAndHttpDestructorSafety();
     void articleReadingProgressSavesWithoutUndo();
+    void articleFetchStrategiesMatchThePhoneAndWeb();
     void podcastAtomOrderShowTitleAndSavedAt();
     void stockPreserves1dStatsFormattingAndScrub();
     void weatherUnitsAndRichForecastDetails();
@@ -2702,6 +2703,38 @@ void BuilderLauncherTests::themeHyprSocketAndHttpDestructorSafety() {
     QTest::qWait(50);
     QVERIFY(!callbackFired);
     qDeleteAll(heldSockets);
+}
+
+void BuilderLauncherTests::articleFetchStrategiesMatchThePhoneAndWeb() {
+    const auto ft = articleSiteStrategies(QStringLiteral("https://www.ft.com/content/abc"));
+    QCOMPARE(ft.size(), 1);
+    QCOMPARE(ft[0].ua, articleGooglebotUserAgent());
+    QCOMPARE(ft[0].referer, QString());
+    QCOMPARE(articleSiteStrategies(QStringLiteral("https://wsj.com/articles/x"))[0].ua, articleGooglebotUserAgent());
+    QCOMPARE(articleSiteStrategies(QStringLiteral("https://www.haaretz.com/news/x"))[0].ua, articleBingbotUserAgent());
+    const auto fd = articleSiteStrategies(QStringLiteral("https://fd.nl/ondernemen/x"));
+    QCOMPARE(fd[0].referer, QStringLiteral("https://www.facebook.com/"));
+    QCOMPARE(fd[0].ua, QString());
+    QCOMPARE(articleSiteStrategies(QStringLiteral("https://statista.com/x"))[0].referer, QStringLiteral("https://www.google.com/"));
+    QCOMPARE(articleSiteStrategies(QStringLiteral("https://law360.com/x"))[0].referer, QStringLiteral("https://t.co/"));
+    QVERIFY(articleSiteStrategies(QStringLiteral("https://example.com/story")).isEmpty());
+    QVERIFY(articleSiteStrategies(QStringLiteral("not a url")).isEmpty());
+    QVERIFY(articleSiteStrategies(QStringLiteral("https://notft.com/x")).isEmpty());
+    QVERIFY(articleSiteStrategies(QStringLiteral("https://ft.com.evil.net/x")).isEmpty());
+
+    const auto queue = articleFetchAttemptQueue(QStringLiteral("https://www.ft.com/content/abc"));
+    QCOMPARE(queue.size(), 3);
+    QCOMPARE(queue[0].userAgent, articleAppUserAgent());
+    QCOMPARE(queue[1].userAgent, articleGooglebotUserAgent());
+    QCOMPARE(queue[2].userAgent, articleSocialCrawlerUserAgent());
+    const auto fdQueue = articleFetchAttemptQueue(QStringLiteral("https://fd.nl/x"));
+    QCOMPARE(fdQueue.size(), 3);
+    QCOMPARE(fdQueue[1].userAgent, articleAppUserAgent());
+    QCOMPARE(fdQueue[1].referer, QStringLiteral("https://www.facebook.com/"));
+    const auto plain = articleFetchAttemptQueue(QStringLiteral("https://example.com/story"));
+    QCOMPARE(plain.size(), 2);
+    QCOMPARE(plain[0].userAgent, articleAppUserAgent());
+    QCOMPARE(plain[1].userAgent, articleSocialCrawlerUserAgent());
 }
 
 void BuilderLauncherTests::articleReadingProgressSavesWithoutUndo() {
