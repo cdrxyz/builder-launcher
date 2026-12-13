@@ -1414,6 +1414,201 @@ ApplicationWindow {
                         }
                     }
                 }
+                Rectangle {
+                    id: hermesLivePanel
+                    property bool hasApproval: backend.hermesPendingApproval && Object.keys(backend.hermesPendingApproval).length > 0
+                    property bool hasClarify: backend.hermesPendingClarify && Object.keys(backend.hermesPendingClarify).length > 0
+                    visible: backend.page === "chat" && (backend.hermesActivity.length > 0 || backend.hermesStreamDraft.length > 0 || hasApproval || hasClarify)
+                    Layout.fillWidth: true
+                    Layout.topMargin: 6
+                    implicitHeight: Math.min(280, hermesLiveCol.implicitHeight + 16)
+                    color: win.skin.surface
+                    border.color: (hasApproval || hasClarify) ? win.skin.accent : win.skin.line
+                    border.width: 1
+                    radius: Math.min(8, win.skin.cardRadius)
+                    Flickable {
+                        anchors.fill: parent
+                        anchors.margins: 8
+                        contentWidth: width
+                        contentHeight: hermesLiveCol.implicitHeight
+                        clip: true
+                        ColumnLayout {
+                            id: hermesLiveCol
+                            width: parent.width
+                            spacing: 6
+                            Repeater {
+                                model: backend.hermesActivity
+                                ColumnLayout {
+                                    required property var modelData
+                                    Layout.fillWidth: true
+                                    spacing: 2
+                                    RowLayout {
+                                        Layout.fillWidth: true
+                                        spacing: 6
+                                        Label {
+                                            text: modelData.kind === "tool"
+                                                  ? (modelData.status === "running" ? "●" : (modelData.status === "error" ? "!" : "✓"))
+                                                  : (modelData.kind === "reasoning" ? "…" : (modelData.status === "denied" ? "×" : "✓"))
+                                            color: (modelData.status === "error" || modelData.status === "denied") ? win.skin.down : win.skin.accent
+                                            font.bold: true
+                                        }
+                                        Label {
+                                            text: modelData.kind === "reasoning"
+                                                  ? qsTr("Reasoning")
+                                                  : (modelData.kind === "interim" ? qsTr("Note") : String(modelData.name || "tool"))
+                                            color: win.skin.fg
+                                            font.pixelSize: 12
+                                            font.bold: true
+                                        }
+                                        Label {
+                                            visible: String(modelData.summary || "").length > 0
+                                            text: String(modelData.summary || "")
+                                            color: win.skin.muted
+                                            font.pixelSize: 12
+                                            elide: Text.ElideRight
+                                            Layout.fillWidth: true
+                                        }
+                                        Label {
+                                            visible: Number(modelData.duration) >= 0
+                                            text: Number(modelData.duration) < 10
+                                                  ? Number(modelData.duration).toFixed(1) + "s"
+                                                  : Math.round(Number(modelData.duration)) + "s"
+                                            color: win.skin.muted
+                                            font.pixelSize: 11
+                                        }
+                                    }
+                                    Label {
+                                        visible: String(modelData.preview || modelData.text || "").length > 0
+                                        text: String(modelData.preview || modelData.text || "").slice(0, 220)
+                                        color: win.skin.muted
+                                        font.pixelSize: 11
+                                        wrapMode: Text.WordWrap
+                                        Layout.fillWidth: true
+                                        Layout.leftMargin: 16
+                                    }
+                                }
+                            }
+                            ColumnLayout {
+                                visible: hermesLivePanel.hasApproval
+                                Layout.fillWidth: true
+                                spacing: 4
+                                Label {
+                                    text: qsTr("APPROVAL REQUIRED")
+                                    color: win.skin.accent
+                                    font.pixelSize: 11
+                                    font.bold: true
+                                }
+                                Label {
+                                    visible: String(backend.hermesPendingApproval.command || "").length > 0
+                                    text: String(backend.hermesPendingApproval.command || "")
+                                    color: win.skin.fg
+                                    font.pixelSize: 12
+                                    wrapMode: Text.WrapAnywhere
+                                    Layout.fillWidth: true
+                                }
+                                Label {
+                                    visible: String(backend.hermesPendingApproval.description || "").length > 0
+                                    text: String(backend.hermesPendingApproval.description || "")
+                                    color: win.skin.muted
+                                    font.pixelSize: 12
+                                    wrapMode: Text.WordWrap
+                                    Layout.fillWidth: true
+                                }
+                                Flow {
+                                    Layout.fillWidth: true
+                                    spacing: 6
+                                    Button {
+                                        text: qsTr("Allow once")
+                                        enabled: !backend.hermesActionBusy
+                                        Material.accent: win.skin.accent
+                                        onClicked: backend.respondHermesApproval("once")
+                                    }
+                                    Button {
+                                        text: qsTr("Session")
+                                        enabled: !backend.hermesActionBusy
+                                        onClicked: backend.respondHermesApproval("session")
+                                    }
+                                    Button {
+                                        text: qsTr("Always")
+                                        enabled: !backend.hermesActionBusy
+                                        onClicked: backend.respondHermesApproval("always")
+                                    }
+                                    Button {
+                                        text: qsTr("Deny")
+                                        enabled: !backend.hermesActionBusy
+                                        onClicked: backend.respondHermesApproval("deny")
+                                    }
+                                }
+                            }
+                            ColumnLayout {
+                                visible: hermesLivePanel.hasClarify
+                                Layout.fillWidth: true
+                                spacing: 4
+                                Label {
+                                    text: qsTr("HERMES ASKS")
+                                    color: win.skin.accent
+                                    font.pixelSize: 11
+                                    font.bold: true
+                                }
+                                Label {
+                                    text: String(backend.hermesPendingClarify.question || "")
+                                    color: win.skin.fg
+                                    font.pixelSize: 12
+                                    wrapMode: Text.WordWrap
+                                    Layout.fillWidth: true
+                                }
+                                Flow {
+                                    visible: (backend.hermesPendingClarify.choices || []).length > 0
+                                    Layout.fillWidth: true
+                                    spacing: 6
+                                    Repeater {
+                                        model: backend.hermesPendingClarify.choices || []
+                                        Button {
+                                            required property var modelData
+                                            text: String(modelData)
+                                            enabled: !backend.hermesActionBusy
+                                            onClicked: backend.respondHermesClarify(String(modelData))
+                                        }
+                                    }
+                                }
+                                RowLayout {
+                                    Layout.fillWidth: true
+                                    spacing: 6
+                                    TextField {
+                                        id: hermesClarifyInput
+                                        Layout.fillWidth: true
+                                        placeholderText: qsTr("Reply to Hermes…")
+                                        enabled: !backend.hermesActionBusy
+                                        onAccepted: {
+                                            const ans = text.trim()
+                                            if (ans.length > 0) {
+                                                text = ""
+                                                backend.respondHermesClarify(ans)
+                                            }
+                                        }
+                                    }
+                                    Button {
+                                        text: qsTr("Reply")
+                                        enabled: !backend.hermesActionBusy && hermesClarifyInput.text.trim().length > 0
+                                        onClicked: {
+                                            const ans = hermesClarifyInput.text.trim()
+                                            hermesClarifyInput.text = ""
+                                            backend.respondHermesClarify(ans)
+                                        }
+                                    }
+                                }
+                            }
+                            Label {
+                                visible: backend.hermesStreamDraft.length > 0
+                                text: backend.hermesStreamDraft
+                                textFormat: Text.MarkdownText
+                                color: win.skin.fg
+                                wrapMode: Text.WordWrap
+                                Layout.fillWidth: true
+                            }
+                        }
+                    }
+                }
                     RowLayout {
                         visible: win.skin.isPlain && backend.page === "home" && !backend.menuOpen
                         Layout.fillWidth: true

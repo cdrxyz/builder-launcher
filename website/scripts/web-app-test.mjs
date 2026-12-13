@@ -1039,7 +1039,7 @@ test('command dock keeps extra bottom space on iPhone standalone PWA', async () 
 		css,
 		/@media \(display-mode: standalone\) \{\s*\.command-dock \{\s*padding-bottom:\s*max\(3\.5rem, calc\(2\.25rem \+ env\(safe-area-inset-bottom, 0px\)\)\)/s,
 	);
-	assert.match(sw, /builder-launcher-web-v81/);
+	assert.match(sw, /builder-launcher-web-v82/);
 	assert.doesNotMatch(sw, /\/api\/articles\/live/);
 	assert.doesNotMatch(sw, /liveStreams/);
 });
@@ -2630,4 +2630,112 @@ test('podcasts-ui has no nested buttons, Minimal OS renders Peek widget, and a11
 	assert.ok(manifest.icons.every((icon) => icon.purpose === 'any' || icon.purpose === 'maskable'));
 	assert.ok(manifest.icons.some((icon) => icon.purpose === 'any' && icon.sizes === '192x192'));
 	assert.ok(manifest.icons.some((icon) => icon.purpose === 'maskable' && icon.sizes === '512x512'));
+});
+
+test('Hermes model catalog parsing, provider grouping, search filtering, and stream activity parsing', async () => {
+	const {
+		parseHermesModelValue,
+		formatHermesModelValue,
+		hermesModelDisplayLabel,
+		parseHermesModelsCatalog,
+		filterHermesModelGroups,
+		parseHermesStreamEvent,
+	} = await import('../public/web/ai.js');
+	const { fetchHermesModels } = await import('../public/web/settings-ui.js');
+	const { hermesActivitySummaryText } = await import('../public/web/ai-ui.js');
+
+	assert.deepEqual(parseHermesModelValue('@anthropic:claude-sonnet-4-5'), {
+		model: 'claude-sonnet-4-5',
+		providerId: 'anthropic',
+		raw: '@anthropic:claude-sonnet-4-5',
+	});
+	assert.deepEqual(parseHermesModelValue('default'), { model: '', providerId: '', raw: '' });
+	assert.equal(formatHermesModelValue('claude-sonnet-4-5', 'anthropic'), '@anthropic:claude-sonnet-4-5');
+
+	const webuiCatalog = parseHermesModelsCatalog({
+		default_model: 'claude-sonnet-4-5',
+		active_provider: 'anthropic',
+		groups: [
+			{
+				provider_id: 'anthropic',
+				name: 'Anthropic',
+				models: [{ id: 'claude-sonnet-4-5', name: 'Claude Sonnet 4.5', provider_id: 'anthropic' }],
+				extra_models: [{ id: 'claude-opus-4', label: 'Claude Opus 4', provider_id: 'anthropic' }],
+			},
+			{
+				provider_id: 'openai',
+				name: 'OpenAI',
+				models: [{ id: 'gpt-4.1', name: 'GPT-4.1', provider_id: 'openai' }],
+			},
+		],
+	});
+	assert.equal(webuiCatalog.groups.length, 2);
+	assert.equal(webuiCatalog.groups[0].models.length, 2);
+	assert.equal(hermesModelDisplayLabel('@anthropic:claude-sonnet-4-5', webuiCatalog), 'Claude Sonnet 4.5 (Anthropic)');
+	assert.equal(hermesModelDisplayLabel('', webuiCatalog), 'default (claude-sonnet-4-5)');
+
+	const filtered = filterHermesModelGroups(webuiCatalog.groups, 'anthropic opus');
+	assert.equal(filtered.length, 1);
+	assert.equal(filtered[0].name, 'Anthropic');
+	assert.equal(filtered[0].models.length, 1);
+	assert.equal(filtered[0].models[0].bareId, 'claude-opus-4');
+
+	const directCatalog = parseHermesModelsCatalog({
+		providers: [
+			{ slug: 'nous', name: 'Nous Portal', authenticated: true, models: ['hermes-4-70b', 'hermes-4-405b'], unavailable_models: ['hermes-4-405b'] },
+			{ slug: 'secret', name: 'Unauth', authenticated: false, models: ['hidden-1'] },
+		],
+	});
+	assert.equal(directCatalog.groups.length, 1);
+	assert.equal(directCatalog.groups[0].models.length, 1);
+	assert.equal(directCatalog.groups[0].models[0].bareId, 'hermes-4-70b');
+
+	const openaiCatalog = parseHermesModelsCatalog({
+		data: [
+			{ id: 'anthropic/claude-sonnet-4', owned_by: 'system' },
+			{ id: 'openai/gpt-4o', owned_by: 'openai' },
+		],
+	});
+	assert.equal(openaiCatalog.groups.length, 2);
+
+	const toolEv = parseHermesStreamEvent('tool', JSON.stringify({ tid: 't1', name: 'terminal', args: { command: 'ls -la' } }));
+	assert.equal(toolEv.type, 'tool');
+	assert.equal(toolEv.name, 'terminal');
+	assert.equal(toolEv.summary, 'ls -la');
+
+	const doneEv = parseHermesStreamEvent('tool_complete', JSON.stringify({ tid: 't1', name: 'terminal', duration: 0.42, preview: 'ok', is_error: false }));
+	assert.equal(doneEv.type, 'tool_complete');
+	assert.equal(doneEv.duration, 0.42);
+	assert.equal(doneEv.preview, 'ok');
+
+	const approvalEv = parseHermesStreamEvent('approval', JSON.stringify({ pending: { approval_id: 'a1', command: 'rm -rf dist', description: 'Clean build' }, pending_count: 1 }));
+	assert.equal(approvalEv.type, 'approval');
+	assert.equal(approvalEv.pending.approvalId, 'a1');
+	assert.equal(approvalEv.pending.command, 'rm -rf dist');
+
+	const clarifyEv = parseHermesStreamEvent('clarify', JSON.stringify({ pending: { clarify_id: 'c1', question: 'Run tests?', choices_offered: ['Yes', 'No'] } }));
+	assert.equal(clarifyEv.type, 'clarify');
+	assert.equal(clarifyEv.pending.choices.length, 2);
+
+	assert.equal(
+		hermesActivitySummaryText([{ kind: 'tool' }, { kind: 'tool' }, { kind: 'approval' }]),
+		'2 tools · 1 approval',
+	);
+
+	const fetched = await fetchHermesModels({
+		webUrl: 'https://hermes.example.com',
+		token: 'tok-1',
+		fetchFn: async () => new Response(JSON.stringify({ ok: true, defaultModel: 'gpt-4.1', groups: webuiCatalog.groups }), { status: 200 }),
+	});
+	assert.equal(fetched.ok, true);
+	assert.equal(fetched.groups.length, 2);
+
+	const settingsUi = await readFile(new URL('../public/web/settings-ui.js', import.meta.url), 'utf8');
+	assert.match(settingsUi, /hermes-model-picker/);
+	assert.match(settingsUi, /hermes-model-search/);
+	assert.match(settingsUi, /hermes-model-group-label/);
+	const aiUi = await readFile(new URL('../public/web/ai-ui.js', import.meta.url), 'utf8');
+	assert.match(aiUi, /buildHermesActivity/);
+	assert.match(aiUi, /hermes-approval-card/);
+	assert.match(aiUi, /hermes-clarify-card/);
 });

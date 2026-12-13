@@ -226,6 +226,14 @@ test('Hermes settings show separate Web UI/API URLs, probe succeeds, and ? chat 
 	await expect(page.locator('#hermes-probe-status')).toBeVisible();
 	await expect(page.locator('#hermes-probe-status')).toContainText('Hermes Web UI reachable.');
 
+	// Open searchable provider-grouped model picker, filter by typing, and pick Claude Opus 4
+	await page.locator('#hermes-model-trigger').click();
+	await expect(page.locator('#hermes-model-dropdown')).toBeVisible();
+	await expect(page.locator('.hermes-model-group-label')).toContainText(['Anthropic', 'OpenAI']);
+	await page.locator('#hermes-model-search').fill('opus');
+	await page.locator('.hermes-model-option', { hasText: 'Claude Opus 4' }).click();
+	await expect(page.locator('#hermes-model-trigger')).toContainText('Claude Opus 4 (Anthropic)');
+
 	// Save AI settings
 	await aiForm.getByRole('button', { name: 'save AI' }).click();
 

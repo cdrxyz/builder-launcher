@@ -1995,6 +1995,284 @@ a.hermes-handoff:hover {
 	margin: 0.25rem 0 0;
 }
 
+.hermes-model-picker {
+	display: flex;
+	flex-direction: column;
+	gap: 0.35rem;
+}
+
+.hermes-model-header {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 0.5rem;
+}
+
+.hermes-model-label {
+	color: var(--muted);
+	font-size: 0.85rem;
+}
+
+.hermes-models-refresh {
+	font-size: 0.78rem;
+	padding: 0.15rem 0.45rem;
+}
+
+.hermes-model-trigger {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 0.5rem;
+	width: 100%;
+	text-align: left;
+	background: var(--surface);
+	color: var(--fg);
+	border: 1px solid var(--line);
+	padding: 0.55rem 0.7rem;
+	font: inherit;
+	cursor: pointer;
+}
+
+.hermes-model-trigger:hover,
+.hermes-model-trigger:focus-visible {
+	border-color: var(--accent);
+}
+
+.hermes-model-trigger-text {
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.hermes-model-caret {
+	color: var(--muted);
+	flex: none;
+}
+
+.hermes-model-dropdown {
+	display: flex;
+	flex-direction: column;
+	gap: 0.35rem;
+	background: var(--surface);
+	border: 1px solid var(--line);
+	padding: 0.45rem;
+}
+
+.hermes-model-search {
+	width: 100%;
+	box-sizing: border-box;
+	background: var(--bg);
+	color: var(--fg);
+	border: 1px solid var(--line);
+	padding: 0.45rem 0.6rem;
+	font: inherit;
+}
+
+.hermes-model-search:focus {
+	outline: none;
+	border-color: var(--accent);
+}
+
+.hermes-model-list {
+	max-height: 15rem;
+	overflow-y: auto;
+	display: flex;
+	flex-direction: column;
+	gap: 0.15rem;
+}
+
+.hermes-model-group {
+	display: flex;
+	flex-direction: column;
+	gap: 0.1rem;
+	margin-top: 0.35rem;
+}
+
+.hermes-model-group-label {
+	font-size: 0.72rem;
+	letter-spacing: 0.06em;
+	text-transform: uppercase;
+	color: var(--muted);
+	padding: 0.2rem 0.4rem 0.1rem;
+}
+
+.hermes-model-option {
+	display: flex;
+	align-items: baseline;
+	justify-content: space-between;
+	gap: 0.5rem;
+	width: 100%;
+	text-align: left;
+	background: transparent;
+	color: var(--fg);
+	border: 1px solid transparent;
+	padding: 0.38rem 0.5rem;
+	font: inherit;
+	font-size: 0.88rem;
+	cursor: pointer;
+}
+
+.hermes-model-option:hover,
+.hermes-model-option.focused {
+	background: var(--bg);
+	border-color: var(--line);
+}
+
+.hermes-model-option.selected {
+	color: var(--accent);
+	border-color: var(--accent);
+}
+
+.hermes-model-option-id {
+	color: var(--muted);
+	font-family: var(--mono, monospace);
+	font-size: 0.76rem;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.hermes-model-empty {
+	margin: 0.35rem 0.4rem;
+}
+
+.hermes-activity {
+	display: flex;
+	flex-direction: column;
+	gap: 0.45rem;
+	margin: 0.25rem 0;
+}
+
+.hermes-activity-details {
+	border-left: 2px solid var(--line);
+	padding-left: 0.65rem;
+	color: var(--muted);
+	font-size: 0.84rem;
+}
+
+.hermes-activity-details summary {
+	cursor: pointer;
+	user-select: none;
+	color: var(--muted);
+}
+
+.hermes-activity-list {
+	display: flex;
+	flex-direction: column;
+	gap: 0.35rem;
+	margin-top: 0.35rem;
+	border-left: 2px solid var(--line);
+	padding-left: 0.65rem;
+}
+
+.hermes-activity-details .hermes-activity-list {
+	border-left: 0;
+	padding-left: 0;
+}
+
+.hermes-activity-item {
+	display: flex;
+	flex-direction: column;
+	gap: 0.15rem;
+	font-size: 0.84rem;
+	color: var(--muted);
+}
+
+.hermes-activity-head {
+	display: flex;
+	align-items: baseline;
+	flex-wrap: wrap;
+	gap: 0.4rem;
+}
+
+.hermes-activity-badge {
+	color: var(--accent);
+	font-weight: 600;
+}
+
+.hermes-activity-item.status-error .hermes-activity-badge,
+.hermes-activity-item.status-denied .hermes-activity-badge {
+	color: var(--down);
+}
+
+.hermes-activity-name {
+	color: var(--fg);
+	font-weight: 500;
+}
+
+.hermes-activity-arg {
+	font-family: var(--mono, monospace);
+	font-size: 0.78rem;
+	color: var(--muted);
+	word-break: break-all;
+}
+
+.hermes-activity-dur {
+	margin-left: auto;
+	font-size: 0.75rem;
+	color: var(--muted);
+}
+
+.hermes-activity-preview,
+.hermes-activity-interim {
+	margin: 0;
+	font-size: 0.8rem;
+	color: var(--muted);
+	white-space: pre-wrap;
+	overflow-wrap: anywhere;
+}
+
+.hermes-prompt-card {
+	border: 1px solid var(--accent);
+	background: var(--surface);
+	padding: 0.65rem 0.75rem;
+	display: flex;
+	flex-direction: column;
+	gap: 0.4rem;
+}
+
+.hermes-prompt-title {
+	margin: 0;
+	font-size: 0.82rem;
+	font-weight: 600;
+	text-transform: uppercase;
+	letter-spacing: 0.04em;
+	color: var(--accent);
+}
+
+.hermes-prompt-command {
+	display: block;
+	background: var(--bg);
+	border: 1px solid var(--line);
+	padding: 0.4rem 0.55rem;
+	font-family: var(--mono, monospace);
+	font-size: 0.82rem;
+	color: var(--fg);
+	overflow-x: auto;
+}
+
+.hermes-prompt-desc {
+	margin: 0;
+	font-size: 0.86rem;
+	color: var(--fg);
+}
+
+.hermes-prompt-actions {
+	margin-top: 0.15rem;
+	flex-wrap: wrap;
+}
+
+.hermes-clarify-form {
+	display: flex;
+	gap: 0.45rem;
+	margin-top: 0.15rem;
+}
+
+.hermes-clarify-form input {
+	flex: 1;
+	min-width: 0;
+}
+
 /* ==========================================================================
    Theme Chrome Overrides (Cyberpunk remains untouched as default above)
    ========================================================================== */

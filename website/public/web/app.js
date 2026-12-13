@@ -218,6 +218,7 @@ import {
 	buildSettingsScreen,
 	buildVideoSettingsCard,
 	buildWeatherCard,
+	fetchHermesModels,
 	probeHermesAccess,
 } from './settings-ui.js';
 
@@ -291,6 +292,15 @@ const state = {
 	channelFeeds: {},
 	channelFeedLoading: false,
 	hermesProbeStatus: '',
+	hermesModels: null,
+	hermesModelsLoading: false,
+	hermesModelsError: '',
+	streamDraft: '',
+	hermesSessionId: '',
+	hermesActivity: [],
+	pendingApproval: null,
+	pendingClarify: null,
+	hermesActionBusy: false,
 	online: typeof navigator !== 'undefined' ? navigator.onLine !== false : true,
 	updateReady: false,
 	lastSyncError: '',
@@ -2711,6 +2721,9 @@ function aiAccessCard() {
 	return buildAiAccessCard({
 		view: aiView(),
 		probeStatus: state.hermesProbeStatus,
+		hermesModels: state.hermesModels,
+		hermesModelsLoading: state.hermesModelsLoading,
+		hermesModelsError: state.hermesModelsError,
 		onSaveAi: ({ provider, model, hermesWebUrl, hermesBaseUrl, key, clearKey }) => {
 			const nextSettings = {
 				...(state.doc?.settings || {}),
@@ -2761,6 +2774,31 @@ function aiAccessCard() {
 			state.hermesProbeStatus = result.message;
 			return result;
 		},
+		onFetchHermesModels: async ({ webUrl, apiBase, apiKey }) => {
+			state.hermesModelsLoading = true;
+			state.hermesModelsError = '';
+			try {
+				const result = await fetchHermesModels({
+					webUrl,
+					apiBase,
+					apiKey,
+					token: state.account?.token || '',
+				});
+				if (result.ok) {
+					state.hermesModels = {
+						defaultModel: result.defaultModel || '',
+						activeProvider: result.activeProvider || '',
+						groups: result.groups || [],
+					};
+					state.hermesModelsError = result.message || '';
+				} else {
+					state.hermesModelsError = result.message || 'Could not load models.';
+				}
+				return result;
+			} finally {
+				state.hermesModelsLoading = false;
+			}
+		},
 	});
 }
 
@@ -2790,11 +2828,94 @@ function chatScreen() {
 		chats: state.doc?.chats || [],
 		chatId: state.chatId,
 		asking: state.asking,
+		streamDraft: state.streamDraft || '',
 		searchLines: state.searchLines || [],
+		hermesActivity: state.hermesActivity || [],
+		pendingApproval: state.pendingApproval,
+		pendingClarify: state.pendingClarify,
+		hermesActionBusy: state.hermesActionBusy,
 		aiSettings: aiView(),
 		draft: state.draft,
 		onCopyText: copyText,
+		onRespondApproval: respondHermesApproval,
+		onRespondClarify: respondHermesClarify,
 	});
+}
+
+async function respondHermesApproval(choice) {
+	if (!state.hermesSessionId || state.hermesActionBusy) return;
+	const settings = aiView();
+	const pending = state.pendingApproval;
+	state.hermesActionBusy = true;
+	render();
+	try {
+		await apiJson('/api/ai/hermes/approval', {
+			method: 'POST',
+			token: state.account?.token || '',
+			body: {
+				webUrl: String(settings.hermesWebUrl || '').trim(),
+				apiBase: String(settings.hermesBaseUrl || '').trim(),
+				apiKey: String(settings.apiKey || '').trim(),
+				sessionId: state.hermesSessionId,
+				approvalId: pending?.approvalId || '',
+				choice,
+			},
+			timeout: 15_000,
+		});
+		state.hermesActivity = [
+			...(state.hermesActivity || []),
+			{
+				kind: 'approval',
+				status: choice === 'deny' ? 'denied' : 'done',
+				label: choice === 'deny' ? 'Denied approval' : `Approved (${choice})`,
+				detail: pending?.command || pending?.description || '',
+			},
+		];
+		state.pendingApproval = null;
+	} catch (err) {
+		setStatus(err?.message || 'Could not send approval response.');
+	} finally {
+		state.hermesActionBusy = false;
+		render();
+	}
+}
+
+async function respondHermesClarify(answer) {
+	if (!state.hermesSessionId || !String(answer || '').trim() || state.hermesActionBusy) return;
+	const settings = aiView();
+	const pending = state.pendingClarify;
+	state.hermesActionBusy = true;
+	render();
+	try {
+		await apiJson('/api/ai/hermes/clarify', {
+			method: 'POST',
+			token: state.account?.token || '',
+			body: {
+				webUrl: String(settings.hermesWebUrl || '').trim(),
+				apiBase: String(settings.hermesBaseUrl || '').trim(),
+				apiKey: String(settings.apiKey || '').trim(),
+				sessionId: state.hermesSessionId,
+				clarifyId: pending?.clarifyId || '',
+				response: String(answer).trim(),
+			},
+			timeout: 15_000,
+		});
+		state.hermesActivity = [
+			...(state.hermesActivity || []),
+			{
+				kind: 'clarify',
+				status: 'done',
+				label: 'Answered Hermes',
+				detail: String(answer).trim(),
+			},
+		];
+		state.pendingClarify = null;
+	} catch (err) {
+		setStatus(err?.message || 'Could not send reply to Hermes.');
+	} finally {
+		state.hermesActionBusy = false;
+		render();
+	}
 }
 
 function chatHistoryScreen() {
@@ -2833,7 +2954,13 @@ async function askAi(question) {
 	state.prompt = '?';
 	state.draft = '';
 	state.asking = true;
+	state.streamDraft = '';
 	state.searchLines = [];
+	state.hermesSessionId = '';
+	state.hermesActivity = [];
+	state.pendingApproval = null;
+	state.pendingClarify = null;
+	state.hermesActionBusy = false;
 	state.menu = null;
 	mutate({ chats: upsertThread(state.doc.chats, thread) });
 	try {
@@ -2893,14 +3020,78 @@ async function readChat(plan) {
 	let buf = '';
 	let finalText = '';
 	const handleEvents = (events) => {
+		let dirtyUi = false;
 		for (const item of events) {
 			if (item.event === 'search' && Array.isArray(item.data?.lines)) {
 				state.searchLines = item.data.lines;
-				render();
+				dirtyUi = true;
+			} else if (item.event === 'session' && item.data?.sessionId) {
+				state.hermesSessionId = String(item.data.sessionId);
+			} else if (item.event === 'delta' && typeof item.data?.text === 'string') {
+				state.streamDraft = item.data.text;
+				dirtyUi = true;
+			} else if (item.event === 'tool' && item.data) {
+				const list = [...(state.hermesActivity || [])];
+				list.push({
+					kind: 'tool',
+					id: String(item.data.id || ''),
+					name: String(item.data.name || 'tool'),
+					summary: String(item.data.summary || ''),
+					status: 'running',
+				});
+				state.hermesActivity = list;
+				dirtyUi = true;
+			} else if (item.event === 'tool_complete' && item.data) {
+				const list = [...(state.hermesActivity || [])];
+				const id = String(item.data.id || '');
+				const name = String(item.data.name || 'tool');
+				let idx = -1;
+				for (let i = list.length - 1; i >= 0; i -= 1) {
+					if (list[i].kind !== 'tool' || list[i].status !== 'running') continue;
+					if ((id && list[i].id === id) || (!id && list[i].name === name)) {
+						idx = i;
+						break;
+					}
+				}
+				const nextEntry = {
+					kind: 'tool',
+					id,
+					name,
+					summary: String(item.data.summary || (idx >= 0 ? list[idx].summary : '')),
+					preview: String(item.data.preview || ''),
+					duration: typeof item.data.duration === 'number' ? item.data.duration : null,
+					status: item.data.isError ? 'error' : 'done',
+				};
+				if (idx >= 0) list[idx] = nextEntry;
+				else list.push(nextEntry);
+				state.hermesActivity = list;
+				dirtyUi = true;
+			} else if (item.event === 'reasoning' && item.data?.text) {
+				const list = [...(state.hermesActivity || [])];
+				const last = list[list.length - 1];
+				if (last && last.kind === 'reasoning') {
+					list[list.length - 1] = { ...last, text: `${last.text}${item.data.text}` };
+				} else {
+					list.push({ kind: 'reasoning', text: String(item.data.text) });
+				}
+				state.hermesActivity = list;
+				dirtyUi = true;
+			} else if (item.event === 'interim' && item.data?.text) {
+				state.hermesActivity = [...(state.hermesActivity || []), { kind: 'interim', text: String(item.data.text) }];
+				dirtyUi = true;
+			} else if (item.event === 'approval' && item.data) {
+				if (item.data.sessionId) state.hermesSessionId = String(item.data.sessionId);
+				state.pendingApproval = item.data.pending || null;
+				dirtyUi = true;
+			} else if (item.event === 'clarify' && item.data) {
+				if (item.data.sessionId) state.hermesSessionId = String(item.data.sessionId);
+				state.pendingClarify = item.data.pending || null;
+				dirtyUi = true;
 			} else if (item.event === 'done') {
 				finalText = String(item.data?.text || '');
 			}
 		}
+		if (dirtyUi) render();
 	};
 	while (true) {
 		const { done, value } = await reader.read();
@@ -2916,13 +3107,28 @@ async function readChat(plan) {
 
 function finishAsk(thread, text) {
 	const now = Date.now();
+	const activity = Array.isArray(state.hermesActivity) && state.hermesActivity.length
+		? state.hermesActivity.map((item) => ({
+			...item,
+			status: item.status === 'running' ? 'done' : item.status,
+		}))
+		: undefined;
+	const assistantMsg = activity
+		? { role: 'assistant', content: text, createdAt: now, activity }
+		: { role: 'assistant', content: text, createdAt: now };
 	const next = {
 		...thread,
 		updatedAt: now,
-		messages: [...thread.messages, { role: 'assistant', content: text, createdAt: now }],
+		messages: [...thread.messages, assistantMsg],
 	};
 	state.asking = false;
+	state.streamDraft = '';
 	state.searchLines = [];
+	state.hermesSessionId = '';
+	state.hermesActivity = [];
+	state.pendingApproval = null;
+	state.pendingClarify = null;
+	state.hermesActionBusy = false;
 	state.chatId = next.id;
 	state.tab = 'chat';
 	state.prompt = '?';

@@ -34,16 +34,17 @@ class LlmClient(
         messages: List<ChatMessage>,
         onDelta: ((String) -> Unit)? = null,
         onSearch: ((List<String>) -> Unit)? = null,
+        onHermesActivity: ((HermesActivityState) -> Unit)? = null,
     ): LlmAnswer = withContext(Dispatchers.IO) {
         val turns = messages.filter { it.content.isNotBlank() && !it.isNotice }
         val primary = settings.settings.value.provider
-        var last = askOne(settings.settings.value, turns, onDelta, onSearch)
+        var last = askOne(settings.settings.value, turns, onDelta, onSearch, onHermesActivity)
         if (!AiFallback.failed(last.text) || primary != LlmProvider.HERMES) return@withContext last
         val primaryFail = last
         for (provider in AiFallback.order(primary).drop(1)) {
             if (provider !in settings.connectedProviders()) continue
             val view = settings.viewAs(provider)
-            val next = askOne(view, turns, onDelta = null, onSearch = null)
+            val next = askOne(view, turns, onDelta = null, onSearch = null, onHermesActivity = null)
             if (!AiFallback.failed(next.text)) {
                 emit(next.text, onDelta)
                 return@withContext next.copy(
@@ -57,11 +58,42 @@ class LlmClient(
         last
     }
 
+    suspend fun fetchHermesModels(snapshot: BuilderSettings = settings.settings.value): HermesModelCatalog? =
+        withContext(Dispatchers.IO) {
+            HermesWebUi.fetchModels(
+                http = http,
+                webBase = HermesUrls.webUi(snapshot),
+                apiBase = HermesUrls.apiBase(snapshot),
+                password = snapshot.apiKey,
+            )
+        }
+
+    suspend fun respondHermesApproval(
+        sessionId: String,
+        choice: String,
+        approvalId: String = "",
+    ): Boolean = withContext(Dispatchers.IO) {
+        val snapshot = settings.settings.value
+        val web = HermesUrls.webUi(snapshot)
+        HermesWebUi.respondApproval(http, web, snapshot.apiKey, sessionId, choice, approvalId)
+    }
+
+    suspend fun respondHermesClarify(
+        sessionId: String,
+        response: String,
+        clarifyId: String = "",
+    ): Boolean = withContext(Dispatchers.IO) {
+        val snapshot = settings.settings.value
+        val web = HermesUrls.webUi(snapshot)
+        HermesWebUi.respondClarify(http, web, snapshot.apiKey, sessionId, response, clarifyId)
+    }
+
     private suspend fun askOne(
         snapshot: BuilderSettings,
         turns: List<ChatMessage>,
         onDelta: ((String) -> Unit)?,
         onSearch: ((List<String>) -> Unit)?,
+        onHermesActivity: ((HermesActivityState) -> Unit)? = null,
     ): LlmAnswer {
         val platform = AiPlatforms.of(snapshot.provider)
         if (snapshot.provider == LlmProvider.HERMES) {
@@ -78,6 +110,7 @@ class LlmClient(
                     settings.effectiveModel(snapshot),
                     turns,
                     onDelta,
+                    onHermesActivity,
                 )
             } catch (e: CancellationException) {
                 throw e
@@ -88,10 +121,11 @@ class LlmClient(
             val api = HermesUrls.apiBase(snapshot)
             if (api.isBlank() || !EndpointPolicy.allowed(api)) return LlmAnswer(text)
             val bearer = snapshot.apiKey.trim().ifBlank { null }
+            val bareModel = HermesModels.parseSelection(settings.effectiveModel(snapshot)).model.ifBlank { "default" }
             val viaApi = try {
                 openaiChat(
                     api,
-                    settings.effectiveModel(snapshot),
+                    bareModel,
                     turns,
                     bearer,
                     onDelta,

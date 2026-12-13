@@ -209,6 +209,37 @@ async function handleApi(req, res, url) {
 			apiBase: apiBase || webUrl.replace(':9119', ':8642'),
 		});
 	}
+	if (url.pathname === '/api/ai/hermes/models' && req.method === 'POST') {
+		return sendJson(res, {
+			ok: true,
+			source: 'webui',
+			defaultModel: 'claude-sonnet-4-5',
+			activeProvider: 'anthropic',
+			groups: [
+				{
+					providerId: 'anthropic',
+					name: 'Anthropic',
+					models: [
+						{ id: 'claude-sonnet-4-5', bareId: 'claude-sonnet-4-5', name: 'Claude Sonnet 4.5', providerId: 'anthropic', providerName: 'Anthropic', value: '@anthropic:claude-sonnet-4-5' },
+						{ id: 'claude-opus-4', bareId: 'claude-opus-4', name: 'Claude Opus 4', providerId: 'anthropic', providerName: 'Anthropic', value: '@anthropic:claude-opus-4' },
+					],
+				},
+				{
+					providerId: 'openai',
+					name: 'OpenAI',
+					models: [
+						{ id: 'gpt-4.1', bareId: 'gpt-4.1', name: 'GPT-4.1', providerId: 'openai', providerName: 'OpenAI', value: '@openai:gpt-4.1' },
+					],
+				},
+			],
+		});
+	}
+	if (url.pathname === '/api/ai/hermes/approval' && req.method === 'POST') {
+		return sendJson(res, { ok: true, choice: 'once' });
+	}
+	if (url.pathname === '/api/ai/hermes/clarify' && req.method === 'POST') {
+		return sendJson(res, { ok: true });
+	}
 	return sendJson(res, { error: 'Not found' }, 404);
 }
 

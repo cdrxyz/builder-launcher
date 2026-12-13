@@ -248,12 +248,168 @@ struct SettingsView: View {
                     store.updateSetting("apiKey", value: .string(next))
                 }
 
-            field("Model override (optional)", text: $model)
-                .onChange(of: model) { _, next in
-                    store.updateSetting("model", value: .string(next))
-                }
+            if provider == "HERMES" {
+                hermesModelPickerSection
+            } else {
+                field("Model override (optional)", text: $model)
+                    .onChange(of: model) { _, next in
+                        store.updateSetting("model", value: .string(next))
+                    }
+            }
         }
         .builderCard()
+    }
+
+    @State private var showHermesModelPicker = false
+    @State private var hermesModelQuery = ""
+
+    private var hermesModelPickerSection: some View {
+        let filteredGroups = HermesCore.filterModelGroups(store.hermesModelsCatalog.groups, query: hermesModelQuery)
+        let selectedLabel = HermesCore.modelDisplayLabel(model, catalog: store.hermesModelsCatalog)
+
+        return VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Text("Model")
+                    .font(theme.font(13, weight: .medium))
+                    .foregroundStyle(theme.muted)
+                Spacer()
+                Button {
+                    Task { await store.fetchHermesModels() }
+                } label: {
+                    Text(store.isLoadingHermesModels ? "Loading…" : "Refresh models")
+                        .font(theme.font(12, weight: .semibold))
+                        .foregroundStyle(theme.accent)
+                }
+                .disabled(store.isLoadingHermesModels)
+            }
+
+            Button {
+                showHermesModelPicker.toggle()
+                if showHermesModelPicker && store.hermesModelsCatalog.groups.isEmpty && !store.isLoadingHermesModels {
+                    Task { await store.fetchHermesModels() }
+                }
+            } label: {
+                HStack {
+                    Text(selectedLabel)
+                        .font(theme.font(14))
+                        .foregroundStyle(theme.fg)
+                        .lineLimit(1)
+                    Spacer()
+                    Image(systemName: showHermesModelPicker ? "chevron.up" : "chevron.down")
+                        .font(.caption)
+                        .foregroundStyle(theme.muted)
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 10)
+                .background(theme.surface, in: RoundedRectangle(cornerRadius: theme.fieldRadius, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: theme.fieldRadius, style: .continuous)
+                        .strokeBorder(theme.line, lineWidth: 1)
+                )
+            }
+
+            if showHermesModelPicker {
+                VStack(alignment: .leading, spacing: 8) {
+                    TextField("Search models or providers…", text: $hermesModelQuery)
+                        .textFieldStyle(.plain)
+                        .font(theme.font(14))
+                        .foregroundStyle(theme.fg)
+                        .autocorrectionDisabled()
+                        .textInputAutocapitalization(.never)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 8)
+                        .background(theme.bg, in: RoundedRectangle(cornerRadius: theme.fieldRadius, style: .continuous))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: theme.fieldRadius, style: .continuous)
+                                .strokeBorder(theme.line, lineWidth: 1)
+                        )
+
+                    ScrollView {
+                        LazyVStack(alignment: .leading, spacing: 4) {
+                            let q = hermesModelQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+                            if q.isEmpty || "default server default".contains(q.lowercased()) {
+                                Button {
+                                    model = ""
+                                    store.updateSetting("model", value: .string(""))
+                                    showHermesModelPicker = false
+                                    hermesModelQuery = ""
+                                } label: {
+                                    HStack {
+                                        Text(store.hermesModelsCatalog.defaultModel.isEmpty ? "Server default" : "Server default (\(store.hermesModelsCatalog.defaultModel))")
+                                            .font(theme.font(13, weight: model.isEmpty ? .semibold : .regular))
+                                            .foregroundStyle(model.isEmpty ? theme.accent : theme.fg)
+                                        Spacer()
+                                    }
+                                    .padding(.vertical, 6)
+                                    .padding(.horizontal, 8)
+                                }
+                            }
+
+                            ForEach(filteredGroups) { group in
+                                Text(group.name.uppercased())
+                                    .font(theme.font(11, weight: .semibold))
+                                    .foregroundStyle(theme.muted)
+                                    .padding(.top, 6)
+                                    .padding(.horizontal, 8)
+
+                                ForEach(group.models) { option in
+                                    let isSelected = model == option.value || model == option.bareId
+                                    Button {
+                                        model = option.value
+                                        store.updateSetting("model", value: .string(option.value))
+                                        showHermesModelPicker = false
+                                        hermesModelQuery = ""
+                                    } label: {
+                                        VStack(alignment: .leading, spacing: 2) {
+                                            Text(option.name)
+                                                .font(theme.font(13, weight: isSelected ? .semibold : .regular))
+                                                .foregroundStyle(isSelected ? theme.accent : theme.fg)
+                                            if option.bareId != option.name {
+                                                Text(option.bareId)
+                                                    .font(theme.mono(11))
+                                                    .foregroundStyle(theme.muted)
+                                            }
+                                        }
+                                        .frame(maxWidth: .infinity, alignment: .leading)
+                                        .padding(.vertical, 5)
+                                        .padding(.horizontal, 8)
+                                    }
+                                }
+                            }
+
+                            if !q.isEmpty {
+                                Button {
+                                    model = q
+                                    store.updateSetting("model", value: .string(q))
+                                    showHermesModelPicker = false
+                                    hermesModelQuery = ""
+                                } label: {
+                                    Text("Use custom model \"\(q)\"")
+                                        .font(theme.font(13, weight: .medium))
+                                        .foregroundStyle(theme.accent)
+                                        .frame(maxWidth: .infinity, alignment: .leading)
+                                        .padding(.vertical, 6)
+                                        .padding(.horizontal, 8)
+                                }
+                            }
+                        }
+                    }
+                    .frame(maxHeight: 240)
+                }
+                .padding(8)
+                .background(theme.surface, in: RoundedRectangle(cornerRadius: theme.fieldRadius, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: theme.fieldRadius, style: .continuous)
+                        .strokeBorder(theme.line, lineWidth: 1)
+                )
+            }
+
+            if !store.hermesModelsMessage.isEmpty {
+                Text(store.hermesModelsMessage)
+                    .font(theme.font(11))
+                    .foregroundStyle(theme.muted)
+            }
+        }
     }
 
     // MARK: - Videos

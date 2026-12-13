@@ -55,6 +55,15 @@ final class AppStore: ObservableObject {
     @Published var isAskingAI: Bool = false
     @Published var hermesProbeResult: HermesProbeResult?
     @Published var isProbingHermes: Bool = false
+    @Published var hermesModelsCatalog: HermesModelCatalog = HermesModelCatalog()
+    @Published var isLoadingHermesModels: Bool = false
+    @Published var hermesModelsMessage: String = ""
+    @Published var hermesSessionId: String = ""
+    @Published var hermesStreamDraft: String = ""
+    @Published var hermesActivity: [HermesActivityItem] = []
+    @Published var hermesPendingApproval: HermesPendingApproval?
+    @Published var hermesPendingClarify: HermesPendingClarify?
+    @Published var isRespondingHermesAction: Bool = false
 
     @Published var timers: [CountdownTimerItem] = []
 
@@ -1437,14 +1446,146 @@ final class AppStore: ObservableObject {
         saveChatTurns(threadId: threadId, turns: turns, nowMs: nowMs)
 
         isAskingAI = true
-        defer { isAskingAI = false }
+        hermesSessionId = ""
+        hermesStreamDraft = ""
+        hermesActivity = []
+        hermesPendingApproval = nil
+        hermesPendingClarify = nil
+        isRespondingHermesAction = false
+        defer {
+            isAskingAI = false
+            hermesStreamDraft = ""
+            hermesPendingApproval = nil
+            hermesPendingClarify = nil
+            isRespondingHermesAction = false
+        }
         do {
-            let reply = try await api.askAI(settings: settingsDict, messages: turns)
+            let reply = try await api.askAI(settings: settingsDict, messages: turns) { [weak self] event in
+                await MainActor.run {
+                    self?.applyHermesStreamEvent(event)
+                }
+            }
             turns.append(("assistant", reply))
             saveChatTurns(threadId: threadId, turns: turns, nowMs: VaultMerge.currentEpochMs())
         } catch {
             turns.append(("assistant", "Error: \(error.localizedDescription)"))
             saveChatTurns(threadId: threadId, turns: turns, nowMs: VaultMerge.currentEpochMs())
+        }
+    }
+
+    private func applyHermesStreamEvent(_ event: HermesStreamEvent) {
+        switch event {
+        case .session(let sid):
+            hermesSessionId = sid
+        case .token(let piece):
+            hermesStreamDraft += piece
+        case .delta(let full):
+            hermesStreamDraft = full
+        case .toolStart(let id, let name, let summary):
+            hermesActivity.append(HermesActivityItem(kind: "tool", toolId: id, title: name, summary: summary, running: true))
+        case .toolComplete(let id, let name, let summary, let preview, let durationSec, let isError):
+            if let idx = hermesActivity.lastIndex(where: { item in
+                item.kind == "tool" && item.running && ((!id.isEmpty && item.toolId == id) || (id.isEmpty && item.title == name))
+            }) {
+                let prev = hermesActivity[idx]
+                hermesActivity[idx] = HermesActivityItem(
+                    id: prev.id,
+                    kind: "tool",
+                    toolId: id,
+                    title: name,
+                    summary: summary.isEmpty ? prev.summary : summary,
+                    detail: preview,
+                    durationSec: durationSec,
+                    running: false,
+                    isError: isError
+                )
+            } else {
+                hermesActivity.append(HermesActivityItem(
+                    kind: "tool",
+                    toolId: id,
+                    title: name,
+                    summary: summary,
+                    detail: preview,
+                    durationSec: durationSec,
+                    running: false,
+                    isError: isError
+                ))
+            }
+        case .reasoning(let text):
+            if let last = hermesActivity.last, last.kind == "reasoning" {
+                hermesActivity[hermesActivity.count - 1] = HermesActivityItem(
+                    id: last.id,
+                    kind: "reasoning",
+                    title: "reasoning",
+                    detail: last.detail + text
+                )
+            } else {
+                hermesActivity.append(HermesActivityItem(kind: "reasoning", title: "reasoning", detail: text))
+            }
+        case .interim(let text):
+            hermesActivity.append(HermesActivityItem(kind: "interim", title: "note", detail: text))
+        case .approval(let pending):
+            if let sid = pending?.sessionId, !sid.isEmpty { hermesSessionId = sid }
+            hermesPendingApproval = pending
+        case .clarify(let pending):
+            if let sid = pending?.sessionId, !sid.isEmpty { hermesSessionId = sid }
+            hermesPendingClarify = pending
+        case .done, .error, .ignore:
+            break
+        }
+    }
+
+    func fetchHermesModels() async {
+        isLoadingHermesModels = true
+        hermesModelsMessage = ""
+        defer { isLoadingHermesModels = false }
+        let web = settingsDict["hermesWebUrl"]?.stringValue ?? ""
+        let base = settingsDict["hermesBaseUrl"]?.stringValue ?? ""
+        let key = settingsDict["apiKey"]?.stringValue ?? ""
+        do {
+            let catalog = try await api.fetchHermesModels(webUrl: web, apiBase: base, apiKey: key)
+            hermesModelsCatalog = catalog
+            hermesModelsMessage = catalog.totalModels > 0
+                ? "\(catalog.totalModels) models across \(catalog.groups.count) provider\(catalog.groups.count == 1 ? "" : "s")"
+                : "No models returned."
+        } catch {
+            hermesModelsMessage = error.localizedDescription
+        }
+    }
+
+    func respondHermesApproval(_ choice: String) async {
+        guard !isRespondingHermesAction, let pending = hermesPendingApproval else { return }
+        let sid = pending.sessionId.isEmpty ? hermesSessionId : pending.sessionId
+        guard !sid.isEmpty else { return }
+        isRespondingHermesAction = true
+        defer { isRespondingHermesAction = false }
+        do {
+            try await api.respondHermesApproval(settings: settingsDict, sessionId: sid, choice: choice, approvalId: pending.approvalId)
+            hermesPendingApproval = nil
+            hermesActivity.append(HermesActivityItem(
+                kind: "approval",
+                title: choice == "deny" ? "Denied approval" : "Approved (\(choice))",
+                summary: pending.command.isEmpty ? pending.description : pending.command,
+                isError: choice == "deny"
+            ))
+        } catch {
+            showBanner(error.localizedDescription)
+        }
+    }
+
+    func respondHermesClarify(_ answer: String) async {
+        let clean = answer.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !isRespondingHermesAction, !clean.isEmpty, let pending = hermesPendingClarify else { return }
+        let sid = pending.sessionId.isEmpty ? hermesSessionId : pending.sessionId
+        guard !sid.isEmpty else { return }
+        isRespondingHermesAction = true
+        defer { isRespondingHermesAction = false }
+        do {
+            try await api.respondHermesClarify(settings: settingsDict, sessionId: sid, clarifyId: pending.clarifyId, response: clean)
+            hermesPendingClarify = nil
+            hermesActivity.append(HermesActivityItem(kind: "clarify", title: "Answered Hermes", summary: clean))
+        } catch {
+            showBanner(error.localizedDescription)
         }
     }
 
@@ -1473,6 +1614,9 @@ final class AppStore: ObservableObject {
         let base = settingsDict["hermesBaseUrl"]?.stringValue ?? ""
         let key = settingsDict["apiKey"]?.stringValue ?? ""
         hermesProbeResult = await api.probeHermes(webUrl: web, apiBase: base, apiKey: key)
+        if hermesProbeResult?.ok == true {
+            await fetchHermesModels()
+        }
     }
 
     // MARK: - Weather & Stocks

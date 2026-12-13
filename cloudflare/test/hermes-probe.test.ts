@@ -148,3 +148,158 @@ test('hermes probe checks public HTTPS Web UI and OpenAI-compatible API with Bea
 		globalThis.fetch = origFetch;
 	}
 });
+
+test('hermes models endpoint returns provider-grouped models and falls back to /v1/models', async () => {
+	const origFetch = globalThis.fetch;
+	globalThis.fetch = (async (input: RequestInfo | URL) => {
+		const target = String(input);
+		if (target === 'https://hermes.example.com/api/auth/status') {
+			return Response.json({ authenticated: true });
+		}
+		if (target === 'https://hermes.example.com/api/models') {
+			return Response.json({
+				default_model: 'claude-sonnet-4-5',
+				active_provider: 'anthropic',
+				groups: [
+					{
+						provider_id: 'anthropic',
+						name: 'Anthropic',
+						models: [{ id: 'claude-sonnet-4-5', name: 'Claude Sonnet 4.5', provider_id: 'anthropic' }],
+					},
+					{
+						provider_id: 'openai',
+						name: 'OpenAI',
+						models: [{ id: 'gpt-4.1', name: 'GPT-4.1', provider_id: 'openai' }],
+					},
+				],
+			});
+		}
+		if (target === 'https://api.hermes.example.com/v1/models') {
+			return Response.json({
+				data: [
+					{ id: 'anthropic/claude-opus-4', owned_by: 'anthropic' },
+					{ id: 'openai/gpt-4o', owned_by: 'openai' },
+				],
+			});
+		}
+		return new Response('not found', { status: 404 });
+	}) as typeof fetch;
+
+	try {
+		const req = new Request('https://builder.cdr.xyz/api/ai/hermes/models', {
+			method: 'POST',
+			headers: { 'content-type': 'application/json' },
+			body: JSON.stringify({ webUrl: 'https://hermes.example.com' }),
+		});
+		const res = await handleAi(req, new URL(req.url));
+		assert.equal(res?.status, 200);
+		const data = (await res!.json()) as {
+			ok: boolean;
+			defaultModel: string;
+			groups: Array<{ providerId: string; name: string; models: Array<{ value: string; name: string }> }>;
+		};
+		assert.equal(data.ok, true);
+		assert.equal(data.defaultModel, 'claude-sonnet-4-5');
+		assert.equal(data.groups.length, 2);
+		assert.equal(data.groups[0].name, 'Anthropic');
+		assert.equal(data.groups[0].models[0].value, '@anthropic:claude-sonnet-4-5');
+
+		const apiReq = new Request('https://builder.cdr.xyz/api/ai/hermes/models', {
+			method: 'POST',
+			headers: { 'content-type': 'application/json' },
+			body: JSON.stringify({ apiBase: 'https://api.hermes.example.com', apiKey: 'sk-test' }),
+		});
+		const apiRes = await handleAi(apiReq, new URL(apiReq.url));
+		assert.equal(apiRes?.status, 200);
+		const apiData = (await apiRes!.json()) as { ok: boolean; source: string; groups: Array<{ name: string }> };
+		assert.equal(apiData.ok, true);
+		assert.equal(apiData.source, 'api');
+		assert.equal(apiData.groups.length, 2);
+	} finally {
+		globalThis.fetch = origFetch;
+	}
+});
+
+test('hermes chat streams tool calls, reasoning, approvals, and forwards model_provider', async () => {
+	const origFetch = globalThis.fetch;
+	let sessionBody: Record<string, unknown> = {};
+	let startBody: Record<string, unknown> = {};
+	let approvalBody: Record<string, unknown> = {};
+
+	globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+		const target = String(input);
+		if (target === 'https://hermes.example.com/api/auth/status') {
+			return Response.json({ authenticated: true });
+		}
+		if (target === 'https://hermes.example.com/api/session/new') {
+			sessionBody = JSON.parse(String(init?.body || '{}')) as Record<string, unknown>;
+			return Response.json({ session_id: 'sess-42' });
+		}
+		if (target === 'https://hermes.example.com/api/chat/start') {
+			startBody = JSON.parse(String(init?.body || '{}')) as Record<string, unknown>;
+			return Response.json({ stream_id: 'stream-9' });
+		}
+		if (target === 'https://hermes.example.com/api/chat/stream?stream_id=stream-9') {
+			const sse = [
+				'event: reasoning\ndata: {"text":"Checking workspace files"}\n\n',
+				'event: tool\ndata: {"tid":"t1","name":"terminal","args":{"command":"git status"}}\n\n',
+				'event: approval\ndata: {"pending":{"approval_id":"apr-1","command":"rm -rf tmp","description":"Delete temp folder"},"pending_count":1}\n\n',
+				'event: tool_complete\ndata: {"tid":"t1","name":"terminal","duration":0.32,"preview":"clean tree","is_error":false}\n\n',
+				'event: token\ndata: {"text":"All "}\n\n',
+				'event: token\ndata: {"text":"good."}\n\n',
+				'event: done\ndata: {"session_id":"sess-42"}\n\n',
+			].join('');
+			return new Response(sse, { headers: { 'content-type': 'text/event-stream' } });
+		}
+		if (target === 'https://hermes.example.com/api/approval/respond') {
+			approvalBody = JSON.parse(String(init?.body || '{}')) as Record<string, unknown>;
+			return Response.json({ ok: true, choice: approvalBody.choice });
+		}
+		return new Response('not found', { status: 404 });
+	}) as typeof fetch;
+
+	try {
+		const chatReq = new Request('https://builder.cdr.xyz/api/ai/chat', {
+			method: 'POST',
+			headers: { 'content-type': 'application/json' },
+			body: JSON.stringify({
+				provider: 'HERMES',
+				base: 'https://hermes.example.com',
+				webUrl: 'https://hermes.example.com',
+				model: '@anthropic:claude-sonnet-4-5',
+				messages: [{ role: 'user', content: 'Check status' }],
+			}),
+		});
+		const chatRes = await handleAi(chatReq, new URL(chatReq.url));
+		assert.equal(chatRes?.status, 200);
+		const sseOut = await chatRes!.text();
+		assert.equal(sessionBody.model, 'claude-sonnet-4-5');
+		assert.equal(sessionBody.model_provider, 'anthropic');
+		assert.equal(startBody.model, 'claude-sonnet-4-5');
+		assert.equal(startBody.model_provider, 'anthropic');
+		assert.equal(startBody.explicit_model_pick, true);
+		assert.match(sseOut, /event: session\ndata: \{"sessionId":"sess-42"\}/);
+		assert.match(sseOut, /event: reasoning\ndata: \{"text":"Checking workspace files"\}/);
+		assert.match(sseOut, /event: tool\ndata: .*"name":"terminal".*"summary":"git status"/);
+		assert.match(sseOut, /event: approval\ndata: .*"approvalId":"apr-1"/);
+		assert.match(sseOut, /event: tool_complete\ndata: .*"name":"terminal".*"preview":"clean tree"/);
+		assert.match(sseOut, /event: delta\ndata: \{"text":"All good\."\}/);
+		assert.match(sseOut, /event: done\ndata: \{"text":"All good\."\}/);
+
+		const approveReq = new Request('https://builder.cdr.xyz/api/ai/hermes/approval', {
+			method: 'POST',
+			headers: { 'content-type': 'application/json' },
+			body: JSON.stringify({
+				webUrl: 'https://hermes.example.com',
+				sessionId: 'sess-42',
+				approvalId: 'apr-1',
+				choice: 'once',
+			}),
+		});
+		const approveRes = await handleAi(approveReq, new URL(approveReq.url));
+		assert.equal(approveRes?.status, 200);
+		assert.deepEqual(approvalBody, { session_id: 'sess-42', choice: 'once', approval_id: 'apr-1' });
+	} finally {
+		globalThis.fetch = origFetch;
+	}
+});

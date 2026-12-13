@@ -838,9 +838,172 @@ final class ApiClient {
         return await probeHermesWebUiDirect(webUrl: resolved.webUrl, apiKey: apiKey, apiBase: resolved.apiBase)
     }
 
+    func fetchHermesModels(webUrl: String, apiBase: String, apiKey: String) async throws -> HermesModelCatalog {
+        let resolved = HermesCore.hermesResolvedUrls(webUrl: webUrl, baseUrl: apiBase)
+        guard !resolved.webUrl.isEmpty || !resolved.apiBase.isEmpty else {
+            throw ApiError.message("Set a Hermes Web UI or API URL first.")
+        }
+        let useDirect = HermesCore.isLocalOrLanUrl(resolved.webUrl)
+            || HermesCore.isLocalOrLanUrl(resolved.apiBase)
+            || resolved.webUrl.lowercased().hasPrefix("http://")
+            || resolved.apiBase.lowercased().hasPrefix("http://")
+            || !HermesCore.isPublicHttpsUrl(resolved.webUrl)
+
+        if !useDirect {
+            let body = try JsonValue.object([
+                "webUrl": .string(webUrl),
+                "apiBase": .string(apiBase),
+                "apiKey": .string(apiKey),
+            ]).encodeData()
+            let data = try await sendWorkerRequest(
+                method: "POST",
+                path: "/api/ai/hermes/models",
+                body: body,
+                authenticated: true,
+                timeout: 15
+            )
+            return HermesCore.parseModelsCatalog(data)
+        }
+
+        if !resolved.webUrl.isEmpty {
+            let root = normalizeBase(resolved.webUrl)
+            await authenticateHermesWebUi(root: root, apiKey: apiKey)
+            for path in ["/api/models", "/api/providers"] {
+                if let url = URL(string: "\(root)\(path)") {
+                    var req = URLRequest(url: url)
+                    req.timeoutInterval = 12
+                    req.setValue("application/json", forHTTPHeaderField: "Accept")
+                    if !apiKey.isEmpty {
+                        req.setValue("Bearer \(apiKey)", forHTTPHeaderField: "Authorization")
+                    }
+                    if let (data, resp) = try? await urlSession.data(for: req),
+                       let http = resp as? HTTPURLResponse,
+                       (200..<300).contains(http.statusCode)
+                    {
+                        let catalog = HermesCore.parseModelsCatalog(data)
+                        if !catalog.groups.isEmpty { return catalog }
+                    }
+                }
+            }
+        }
+
+        if !resolved.apiBase.isEmpty {
+            let chatRoot = HermesCore.hermesChatRoot(resolved.apiBase)
+            if let url = URL(string: "\(chatRoot)/models") {
+                var req = URLRequest(url: url)
+                req.timeoutInterval = 12
+                req.setValue("application/json", forHTTPHeaderField: "Accept")
+                if !apiKey.isEmpty {
+                    req.setValue("Bearer \(apiKey)", forHTTPHeaderField: "Authorization")
+                }
+                if let (data, resp) = try? await urlSession.data(for: req),
+                   let http = resp as? HTTPURLResponse,
+                   (200..<300).contains(http.statusCode)
+                {
+                    let catalog = HermesCore.parseModelsCatalog(data)
+                    if !catalog.groups.isEmpty { return catalog }
+                }
+            }
+        }
+        throw ApiError.message("Could not load models from Hermes.")
+    }
+
+    func respondHermesApproval(
+        settings: [String: JsonValue],
+        sessionId: String,
+        choice: String,
+        approvalId: String
+    ) async throws {
+        let hermesWeb = (settings["hermesWebUrl"]?.stringValue ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let hermesBase = (settings["hermesBaseUrl"]?.stringValue ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let apiKey = (settings["apiKey"]?.stringValue ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let resolved = HermesCore.hermesResolvedUrls(webUrl: hermesWeb, baseUrl: hermesBase)
+        let useDirect = HermesCore.isLocalOrLanUrl(resolved.webUrl)
+            || resolved.webUrl.lowercased().hasPrefix("http://")
+            || !HermesCore.isPublicHttpsUrl(resolved.webUrl)
+
+        if useDirect, !resolved.webUrl.isEmpty {
+            let root = normalizeBase(resolved.webUrl)
+            await authenticateHermesWebUi(root: root, apiKey: apiKey)
+            guard let url = URL(string: "\(root)/api/approval/respond") else {
+                throw ApiError.message("Invalid Hermes Web UI URL.")
+            }
+            var req = URLRequest(url: url)
+            req.httpMethod = "POST"
+            req.timeoutInterval = 12
+            req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            if !apiKey.isEmpty { req.setValue("Bearer \(apiKey)", forHTTPHeaderField: "Authorization") }
+            var bodyObj: [String: JsonValue] = ["session_id": .string(sessionId), "choice": .string(choice)]
+            if !approvalId.isEmpty { bodyObj["approval_id"] = .string(approvalId) }
+            req.httpBody = try JsonValue.object(bodyObj).encodeData()
+            let (_, resp) = try await urlSession.data(for: req)
+            guard let http = resp as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
+                throw ApiError.message("Could not send approval response.")
+            }
+            return
+        }
+
+        let body = try JsonValue.object([
+            "webUrl": .string(hermesWeb),
+            "apiBase": .string(hermesBase),
+            "apiKey": .string(apiKey),
+            "sessionId": .string(sessionId),
+            "approvalId": .string(approvalId),
+            "choice": .string(choice),
+        ]).encodeData()
+        _ = try await sendWorkerRequest(method: "POST", path: "/api/ai/hermes/approval", body: body, authenticated: true, timeout: 15)
+    }
+
+    func respondHermesClarify(
+        settings: [String: JsonValue],
+        sessionId: String,
+        clarifyId: String,
+        response: String
+    ) async throws {
+        let hermesWeb = (settings["hermesWebUrl"]?.stringValue ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let hermesBase = (settings["hermesBaseUrl"]?.stringValue ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let apiKey = (settings["apiKey"]?.stringValue ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let resolved = HermesCore.hermesResolvedUrls(webUrl: hermesWeb, baseUrl: hermesBase)
+        let useDirect = HermesCore.isLocalOrLanUrl(resolved.webUrl)
+            || resolved.webUrl.lowercased().hasPrefix("http://")
+            || !HermesCore.isPublicHttpsUrl(resolved.webUrl)
+
+        if useDirect, !resolved.webUrl.isEmpty {
+            let root = normalizeBase(resolved.webUrl)
+            await authenticateHermesWebUi(root: root, apiKey: apiKey)
+            guard let url = URL(string: "\(root)/api/clarify/respond") else {
+                throw ApiError.message("Invalid Hermes Web UI URL.")
+            }
+            var req = URLRequest(url: url)
+            req.httpMethod = "POST"
+            req.timeoutInterval = 12
+            req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            if !apiKey.isEmpty { req.setValue("Bearer \(apiKey)", forHTTPHeaderField: "Authorization") }
+            var bodyObj: [String: JsonValue] = ["session_id": .string(sessionId), "response": .string(response)]
+            if !clarifyId.isEmpty { bodyObj["clarify_id"] = .string(clarifyId) }
+            req.httpBody = try JsonValue.object(bodyObj).encodeData()
+            let (_, resp) = try await urlSession.data(for: req)
+            guard let http = resp as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
+                throw ApiError.message("Could not send reply to Hermes.")
+            }
+            return
+        }
+
+        let body = try JsonValue.object([
+            "webUrl": .string(hermesWeb),
+            "apiBase": .string(hermesBase),
+            "apiKey": .string(apiKey),
+            "sessionId": .string(sessionId),
+            "clarifyId": .string(clarifyId),
+            "response": .string(response),
+        ]).encodeData()
+        _ = try await sendWorkerRequest(method: "POST", path: "/api/ai/hermes/clarify", body: body, authenticated: true, timeout: 15)
+    }
+
     func askAI(
         settings: [String: JsonValue],
-        messages: [(role: String, content: String)]
+        messages: [(role: String, content: String)],
+        onHermesEvent: (@Sendable (HermesStreamEvent) async -> Void)? = nil
     ) async throws -> String {
         let rawProvider = (settings["provider"]?.stringValue ?? "").trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
         let hermesWeb = (settings["hermesWebUrl"]?.stringValue ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
@@ -880,7 +1043,8 @@ final class ApiClient {
                     apiBase: resolved.apiBase,
                     model: model,
                     apiKey: apiKey,
-                    messages: messages
+                    messages: messages,
+                    onHermesEvent: onHermesEvent
                 )
             }
         }
@@ -916,6 +1080,21 @@ final class ApiClient {
             payloadObj["base"] = .string(hermesBase)
         }
 
+        if provider == "HERMES", let onHermesEvent,
+           let url = URL(string: "\(normalizeBase(apiBase))/api/ai/chat")
+        {
+            var req = URLRequest(url: url)
+            req.httpMethod = "POST"
+            req.timeoutInterval = 120
+            req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            req.setValue("text/event-stream, application/json", forHTTPHeaderField: "Accept")
+            if let token = session?.token, !token.isEmpty {
+                req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+            }
+            req.httpBody = try JsonValue.object(payloadObj).encodeData()
+            return try await consumeSseRequest(req, sessionId: "", onHermesEvent: onHermesEvent)
+        }
+
         let data = try await sendWorkerRequest(
             method: "POST",
             path: "/api/ai/chat",
@@ -936,64 +1115,217 @@ final class ApiClient {
 
     // MARK: - Direct Hermes Helpers
 
+    private func authenticateHermesWebUi(root: String, apiKey: String) async {
+        guard let statusUrl = URL(string: "\(root)/api/auth/status") else { return }
+        var statusReq = URLRequest(url: statusUrl)
+        statusReq.timeoutInterval = 8
+        statusReq.setValue("application/json", forHTTPHeaderField: "Accept")
+        if !apiKey.isEmpty { statusReq.setValue("Bearer \(apiKey)", forHTTPHeaderField: "Authorization") }
+        guard let (data, resp) = try? await urlSession.data(for: statusReq),
+              let http = resp as? HTTPURLResponse
+        else { return }
+        let body = String(decoding: data, as: UTF8.self)
+        let authed = (200..<300).contains(http.statusCode) && body.contains("\"authenticated\"") && body.contains("true")
+        let needsLogin = !authed && (http.statusCode == 401 || http.statusCode == 403 || body.contains("\"password_required\""))
+        if needsLogin, !apiKey.isEmpty, let loginUrl = URL(string: "\(root)/api/auth/login") {
+            var loginReq = URLRequest(url: loginUrl)
+            loginReq.httpMethod = "POST"
+            loginReq.timeoutInterval = 10
+            loginReq.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            loginReq.httpBody = try? JsonValue.object(["password": .string(apiKey)]).encodeData()
+            _ = try? await urlSession.data(for: loginReq)
+        }
+    }
+
+    private func consumeSseRequest(
+        _ req: URLRequest,
+        sessionId: String,
+        onHermesEvent: (@Sendable (HermesStreamEvent) async -> Void)?
+    ) async throws -> String {
+        let (bytes, resp) = try await urlSession.bytes(for: req)
+        guard let http = resp as? HTTPURLResponse else {
+            throw ApiError.message("Could not reach Hermes.")
+        }
+        if !(200..<300).contains(http.statusCode) {
+            throw ApiError.message("Hermes HTTP \(http.statusCode)")
+        }
+        var currentEvent = "message"
+        var dataLines: [String] = []
+        var acc = ""
+        var doneText = ""
+        var streamError = ""
+
+        func flushFrame() async {
+            guard !dataLines.isEmpty || currentEvent != "message" else { return }
+            let raw = dataLines.joined(separator: "\n")
+            let evName = currentEvent
+            currentEvent = "message"
+            dataLines.removeAll()
+            let parsed = HermesCore.parseStreamEvent(evName, rawData: raw, sessionId: sessionId)
+            switch parsed {
+            case .token(let piece):
+                acc += piece
+                await onHermesEvent?(.token(piece))
+            case .delta(let full):
+                acc = full
+                await onHermesEvent?(.delta(full))
+            case .done(let text):
+                if !text.isEmpty { doneText = text }
+            case .error(let msg):
+                streamError = msg
+            case .ignore:
+                break
+            default:
+                await onHermesEvent?(parsed)
+            }
+        }
+
+        for try await line in bytes.lines {
+            if line.isEmpty {
+                await flushFrame()
+            } else if line.hasPrefix("event:") {
+                currentEvent = String(line.dropFirst(6)).trimmingCharacters(in: .whitespacesAndNewlines)
+            } else if line.hasPrefix("data:") {
+                var payload = String(line.dropFirst(5))
+                if payload.hasPrefix(" ") { payload.removeFirst() }
+                dataLines.append(payload)
+            }
+        }
+        await flushFrame()
+        if !streamError.isEmpty { throw ApiError.message(streamError) }
+        let final = !doneText.isEmpty ? doneText : acc
+        return final.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "Empty reply from the model." : final
+    }
+
     private func askHermesDirect(
         webUrl: String,
         apiBase: String,
         model: String,
         apiKey: String,
-        messages: [(role: String, content: String)]
+        messages: [(role: String, content: String)],
+        onHermesEvent: (@Sendable (HermesStreamEvent) async -> Void)? = nil
     ) async throws -> String {
         var lastError = "Could not reach Hermes."
+        let selected = HermesCore.parseModelValue(model)
         if !webUrl.isEmpty {
             let root = normalizeBase(webUrl)
-            // Authenticate Web UI cookie if password is required
-            if !apiKey.isEmpty, let loginUrl = URL(string: "\(root)/api/auth/login") {
-                var loginReq = URLRequest(url: loginUrl)
-                loginReq.httpMethod = "POST"
-                loginReq.timeoutInterval = 10
-                loginReq.setValue("application/json", forHTTPHeaderField: "Content-Type")
-                loginReq.httpBody = try? JsonValue.object(["password": .string(apiKey)]).encodeData()
-                _ = try? await urlSession.data(for: loginReq)
-            }
-            if let chatUrl = URL(string: "\(root)/api/chat") {
-                var req = URLRequest(url: chatUrl)
-                req.httpMethod = "POST"
-                req.timeoutInterval = 90
-                req.setValue("application/json", forHTTPHeaderField: "Content-Type")
-                req.setValue("text/event-stream, application/json", forHTTPHeaderField: "Accept")
-                if !apiKey.isEmpty {
-                    req.setValue("Bearer \(apiKey)", forHTTPHeaderField: "Authorization")
+            await authenticateHermesWebUi(root: root, apiKey: apiKey)
+
+            var sessionPayload: [String: JsonValue] = [:]
+            if !selected.model.isEmpty {
+                sessionPayload["model"] = .string(selected.model)
+                if !selected.providerId.isEmpty {
+                    sessionPayload["model_provider"] = .string(selected.providerId)
                 }
-                let latestUser = messages.last(where: { $0.role == "user" })?.content ?? ""
-                let bodyObj: JsonValue = .object([
-                    "message": .string(latestUser),
-                    "messages": .array(messages.map { .object(["role": .string($0.role), "content": .string($0.content)]) }),
-                    "model": .string(model),
-                ])
-                req.httpBody = try? bodyObj.encodeData()
-                if let (data, resp) = try? await urlSession.data(for: req),
-                   let http = resp as? HTTPURLResponse
+            }
+            if let sessUrl = URL(string: "\(root)/api/session/new") {
+                var sessReq = URLRequest(url: sessUrl)
+                sessReq.httpMethod = "POST"
+                sessReq.timeoutInterval = 15
+                sessReq.setValue("application/json", forHTTPHeaderField: "Content-Type")
+                if !apiKey.isEmpty { sessReq.setValue("Bearer \(apiKey)", forHTTPHeaderField: "Authorization") }
+                sessReq.httpBody = try? JsonValue.object(sessionPayload).encodeData()
+
+                if let (sData, sResp) = try? await urlSession.data(for: sessReq),
+                   let sHttp = sResp as? HTTPURLResponse,
+                   (200..<300).contains(sHttp.statusCode),
+                   let sJson = try? JsonValue.parse(sData),
+                   let sessionId = sJson["session_id"]?.stringValue ?? sJson["session"]?["session_id"]?.stringValue,
+                   !sessionId.isEmpty
                 {
-                    if (200..<300).contains(http.statusCode) {
-                        let sse = HermesCore.parseHermesSseReply(data)
-                        if !sse.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                            return sse
-                        }
-                        let jsonReply = HermesCore.parseOpenAiChatReply(data)
-                        if !jsonReply.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                            return jsonReply
-                        }
+                    await onHermesEvent?(.session(sessionId))
+                    let prompt: String
+                    if messages.count == 1 {
+                        prompt = messages[0].content
                     } else {
-                        lastError = "Hermes Web UI HTTP \(http.statusCode)"
+                        prompt = messages.map { "\($0.role == "user" ? "User" : "Assistant"): \($0.content)" }.joined(separator: "\n\n")
                     }
+                    var startPayload: [String: JsonValue] = [
+                        "session_id": .string(sessionId),
+                        "message": .string(prompt),
+                    ]
+                    if !selected.model.isEmpty {
+                        startPayload["model"] = .string(selected.model)
+                        if !selected.providerId.isEmpty {
+                            startPayload["model_provider"] = .string(selected.providerId)
+                        }
+                        startPayload["explicit_model_pick"] = .bool(true)
+                    }
+                    if let startUrl = URL(string: "\(root)/api/chat/start") {
+                        var startReq = URLRequest(url: startUrl)
+                        startReq.httpMethod = "POST"
+                        startReq.timeoutInterval = 20
+                        startReq.setValue("application/json", forHTTPHeaderField: "Content-Type")
+                        if !apiKey.isEmpty { startReq.setValue("Bearer \(apiKey)", forHTTPHeaderField: "Authorization") }
+                        startReq.httpBody = try? JsonValue.object(startPayload).encodeData()
+
+                        if let (stData, stResp) = try? await urlSession.data(for: startReq),
+                           let stHttp = stResp as? HTTPURLResponse,
+                           (200..<300).contains(stHttp.statusCode),
+                           let stJson = try? JsonValue.parse(stData),
+                           let streamId = stJson["stream_id"]?.stringValue,
+                           !streamId.isEmpty,
+                           let encStream = streamId.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed),
+                           let streamUrl = URL(string: "\(root)/api/chat/stream?stream_id=\(encStream)")
+                        {
+                            var streamReq = URLRequest(url: streamUrl)
+                            streamReq.httpMethod = "GET"
+                            streamReq.timeoutInterval = 180
+                            streamReq.setValue("text/event-stream", forHTTPHeaderField: "Accept")
+                            if !apiKey.isEmpty { streamReq.setValue("Bearer \(apiKey)", forHTTPHeaderField: "Authorization") }
+
+                            let pollTask: Task<Void, Never>? = onHermesEvent == nil ? nil : Task {
+                                let encSid = sessionId.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? sessionId
+                                var lastApproval: HermesPendingApproval?
+                                var lastClarify: HermesPendingClarify?
+                                while !Task.isCancelled {
+                                    try? await Task.sleep(nanoseconds: 1_500_000_000)
+                                    if Task.isCancelled { break }
+                                    if let aUrl = URL(string: "\(root)/api/approval/pending?session_id=\(encSid)") {
+                                        var r = URLRequest(url: aUrl)
+                                        r.timeoutInterval = 4
+                                        if !apiKey.isEmpty { r.setValue("Bearer \(apiKey)", forHTTPHeaderField: "Authorization") }
+                                        if let (d, resp) = try? await self.urlSession.data(for: r),
+                                           let h = resp as? HTTPURLResponse, (200..<300).contains(h.statusCode)
+                                        {
+                                            let next = HermesCore.parsePendingApproval(d, sessionId: sessionId)
+                                            if next != lastApproval {
+                                                lastApproval = next
+                                                await onHermesEvent?(.approval(next))
+                                            }
+                                        }
+                                    }
+                                    if let cUrl = URL(string: "\(root)/api/clarify/pending?session_id=\(encSid)") {
+                                        var r = URLRequest(url: cUrl)
+                                        r.timeoutInterval = 4
+                                        if !apiKey.isEmpty { r.setValue("Bearer \(apiKey)", forHTTPHeaderField: "Authorization") }
+                                        if let (d, resp) = try? await self.urlSession.data(for: r),
+                                           let h = resp as? HTTPURLResponse, (200..<300).contains(h.statusCode)
+                                        {
+                                            let next = HermesCore.parsePendingClarify(d, sessionId: sessionId)
+                                            if next != lastClarify {
+                                                lastClarify = next
+                                                await onHermesEvent?(.clarify(next))
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            defer { pollTask?.cancel() }
+                            return try await consumeSseRequest(streamReq, sessionId: sessionId, onHermesEvent: onHermesEvent)
+                        }
+                    }
+                } else {
+                    lastError = "Could not start Hermes Web UI session."
                 }
             }
         }
 
         if !apiBase.isEmpty {
+            let bareModel = selected.model.isEmpty ? "default" : selected.model
             return try await askOpenAiCompatibleDirect(
                 apiBase: apiBase,
-                model: model,
+                model: bareModel,
                 apiKey: apiKey,
                 messages: messages
             )

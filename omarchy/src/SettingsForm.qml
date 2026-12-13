@@ -368,6 +368,7 @@ Flickable {
             }
         }
         RowLayout {
+            visible: backend.aiProvider !== "HERMES"
             Layout.fillWidth: true
             spacing: 8
             TextField {
@@ -384,6 +385,156 @@ Flickable {
                 text: qsTr("Save")
                 Material.accent: win.skin.accent
                 onClicked: backend.setAiModel(aiModelField.text)
+            }
+        }
+        ColumnLayout {
+            id: hermesModelPicker
+            visible: backend.aiProvider === "HERMES"
+            Layout.fillWidth: true
+            spacing: 6
+            property bool dropdownOpen: false
+            property string searchQuery: ""
+            property var filteredGroups: backend.filteredHermesModels(searchQuery)
+            Connections {
+                target: backend
+                function onChanged() {
+                    hermesModelPicker.filteredGroups = backend.filteredHermesModels(hermesModelPicker.searchQuery)
+                }
+            }
+            RowLayout {
+                Layout.fillWidth: true
+                spacing: 8
+                Label { text: qsTr("Model"); color: win.skin.muted; Layout.fillWidth: true }
+                Button {
+                    text: backend.hermesModelsLoading ? qsTr("Loading…") : qsTr("Refresh models")
+                    enabled: !backend.hermesModelsLoading
+                    onClicked: {
+                        backend.setHermesUrls(hermesWebField.text, hermesBaseField.text)
+                        backend.fetchHermesModels()
+                    }
+                }
+            }
+            Button {
+                Layout.fillWidth: true
+                text: backend.hermesModelLabel + (hermesModelPicker.dropdownOpen ? "  ▴" : "  ▾")
+                onClicked: {
+                    hermesModelPicker.dropdownOpen = !hermesModelPicker.dropdownOpen
+                    if (hermesModelPicker.dropdownOpen) {
+                        if (backend.hermesModelGroups.length === 0 && !backend.hermesModelsLoading)
+                            backend.fetchHermesModels()
+                        hermesModelSearch.forceActiveFocus()
+                    }
+                }
+            }
+            Rectangle {
+                visible: hermesModelPicker.dropdownOpen
+                Layout.fillWidth: true
+                implicitHeight: Math.min(300, modelDropdownCol.implicitHeight + 16)
+                color: win.skin.surface
+                border.color: win.skin.line
+                border.width: 1
+                radius: Math.min(6, win.skin.cardRadius)
+                ColumnLayout {
+                    id: modelDropdownCol
+                    anchors.fill: parent
+                    anchors.margins: 8
+                    spacing: 6
+                    TextField {
+                        id: hermesModelSearch
+                        Layout.fillWidth: true
+                        placeholderText: qsTr("Search models or providers…")
+                        Material.accent: win.skin.accent
+                        onTextChanged: {
+                            hermesModelPicker.searchQuery = text
+                            hermesModelPicker.filteredGroups = backend.filteredHermesModels(text)
+                        }
+                        onAccepted: {
+                            const q = text.trim()
+                            if (q.length > 0) {
+                                backend.setAiModel(q)
+                                hermesModelPicker.dropdownOpen = false
+                                text = ""
+                            }
+                        }
+                    }
+                    Flickable {
+                        Layout.fillWidth: true
+                        Layout.fillHeight: true
+                        Layout.preferredHeight: Math.min(230, modelGroupsCol.implicitHeight)
+                        contentWidth: width
+                        contentHeight: modelGroupsCol.implicitHeight
+                        clip: true
+                        ColumnLayout {
+                            id: modelGroupsCol
+                            width: parent.width
+                            spacing: 4
+                            ItemDelegate {
+                                visible: hermesModelPicker.searchQuery.trim().length === 0 ||
+                                         "default server default".indexOf(hermesModelPicker.searchQuery.trim().toLowerCase()) >= 0
+                                Layout.fillWidth: true
+                                text: backend.hermesDefaultModel.length > 0
+                                      ? qsTr("Server default (%1)").arg(backend.hermesDefaultModel)
+                                      : qsTr("Server default")
+                                highlighted: backend.aiModel.trim().length === 0 || backend.aiModel.trim().toLowerCase() === "default"
+                                onClicked: {
+                                    backend.setAiModel("")
+                                    hermesModelPicker.dropdownOpen = false
+                                    hermesModelSearch.text = ""
+                                }
+                            }
+                            Repeater {
+                                model: hermesModelPicker.filteredGroups
+                                ColumnLayout {
+                                    required property var modelData
+                                    Layout.fillWidth: true
+                                    spacing: 2
+                                    Label {
+                                        text: String(modelData.name || "").toUpperCase()
+                                        color: win.skin.muted
+                                        font.pixelSize: 11
+                                        font.bold: true
+                                        Layout.topMargin: 6
+                                        Layout.leftMargin: 6
+                                    }
+                                    Repeater {
+                                        model: modelData.models || []
+                                        ItemDelegate {
+                                            required property var modelData
+                                            Layout.fillWidth: true
+                                            text: modelData.bareId && modelData.bareId !== modelData.name
+                                                  ? modelData.name + "  (" + modelData.bareId + ")"
+                                                  : modelData.name
+                                            highlighted: backend.aiModel === modelData.value || backend.aiModel === modelData.bareId
+                                            onClicked: {
+                                                backend.setAiModel(modelData.value)
+                                                hermesModelPicker.dropdownOpen = false
+                                                hermesModelSearch.text = ""
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            ItemDelegate {
+                                visible: hermesModelPicker.searchQuery.trim().length > 0
+                                Layout.fillWidth: true
+                                text: qsTr("Use custom model \"%1\"").arg(hermesModelPicker.searchQuery.trim())
+                                onClicked: {
+                                    backend.setAiModel(hermesModelPicker.searchQuery.trim())
+                                    hermesModelPicker.dropdownOpen = false
+                                    hermesModelSearch.text = ""
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            Label {
+                visible: backend.hermesModelsStatus.length > 0
+                text: backend.hermesModelsStatus
+                color: win.skin.muted
+                font.pixelSize: 12
+                wrapMode: Text.WordWrap
+                Layout.fillWidth: true
             }
         }
         RowLayout {

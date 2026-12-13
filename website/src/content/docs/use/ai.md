@@ -16,7 +16,7 @@ Nothing is sent anywhere until you submit a question. There is no analytics.
 
 ![Search lists the query and the sites](../../../assets/screenshots/chat-searching.png)
 
-The model can search the public web, open one public HTTPS page, and calculate. It uses those for current facts and arithmetic. Tool calls are not saved in the chat. Hermes keeps its own tools.
+The model can search the public web, open one public HTTPS page, and calculate. It uses those for current facts and arithmetic. Tool calls are not saved in the chat. Hermes keeps its own tools and streams its intermediary activity right inside `?` chat: live tool invocations (with arguments, duration, and output preview), reasoning snippets, interim notes, interactive approval prompts (**Allow once** / **Session** / **Always** / **Deny**), and interactive clarification questions you can answer inline without leaving chat.
 
 ![Full-screen AI chat with a markdown table answer](../../../assets/screenshots/chat.png)
 

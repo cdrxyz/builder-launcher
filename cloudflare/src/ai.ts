@@ -13,6 +13,9 @@ import {
 	isPublicHttps,
 	llmError,
 	openaiTools,
+	parseHermesModelValue,
+	parseHermesModelsCatalog,
+	parseHermesStreamEvent,
 	parseModelTurn,
 	parseRefresh,
 	performTool,
@@ -58,6 +61,9 @@ export async function handleAi(request: Request, url: URL): Promise<Response | n
 	if (url.pathname === '/api/ai/refresh' && request.method === 'POST') return aiRefresh(request);
 	if (url.pathname === '/api/ai/speech' && request.method === 'POST') return aiSpeech(request);
 	if (url.pathname === '/api/ai/hermes/probe' && request.method === 'POST') return aiHermesProbe(request);
+	if (url.pathname === '/api/ai/hermes/models' && request.method === 'POST') return aiHermesModels(request);
+	if (url.pathname === '/api/ai/hermes/approval' && request.method === 'POST') return aiHermesApproval(request);
+	if (url.pathname === '/api/ai/hermes/clarify' && request.method === 'POST') return aiHermesClarify(request);
 	return null;
 }
 
@@ -194,7 +200,7 @@ async function aiChat(request: Request): Promise<Response> {
 			try {
 				const text =
 					plan.kind === 'hermes'
-						? await hermesAsk(plan)
+						? await hermesAsk(plan, send)
 						: plan.kind === 'anthropic'
 							? await anthropicAsk(plan, onProgress)
 							: await openaiAsk(plan, onProgress);
@@ -492,11 +498,7 @@ class CookieJar {
 	}
 }
 
-async function hermesAsk(plan: Plan): Promise<string> {
-	const root = (plan.webUrl || plan.url).replace(/\/+$/, '');
-	if (!isPublicHttps(root)) return 'The web app can only reach a public HTTPS host. A LAN box stays on the phone.';
-	const jar = new CookieJar();
-	const password = plan.bearer;
+async function hermesAuthenticate(jar: CookieJar, root: string, password: string): Promise<string | null> {
 	const status = await hermesFetch(jar, `${root}/api/auth/status`, password, undefined, 'application/json');
 	if (!status) return 'Could not reach the Web UI.';
 	const authed = status.code >= 200 && status.code < 300 && /"authenticated"\s*:\s*true/.test(status.body);
@@ -508,28 +510,218 @@ async function hermesAsk(plan: Plan): Promise<string> {
 		if (login.code === 401 || login.code === 403) return 'Web UI password was rejected.';
 		if (login.code < 200 || login.code >= 300) return llmError(login.code, login.body);
 	}
-	const model = plan.model && plan.model !== 'default' ? JSON.stringify({ model: plan.model }) : '{}';
-	const session = await hermesFetch(jar, `${root}/api/session/new`, password, model);
+	return null;
+}
+
+const HERMES_POLL_INTERVAL_MS = 1500;
+
+async function hermesAsk(plan: Plan, send?: (event: string, data: unknown) => void): Promise<string> {
+	const root = (plan.webUrl || plan.url).replace(/\/+$/, '');
+	if (!isPublicHttps(root)) return 'The web app can only reach a public HTTPS host. A LAN box stays on the phone.';
+	const jar = new CookieJar();
+	const password = plan.bearer;
+	const authErr = await hermesAuthenticate(jar, root, password);
+	if (authErr) return authErr;
+
+	const selected = parseHermesModelValue(plan.model);
+	const sessionBody: Record<string, unknown> = {};
+	if (selected.model) {
+		sessionBody.model = selected.model;
+		if (selected.providerId) sessionBody.model_provider = selected.providerId;
+	}
+	const session = await hermesFetch(jar, `${root}/api/session/new`, password, JSON.stringify(sessionBody));
 	if (!session) return 'Could not reach the Web UI.';
 	if (session.code < 200 || session.code >= 300) return llmError(session.code, session.body);
 	const sessionId = jsonField(session.body, 'session_id');
 	if (!sessionId) return 'Web UI did not return a session.';
+	send?.('session', { sessionId });
+
 	const message = plan.messages.map((row) => `${row.role === 'user' ? 'User' : 'Assistant'}: ${row.content}`).join('\n\n');
 	const prompt = plan.messages.length === 1 ? plan.messages[0].content : message;
-	const start = await hermesFetch(
-		jar,
-		`${root}/api/chat/start`,
-		password,
-		JSON.stringify({ session_id: sessionId, message: prompt }),
-	);
+	const startPayload: Record<string, unknown> = { session_id: sessionId, message: prompt };
+	if (selected.model) {
+		startPayload.model = selected.model;
+		if (selected.providerId) startPayload.model_provider = selected.providerId;
+		startPayload.explicit_model_pick = true;
+	}
+	const start = await hermesFetch(jar, `${root}/api/chat/start`, password, JSON.stringify(startPayload));
 	if (!start) return 'Could not reach the Web UI.';
 	if (start.code < 200 || start.code >= 300) return llmError(start.code, start.body);
 	const streamId = jsonField(start.body, 'stream_id');
 	if (!streamId) return 'Web UI did not return a stream.';
-	const stream = await hermesFetch(jar, `${root}/api/chat/stream?stream_id=${encodeURIComponent(streamId)}`, password, undefined, 'text/event-stream');
-	if (!stream) return 'Could not reach the Web UI.';
-	if (stream.code < 200 || stream.code >= 300) return llmError(stream.code, stream.body);
-	return readHermesSse(stream.body);
+
+	const streamUrl = `${root}/api/chat/stream?stream_id=${encodeURIComponent(streamId)}`;
+	const headers: Record<string, string> = { accept: 'text/event-stream' };
+	if (password) headers.authorization = `Bearer ${password}`;
+	const cookie = jar.header();
+	if (cookie) headers.cookie = cookie;
+
+	let streamRes: Response;
+	try {
+		const fetched = await safeFetch(
+			streamUrl,
+			{ method: 'GET', headers, signal: AbortSignal.timeout(AI_TIMEOUT_MS * 2) },
+			isSafeHttpsUrl,
+			3,
+		);
+		streamRes = fetched.response;
+		jar.store(streamRes);
+	} catch {
+		return 'Could not reach the Web UI.';
+	}
+
+	if (streamRes.status < 200 || streamRes.status >= 300) {
+		const errBody = (await readBoundedText(streamRes, 64_000).catch(() => '')) || '';
+		return llmError(streamRes.status, errBody);
+	}
+	if (!streamRes.body) {
+		const raw = (await readBoundedText(streamRes, MAX_AI_RESPONSE_BYTES).catch(() => '')) || '';
+		return readHermesSse(raw);
+	}
+
+	let lastApprovalSig = '';
+	let lastClarifySig = '';
+	let streamClosed = false;
+	let pollTimer: ReturnType<typeof setTimeout> | null = null;
+	let pollInFlight = false;
+
+	const emitPending = async () => {
+		if (!send || streamClosed || pollInFlight) return;
+		pollInFlight = true;
+		try {
+			const encSession = encodeURIComponent(sessionId);
+			const [appRes, clrRes] = await Promise.all([
+				hermesFetch(jar, `${root}/api/approval/pending?session_id=${encSession}`, password, undefined, 'application/json', 4_000),
+				hermesFetch(jar, `${root}/api/clarify/pending?session_id=${encSession}`, password, undefined, 'application/json', 4_000),
+			]);
+			if (streamClosed) return;
+			if (appRes && appRes.code >= 200 && appRes.code < 300) {
+				const parsed = parseHermesStreamEvent('approval', appRes.body) as {
+					type: string;
+					pending?: unknown;
+					pendingCount?: number;
+				};
+				if (parsed.type === 'approval') {
+					const sig = JSON.stringify(parsed.pending || null);
+					if (sig !== lastApprovalSig) {
+						lastApprovalSig = sig;
+						send('approval', { sessionId, pending: parsed.pending ?? null, pendingCount: parsed.pendingCount ?? 0 });
+					}
+				}
+			}
+			if (clrRes && clrRes.code >= 200 && clrRes.code < 300) {
+				const parsed = parseHermesStreamEvent('clarify', clrRes.body) as {
+					type: string;
+					pending?: unknown;
+					pendingCount?: number;
+				};
+				if (parsed.type === 'clarify') {
+					const sig = JSON.stringify(parsed.pending || null);
+					if (sig !== lastClarifySig) {
+						lastClarifySig = sig;
+						send('clarify', { sessionId, pending: parsed.pending ?? null, pendingCount: parsed.pendingCount ?? 0 });
+					}
+				}
+			}
+		} catch {
+			// Best-effort side-channel polling.
+		} finally {
+			pollInFlight = false;
+			if (!streamClosed) {
+				pollTimer = setTimeout(() => {
+					void emitPending();
+				}, HERMES_POLL_INTERVAL_MS);
+			}
+		}
+	};
+
+	if (send) {
+		pollTimer = setTimeout(() => {
+			void emitPending();
+		}, HERMES_POLL_INTERVAL_MS);
+	}
+
+	const reader = streamRes.body.getReader();
+	const decoder = new TextDecoder();
+	let buffer = '';
+	let totalBytes = 0;
+	let acc = '';
+	let streamError = '';
+
+	const consumeFrame = (frame: string) => {
+		const trimmed = frame.trim();
+		if (!trimmed) return;
+		const lines = trimmed.split(/\r?\n/);
+		let eventName = 'message';
+		const dataLines: string[] = [];
+		for (const line of lines) {
+			if (line.startsWith('event:')) eventName = line.slice(6).trim() || 'message';
+			else if (line.startsWith('data:')) dataLines.push(line.slice(5).trimStart());
+		}
+		if (!dataLines.length && eventName === 'message') return;
+		const parsed = parseHermesStreamEvent(eventName, dataLines.join('\n')) as {
+			type: string;
+			text?: string;
+			alreadyStreamed?: boolean;
+			pending?: unknown;
+			pendingCount?: number;
+			message?: string;
+		};
+		if (parsed.type === 'token' && parsed.text) {
+			acc += parsed.text;
+			send?.('delta', { text: acc });
+		} else if (parsed.type === 'tool') {
+			send?.('tool', parsed);
+		} else if (parsed.type === 'tool_complete') {
+			send?.('tool_complete', parsed);
+		} else if (parsed.type === 'reasoning' && parsed.text) {
+			send?.('reasoning', { text: parsed.text });
+		} else if (parsed.type === 'interim' && parsed.text) {
+			send?.('interim', { text: parsed.text, alreadyStreamed: Boolean(parsed.alreadyStreamed) });
+		} else if (parsed.type === 'approval') {
+			lastApprovalSig = JSON.stringify(parsed.pending || null);
+			send?.('approval', { sessionId, pending: parsed.pending ?? null, pendingCount: parsed.pendingCount ?? 0 });
+		} else if (parsed.type === 'clarify') {
+			lastClarifySig = JSON.stringify(parsed.pending || null);
+			send?.('clarify', { sessionId, pending: parsed.pending ?? null, pendingCount: parsed.pendingCount ?? 0 });
+		} else if (parsed.type === 'error') {
+			streamError = parsed.message || 'Web UI stream error.';
+		}
+	};
+
+	try {
+		while (true) {
+			const { done, value } = await reader.read();
+			if (done) break;
+			if (value) {
+				totalBytes += value.byteLength;
+				if (totalBytes > MAX_AI_RESPONSE_BYTES) {
+					try {
+						await reader.cancel();
+					} catch {
+						/* ignore */
+					}
+					break;
+				}
+				buffer += decoder.decode(value, { stream: true });
+				const parts = buffer.split(/\r?\n\r?\n/);
+				buffer = parts.pop() || '';
+				for (const part of parts) consumeFrame(part);
+			}
+		}
+		buffer += decoder.decode();
+		if (buffer.trim()) {
+			for (const part of buffer.split(/\r?\n\r?\n/)) consumeFrame(part);
+		}
+	} catch {
+		if (!acc && !streamError) streamError = 'Could not reach the Web UI.';
+	} finally {
+		streamClosed = true;
+		if (pollTimer) clearTimeout(pollTimer);
+	}
+
+	if (streamError) return streamError;
+	return acc || 'Empty reply from the model.';
 }
 
 function jsonField(raw: string, key: string): string {
@@ -550,6 +742,7 @@ async function hermesFetch(
 	password: string,
 	body?: string,
 	accept = 'application/json',
+	timeoutMs = AI_TIMEOUT_MS,
 ): Promise<{ code: number; body: string } | null> {
 	const headers: Record<string, string> = { accept };
 	if (password) headers.authorization = `Bearer ${password}`;
@@ -563,7 +756,7 @@ async function hermesFetch(
 				method: body ? 'POST' : 'GET',
 				headers,
 				body,
-				signal: AbortSignal.timeout(AI_TIMEOUT_MS),
+				signal: AbortSignal.timeout(timeoutMs),
 			},
 			isSafeHttpsUrl,
 			3,
@@ -801,4 +994,173 @@ async function aiHermesProbe(request: Request): Promise<Response> {
 	}
 
 	return Response.json(result, { headers: { 'cache-control': 'no-store' } });
+}
+
+async function aiHermesModels(request: Request): Promise<Response> {
+	const body = (await request.json().catch(() => null)) as Record<string, unknown> | null;
+	if (!body) return jsonError('Invalid JSON', 400);
+	const rawWeb = String(body.webUrl || '').trim().replace(/\/+$/, '');
+	const rawApi = String(body.apiBase || '').trim().replace(/\/+$/, '');
+	const apiKey = String(body.apiKey || '').trim();
+	if (!rawWeb && !rawApi) {
+		const message = 'Set a Hermes Web UI or API URL first.';
+		return Response.json(
+			{ ok: false, error: message, message, defaultModel: '', activeProvider: '', groups: [] },
+			{ status: 400, headers: { 'cache-control': 'no-store' } },
+		);
+	}
+	for (const candidate of [rawWeb, rawApi].filter(Boolean)) {
+		const check = validateHermesProbeUrl(candidate);
+		if (!check.ok) {
+			return Response.json(
+				{ ok: false, mode: check.mode, error: check.message, message: check.message, defaultModel: '', activeProvider: '', groups: [] },
+				{ status: 400, headers: { 'cache-control': 'no-store' } },
+			);
+		}
+	}
+
+	const resolved = hermesResolvedUrls({ hermesWebUrl: rawWeb, hermesBaseUrl: rawApi });
+	const webUrl = resolved.webUrl;
+	const apiBase = resolved.apiBase;
+	let lastError = 'Could not load models from Hermes.';
+
+	if (webUrl && isSafeHttpsUrl(webUrl)) {
+		const jar = new CookieJar();
+		const authErr = await hermesAuthenticate(jar, webUrl, apiKey);
+		if (!authErr) {
+			const modelsRes = await hermesFetch(jar, `${webUrl}/api/models`, apiKey, undefined, 'application/json', HERMES_PROBE_TIMEOUT_MS);
+			if (modelsRes && modelsRes.code >= 200 && modelsRes.code < 300) {
+				const catalog = parseHermesModelsCatalog(modelsRes.body);
+				if (catalog.groups.length) {
+					return Response.json(
+						{ ok: true, source: 'webui', ...catalog, message: `Loaded ${catalog.groups.reduce((n, g) => n + g.models.length, 0)} models.` },
+						{ headers: { 'cache-control': 'no-store' } },
+					);
+				}
+			}
+			const provRes = await hermesFetch(jar, `${webUrl}/api/providers`, apiKey, undefined, 'application/json', HERMES_PROBE_TIMEOUT_MS);
+			if (provRes && provRes.code >= 200 && provRes.code < 300) {
+				const catalog = parseHermesModelsCatalog(provRes.body);
+				if (catalog.groups.length) {
+					return Response.json(
+						{ ok: true, source: 'webui', ...catalog, message: `Loaded ${catalog.groups.reduce((n, g) => n + g.models.length, 0)} models.` },
+						{ headers: { 'cache-control': 'no-store' } },
+					);
+				}
+			}
+		} else {
+			lastError = authErr;
+		}
+	}
+
+	if (apiBase && isSafeHttpsUrl(apiBase)) {
+		const root = chatRoot(apiBase);
+		const jar = new CookieJar();
+		const res = await hermesFetch(jar, `${root}/models`, apiKey, undefined, 'application/json', HERMES_PROBE_TIMEOUT_MS);
+		if (res && res.code >= 200 && res.code < 300) {
+			const catalog = parseHermesModelsCatalog(res.body);
+			return Response.json(
+				{ ok: true, source: 'api', ...catalog, message: `Loaded ${catalog.groups.reduce((n, g) => n + g.models.length, 0)} models.` },
+				{ headers: { 'cache-control': 'no-store' } },
+			);
+		}
+		if (res && (res.code === 401 || res.code === 403)) {
+			lastError = apiKey ? 'Hermes API rejected the API key.' : 'Hermes API requires an API key in settings.';
+		}
+	}
+
+	return Response.json(
+		{ ok: false, error: lastError, message: lastError, defaultModel: '', activeProvider: '', groups: [] },
+		{ status: 502, headers: { 'cache-control': 'no-store' } },
+	);
+}
+
+const VALID_APPROVAL_CHOICES = new Set(['once', 'session', 'always', 'deny']);
+
+async function aiHermesApproval(request: Request): Promise<Response> {
+	const body = (await request.json().catch(() => null)) as Record<string, unknown> | null;
+	if (!body) return jsonError('Invalid JSON', 400);
+	const rawWeb = String(body.webUrl || '').trim().replace(/\/+$/, '');
+	const rawApi = String(body.apiBase || '').trim().replace(/\/+$/, '');
+	const apiKey = String(body.apiKey || '').trim();
+	const sessionId = String(body.sessionId || body.session_id || '').trim();
+	const choice = String(body.choice || '').trim().toLowerCase();
+	const approvalId = String(body.approvalId || body.approval_id || '').trim();
+	if (!sessionId) return jsonError('Missing sessionId', 400);
+	if (!VALID_APPROVAL_CHOICES.has(choice)) return jsonError('Invalid approval choice', 400);
+	const resolved = hermesResolvedUrls({ hermesWebUrl: rawWeb, hermesBaseUrl: rawApi });
+	const root = resolved.webUrl;
+	if (!root) return jsonError('Set a Hermes Web UI URL first.', 400);
+	const check = validateHermesProbeUrl(root);
+	if (!check.ok) return jsonError(check.message, 400);
+
+	const jar = new CookieJar();
+	const authErr = await hermesAuthenticate(jar, root, apiKey);
+	if (authErr) return jsonError(authErr, 401);
+
+	const payload: Record<string, unknown> = { session_id: sessionId, choice };
+	if (approvalId) payload.approval_id = approvalId;
+	const res = await hermesFetch(
+		jar,
+		`${root}/api/approval/respond`,
+		apiKey,
+		JSON.stringify(payload),
+		'application/json',
+		HERMES_PROBE_TIMEOUT_MS,
+	);
+	if (!res) return jsonError('Could not reach Hermes Web UI.', 502);
+	let parsed: Record<string, unknown> = {};
+	try {
+		parsed = JSON.parse(res.body) as Record<string, unknown>;
+	} catch {
+		parsed = {};
+	}
+	if (res.code < 200 || res.code >= 300) {
+		return jsonError(String(parsed.error || parsed.message || `Hermes returned HTTP ${res.code}.`), res.code);
+	}
+	return Response.json({ ok: true, choice, ...parsed }, { headers: { 'cache-control': 'no-store' } });
+}
+
+async function aiHermesClarify(request: Request): Promise<Response> {
+	const body = (await request.json().catch(() => null)) as Record<string, unknown> | null;
+	if (!body) return jsonError('Invalid JSON', 400);
+	const rawWeb = String(body.webUrl || '').trim().replace(/\/+$/, '');
+	const rawApi = String(body.apiBase || '').trim().replace(/\/+$/, '');
+	const apiKey = String(body.apiKey || '').trim();
+	const sessionId = String(body.sessionId || body.session_id || '').trim();
+	const clarifyId = String(body.clarifyId || body.clarify_id || '').trim();
+	const answer = String(body.response || body.answer || '').trim();
+	if (!sessionId) return jsonError('Missing sessionId', 400);
+	if (!answer) return jsonError('Missing response', 400);
+	const resolved = hermesResolvedUrls({ hermesWebUrl: rawWeb, hermesBaseUrl: rawApi });
+	const root = resolved.webUrl;
+	if (!root) return jsonError('Set a Hermes Web UI URL first.', 400);
+	const check = validateHermesProbeUrl(root);
+	if (!check.ok) return jsonError(check.message, 400);
+
+	const jar = new CookieJar();
+	const authErr = await hermesAuthenticate(jar, root, apiKey);
+	if (authErr) return jsonError(authErr, 401);
+
+	const payload: Record<string, unknown> = { session_id: sessionId, response: answer };
+	if (clarifyId) payload.clarify_id = clarifyId;
+	const res = await hermesFetch(
+		jar,
+		`${root}/api/clarify/respond`,
+		apiKey,
+		JSON.stringify(payload),
+		'application/json',
+		HERMES_PROBE_TIMEOUT_MS,
+	);
+	if (!res) return jsonError('Could not reach Hermes Web UI.', 502);
+	let parsed: Record<string, unknown> = {};
+	try {
+		parsed = JSON.parse(res.body) as Record<string, unknown>;
+	} catch {
+		parsed = {};
+	}
+	if (res.code < 200 || res.code >= 300) {
+		return jsonError(String(parsed.error || parsed.message || `Hermes returned HTTP ${res.code}.`), res.code);
+	}
+	return Response.json({ ok: true, response: answer, ...parsed }, { headers: { 'cache-control': 'no-store' } });
 }

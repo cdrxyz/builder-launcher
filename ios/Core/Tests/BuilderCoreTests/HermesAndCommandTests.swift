@@ -45,6 +45,41 @@ final class HermesAndCommandTests: XCTestCase {
         XCTAssertEqual(HermesCore.parseOpenAiChatReply(openAi), "Direct LAN Hermes reply")
     }
 
+    func testHermesModelsCatalogAndStreamActivityParsing() {
+        let sel = HermesCore.parseModelValue("@anthropic:claude-sonnet-4-5")
+        XCTAssertEqual(sel.model, "claude-sonnet-4-5")
+        XCTAssertEqual(sel.providerId, "anthropic")
+        XCTAssertEqual(HermesCore.formatModelValue("gpt-4.1", providerId: "openai"), "@openai:gpt-4.1")
+
+        let rawCatalog = Data("""
+        {
+          "default_model": "claude-sonnet-4-5",
+          "groups": [
+            {"provider_id": "anthropic", "name": "Anthropic", "models": [{"id": "claude-sonnet-4-5", "name": "Claude Sonnet 4.5"}, {"id": "claude-opus-4", "name": "Claude Opus 4"}]},
+            {"provider_id": "openai", "name": "OpenAI", "models": [{"id": "gpt-4.1", "name": "GPT-4.1"}]}
+          ]
+        }
+        """.utf8)
+        let catalog = HermesCore.parseModelsCatalog(rawCatalog)
+        XCTAssertEqual(catalog.groups.count, 2)
+        XCTAssertEqual(catalog.totalModels, 3)
+        XCTAssertEqual(HermesCore.modelDisplayLabel("@anthropic:claude-sonnet-4-5", catalog: catalog), "Claude Sonnet 4.5 (Anthropic)")
+
+        let filtered = HermesCore.filterModelGroups(catalog.groups, query: "anthropic opus")
+        XCTAssertEqual(filtered.count, 1)
+        XCTAssertEqual(filtered.first?.models.first?.bareId, "claude-opus-4")
+
+        let toolEv = HermesCore.parseStreamEvent("tool", rawData: "{\"tid\":\"t1\",\"name\":\"terminal\",\"args\":{\"command\":\"git status\"}}")
+        XCTAssertEqual(toolEv, .toolStart(id: "t1", name: "terminal", summary: "git status"))
+
+        let appEv = HermesCore.parseStreamEvent(
+            "approval",
+            rawData: "{\"pending\":{\"approval_id\":\"a1\",\"command\":\"rm -rf tmp\",\"description\":\"Clean\"}}",
+            sessionId: "s1"
+        )
+        XCTAssertEqual(appEv, .approval(HermesPendingApproval(sessionId: "s1", approvalId: "a1", command: "rm -rf tmp", description: "Clean")))
+    }
+
     func testCommandMathRoutingAndHabits() {
         XCTAssertFalse(CommandCore.looksLikeMath("500"))
         XCTAssertEqual(CommandCore.evaluateMath("2+2"), "4")

@@ -1,7 +1,12 @@
 package xyz.cdr.builderlauncher.ai
 
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.net.URLEncoder
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.booleanOrNull
@@ -78,12 +83,103 @@ object HermesWebUi {
     fun loginBody(password: String): String = """{"password":${esc(password)}}"""
 
     fun startBody(sessionId: String, message: String): String =
-        """{"session_id":${esc(sessionId)},"message":${esc(message)}}"""
+        startBody(sessionId, message, "")
+
+    fun startBody(sessionId: String, message: String, model: String): String {
+        val selected = HermesModels.parseSelection(model)
+        if (selected.model.isEmpty()) {
+            return """{"session_id":${esc(sessionId)},"message":${esc(message)}}"""
+        }
+        val providerPart = if (selected.providerId.isNotEmpty()) {
+            ""","model_provider":${esc(selected.providerId)}"""
+        } else {
+            ""
+        }
+        return """{"session_id":${esc(sessionId)},"message":${esc(message)},"model":${esc(selected.model)}$providerPart,"explicit_model_pick":true}"""
+    }
 
     fun newSessionBody(model: String): String {
-        val trimmed = model.trim()
-        if (trimmed.isEmpty() || trimmed == "default") return "{}"
-        return """{"model":${esc(trimmed)}}"""
+        val selected = HermesModels.parseSelection(model)
+        if (selected.model.isEmpty()) return "{}"
+        val providerPart = if (selected.providerId.isNotEmpty()) {
+            ""","model_provider":${esc(selected.providerId)}"""
+        } else {
+            ""
+        }
+        return """{"model":${esc(selected.model)}$providerPart}"""
+    }
+
+    fun approvalBody(sessionId: String, choice: String, approvalId: String = ""): String {
+        val idPart = if (approvalId.isNotBlank()) ""","approval_id":${esc(approvalId.trim())}""" else ""
+        return """{"session_id":${esc(sessionId)},"choice":${esc(choice)}$idPart}"""
+    }
+
+    fun clarifyBody(sessionId: String, response: String, clarifyId: String = ""): String {
+        val idPart = if (clarifyId.isNotBlank()) ""","clarify_id":${esc(clarifyId.trim())}""" else ""
+        return """{"session_id":${esc(sessionId)},"response":${esc(response)}$idPart}"""
+    }
+
+    fun fetchModels(
+        http: OkHttpClient,
+        webBase: String,
+        apiBase: String,
+        password: String,
+    ): HermesModelCatalog? {
+        val webRoot = webBase.trim().trimEnd('/')
+        if (webRoot.isNotEmpty() && EndpointPolicy.allowed(webRoot)) {
+            if (authenticate(http, webRoot, password) == null) {
+                val res = get(http, "$webRoot/api/models", password)
+                if (res != null && res.code in 200..299) {
+                    val catalog = HermesModels.parseCatalog(res.body)
+                    if (catalog.groups.isNotEmpty()) return catalog
+                }
+                val provRes = get(http, "$webRoot/api/providers", password)
+                if (provRes != null && provRes.code in 200..299) {
+                    val catalog = HermesModels.parseCatalog(provRes.body)
+                    if (catalog.groups.isNotEmpty()) return catalog
+                }
+            }
+        }
+        val apiRoot = apiBase.trim().trimEnd('/')
+        if (apiRoot.isNotEmpty() && EndpointPolicy.allowed(apiRoot)) {
+            val chatRoot = AiPlatforms.chatRoot(apiRoot)
+            val res = get(http, "$chatRoot/models", password)
+            if (res != null && res.code in 200..299) {
+                val catalog = HermesModels.parseCatalog(res.body)
+                if (catalog.groups.isNotEmpty()) return catalog
+            }
+        }
+        return null
+    }
+
+    fun respondApproval(
+        http: OkHttpClient,
+        base: String,
+        password: String,
+        sessionId: String,
+        choice: String,
+        approvalId: String = "",
+    ): Boolean {
+        val root = base.trim().trimEnd('/')
+        if (root.isEmpty() || !EndpointPolicy.allowed(root)) return false
+        if (authenticate(http, root, password) != null) return false
+        val res = post(http, "$root/api/approval/respond", approvalBody(sessionId, choice, approvalId), password)
+        return res != null && res.code in 200..299
+    }
+
+    fun respondClarify(
+        http: OkHttpClient,
+        base: String,
+        password: String,
+        sessionId: String,
+        response: String,
+        clarifyId: String = "",
+    ): Boolean {
+        val root = base.trim().trimEnd('/')
+        if (root.isEmpty() || !EndpointPolicy.allowed(root)) return false
+        if (authenticate(http, root, password) != null) return false
+        val res = post(http, "$root/api/clarify/respond", clarifyBody(sessionId, response, clarifyId), password)
+        return res != null && res.code in 200..299
     }
 
     suspend fun ask(
@@ -93,6 +189,7 @@ object HermesWebUi {
         model: String,
         turns: List<ChatMessage>,
         onDelta: ((String) -> Unit)?,
+        onActivity: ((HermesActivityState) -> Unit)? = null,
     ): String {
         val root = base.trim().trimEnd('/')
         val message = prompt(turns)
@@ -105,25 +202,91 @@ object HermesWebUi {
             return llmError(sessionRaw.code, sessionRaw.body)
         }
         val sessionId = sessionId(sessionRaw.body) ?: return "Web UI did not return a session."
-        val startRaw = post(http, "$root/api/chat/start", startBody(sessionId, message), password)
+        val activityLock = Any()
+        var activityState = HermesActivityState(sessionId = sessionId)
+        suspend fun emitActivity(next: HermesActivityState) {
+            if (onActivity != null) {
+                withContext(Dispatchers.Main.immediate) { onActivity(next) }
+            }
+        }
+        emitActivity(activityState)
+
+        val startRaw = post(http, "$root/api/chat/start", startBody(sessionId, message, model), password)
             ?: return "Could not reach the Web UI."
         if (startRaw.code !in 200..299) {
             return llmError(startRaw.code, startRaw.body)
         }
         val streamId = streamId(startRaw.body) ?: return "Web UI did not return a stream."
-        val req = request("$root/api/chat/stream?stream_id=$streamId", password)
+        val req = request("$root/api/chat/stream?stream_id=${URLEncoder.encode(streamId, "UTF-8")}", password)
             .header("Accept", "text/event-stream")
             .get()
             .build()
-        return try {
-            http.newCall(req).execute().use { resp ->
-                if (!resp.isSuccessful) {
-                    return@use llmError(resp.code, resp.body?.string().orEmpty())
+        return coroutineScope {
+            val pollJob = if (onActivity != null) {
+                launch(Dispatchers.IO) {
+                    val encSession = URLEncoder.encode(sessionId, "UTF-8")
+                    while (isActive) {
+                        delay(1500)
+                        val appRes = get(http, "$root/api/approval/pending?session_id=$encSession", password)
+                        val clrRes = get(http, "$root/api/clarify/pending?session_id=$encSession", password)
+                        val nextApproval = if (appRes != null && appRes.code in 200..299) {
+                            HermesActivityParser.parsePendingApprovalJson(appRes.body, sessionId)
+                        } else {
+                            null
+                        }
+                        val nextClarify = if (clrRes != null && clrRes.code in 200..299) {
+                            HermesActivityParser.parsePendingClarifyJson(clrRes.body, sessionId)
+                        } else {
+                            null
+                        }
+                        var changed: HermesActivityState? = null
+                        synchronized(activityLock) {
+                            var updated = activityState
+                            if (appRes != null && appRes.code in 200..299 && updated.pendingApproval != nextApproval) {
+                                updated = updated.copy(pendingApproval = nextApproval)
+                            }
+                            if (clrRes != null && clrRes.code in 200..299 && updated.pendingClarify != nextClarify) {
+                                updated = updated.copy(pendingClarify = nextClarify)
+                            }
+                            if (updated != activityState) {
+                                activityState = updated
+                                changed = updated
+                            }
+                        }
+                        changed?.let { emitActivity(it) }
+                    }
                 }
-                readStream(resp, onDelta)
+            } else {
+                null
             }
-        } catch (_: Throwable) {
-            "Could not reach the Web UI."
+            try {
+                http.newCall(req).execute().use { resp ->
+                    if (!resp.isSuccessful) {
+                        return@use llmError(resp.code, resp.body?.string().orEmpty())
+                    }
+                    readStream(
+                        resp = resp,
+                        sessionId = sessionId,
+                        onDelta = onDelta,
+                        onEvent = { ev ->
+                            val updated = synchronized(activityLock) {
+                                val next = HermesActivityParser.reduce(activityState, ev)
+                                if (next != activityState) {
+                                    activityState = next
+                                    next
+                                } else {
+                                    null
+                                }
+                            }
+                            updated?.let { emitActivity(it) }
+                        },
+                    )
+                }
+            } catch (_: Throwable) {
+                "Could not reach the Web UI."
+            } finally {
+                pollJob?.cancel()
+            }
         }
     }
 
@@ -153,7 +316,12 @@ object HermesWebUi {
         return Probe(true, "Web UI signed in.")
     }
 
-    private suspend fun readStream(resp: Response, onDelta: ((String) -> Unit)?): String {
+    private suspend fun readStream(
+        resp: Response,
+        sessionId: String,
+        onDelta: ((String) -> Unit)?,
+        onEvent: (suspend (HermesStreamEvent) -> Unit)? = null,
+    ): String {
         val body = resp.body ?: return "Empty reply from the model."
         val source = body.source()
         val acc = StringBuilder()
@@ -165,18 +333,16 @@ object HermesWebUi {
             if (raw.isBlank()) return
             val event = ChatStream.sseEvent(raw)
             val data = ChatStream.sseData(raw)
-            when (event) {
-                "token", "message" -> {
-                    val piece = ChatStream.webUiDelta(data) ?: return
-                    if (piece.isNotEmpty()) {
-                        acc.append(piece)
-                        if (onDelta != null) {
-                            withContext(Dispatchers.Main.immediate) { onDelta(acc.toString()) }
-                        }
+            when (val parsed = HermesActivityParser.parseEvent(event, data, sessionId)) {
+                is HermesStreamEvent.Token -> {
+                    acc.append(parsed.text)
+                    if (onDelta != null) {
+                        withContext(Dispatchers.Main.immediate) { onDelta(acc.toString()) }
                     }
                 }
-                "error" -> error = ChatStream.webUiError(data)
-                else -> Unit
+                is HermesStreamEvent.Error -> error = parsed.message
+                HermesStreamEvent.Ignore -> Unit
+                else -> onEvent?.invoke(parsed)
             }
         }
         while (!source.exhausted()) {
