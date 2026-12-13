@@ -7,7 +7,7 @@ Type `videos` or `/videos`.
 
 Builder Launcher includes a NewPipe-class YouTube player without sign-in, ads, or algorithmic feeds. Saved videos, channel subscriptions, and playback progress sync across Android, the [web app](../../configure/web/), [iOS](../../start/ios/), and [Omarchy](../../start/omarchy/).
 
-Every saved video row and the player offer **re-process**: it drops any cached stream pick and resolves the video again through the current player chain, so a failed or stale stream is easy to retry after a fix lands. On the phone it also skips the offline file for that attempt.
+Every saved video row and the player offer **re-process**: it drops any cached stream pick and resolves the video again through the current player chain, so a failed or stale stream is easy to retry after a fix lands. On the phone it also skips the offline file for that attempt. The video player also offers **open in browser** and **copy link** buttons to jump directly to the source URL or share it.
 
 ## Search, save, and subscribe
 

@@ -16,6 +16,7 @@ import {
 	publicVideoError,
 	searchRequest,
 	streamHostAllowed,
+	streamUserAgentForUrl,
 	timedTextToVtt,
 	youtubeId,
 } from '../../website/public/web/videos.js';
@@ -172,13 +173,61 @@ async function gateVideosUser(
 }
 
 export async function handleVideos(request: Request, url: URL, env: VideosEnv = {}): Promise<Response | null> {
-	if (url.pathname === '/api/videos/stream' && request.method === 'GET') return streamVideo(request, url, env);
+	if (url.pathname === '/api/videos/stream' && (request.method === 'GET' || request.method === 'HEAD')) {
+		return streamVideo(request, url, env);
+	}
 	if (url.pathname === '/api/videos/resolve' && request.method === 'GET') return resolveVideo(request, url, env);
 	if (url.pathname === '/api/videos/search' && request.method === 'GET') return searchVideos(request, url, env);
 	if (url.pathname === '/api/videos/captions' && request.method === 'GET') return fetchCaptions(request, url, env);
 	if (url.pathname === '/api/videos/sponsorblock' && request.method === 'GET') return fetchSponsorBlock(request, url, env);
 	if (url.pathname === '/api/videos/channel' && request.method === 'GET') return fetchChannel(request, url, env);
 	return null;
+}
+
+async function probeStreamPlayable(rawUrl: string, ua: string): Promise<boolean> {
+	if (!rawUrl || !streamHostAllowed(rawUrl)) return true;
+	let current = rawUrl;
+	try {
+		for (let hop = 0; hop < 3; hop++) {
+			const res = await fetch(current, {
+				method: 'GET',
+				headers: {
+					'user-agent': ua || streamUserAgentForUrl(current),
+					range: 'bytes=0-0',
+				},
+				redirect: 'manual',
+				signal: AbortSignal.timeout(8_000),
+			});
+			try { await res.body?.cancel(); } catch { /* ignore */ }
+			if (res.status >= 300 && res.status < 400) {
+				const loc = res.headers.get('location');
+				if (!loc) return false;
+				const next = new URL(loc, current).toString();
+				if (!streamHostAllowed(next)) return false;
+				current = next;
+				continue;
+			}
+			return res.status !== 403 && res.status !== 410;
+		}
+	} catch {
+		return true;
+	}
+	return true;
+}
+
+function safeStreamContentType(upstreamType: string | null, src: string, kind: string): string {
+	const clean = String(upstreamType || '').trim();
+	const lower = clean.split(';')[0].trim().toLowerCase();
+	if (lower && lower !== 'application/octet-stream' && (lower.startsWith('video/') || lower.startsWith('audio/'))) {
+		return clean;
+	}
+	try {
+		const fromParam = (new URL(src).searchParams.get('mime') || '').trim().toLowerCase();
+		if (/^(?:video|audio)\/[a-z0-9.+-]+$/.test(fromParam)) return fromParam;
+	} catch {
+		/* ignore */
+	}
+	return kind === 'audio' ? 'audio/mp4' : 'video/mp4';
 }
 
 async function resolveVideo(request: Request, url: URL, env: VideosEnv): Promise<Response> {
@@ -217,6 +266,12 @@ async function resolveVideo(request: Request, url: URL, env: VideosEnv): Promise
 		const picked = pickStreams(player);
 		if (!picked.ok) {
 			last = publicVideoError(picked.reason);
+			continue;
+		}
+		const probeTarget = picked.videoUrl || picked.audioUrl || '';
+		const attemptUa = String((call.headers as Record<string, string>)['user-agent'] || PLAYER_UA);
+		if (probeTarget && !(await probeStreamPlayable(probeTarget, attemptUa))) {
+			last = 'Stream blocked by YouTube.';
 			continue;
 		}
 		return Response.json(await signPickedStreams(env, uid, id, picked as PickedOk), {
@@ -350,7 +405,8 @@ async function streamVideo(request: Request, url: URL, env: VideosEnv): Promise<
 	const headers = new Headers();
 	const range = request.headers.get('range');
 	if (range) headers.set('range', range);
-	headers.set('user-agent', PLAYER_UA);
+	headers.set('user-agent', streamUserAgentForUrl(src));
+	const isHead = request.method === 'HEAD';
 	let current = src;
 	let upstream: Response | null = null;
 	try {
@@ -360,6 +416,7 @@ async function streamVideo(request: Request, url: URL, env: VideosEnv): Promise<
 			let res: Response;
 			try {
 				res = await fetch(current, {
+					method: isHead ? 'HEAD' : 'GET',
 					headers,
 					redirect: 'manual',
 					signal: controller.signal,
@@ -393,7 +450,16 @@ async function streamVideo(request: Request, url: URL, env: VideosEnv): Promise<
 		const value = upstream.headers.get(name);
 		if (value) out.set(name, value);
 	}
+	if (upstream.status >= 200 && upstream.status < 300) {
+		const kind = url.searchParams.get('kind') || '';
+		out.set('content-type', safeStreamContentType(upstream.headers.get('content-type'), src, kind));
+		if (!out.has('accept-ranges')) out.set('accept-ranges', 'bytes');
+	}
 	out.set('cache-control', 'no-store');
+	if (isHead) {
+		try { await upstream.body?.cancel(); } catch { /* ignore */ }
+		return new Response(null, { status: upstream.status, headers: out });
+	}
 	return new Response(upstream.body, { status: upstream.status, headers: out });
 }
 

@@ -573,6 +573,8 @@ export function buildVideoScreen({
 	onFloat,
 	onTogglePip,
 	onFullscreen,
+	onOpenInBrowser,
+	onCopyLink,
 	onReprocess,
 	onRemove,
 	bindScrub,
@@ -780,6 +782,14 @@ export function buildVideoScreen({
 		fsBtn.id = 'video-fs-btn';
 		actions.append(fsBtn);
 	}
+
+	const openBrowser = button('open in browser', () => onOpenInBrowser?.(video), 'ghost video-open-browser');
+	openBrowser.id = 'video-open-btn';
+	actions.append(openBrowser);
+
+	const copyLink = button('copy link', () => onCopyLink?.(video), 'ghost video-copy-link');
+	copyLink.id = 'video-copy-link-btn';
+	actions.append(copyLink);
 
 	const reprocess = button('re-process', () => onReprocess?.(video), 'ghost video-reprocess');
 	actions.append(reprocess);
