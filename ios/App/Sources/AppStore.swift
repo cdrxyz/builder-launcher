@@ -95,7 +95,11 @@ final class AppStore: ObservableObject {
             KeychainStore.saveSession(next)
         }
         api.onSessionExpired = { [weak self] in
-            self?.showBanner("Session expired. Sign in again in Settings.")
+            guard let self else { return }
+            self.session = nil
+            self.api.session = nil
+            KeychainStore.clearSession()
+            self.showBanner("Session expired. Sign in again in Settings.")
         }
 
         media.apiClient = api
@@ -454,6 +458,10 @@ final class AppStore: ObservableObject {
                 )
                 let data = try diskDoc.encodeData(sortedKeys: true)
                 try data.write(to: url, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+                var mutableUrl = url
+                var values = URLResourceValues()
+                values.isExcludedFromBackup = true
+                try? mutableUrl.setResourceValues(values)
             } catch {
                 // Keep running even if disk write fails transiently.
             }
@@ -614,10 +622,21 @@ final class AppStore: ObservableObject {
 
     func signOut() async {
         await api.logout()
+        media.stopAll()
         session = nil
         api.session = nil
         KeychainStore.clearSession()
-        showBanner("Signed out")
+        KeychainStore.clearLocalAiCredentials()
+        doc = VaultMerge.emptyDoc(nowMs: 0)
+        isDirty = false
+        lastSyncedAt = nil
+        let url = vaultFileUrl
+        vaultIoQueue.async {
+            try? FileManager.default.removeItem(at: url)
+        }
+        HTTPCookieStorage.shared.removeCookies(since: .distantPast)
+        URLCache.shared.removeAllCachedResponses()
+        showBanner("Signed out. Local data cleared.")
     }
 
     func setIncludeAiCredentials(_ include: Bool) {
@@ -1265,9 +1284,18 @@ final class AppStore: ObservableObject {
         let title = article["title"]?.stringValue ?? "Article"
         let pub = article["publication"]?.stringValue ?? ""
         let text = article["text"]?.stringValue ?? ""
-        guard !id.isEmpty, !text.isEmpty else { return }
+        guard ArticleAudioCore.isArticleId(id), !text.isEmpty else { return }
 
-        let bearer = settingsDict["oauthAccess"]?.stringValue ?? settingsDict["apiKey"]?.stringValue ?? ""
+        let provider = (settingsDict["provider"]?.stringValue ?? "").trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+        let includeAi = session?.includeAi ?? false
+        let bearer: String
+        if includeAi && provider == "XAI" {
+            let oauth = (settingsDict["oauthAccess"]?.stringValue ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let key = (settingsDict["apiKey"]?.stringValue ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            bearer = !oauth.isEmpty ? oauth : key
+        } else {
+            bearer = ""
+        }
         media.startArticleAudio(
             articleId: id,
             title: title,

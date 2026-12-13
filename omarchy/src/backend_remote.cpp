@@ -234,7 +234,9 @@ void Backend::subscribeShow(const QString &feedUrl, const QString &title, const 
              QByteArrayLiteral("application/rss+xml, application/atom+xml, application/xml, text/xml, */*"), true,
              [this, feedUrl, title, author](QByteArray body, QString error) {
                  if (!error.isEmpty()) {
-                     setStatus(error.isEmpty() ? tr("Could not read that feed.") : error);
+                     setStatus(error.compare(QLatin1String("Not signed in"), Qt::CaseInsensitive) == 0
+                                   ? tr("Sign in to a Builder account in Settings to subscribe to feeds.")
+                                   : error);
                      return;
                  }
                  auto pods = m_doc.value(QStringLiteral("podcasts")).toObject();

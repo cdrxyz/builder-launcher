@@ -10,9 +10,13 @@ function isPrivateHost(rawHost) {
 	const host = String(rawHost || '').toLowerCase().replace(/\.+$/, '');
 	if (
 		!host ||
+		!host.includes('.') ||
 		host === 'localhost' ||
 		host.endsWith('.localhost') ||
 		host.endsWith('.local') ||
+		host.endsWith('.localdomain') ||
+		host.endsWith('.lan') ||
+		host.endsWith('.home.arpa') ||
 		host.endsWith('.internal')
 	) {
 		return true;
@@ -729,11 +733,52 @@ function attr(tag, name) {
 	return match[1] || match[2] || '';
 }
 
+const NOISE_TAGS = new Set(['script', 'style', 'nav', 'header', 'footer', 'aside', 'form', 'noscript', 'svg', 'iframe', 'button']);
+
+function stripNoiseBlocks(html) {
+	const src = String(html || '');
+	const lower = src.toLowerCase();
+	let out = '';
+	let pos = 0;
+	while (pos < src.length) {
+		const open = lower.indexOf('<', pos);
+		if (open < 0) {
+			out += src.slice(pos);
+			break;
+		}
+		out += src.slice(pos, open);
+		let nameStart = open + 1;
+		let nameEnd = nameStart;
+		while (nameEnd < lower.length && /[a-z0-9]/.test(lower[nameEnd])) nameEnd += 1;
+		const tag = lower.slice(nameStart, nameEnd);
+		const afterName = lower[nameEnd] || '';
+		if (NOISE_TAGS.has(tag) && (!afterName || /[\s/>]/.test(afterName))) {
+			const openEnd = lower.indexOf('>', nameEnd);
+			if (openEnd < 0) break;
+			if (lower[openEnd - 1] === '/') {
+				out += ' ';
+				pos = openEnd + 1;
+				continue;
+			}
+			const closeMarker = `</${tag}`;
+			const closeIdx = lower.indexOf(closeMarker, openEnd + 1);
+			if (closeIdx < 0) {
+				out += ' ';
+				break;
+			}
+			const closeEnd = lower.indexOf('>', closeIdx + closeMarker.length);
+			out += ' ';
+			pos = closeEnd < 0 ? src.length : closeEnd + 1;
+			continue;
+		}
+		out += '<';
+		pos = open + 1;
+	}
+	return out;
+}
+
 function plain(html) {
-	let body = String(html || '').replace(
-		/<(script|style|nav|header|footer|aside|form|noscript|svg|iframe|button)\b[^>]*>[\s\S]*?<\/\1>/gi,
-		' ',
-	);
+	let body = stripNoiseBlocks(html);
 	body = body.replace(/<br\s*\/?>/gi, '\n');
 	body = body.replace(/<\/(p|div|h[1-6]|li|blockquote|tr|section|article|figcaption)>/gi, '\n');
 	body = body.replace(/<[^>]+>/g, ' ');

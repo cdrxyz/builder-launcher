@@ -63,6 +63,7 @@ Window {
 
                 Label {
                     text: backend.nowPlaying
+                    textFormat: Text.PlainText
                     color: "#f4f4f5"
                     font.pixelSize: 12
                     elide: Text.ElideRight
@@ -133,6 +134,7 @@ Window {
                 anchors.centerIn: parent
                 width: Math.max(1, root.width - 42)
                 text: backend.activeCaptionText
+                textFormat: Text.PlainText
                 color: "#ffffff"
                 font.pixelSize: 13
                 font.weight: Font.Medium

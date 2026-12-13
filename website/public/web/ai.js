@@ -227,9 +227,13 @@ export function isPublicHttps(raw) {
 	const host = url.hostname.toLowerCase().replace(/\.+$/, '');
 	if (
 		!host ||
+		!host.includes('.') ||
 		host === 'localhost' ||
 		host.endsWith('.localhost') ||
 		host.endsWith('.local') ||
+		host.endsWith('.localdomain') ||
+		host.endsWith('.lan') ||
+		host.endsWith('.home.arpa') ||
 		host.endsWith('.internal')
 	) {
 		return false;
@@ -1305,10 +1309,42 @@ export function formatHits(hits) {
 		.join('\n');
 }
 
+function stripScriptStyle(html) {
+	const src = String(html || '');
+	const lower = src.toLowerCase();
+	let out = '';
+	let pos = 0;
+	while (pos < src.length) {
+		const open = lower.indexOf('<', pos);
+		if (open < 0) {
+			out += src.slice(pos);
+			break;
+		}
+		out += src.slice(pos, open);
+		const tag = lower.startsWith('<script', open) ? 'script' : lower.startsWith('<style', open) ? 'style' : '';
+		const nextCh = tag ? lower[open + 1 + tag.length] || '' : '';
+		if (tag && (!nextCh || /[\s/>]/.test(nextCh))) {
+			const openEnd = lower.indexOf('>', open + 1 + tag.length);
+			if (openEnd < 0) break;
+			const closeMarker = `</${tag}`;
+			const closeIdx = lower.indexOf(closeMarker, openEnd + 1);
+			if (closeIdx < 0) {
+				out += ' ';
+				break;
+			}
+			const closeEnd = lower.indexOf('>', closeIdx + closeMarker.length);
+			out += ' ';
+			pos = closeEnd < 0 ? src.length : closeEnd + 1;
+			continue;
+		}
+		out += '<';
+		pos = open + 1;
+	}
+	return out;
+}
+
 export function stripHtml(html) {
-	return String(html || '')
-		.replace(/<script[\s\S]*?<\/script>/gi, ' ')
-		.replace(/<style[\s\S]*?<\/style>/gi, ' ')
+	return stripScriptStyle(html)
 		.replace(/<[^>]+>/g, ' ')
 		.replace(/&amp;/g, '&')
 		.replace(/&nbsp;/g, ' ')

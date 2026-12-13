@@ -265,6 +265,24 @@ class BuilderMediaSessionService : MediaSessionService() {
         val session = MediaSession.Builder(this, wrap(initial))
             .setId(SESSION_ID)
             .setSessionActivity(sessionActivityIntent(initialKind))
+            .setCallback(object : MediaSession.Callback {
+                override fun onConnect(
+                    session: MediaSession,
+                    controller: MediaSession.ControllerInfo,
+                ): MediaSession.ConnectionResult {
+                    val result = super.onConnect(session, controller)
+                    val isOwnApp = controller.packageName == packageName
+                    if (isOwnApp) return result
+                    val restrictedPlayerCommands = result.availablePlayerCommands.buildUpon()
+                        .remove(Player.COMMAND_SET_MEDIA_ITEM)
+                        .remove(Player.COMMAND_CHANGE_MEDIA_ITEMS)
+                        .build()
+                    return MediaSession.ConnectionResult.AcceptedResultBuilder(session)
+                        .setAvailableSessionCommands(result.availableSessionCommands)
+                        .setAvailablePlayerCommands(restrictedPlayerCommands)
+                        .build()
+                }
+            })
             .build()
         mediaSession = session
         addSession(session)

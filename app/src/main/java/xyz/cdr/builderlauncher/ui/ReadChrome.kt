@@ -793,7 +793,13 @@ fun ReadSpeedLabel(speed: Float) {
 }
 
 internal fun openArticleInBrowser(ctx: Context, url: String) {
-    val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+    val parsed = Uri.parse(url.trim())
+    val scheme = parsed.scheme?.lowercase()
+    if (scheme != "http" && scheme != "https") {
+        Toast.makeText(ctx, "Unsupported article URL", Toast.LENGTH_SHORT).show()
+        return
+    }
+    val intent = Intent(Intent.ACTION_VIEW, parsed).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
     try {
         ctx.startActivity(intent)
     } catch (_: Exception) {

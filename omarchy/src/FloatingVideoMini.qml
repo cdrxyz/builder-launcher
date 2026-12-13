@@ -101,6 +101,7 @@ Rectangle {
             anchors.centerIn: parent
             width: Math.max(1, floatingMiniPlayer.width - 24)
             text: backend.activeCaptionText
+            textFormat: Text.PlainText
             color: "#ffffff"
             font.pixelSize: 10
             horizontalAlignment: Text.AlignHCenter

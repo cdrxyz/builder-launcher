@@ -247,7 +247,7 @@ test('Hermes settings show separate Web UI/API URLs, probe succeeds, and ? chat 
 	await expect(hermesLink).toBeVisible();
 	await expect(hermesLink).toHaveText('Open in Hermes');
 	await expect(hermesLink).toHaveAttribute('target', '_blank');
-	await expect(hermesLink).toHaveAttribute('rel', 'noopener');
+	await expect(hermesLink).toHaveAttribute('rel', 'noopener noreferrer');
 
 	// Typing a question updates the href live with ?q=...
 	await cmdInput.fill('check server health');

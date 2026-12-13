@@ -169,6 +169,7 @@ import {
 	parseAqi,
 	parseForecast,
 	parseGeocode,
+	playPauseSvg,
 } from './weather.js';
 import {
 	button,
@@ -555,7 +556,9 @@ async function probeApi() {
 }
 
 async function fetchText(url) {
-	const res = await fetch(url, { signal: AbortSignal.timeout(FETCH_TIMEOUT_MS) });
+	const res = String(url || '').startsWith('/api/')
+		? await apiFetch(url, { token: state.account?.token || '', timeout: FETCH_TIMEOUT_MS })
+		: await fetch(url, { signal: AbortSignal.timeout(FETCH_TIMEOUT_MS) });
 	if (!res.ok) throw new Error(`HTTP ${res.status}`);
 	return res.text();
 }
@@ -780,10 +783,26 @@ function saveLocalOwner(email) {
 }
 
 function clearLocalSnapshot() {
+	if (saveTimer) {
+		clearTimeout(saveTimer);
+		saveTimer = 0;
+	}
+	if (catalogTimer) {
+		clearTimeout(catalogTimer);
+		catalogTimer = 0;
+	}
 	audio.pause();
+	audio.removeAttribute('src');
 	try {
-		readStop(true);
+		audio.load();
+	} catch {
+		/* ignore */
+	}
+	try {
+		readStop(false);
 		pauseSavedVideo();
+		videoEl.removeAttribute('src');
+		videoAudio.removeAttribute('src');
 		videoSpeak.id = null;
 		videoSpeak.title = '';
 		videoSpeak.picture = '';
@@ -800,6 +819,13 @@ function clearLocalSnapshot() {
 	} catch {
 		/* module media players not initialized yet */
 	}
+	if ('mediaSession' in navigator) {
+		try {
+			navigator.mediaSession.metadata = null;
+		} catch {
+			/* ignore */
+		}
+	}
 	state.doc = null;
 	state.dirty = false;
 	state.lastSyncError = '';
@@ -808,6 +834,10 @@ function clearLocalSnapshot() {
 	state.hits = [];
 	state.quotes = {};
 	state.weather = null;
+	state.weatherHits = [];
+	state.weatherQuery = '';
+	state.channelFeeds = {};
+	state.searchLines = [];
 	state.chatId = null;
 	state.noteId = null;
 	state.showId = null;
@@ -819,10 +849,12 @@ function clearLocalSnapshot() {
 	state.videoSearching = false;
 	state.hermesProbeStatus = '';
 	state.timers = [];
+	state.includeAi = false;
 	try {
 		localStorage.removeItem(SNAP_KEY);
 		localStorage.removeItem(LOCAL_OWNER_KEY);
 		localStorage.removeItem(LOCAL_AI_KEY);
+		localStorage.removeItem(INCLUDE_AI_KEY);
 		localStorage.removeItem(CREDS_KEY);
 		localStorage.removeItem(TIMERS_KEY);
 	} catch {
@@ -2493,7 +2525,7 @@ function downloadEpisode(episode) {
 	const link = document.createElement('a');
 	link.href = url;
 	link.download = '';
-	link.rel = 'noopener';
+	link.rel = 'noopener noreferrer';
 	link.target = '_blank';
 	document.body.append(link);
 	link.click();
@@ -3016,7 +3048,10 @@ async function readChat(plan) {
 		} catch {
 			throw new Error(chatDisplay(text));
 		}
-		if (!res.ok) throw new Error(data?.error || `HTTP ${res.status}`);
+		if (!res.ok) {
+			if (res.status === 401) throw new Error('Sign in to a Builder account in Settings to use AI.');
+			throw new Error(data?.error || `HTTP ${res.status}`);
+		}
 		return data;
 	}
 	if (!res.ok || !res.body) throw new Error('Could not reach the model.');
@@ -3309,7 +3344,7 @@ async function submitAccount(form, mode) {
 		const path = mode === 'signup' ? '/api/auth/signup' : '/api/auth/login';
 		const code = String(data.get('code') || '');
 		const body = mode === 'signup' ? { email, password, code } : { email, password };
-		const res = await apiJson(path, { method: 'POST', body });
+		const res = await apiJson(path, { method: 'POST', body, allowRefresh: false });
 		await storeAccountCredential(email, password);
 		if (shouldWipeLocalSnapshot(prevOwner, res.email)) clearLocalSnapshot();
 		state.account = accountRecord(res);
@@ -3340,6 +3375,12 @@ async function signOut() {
 	localStorage.removeItem(ACCOUNT_KEY);
 	state.account = accountRecord({});
 	state.cookieAuthed = false;
+	state.accountCredPrompted = false;
+	try {
+		navigator.credentials?.preventSilentAccess?.();
+	} catch {
+		/* ignore */
+	}
 	clearLocalSnapshot();
 	suppressFormRestore = true;
 	setStatus('Signed out. Local snapshot cleared from this device.');
@@ -3767,7 +3808,7 @@ function seekAudioWhenReady(el, seconds) {
 }
 
 function loadPodcastEpisode(episode, bag = podcastsOf(state.doc)) {
-	if (!episode?.enclosureUrl) return;
+	if (!episode?.enclosureUrl || !isHttpUrl(episode.enclosureUrl)) return;
 	if (sameMediaSrc(audio, episode.enclosureUrl)) return;
 	const p = progressMap(bag.progress).get(episode.id);
 	audio.src = episode.enclosureUrl;
@@ -4380,8 +4421,12 @@ async function reprocessArticle(article) {
 	if (!article?.url) return;
 	setStatus('Re-processing…');
 	try {
-		const res = await fetch(`/api/articles?url=${encodeURIComponent(article.url)}`);
+		const res = await apiFetch(`/api/articles?url=${encodeURIComponent(article.url)}`, {
+			token: state.account?.token || '',
+			timeout: FETCH_TIMEOUT_MS,
+		});
 		const body = await res.json().catch(() => null);
+		if (res.status === 401) throw new Error('Sign in to a Builder account in Settings to re-process articles.');
 		if (!res.ok || !body?.text) throw new Error(body?.error || `Article HTTP ${res.status}`);
 		const bag = readsOf(state.doc);
 		const prev = bag.articles.find((item) => item.id === article.id);
@@ -5130,9 +5175,15 @@ async function submitRead(text) {
 	state.busy = true;
 	setStatus('Reading…');
 	try {
-		const res = await fetch(`/api/articles?url=${encodeURIComponent(url)}`);
+		const res = await apiFetch(`/api/articles?url=${encodeURIComponent(url)}`, {
+			token: state.account?.token || '',
+			timeout: FETCH_TIMEOUT_MS,
+		});
 		const body = await res.json().catch(() => ({}));
-		if (!res.ok) throw new Error(body.error || 'Could not read that page.');
+		if (!res.ok) {
+			if (res.status === 401) throw new Error('Sign in to a Builder account in Settings to save articles.');
+			throw new Error(body.error || 'Could not read that page.');
+		}
 		const id = articleId(body.url || url);
 		if (!id || !body.text) throw new Error('Could not read that page.');
 		const bag = readsOf(state.doc);

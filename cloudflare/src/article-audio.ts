@@ -1,5 +1,5 @@
 import { currentUser, rateLimit } from './auth.ts';
-import { jsonError, readBoundedBytes, readBoundedText } from './safe.ts';
+import { jsonError, readBoundedBytes, readBoundedJson, readBoundedText } from './safe.ts';
 import { SpeechHttpError, scrubSecrets, xaiSpeechBytes } from './ai.ts';
 import { XAI_OAUTH, parseRefresh, voiceId } from '../../website/public/web/ai.js';
 import { audioByteRange, audioContentRange, audioIsFullRead, acceptSpeechScript, speechBearer, speechHash, storedPieces, stripSpeechNoise } from '../../website/public/web/article-audio.js';
@@ -128,11 +128,15 @@ export async function handleArticleAudio(request: Request, url: URL, env: AudioE
 	if (request.method === 'POST') {
 		const type = request.headers.get('content-type') || '';
 		if (type.includes('audio/') || type.includes('octet-stream')) {
-			const limited = await rateLimit(env.DB, `speech-store:${user.id}`, 120, 60 * 60);
+			const limited =
+				(await rateLimit(env.DB, `speech-store:${user.id}`, 60, 60 * 60)) ||
+				(await rateLimit(env.DB, `speech-store-day:${user.id}`, 150, 24 * 60 * 60));
 			if (limited) return limited;
 			return storeAudio(request, url, env.VAULT, user.id);
 		}
-		const limited = await rateLimit(env.DB, `speech-gen:${user.id}`, 40, 60 * 60);
+		const limited =
+			(await rateLimit(env.DB, `speech-gen:${user.id}`, 20, 60 * 60)) ||
+			(await rateLimit(env.DB, `speech-gen-day:${user.id}`, 60, 24 * 60 * 60));
 		if (limited) return limited;
 		return putAudio(request, env, user.id);
 	}
@@ -320,8 +324,9 @@ export async function synthesizeWithFallback(piece: string, voice: string, env: 
 }
 
 async function putAudio(request: Request, env: AudioEnv, userId: string): Promise<Response> {
-	const body = (await request.json().catch(() => null)) as Record<string, unknown> | null;
-	if (!body) return jsonError('Invalid JSON');
+	const parsed = await readBoundedJson<Record<string, unknown>>(request, 524_288);
+	if (!parsed.ok) return jsonError(parsed.status === 413 ? 'Request too large' : 'Invalid JSON', parsed.status);
+	const body = parsed.value;
 	const articleId = String(body.id || '');
 	const text = String(body.text || '');
 	const supplied = speechBearer('', body.bearer);

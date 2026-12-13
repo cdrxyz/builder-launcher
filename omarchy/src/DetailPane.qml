@@ -209,7 +209,7 @@ Item {
             color: win.skin.fg
             Material.accent: win.skin.accent
             background: Item {}
-            onLinkActivated: link => Qt.openUrlExternally(link)
+            onLinkActivated: link => backend.openExternalUrl(link)
         }
     }
 }

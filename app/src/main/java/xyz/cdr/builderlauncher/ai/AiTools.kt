@@ -486,17 +486,43 @@ object AiTools {
         val uri = runCatching { URI(raw.trim()) }.getOrNull() ?: return false
         if (!uri.scheme.equals("https", true)) return false
         if (!uri.userInfo.isNullOrEmpty()) return false
-        val host = uri.host?.lowercase() ?: return false
-        if (host.isEmpty() || host == "localhost" || host.endsWith(".local") || host == "metadata.google.internal") return false
-        if (host.contains(':')) return false
+        val host = uri.host?.lowercase()?.trimEnd('.') ?: return false
+        if (host.isEmpty() ||
+            !host.contains('.') ||
+            host == "localhost" ||
+            host.endsWith(".localhost") ||
+            host.endsWith(".local") ||
+            host.endsWith(".localdomain") ||
+            host.endsWith(".lan") ||
+            host.endsWith(".home.arpa") ||
+            host.endsWith(".internal")
+        ) {
+            return false
+        }
+        if (host.contains(':') || host.startsWith('[') || host.endsWith(']')) return false
         val parts = host.split('.')
-        if (parts.size == 4 && parts.all { it.toIntOrNull() != null }) {
-            val a = parts[0].toInt()
-            val b = parts[1].toInt()
-            if (a == 10 || a == 127 || a == 0 || (a == 192 && b == 168) || (a == 172 && b in 16..31) || (a == 169 && b == 254)) {
+        if (parts.size == 4 && parts.all { Regex("^(?:0|[1-9]\\d*)$").matches(it) }) {
+            val nums = parts.map { it.toIntOrNull() ?: return false }
+            if (nums.any { it < 0 || it > 255 }) return false
+            val a = nums[0]
+            val b = nums[1]
+            val c = nums[2]
+            if (a == 0 ||
+                a == 10 ||
+                (a == 100 && b in 64..127) ||
+                a == 127 ||
+                (a == 169 && b == 254) ||
+                (a == 172 && b in 16..31) ||
+                (a == 192 && b == 0 && c == 0) ||
+                (a == 192 && b == 168) ||
+                (a == 198 && (b == 18 || b == 19)) ||
+                a >= 224
+            ) {
                 return false
             }
+            return true
         }
+        if (Regex("^(?:0x[0-9a-f]+|\\d+)$", RegexOption.IGNORE_CASE).matches(parts.last())) return false
         return true
     }
 

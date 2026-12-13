@@ -157,7 +157,7 @@ public enum ArticleAudioCore {
         return (v >= 0x30 && v <= 0x39) || (v >= 0x41 && v <= 0x5A) || (v >= 0x61 && v <= 0x7A)
     }
 
-    private static func isArticleId(_ value: String) -> Bool {
+    public static func isArticleId(_ value: String) -> Bool {
         guard value.count == 17, value.first == "r" else { return false }
         return isHexHash16(String(value.dropFirst()))
     }

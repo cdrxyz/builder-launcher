@@ -11,15 +11,9 @@ import {
 	passwordCredentialData,
 	requestAccountCredential,
 	storeAccountCredential,
-	signupCodeOpens,
 } from '../public/web/account.js';
 
 test('an invite code opens account creation', () => {
-	assert.equal(signupCodeOpens('timetobuild'), true);
-	assert.equal(signupCodeOpens(' TimeToBuild '), true);
-	assert.equal(signupCodeOpens('nope'), false);
-	assert.equal(signupCodeOpens(''), false);
-	assert.equal(canSubmitSignupCode('timetobuild'), true);
 	assert.equal(canSubmitSignupCode('any-rotated-code'), true);
 	assert.equal(canSubmitSignupCode('   '), false);
 	assert.equal(canSubmitSignupCode(''), false);
@@ -31,6 +25,7 @@ test('account login fields prompt the password manager', async () => {
 	assert.equal(fieldAutocomplete('password', 'password', 'signup'), 'new-password');
 	assert.equal(fieldAutocomplete('secretKey', 'password'), 'off');
 	assert.equal(hideFromPasswordManagers('secretKey'), true);
+	assert.equal(hideFromPasswordManagers('apiKey'), true);
 	assert.equal(hideFromPasswordManagers('password'), false);
 	assert.deepEqual(accountRecord({ email: 'a@b.co', token: 'access', refreshToken: 'refresh' }), {
 		email: 'a@b.co',

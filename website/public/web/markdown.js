@@ -194,9 +194,12 @@ function alignAttr(align) {
 
 function inline(raw) {
 	const text = String(raw || '');
-	let mark = '\u0000';
-	while (text.includes(mark)) mark += '\u0000';
-	const token = (kind, idx) => `${mark}${kind}${idx}${mark}`;
+	const mark = '\u0000';
+	let pad = mark;
+	while (text.includes(pad)) pad += mark;
+	const openMark = `${pad}\u0001`;
+	const closeMark = `\u0002${pad}`;
+	const token = (kind, idx) => `${openMark}${kind}${idx}${closeMark}`;
 
 	// 1. Extract and protect inline code spans BEFORE any link/bold/italic parsing
 	const codeTokens = [];
@@ -218,8 +221,8 @@ function inline(raw) {
 	let html = formatEmphasis(escapeHtml(withLinks));
 
 	// 4. Restore link placeholders, then inline code placeholders
-	const linkRe = new RegExp(`${mark}L(\\d+)${mark}`, 'g');
-	const codeRe = new RegExp(`${mark}C(\\d+)${mark}`, 'g');
+	const linkRe = new RegExp(`${openMark}L(\\d+)${closeMark}`, 'g');
+	const codeRe = new RegExp(`${openMark}C(\\d+)${closeMark}`, 'g');
 	html = html.replace(linkRe, (_, idx) => linkTokens[Number(idx)]);
 	html = html.replace(codeRe, (_, idx) => codeTokens[Number(idx)]);
 	return html;

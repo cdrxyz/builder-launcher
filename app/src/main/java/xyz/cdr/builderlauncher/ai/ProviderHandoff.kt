@@ -125,13 +125,18 @@ object ProviderHandoff {
         return true
     }
 
-    private fun view(context: Context, url: String): Boolean = try {
-        context.startActivity(
-            Intent(Intent.ACTION_VIEW, Uri.parse(url)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
-        )
-        true
-    } catch (_: Exception) {
-        false
+    private fun view(context: Context, url: String): Boolean {
+        val parsed = Uri.parse(url.trim())
+        val scheme = parsed.scheme?.lowercase()
+        if (scheme != "http" && scheme != "https") return false
+        return try {
+            context.startActivity(
+                Intent(Intent.ACTION_VIEW, parsed).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+            )
+            true
+        } catch (_: Exception) {
+            false
+        }
     }
 
     private fun site(base: String, prompt: String): String {

@@ -523,7 +523,10 @@ final class ApiClient {
     }
 
     private func fetchRawHtml(url: String, userAgent: String, referer: String) async -> String? {
-        guard let u = URL(string: url) else { return nil }
+        guard let u = URL(string: url),
+              let scheme = u.scheme?.lowercased(),
+              scheme == "http" || scheme == "https"
+        else { return nil }
         var req = URLRequest(url: u)
         req.httpMethod = "GET"
         req.timeoutInterval = 20
@@ -553,7 +556,7 @@ final class ApiClient {
             method: "POST",
             path: "/api/articles/extract",
             body: try JsonValue.object(obj).encodeData(),
-            authenticated: false,
+            authenticated: true,
             timeout: 30
         )
         let root = try JsonValue.parse(data)
@@ -572,7 +575,7 @@ final class ApiClient {
         let data = try await sendWorkerRequest(
             method: "GET",
             path: "/api/articles?url=\(urlEncode(url))",
-            authenticated: false
+            authenticated: true
         )
         let root = try JsonValue.parse(data)
         let resolvedUrl = root["url"]?.stringValue ?? url
@@ -679,7 +682,7 @@ final class ApiClient {
         let data = try await sendWorkerRequest(
             method: "GET",
             path: "/api/feed?url=\(urlEncode(trimmed))",
-            authenticated: false
+            authenticated: true
         )
         return PodcastRssParser.parse(data, feedUrl: trimmed)
     }

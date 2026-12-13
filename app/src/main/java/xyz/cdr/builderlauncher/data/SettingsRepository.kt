@@ -483,11 +483,8 @@ class SettingsRepository(context: Context) {
                 try {
                     PrefsResult(open(), degraded = false)
                 } catch (second: Exception) {
-                    runCatching { Log.e(TAG, "EncryptedSharedPreferences unavailable; falling back to unencrypted private storage without wiping secure store", second) }
-                    val fallback = runCatching {
-                        context.getSharedPreferences(FALLBACK_PREFS, Context.MODE_PRIVATE)
-                    }.getOrElse { MemoryPrefs() }
-                    PrefsResult(fallback, degraded = true)
+                    runCatching { Log.e(TAG, "EncryptedSharedPreferences unavailable; using volatile in-memory storage instead of plaintext disk", second) }
+                    PrefsResult(MemoryPrefs(), degraded = true)
                 }
             }
         }

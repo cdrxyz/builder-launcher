@@ -65,9 +65,12 @@ class ArticleDownload(
 
     fun keepPlayable(file: File, bytes: ByteArray): Boolean {
         if (!Reads.localAudioPlayable(bytes.size.toLong())) return false
-        file.parentFile?.mkdirs()
-        file.writeBytes(bytes)
-        return Reads.localAudioPlayable(file.length())
+        val cacheRoot = context.cacheDir.canonicalFile
+        val resolved = file.canonicalFile
+        if (!resolved.path.startsWith(cacheRoot.path + File.separator)) return false
+        resolved.parentFile?.mkdirs()
+        resolved.writeBytes(bytes)
+        return Reads.localAudioPlayable(resolved.length())
     }
 
     fun onDevice(articleId: String, voice: String, hash: String, title: String): Boolean {

@@ -1,4 +1,4 @@
-const CACHE = 'builder-launcher-web-v82';
+const CACHE = 'builder-launcher-web-v83';
 const SHELL = [
 	'./',
 	'./index.html',
@@ -91,13 +91,16 @@ self.addEventListener('fetch', (event) => {
 			fetch(req)
 				.then((res) => {
 					if (res && res.ok && (res.type === 'basic' || res.type === 'default')) {
-						const copy = res.clone();
-						event.waitUntil(
-							caches
-								.open(CACHE)
-								.then((cache) => cache.put(req, copy))
-								.catch(() => {}),
-						);
+						const cc = (res.headers.get('cache-control') || '').toLowerCase();
+						if (!cc.includes('no-store')) {
+							const copy = res.clone();
+							event.waitUntil(
+								caches
+									.open(CACHE)
+									.then((cache) => cache.put('./index.html', copy))
+									.catch(() => {}),
+							);
+						}
 					}
 					return res;
 				})

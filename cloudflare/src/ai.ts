@@ -34,7 +34,7 @@ import {
 	ttsSpeed,
 	voiceId,
 } from '../../website/public/web/ai.js';
-import { isSafeHttpsUrl, isSafePublicUrl, jsonError, readBoundedBytes, readBoundedText, safeFetch } from './safe.ts';
+import { isSafeHttpsUrl, isSafePublicUrl, jsonError, readBoundedBytes, readBoundedJson, readBoundedText, safeFetch } from './safe.ts';
 
 type Turn = { role: string; content: string };
 type Plan = {
@@ -141,8 +141,9 @@ export async function xaiSpeechBytes(text: string, voice: string, bearer: string
 }
 
 async function aiSpeech(request: Request): Promise<Response> {
-	const body = (await request.json().catch(() => null)) as Record<string, unknown> | null;
-	if (!body) return jsonError('Invalid JSON');
+	const parsed = await readBoundedJson<Record<string, unknown>>(request, 65_536);
+	if (!parsed.ok) return jsonError(parsed.status === 413 ? 'Request too large' : 'Invalid JSON', parsed.status);
+	const body = parsed.value;
 	const provider = String(body.provider || '').toUpperCase();
 	const bearer = String(body.bearer || '').trim();
 	const text = speakPieces(String(body.text || ''), 1500)[0] || '';
@@ -181,8 +182,9 @@ async function aiSpeech(request: Request): Promise<Response> {
 }
 
 async function aiChat(request: Request): Promise<Response> {
-	const body = (await request.json().catch(() => null)) as Record<string, unknown> | null;
-	if (!body) return jsonError('Invalid JSON');
+	const parsed = await readBoundedJson<Record<string, unknown>>(request, 1_000_000);
+	if (!parsed.ok) return jsonError(parsed.status === 413 ? 'Request too large' : 'Invalid JSON', parsed.status);
+	const body = parsed.value;
 	const plan = planChat(body);
 	if (plan.error) return jsonError(plan.error);
 	if (!plan.bearer && plan.kind !== 'hermes' && !plan.keyOptional) {
@@ -217,7 +219,9 @@ async function aiChat(request: Request): Promise<Response> {
 }
 
 async function aiRefresh(request: Request): Promise<Response> {
-	const body = (await request.json().catch(() => null)) as { provider?: string; refreshToken?: string } | null;
+	const parsed = await readBoundedJson<{ provider?: string; refreshToken?: string }>(request, 16_384);
+	if (!parsed.ok) return jsonError(parsed.status === 413 ? 'Request too large' : 'Invalid JSON', parsed.status);
+	const body = parsed.value;
 	if (String(body?.provider || '').toUpperCase() !== 'XAI') return jsonError('This provider has no web refresh.');
 	const refresh = String(body?.refreshToken || '');
 	if (!refresh) return jsonError('Refresh token is required');
@@ -943,8 +947,9 @@ async function probeHermesApi(apiBase: string, apiKey: string, webUrl: string): 
 }
 
 async function aiHermesProbe(request: Request): Promise<Response> {
-	const body = (await request.json().catch(() => null)) as Record<string, unknown> | null;
-	if (!body) return jsonError('Invalid JSON', 400);
+	const parsed = await readBoundedJson<Record<string, unknown>>(request, 16_384);
+	if (!parsed.ok) return jsonError(parsed.status === 413 ? 'Request too large' : 'Invalid JSON', parsed.status);
+	const body = parsed.value;
 	const rawWeb = String(body.webUrl || '').trim().replace(/\/+$/, '');
 	const rawApi = String(body.apiBase || '').trim().replace(/\/+$/, '');
 	const apiKey = String(body.apiKey || '').trim();
@@ -997,8 +1002,9 @@ async function aiHermesProbe(request: Request): Promise<Response> {
 }
 
 async function aiHermesModels(request: Request): Promise<Response> {
-	const body = (await request.json().catch(() => null)) as Record<string, unknown> | null;
-	if (!body) return jsonError('Invalid JSON', 400);
+	const parsedBody = await readBoundedJson<Record<string, unknown>>(request, 16_384);
+	if (!parsedBody.ok) return jsonError(parsedBody.status === 413 ? 'Request too large' : 'Invalid JSON', parsedBody.status);
+	const body = parsedBody.value;
 	const rawWeb = String(body.webUrl || '').trim().replace(/\/+$/, '');
 	const rawApi = String(body.apiBase || '').trim().replace(/\/+$/, '');
 	const apiKey = String(body.apiKey || '').trim();
@@ -1078,8 +1084,9 @@ async function aiHermesModels(request: Request): Promise<Response> {
 const VALID_APPROVAL_CHOICES = new Set(['once', 'session', 'always', 'deny']);
 
 async function aiHermesApproval(request: Request): Promise<Response> {
-	const body = (await request.json().catch(() => null)) as Record<string, unknown> | null;
-	if (!body) return jsonError('Invalid JSON', 400);
+	const parsedBody = await readBoundedJson<Record<string, unknown>>(request, 16_384);
+	if (!parsedBody.ok) return jsonError(parsedBody.status === 413 ? 'Request too large' : 'Invalid JSON', parsedBody.status);
+	const body = parsedBody.value;
 	const rawWeb = String(body.webUrl || '').trim().replace(/\/+$/, '');
 	const rawApi = String(body.apiBase || '').trim().replace(/\/+$/, '');
 	const apiKey = String(body.apiKey || '').trim();
@@ -1122,8 +1129,9 @@ async function aiHermesApproval(request: Request): Promise<Response> {
 }
 
 async function aiHermesClarify(request: Request): Promise<Response> {
-	const body = (await request.json().catch(() => null)) as Record<string, unknown> | null;
-	if (!body) return jsonError('Invalid JSON', 400);
+	const parsedBody = await readBoundedJson<Record<string, unknown>>(request, 32_768);
+	if (!parsedBody.ok) return jsonError(parsedBody.status === 413 ? 'Request too large' : 'Invalid JSON', parsedBody.status);
+	const body = parsedBody.value;
 	const rawWeb = String(body.webUrl || '').trim().replace(/\/+$/, '');
 	const rawApi = String(body.apiBase || '').trim().replace(/\/+$/, '');
 	const apiKey = String(body.apiKey || '').trim();

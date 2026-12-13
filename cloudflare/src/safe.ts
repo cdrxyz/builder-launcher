@@ -8,9 +8,13 @@ function isBlockedHost(rawHost: string): boolean {
 	const host = rawHost.toLowerCase().replace(/\.+$/, '');
 	if (
 		!host ||
+		!host.includes('.') ||
 		host === 'localhost' ||
 		host.endsWith('.localhost') ||
 		host.endsWith('.local') ||
+		host.endsWith('.localdomain') ||
+		host.endsWith('.lan') ||
+		host.endsWith('.home.arpa') ||
 		host.endsWith('.internal')
 	) {
 		return true;
@@ -178,6 +182,32 @@ export async function readBoundedText(res: Response, maxBytes: number): Promise<
 	const bytes = await readBoundedBytes(res, maxBytes);
 	if (!bytes) return null;
 	return new TextDecoder().decode(bytes);
+}
+
+export async function readBoundedJson<T = Record<string, unknown>>(
+	request: Request,
+	maxBytes: number,
+): Promise<{ ok: true; value: T } | { ok: false; status: 400 | 413 }> {
+	const bytes = await readBoundedBytes(request, maxBytes);
+	if (!bytes) return { ok: false, status: 413 };
+	try {
+		const parsed = JSON.parse(new TextDecoder().decode(bytes)) as T;
+		if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+			return { ok: false, status: 400 };
+		}
+		return { ok: true, value: parsed };
+	} catch {
+		return { ok: false, status: 400 };
+	}
+}
+
+export function withApiSecurityHeaders(res: Response): Response {
+	const headers = new Headers(res.headers);
+	headers.set('x-content-type-options', 'nosniff');
+	headers.set('x-frame-options', 'DENY');
+	headers.set('referrer-policy', 'no-referrer');
+	headers.set('strict-transport-security', 'max-age=31536000; includeSubDomains');
+	return new Response(res.body, { status: res.status, statusText: res.statusText, headers });
 }
 
 export function isYahooHost(host: string): boolean {

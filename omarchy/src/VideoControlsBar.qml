@@ -252,6 +252,7 @@ ColumnLayout {
                 text: backend.videoPoppedOut
                       ? qsTr("Playing in pop-out window")
                       : (backend.nowPlaying.length > 0 ? backend.nowPlaying : qsTr("Audio only"))
+                textFormat: Text.PlainText
                 color: "#d7d7de"
                 wrapMode: Text.WordWrap
                 horizontalAlignment: Text.AlignHCenter
@@ -286,6 +287,7 @@ ColumnLayout {
                 anchors.centerIn: parent
                 width: Math.max(1, videoSurface.width - 56)
                 text: backend.activeCaptionText
+                textFormat: Text.PlainText
                 color: "#ffffff"
                 font.pixelSize: 16
                 font.weight: Font.Medium
@@ -314,6 +316,7 @@ ColumnLayout {
             contentItem: Text {
                 id: chapterLabel
                 text: chapterChip.modelData.timeLabel + "  " + chapterChip.modelData.title
+                textFormat: Text.PlainText
                 color: win.skin.fg
                 font.pixelSize: 12
                 horizontalAlignment: Text.AlignHCenter

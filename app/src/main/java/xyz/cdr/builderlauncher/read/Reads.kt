@@ -318,7 +318,8 @@ object Reads {
     fun storedAudioReady(indexes: List<Int>, index: Int = 0): Boolean = index in indexes
 
     fun storedAudioQuery(articleId: String, voice: String = GROK_VOICE, hash: String, index: Int? = null): String {
-        val base = "/api/articles/audio?id=$articleId&voice=$voice&hash=$hash"
+        val enc = { v: String -> java.net.URLEncoder.encode(v, "UTF-8") }
+        val base = "/api/articles/audio?id=${enc(articleId)}&voice=${enc(voice)}&hash=${enc(hash)}"
         return if (index == null) base else "$base&index=$index"
     }
 

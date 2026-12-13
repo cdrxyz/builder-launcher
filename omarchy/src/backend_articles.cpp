@@ -44,7 +44,9 @@ void Backend::tryArticleAttempt(const QString &url, const QList<ArticleFetchAtte
         api(QStringLiteral("GET"), QStringLiteral("/api/articles?url=") + QString::fromUtf8(QUrl::toPercentEncoding(url)), {},
             true, [this, url](QJsonObject body, QString error) {
                 if (!error.isEmpty()) {
-                    setStatus(error);
+                    setStatus(error.compare(QLatin1String("Not signed in"), Qt::CaseInsensitive) == 0
+                                  ? tr("Sign in to a Builder account in Settings to save articles.")
+                                  : error);
                     return;
                 }
                 commitFetchedArticle(body, url);
@@ -69,6 +71,10 @@ void Backend::tryArticleAttempt(const QString &url, const QList<ArticleFetchAtte
                        api(QStringLiteral("POST"), QStringLiteral("/api/articles/extract"), req, true,
                            [this, url, queue, index, attempt, teaser](QJsonObject ex, QString exError) {
                                if (!exError.isEmpty()) {
+                                   if (exError.compare(QLatin1String("Not signed in"), Qt::CaseInsensitive) == 0) {
+                                       setStatus(tr("Sign in to a Builder account in Settings to save articles."));
+                                       return;
+                                   }
                                    tryArticleAttempt(url, queue, index + 1, teaser);
                                    return;
                                }

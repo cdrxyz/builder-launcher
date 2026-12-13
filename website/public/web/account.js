@@ -1,9 +1,3 @@
-export const SIGNUP_CODE = 'timetobuild';
-
-export function signupCodeOpens(code) {
-	return String(code || '').trim().toLowerCase() === SIGNUP_CODE;
-}
-
 export function canSubmitSignupCode(code) {
 	return String(code || '').trim().length > 0;
 }
@@ -53,7 +47,7 @@ export function fieldAutocomplete(name, type, intent = 'login') {
 }
 
 export function hideFromPasswordManagers(name) {
-	return name === 'secretKey' || name === 'encryptionKey';
+	return name === 'secretKey' || name === 'encryptionKey' || name === 'apiKey';
 }
 
 export function applyPasswordManagerAttrs(input, name, type, intent = 'login') {

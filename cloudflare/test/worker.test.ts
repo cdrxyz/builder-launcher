@@ -91,17 +91,101 @@ test('Yahoo symbol validation rejects path traversal and slashes while keeping v
 test('requireUserAndLimit fails closed with 503 when DB is missing', async () => {
 	const { ctx } = makeCtx();
 	const env = { ASSETS: dummyAssets };
-	for (const path of ['/api/ai/chat', '/api/s3/get', '/api/s3/put']) {
+	for (const [method, path] of [
+		['POST', '/api/ai/chat'],
+		['POST', '/api/s3/get'],
+		['POST', '/api/s3/put'],
+		['GET', '/api/articles?url=https%3A%2F%2Fexample.com%2Fpost'],
+		['GET', '/api/read?url=https%3A%2F%2Fexample.com%2Fpost'],
+		['GET', '/api/feed?url=https%3A%2F%2Ffeeds.example%2Frss.xml'],
+	] as const) {
 		const res = await worker.fetch(
 			new Request(`https://builder.cdr.xyz${path}`, {
-				method: 'POST',
-				headers: { 'content-type': 'application/json' },
-				body: '{}',
+				method,
+				headers: method === 'POST' ? { 'content-type': 'application/json' } : undefined,
+				body: method === 'POST' ? '{}' : undefined,
 			}),
 			env,
 			ctx,
 		);
 		assert.equal(res.status, 503, `${path} should fail closed with 503 without DB`);
+	}
+});
+
+test('cost and arbitrary-proxy endpoints require authentication while weather/stocks remain public with rate limits', async () => {
+	const db = new DatabaseSync(':memory:');
+	db.exec(readFileSync(new URL('../schema.sql', import.meta.url), 'utf8'));
+	const env = { ASSETS: dummyAssets, DB: d1(db) };
+	const { ctx } = makeCtx();
+
+	for (const [method, path] of [
+		['GET', '/api/articles?url=https%3A%2F%2Fexample.com%2Fpost'],
+		['GET', '/api/read?url=https%3A%2F%2Fexample.com%2Fpost'],
+		['GET', '/api/feed?url=https%3A%2F%2Ffeeds.example%2Frss.xml'],
+		['POST', '/api/ai/chat'],
+		['POST', '/api/ai/speech'],
+		['POST', '/api/ai/refresh'],
+		['POST', '/api/ai/hermes/probe'],
+		['POST', '/api/s3/get'],
+		['POST', '/api/s3/put'],
+		['GET', '/api/articles/audio?id=r0123456789abcdef&hash=0123456789abcdef&voice=leo'],
+		['POST', '/api/articles/audio'],
+		['GET', '/api/videos/resolve?id=dQw4w9WgXcQ'],
+		['GET', '/api/videos/search?q=test'],
+	] as const) {
+		const res = await worker.fetch(
+			new Request(`https://builder.cdr.xyz${path}`, {
+				method,
+				headers: method === 'POST' ? { 'content-type': 'application/json' } : undefined,
+				body: method === 'POST' ? '{}' : undefined,
+			}),
+			env,
+			ctx,
+		);
+		assert.equal(res.status, 401, `${method} ${path} should return 401 when signed out`);
+		assert.equal(res.headers.get('x-content-type-options'), 'nosniff');
+		assert.equal(res.headers.get('x-frame-options'), 'DENY');
+	}
+
+	// Cross-site browser requests to /api/* are rejected.
+	const crossSite = await worker.fetch(
+		new Request('https://builder.cdr.xyz/api/weather/search?q=waterloo', {
+			headers: { 'sec-fetch-site': 'cross-site' },
+		}),
+		env,
+		ctx,
+	);
+	assert.equal(crossSite.status, 403);
+
+	// Weather proxy remains public and enforces per-minute IP rate limit (30/min).
+	const origFetch = globalThis.fetch;
+	globalThis.fetch = (async () =>
+		new Response(JSON.stringify({ results: [] }), {
+			status: 200,
+			headers: { 'content-type': 'application/json' },
+		})) as typeof fetch;
+	try {
+		for (let i = 0; i < 30; i++) {
+			const ok = await worker.fetch(
+				new Request('https://builder.cdr.xyz/api/weather/search?q=waterloo', {
+					headers: { 'cf-connecting-ip': '198.51.100.42' },
+				}),
+				env,
+				ctx,
+			);
+			assert.equal(ok.status, 200);
+		}
+		const limited = await worker.fetch(
+			new Request('https://builder.cdr.xyz/api/weather/search?q=waterloo', {
+				headers: { 'cf-connecting-ip': '198.51.100.42' },
+			}),
+			env,
+			ctx,
+		);
+		assert.equal(limited.status, 429);
+		assert.ok(Number(limited.headers.get('retry-after')) >= 1);
+	} finally {
+		globalThis.fetch = origFetch;
 	}
 });
 
@@ -239,12 +323,20 @@ test('/api/feed trims oversized RSS feeds instead of failing with 413, and still
 	}) as typeof fetch;
 
 	try {
-		const env = { ASSETS: { fetch: async () => new Response('ok') } };
+		const db = new DatabaseSync(':memory:');
+		db.exec(readFileSync(new URL('../schema.sql', import.meta.url), 'utf8'));
+		const token = 'feed-tok';
+		db.prepare('INSERT INTO users (id, email, password_hash) VALUES (?, ?, ?)').run('u1', 'feed@b.co', 'x');
+		db.prepare("INSERT INTO sessions (token_hash, user_id, expires_at) VALUES (?, ?, datetime('now', '+1 day'))").run(
+			await sha256Hex(token),
+			'u1',
+		);
+		const env = { ASSETS: { fetch: async () => new Response('ok') }, DB: d1(db) };
 		const ctx = { waitUntil() {} } as unknown as ExecutionContext;
 
 		const okRes = await worker.fetch(
 			new Request('https://builder.cdr.xyz/api/feed?url=https%3A%2F%2Ffeeds.example%2Fbig-rss.xml', {
-				headers: { origin: 'https://builder.cdr.xyz' },
+				headers: { origin: 'https://builder.cdr.xyz', authorization: `Bearer ${token}` },
 			}),
 			env,
 			ctx,
@@ -257,7 +349,7 @@ test('/api/feed trims oversized RSS feeds instead of failing with 413, and still
 
 		const badRes = await worker.fetch(
 			new Request('https://builder.cdr.xyz/api/feed?url=https%3A%2F%2Ffeeds.example%2Fbig-blob.bin', {
-				headers: { origin: 'https://builder.cdr.xyz' },
+				headers: { origin: 'https://builder.cdr.xyz', authorization: `Bearer ${token}` },
 			}),
 			env,
 			ctx,
@@ -268,9 +360,20 @@ test('/api/feed trims oversized RSS feeds instead of failing with 413, and still
 	}
 });
 
+async function makeAuthedEnv(token = 'test-session-tok') {
+	const db = new DatabaseSync(':memory:');
+	db.exec(readFileSync(new URL('../schema.sql', import.meta.url), 'utf8'));
+	db.prepare('INSERT INTO users (id, email, password_hash) VALUES (?, ?, ?)').run('u1', 'test@b.co', 'x');
+	db.prepare("INSERT INTO sessions (token_hash, user_id, expires_at) VALUES (?, ?, datetime('now', '+1 day'))").run(
+		await sha256Hex(token),
+		'u1',
+	);
+	return { env: { ASSETS: { fetch: async () => new Response('ok') }, DB: d1(db) }, token };
+}
+
 test('articles fall back to the social crawler and the Wayback Machine when blocked or paywalled', async () => {
 	const origFetch = globalThis.fetch;
-	const env = { ASSETS: { fetch: async () => new Response('ok') } };
+	const { env, token } = await makeAuthedEnv('art-tok-1');
 	const ctx = { waitUntil() {} } as unknown as ExecutionContext;
 	const page = 'https://www.example.com/story';
 	const lookup = `https://web.archive.org/web/2/${page}`;
@@ -291,7 +394,13 @@ test('articles fall back to the social crawler and the Wayback Machine when bloc
 		'<p>' + 'The full body of the story. '.repeat(40) + '</p></body></html>';
 	const htmlResponse = (html: string) => new Response(html, { status: 200, headers: { 'content-type': 'text/html' } });
 	const ask = () =>
-		worker.fetch(new Request(`https://builder.cdr.xyz/api/articles?url=${encodeURIComponent(page)}`), env, ctx);
+		worker.fetch(
+			new Request(`https://builder.cdr.xyz/api/articles?url=${encodeURIComponent(page)}`, {
+				headers: { authorization: `Bearer ${token}` },
+			}),
+			env,
+			ctx,
+		);
 
 	try {
 		// A clean direct fetch stays a single request.
@@ -397,7 +506,7 @@ test('articles fall back to the social crawler and the Wayback Machine when bloc
 
 test('articles read Substack JavaScript shells from the preloads JSON island', async () => {
 	const origFetch = globalThis.fetch;
-	const env = { ASSETS: { fetch: async () => new Response('ok') } };
+	const { env, token } = await makeAuthedEnv('art-tok-2');
 	const ctx = { waitUntil() {} } as unknown as ExecutionContext;
 	const page = 'https://example.substack.com/p/some-post';
 	const bodyHtml =
@@ -412,7 +521,13 @@ test('articles read Substack JavaScript shells from the preloads JSON island', a
 		})}</script></body></html>`;
 	const htmlResponse = (html: string) => new Response(html, { status: 200, headers: { 'content-type': 'text/html' } });
 	const ask = () =>
-		worker.fetch(new Request(`https://builder.cdr.xyz/api/articles?url=${encodeURIComponent(page)}`), env, ctx);
+		worker.fetch(
+			new Request(`https://builder.cdr.xyz/api/articles?url=${encodeURIComponent(page)}`, {
+				headers: { authorization: `Bearer ${token}` },
+			}),
+			env,
+			ctx,
+		);
 	try {
 		let calls: string[] = [];
 		globalThis.fetch = (async (input: RequestInfo | URL) => {
@@ -450,7 +565,7 @@ test('articles read Substack JavaScript shells from the preloads JSON island', a
 
 test('articles try site strategies and AMP copies before archives', async () => {
 	const origFetch = globalThis.fetch;
-	const env = { ASSETS: { fetch: async () => new Response('ok') } };
+	const { env, token } = await makeAuthedEnv('art-tok-3');
 	const ctx = { waitUntil() {} } as unknown as ExecutionContext;
 	const fullHtml =
 		'<!doctype html><html><head><meta property="og:title" content="Full Story">' +
@@ -462,7 +577,13 @@ test('articles try site strategies and AMP copies before archives', async () => 
 		'<body><article><p>A short teaser paragraph.</p><div>Subscribe to continue reading.</div></article></body></html>';
 	const htmlResponse = (html: string) => new Response(html, { status: 200, headers: { 'content-type': 'text/html' } });
 	const ask = (page: string) =>
-		worker.fetch(new Request(`https://builder.cdr.xyz/api/articles?url=${encodeURIComponent(page)}`), env, ctx);
+		worker.fetch(
+			new Request(`https://builder.cdr.xyz/api/articles?url=${encodeURIComponent(page)}`, {
+				headers: { authorization: `Bearer ${token}` },
+			}),
+			env,
+			ctx,
+		);
 	type Call = { url: string; ua: string; referer: string };
 	const recorder = (handler: (url: string, headers: Headers) => Response) => {
 		const calls: Call[] = [];
@@ -544,14 +665,17 @@ test('articles try site strategies and AMP copies before archives', async () => 
 	}
 });
 
-test('POST /api/articles/extract classifies client-fetched HTML with the shared extractor', async () => {
-	const env = { ASSETS: { fetch: async () => new Response('ok') } };
+test('POST /api/articles/extract requires auth and classifies client-fetched HTML with the shared extractor', async () => {
+	const { env, token } = await makeAuthedEnv('art-extract-tok');
 	const ctx = { waitUntil() {} } as unknown as ExecutionContext;
-	const post = (body: unknown) =>
+	const post = (body: unknown, authed = true) =>
 		worker.fetch(
 			new Request('https://builder.cdr.xyz/api/articles/extract', {
 				method: 'POST',
-				headers: { 'content-type': 'application/json' },
+				headers: {
+					'content-type': 'application/json',
+					...(authed ? { authorization: `Bearer ${token}` } : {}),
+				},
 				body: JSON.stringify(body),
 			}),
 			env,
@@ -563,7 +687,10 @@ test('POST /api/articles/extract classifies client-fetched HTML with the shared 
 		'<link rel="amphtml" href="/amp/story"></head><body><article><p>' +
 		'The full body of the story. '.repeat(40) +
 		'</p></article></body></html>';
-	let res = await post({ url: 'https://example.com/story', html: full });
+	let res = await post({ url: 'https://example.com/story', html: full }, false);
+	assert.equal(res.status, 401);
+
+	res = await post({ url: 'https://example.com/story', html: full });
 	assert.equal(res.status, 200);
 	let body = (await res.json()) as Record<string, unknown>;
 	assert.equal(body.title, 'Full Story');
@@ -572,6 +699,17 @@ test('POST /api/articles/extract classifies client-fetched HTML with the shared 
 	assert.equal(body.blocked, false);
 	assert.equal(body.paywalled, false);
 	assert.equal(body.ampUrl, 'https://example.com/amp/story');
+
+	// Private/loopback AMP links are filtered out so native clients are never steered to LAN hosts.
+	const privateAmp =
+		'<!doctype html><html><head><meta property="og:title" content="Full Story">' +
+		'<link rel="amphtml" href="http://127.0.0.1/amp/story"></head><body><article><p>' +
+		'The full body of the story. '.repeat(40) +
+		'</p></article></body></html>';
+	res = await post({ url: 'https://example.com/story', html: privateAmp });
+	assert.equal(res.status, 200);
+	body = (await res.json()) as Record<string, unknown>;
+	assert.equal(body.ampUrl, null);
 
 	// A long sales pitch is flagged paywalled so the client tries the next strategy.
 	const teaser =

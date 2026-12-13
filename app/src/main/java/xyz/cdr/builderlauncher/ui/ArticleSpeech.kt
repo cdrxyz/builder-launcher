@@ -118,7 +118,7 @@ internal class ArticleSpeech(
                     }
                 }.getOrDefault(emptyList())
                 if (!Reads.storedAudioReady(stored)) {
-                    val fallbackBearer = if (current.provider == LlmProvider.XAI) {
+                    val fallbackBearer = if (current.backupIncludeAiCredentials && current.provider == LlmProvider.XAI) {
                         CredentialResolver.bearer(current).orEmpty()
                     } else {
                         ""
