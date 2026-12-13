@@ -53,7 +53,7 @@ export function fieldAutocomplete(name, type, intent = 'login') {
 }
 
 export function hideFromPasswordManagers(name) {
-	return name === 'secretKey' || name === 'encryptionKey';
+	return name === 'secretKey' || name === 'encryptionKey' || name === 'recoveryKey';
 }
 
 export function applyPasswordManagerAttrs(input, name, type, intent = 'login') {
@@ -128,6 +128,9 @@ export function accountRecord(session) {
 		email: session?.email || '',
 		token: session?.token || '',
 		refreshToken: session?.refreshToken || '',
+		authVersion: Number(session?.authVersion || 1),
+		vaultKey: session?.vaultKey || '',
+		hasRecoveryKey: Boolean(session?.hasRecoveryKey),
 	};
 }
 
@@ -174,9 +177,10 @@ export function parseRetryAfterSec(value, now = Date.now()) {
 	return null;
 }
 
-function httpError(message, res) {
+function httpError(message, res, data = null) {
 	const err = new Error(message);
 	err.status = res.status;
+	if (data !== null) err.data = data;
 	const retryAfterSec = parseRetryAfterSec(res.headers?.get?.('retry-after'));
 	if (retryAfterSec != null) err.retryAfterSec = retryAfterSec;
 	return err;
@@ -212,7 +216,7 @@ export async function apiJson(path, { method = 'GET', body, token, timeout = API
 			const next = await accountRefresher();
 			if (next) return apiJson(path, { method, body, token: next, timeout, allowRefresh: false });
 		}
-		throw httpError(data?.error || `HTTP ${res.status}`, res);
+		throw httpError(data?.error || `HTTP ${res.status}`, res, data);
 	}
 	return data;
 }

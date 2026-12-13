@@ -1,4 +1,18 @@
 import { decrypt, encrypt, decodeUtf8, encodeUtf8 } from './crypto.js';
+import {
+	VAULT_KDF_ITERATIONS,
+	base64ToBytes,
+	bytesToBase64,
+	decryptVaultJson,
+	derivePasswordKeys,
+	deriveRecoveryKeys,
+	encryptVaultJson,
+	generateRecoveryBundle,
+	randomSaltHex,
+	randomVaultKey,
+	unwrapVaultKey,
+	wrapVaultKey,
+} from './vault-crypto.js';
 import { ready, s3Get, s3Put } from './s3.js';
 import {
 	accountRecord,
@@ -328,6 +342,7 @@ const state = {
 	movingTodoId: null,
 	shareStatus: '',
 	shareBusy: false,
+	recoveryKeyBanner: '',
 	shares: loadSharesCache(),
 	homePane: 0,
 	status: '',
@@ -469,7 +484,12 @@ async function boot() {
 			const me = await apiJson('/api/auth/me', { token: state.account?.token });
 			if (shouldWipeLocalSnapshot(loadLocalOwner(), me.email)) clearLocalSnapshot();
 			state.cookieAuthed = true;
-			state.account = accountRecord({ ...state.account, email: me.email });
+			state.account = accountRecord({
+				...state.account,
+				email: me.email,
+				authVersion: me.authVersion || state.account?.authVersion || 1,
+				hasRecoveryKey: Boolean(me.hasRecoveryKey),
+			});
 			saveAccount(state.account);
 			saveLocalOwner(me.email);
 		} catch (err) {
@@ -625,9 +645,12 @@ async function refreshAccount() {
 				allowRefresh: false,
 			});
 			state.account = accountRecord({
+				...state.account,
 				email: res.email || state.account.email,
 				token: res.token,
 				refreshToken: res.refreshToken || refreshToken,
+				authVersion: res.authVersion || state.account.authVersion || 1,
+				hasRecoveryKey: res.hasRecoveryKey !== undefined ? Boolean(res.hasRecoveryKey) : Boolean(state.account.hasRecoveryKey),
 			});
 			state.cookieAuthed = true;
 			saveAccount(state.account);
@@ -1047,6 +1070,19 @@ async function pull(opts = {}) {
 	return run;
 }
 
+async function decodeRemoteVault(remote) {
+	if (!remote) return null;
+	if (remote.encrypted) {
+		const keyB64 = state.account?.vaultKey || '';
+		if (!keyB64) {
+			throw new Error('Vault is end-to-end encrypted. Enter your password in Account Settings to unlock.');
+		}
+		if (!remote.ciphertext) return null;
+		return decryptVaultJson(remote.ciphertext, base64ToBytes(keyB64));
+	}
+	return remote.document || null;
+}
+
 async function pullAccount(opts = {}) {
 	if (syncInFlight) {
 		queueFollowUpSync('pull', opts);
@@ -1059,16 +1095,18 @@ async function pullAccount(opts = {}) {
 		try {
 			const remote = await apiJson('/api/vault', { token: state.account?.token || '', timeout: VAULT_TIMEOUT_MS });
 			state.revision = remote.revision || 0;
-			if (!remote.document && remote.revision > 0) {
+			const remoteDoc = await decodeRemoteVault(remote);
+			if (!remoteDoc && remote.revision > 0) {
 				throw new Error('Could not read the account snapshot. Nothing was uploaded.');
 			}
 			if (state.account?.email) saveLocalOwner(state.account.email);
 			const cat = await loadCatalog();
-			state.doc = restoreCatalog(keepFreshArticles(joinDocs(state.doc, remote.document), state.doc, startedAt), cat);
+			state.doc = restoreCatalog(keepFreshArticles(joinDocs(state.doc, remoteDoc), state.doc, startedAt), cat);
 			const saved = saveSnapshot(state.doc);
 			armHabitReminders();
 			const gen = editGen;
-			const needsPush = state.dirty || !remote.document;
+			const needsEncryptUpgrade = !remote.encrypted && Boolean(state.account?.vaultKey);
+			const needsPush = state.dirty || !remoteDoc || needsEncryptUpgrade;
 			if (needsPush) {
 				state.dirty = true;
 				const pushed = await pushAccount({
@@ -1166,15 +1204,50 @@ async function pushAccount(opts = {}) {
 			if (!opts.quiet) setStatus('Syncing…');
 		}
 		try {
-			const remote = await apiJson('/api/vault', {
-				method: 'PUT',
-				token: state.account?.token || '',
-				body: { document: outgoingDoc(next) },
-				timeout: VAULT_TIMEOUT_MS,
-			});
-			clearSyncBackoff();
-			applyPushed(next, remote.document || next, startedAt, gen);
-			state.revision = remote.revision || state.revision;
+			const vaultKeyB64 = state.account?.vaultKey || '';
+			if (vaultKeyB64) {
+				const vaultKey = base64ToBytes(vaultKeyB64);
+				let workingDoc = next;
+				let expectedRev = Number(state.revision || 0);
+				let uploaded = null;
+				for (let attempt = 0; attempt < 3; attempt++) {
+					const candidate = slimDoc(outgoingDoc(workingDoc));
+					const ciphertext = await encryptVaultJson(candidate, vaultKey);
+					try {
+						uploaded = await apiJson('/api/vault', {
+							method: 'PUT',
+							token: state.account?.token || '',
+							body: { ciphertext, format: 'BLV1', expectedRevision: expectedRev },
+							timeout: VAULT_TIMEOUT_MS,
+						});
+						workingDoc = candidate;
+						break;
+					} catch (err) {
+						if (err?.status === 409 && err?.data?.conflict && attempt < 2) {
+							expectedRev = Number(err.data.revision || 0);
+							state.revision = expectedRev;
+							const conflictDoc = await decodeRemoteVault(err.data);
+							if (conflictDoc) workingDoc = joinDocs(workingDoc, conflictDoc);
+							continue;
+						}
+						throw err;
+					}
+				}
+				if (!uploaded) throw new Error('Vault changed during sync. Retry to merge.');
+				clearSyncBackoff();
+				applyPushed(next, workingDoc, startedAt, gen);
+				state.revision = uploaded.revision || expectedRev;
+			} else {
+				const remote = await apiJson('/api/vault', {
+					method: 'PUT',
+					token: state.account?.token || '',
+					body: { document: outgoingDoc(next) },
+					timeout: VAULT_TIMEOUT_MS,
+				});
+				clearSyncBackoff();
+				applyPushed(next, remote.document || next, startedAt, gen);
+				state.revision = remote.revision || state.revision;
+			}
 			if (state.account?.email) saveLocalOwner(state.account.email);
 			await syncShares().catch(() => {});
 			state.lastSyncError = '';
@@ -3127,11 +3200,19 @@ function accountCard() {
 	return buildAccountCard({
 		account: state.account,
 		signedIn: signedIn(),
+		recoveryKeyBanner: state.recoveryKeyBanner,
 		onPromptAccountPassword: promptAccountPassword,
 		onPull: () => pull(),
 		onSignOut: () => signOut(),
 		onSubmitAccount: submitAccount,
 		onJoinWaitlist: joinWaitlist,
+		onUnlockOrUpgrade: unlockOrUpgradeAccount,
+		onGenerateRecoveryKey: generateAccountRecoveryKey,
+		onDismissRecoveryKey: () => {
+			state.recoveryKeyBanner = '';
+			render();
+		},
+		onRecoverAccount: recoverAccountWithKey,
 	});
 }
 
@@ -3588,21 +3669,208 @@ async function submitAccount(form, mode) {
 	const email = String(data.get('email') || '').trim();
 	const password = String(data.get('password') || '');
 	const prevOwner = loadLocalOwner() || state.account?.email || '';
+	if (password.length < 8 || password.length > 128) {
+		setStatus('Password must be 8–128 characters.');
+		return;
+	}
 	state.busy = true;
-	setStatus(mode === 'signup' ? 'Creating account…' : 'Signing in…');
+	setStatus(mode === 'signup' ? 'Creating encrypted account…' : 'Signing in…');
 	try {
-		const path = mode === 'signup' ? '/api/auth/signup' : '/api/auth/login';
-		const code = String(data.get('code') || '');
-		const body = mode === 'signup' ? { email, password, code } : { email, password };
-		const res = await apiJson(path, { method: 'POST', body });
+		let res;
+		let vaultKeyB64 = '';
+		if (mode === 'signup') {
+			const code = String(data.get('code') || '');
+			const kdfSalt = randomSaltHex();
+			const vaultKey = randomVaultKey();
+			const { authKey, kek } = await derivePasswordKeys(password, kdfSalt, VAULT_KDF_ITERATIONS);
+			const wrappedVaultKey = await wrapVaultKey(vaultKey, kek);
+			res = await apiJson('/api/auth/signup', {
+				method: 'POST',
+				body: {
+					email,
+					code,
+					authVersion: 2,
+					authKey,
+					kdfSalt,
+					kdfIterations: VAULT_KDF_ITERATIONS,
+					wrappedVaultKey,
+				},
+			});
+			vaultKeyB64 = bytesToBase64(vaultKey);
+		} else {
+			const params = await apiJson('/api/auth/params', { method: 'POST', body: { email } });
+			if (Number(params.authVersion || 1) >= 2) {
+				const { authKey, kek } = await derivePasswordKeys(password, params.kdfSalt, params.kdfIterations);
+				res = await apiJson('/api/auth/login', { method: 'POST', body: { email, authKey } });
+				const vaultKey = await unwrapVaultKey(res.wrappedVaultKey, kek);
+				vaultKeyB64 = bytesToBase64(vaultKey);
+			} else {
+				res = await apiJson('/api/auth/login', { method: 'POST', body: { email, password } });
+				// Auto-upgrade legacy v1 account to zero-knowledge v2 on sign-in.
+				const kdfSalt = randomSaltHex();
+				const vaultKey = randomVaultKey();
+				const { authKey, kek } = await derivePasswordKeys(password, kdfSalt, VAULT_KDF_ITERATIONS);
+				const wrappedVaultKey = await wrapVaultKey(vaultKey, kek);
+				const upgraded = await apiJson('/api/auth/upgrade', {
+					method: 'POST',
+					token: res.token,
+					body: {
+						currentPassword: password,
+						authKey,
+						kdfSalt,
+						kdfIterations: VAULT_KDF_ITERATIONS,
+						wrappedVaultKey,
+					},
+				});
+				res = { ...res, ...upgraded };
+				vaultKeyB64 = bytesToBase64(vaultKey);
+			}
+		}
 		await storeAccountCredential(email, password);
 		if (shouldWipeLocalSnapshot(prevOwner, res.email)) clearLocalSnapshot();
-		state.account = accountRecord(res);
+		state.account = accountRecord({ ...res, vaultKey: vaultKeyB64 });
 		state.cookieAuthed = true;
+		state.recoveryKeyBanner = '';
 		saveAccount(state.account);
 		saveLocalOwner(res.email);
 		suppressFormRestore = true;
 		state.status = `Signed in as ${res.email}`;
+		await pull();
+	} catch (err) {
+		state.status = err.message || String(err);
+		state.busy = false;
+		render();
+	}
+}
+
+async function unlockOrUpgradeAccount(form) {
+	const data = new FormData(form);
+	const password = String(data.get('password') || '');
+	if (password.length < 8 || password.length > 128) {
+		setStatus('Enter your account password (8–128 characters).');
+		return;
+	}
+	state.busy = true;
+	setStatus('Unlocking encrypted vault…');
+	try {
+		const me = await apiJson('/api/auth/me', { token: state.account?.token });
+		if (Number(me.authVersion || 1) >= 2) {
+			const { kek } = await derivePasswordKeys(password, me.kdfSalt, me.kdfIterations);
+			const vaultKey = await unwrapVaultKey(me.wrappedVaultKey, kek);
+			state.account = accountRecord({
+				...state.account,
+				authVersion: 2,
+				hasRecoveryKey: Boolean(me.hasRecoveryKey),
+				vaultKey: bytesToBase64(vaultKey),
+			});
+		} else {
+			const kdfSalt = randomSaltHex();
+			const vaultKey = randomVaultKey();
+			const { authKey, kek } = await derivePasswordKeys(password, kdfSalt, VAULT_KDF_ITERATIONS);
+			const wrappedVaultKey = await wrapVaultKey(vaultKey, kek);
+			const upgraded = await apiJson('/api/auth/upgrade', {
+				method: 'POST',
+				token: state.account?.token,
+				body: {
+					currentPassword: password,
+					authKey,
+					kdfSalt,
+					kdfIterations: VAULT_KDF_ITERATIONS,
+					wrappedVaultKey,
+				},
+			});
+			state.account = accountRecord({
+				...state.account,
+				authVersion: Number(upgraded.authVersion || 2),
+				hasRecoveryKey: Boolean(upgraded.hasRecoveryKey),
+				vaultKey: bytesToBase64(vaultKey),
+			});
+		}
+		saveAccount(state.account);
+		await pull();
+	} catch (err) {
+		state.status = err.message || String(err);
+		state.busy = false;
+		render();
+	}
+}
+
+async function generateAccountRecoveryKey() {
+	if (!state.account?.vaultKey) {
+		setStatus('Unlock your encrypted vault first.');
+		return;
+	}
+	state.busy = true;
+	setStatus('Generating recovery key…');
+	try {
+		const vaultKey = base64ToBytes(state.account.vaultKey);
+		const bundle = await generateRecoveryBundle(vaultKey);
+		await apiJson('/api/auth/recovery-key', {
+			method: 'POST',
+			token: state.account?.token,
+			body: {
+				recoveryAuthKey: bundle.recoveryAuthKey,
+				recoveryWrappedKey: bundle.recoveryWrappedKey,
+			},
+		});
+		state.account = accountRecord({ ...state.account, hasRecoveryKey: true });
+		saveAccount(state.account);
+		state.recoveryKeyBanner = bundle.recoveryKey;
+		state.status = 'Recovery key created. Save it somewhere safe.';
+	} catch (err) {
+		state.status = err.message || String(err);
+	}
+	state.busy = false;
+	render();
+}
+
+async function recoverAccountWithKey(form) {
+	if (!confirmOverwriteLocal()) return;
+	const data = new FormData(form);
+	const email = String(data.get('email') || '').trim();
+	const recoveryKey = String(data.get('recoveryKey') || '').trim();
+	const newPassword = String(data.get('newPassword') || '');
+	if (!email || !recoveryKey) {
+		setStatus('Enter your email and recovery key.');
+		return;
+	}
+	if (newPassword.length < 8 || newPassword.length > 128) {
+		setStatus('New password must be 8–128 characters.');
+		return;
+	}
+	const prevOwner = loadLocalOwner() || state.account?.email || '';
+	state.busy = true;
+	setStatus('Recovering encrypted account…');
+	try {
+		const { recoveryAuthKey, recoveryKek } = await deriveRecoveryKeys(recoveryKey);
+		const params = await apiJson('/api/auth/recover/params', {
+			method: 'POST',
+			body: { email, recoveryAuthKey },
+		});
+		const vaultKey = await unwrapVaultKey(params.recoveryWrappedKey, recoveryKek);
+		const kdfSalt = randomSaltHex();
+		const { authKey, kek } = await derivePasswordKeys(newPassword, kdfSalt, VAULT_KDF_ITERATIONS);
+		const wrappedVaultKey = await wrapVaultKey(vaultKey, kek);
+		const res = await apiJson('/api/auth/recover', {
+			method: 'POST',
+			body: {
+				email,
+				recoveryAuthKey,
+				authKey,
+				kdfSalt,
+				kdfIterations: VAULT_KDF_ITERATIONS,
+				wrappedVaultKey,
+			},
+		});
+		await storeAccountCredential(email, newPassword);
+		if (shouldWipeLocalSnapshot(prevOwner, res.email)) clearLocalSnapshot();
+		state.account = accountRecord({ ...res, vaultKey: bytesToBase64(vaultKey) });
+		state.cookieAuthed = true;
+		state.recoveryKeyBanner = '';
+		saveAccount(state.account);
+		saveLocalOwner(res.email);
+		suppressFormRestore = true;
+		state.status = `Recovered ${res.email}`;
 		await pull();
 	} catch (err) {
 		state.status = err.message || String(err);
@@ -3625,6 +3893,7 @@ async function signOut() {
 	localStorage.removeItem(ACCOUNT_KEY);
 	state.account = accountRecord({});
 	state.cookieAuthed = false;
+	state.recoveryKeyBanner = '';
 	state.shares = emptySharesState();
 	state.activeTaskListId = PRIORITIES_LIST_ID;
 	state.taskListSettingsId = null;

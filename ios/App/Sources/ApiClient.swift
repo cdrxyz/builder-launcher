@@ -18,6 +18,29 @@ enum ApiError: LocalizedError {
     }
 }
 
+struct VaultResponse: Sendable {
+    let revision: Int
+    let encrypted: Bool
+    let conflict: Bool
+    let ciphertext: String?
+    let document: JsonValue?
+}
+
+struct AuthParams: Sendable {
+    let authVersion: Int
+    let kdfSalt: String
+    let kdfIterations: UInt32
+}
+
+struct AccountMeResponse: Sendable {
+    let email: String
+    let authVersion: Int
+    let kdfSalt: String
+    let kdfIterations: UInt32
+    let wrappedVaultKey: String
+    let hasRecoveryKey: Bool
+}
+
 @MainActor
 final class ApiClient {
     var session: AccountSession?
@@ -45,6 +68,24 @@ final class ApiClient {
 
     // MARK: - Auth
 
+    func authParams(email: String, base: String) async throws -> AuthParams {
+        let cleanBase = normalizeBase(base)
+        let payload: JsonValue = .object(["email": .string(email.trimmingCharacters(in: .whitespacesAndNewlines))])
+        let data = try await sendWorkerRequest(
+            method: "POST",
+            path: "/api/auth/params",
+            baseOverride: cleanBase,
+            body: try payload.encodeData(),
+            authenticated: false
+        )
+        let root = try JsonValue.parse(data)
+        return AuthParams(
+            authVersion: root["authVersion"]?.intValue ?? 1,
+            kdfSalt: root["kdfSalt"]?.stringValue ?? "",
+            kdfIterations: UInt32(max(0, root["kdfIterations"]?.intValue ?? 0))
+        )
+    }
+
     func login(email: String, password: String, base: String) async throws -> AccountSession {
         let cleanBase = normalizeBase(base)
         let payload: JsonValue = .object([
@@ -61,6 +102,25 @@ final class ApiClient {
         return try parseAuthResponse(data, base: cleanBase, includeAi: session?.includeAi ?? false)
     }
 
+    func loginV2(email: String, authKey: String, base: String) async throws -> (session: AccountSession, wrappedVaultKey: String) {
+        let cleanBase = normalizeBase(base)
+        let payload: JsonValue = .object([
+            "email": .string(email.trimmingCharacters(in: .whitespacesAndNewlines)),
+            "authKey": .string(authKey),
+        ])
+        let data = try await sendWorkerRequest(
+            method: "POST",
+            path: "/api/auth/login",
+            baseOverride: cleanBase,
+            body: try payload.encodeData(),
+            authenticated: false
+        )
+        let root = try JsonValue.parse(data)
+        let wrapped = root["wrappedVaultKey"]?.stringValue ?? ""
+        let parsed = try parseAuthResponse(data, base: cleanBase, includeAi: session?.includeAi ?? false)
+        return (parsed, wrapped)
+    }
+
     func signup(email: String, password: String, code: String, base: String) async throws -> AccountSession {
         let cleanBase = normalizeBase(base)
         let payload: JsonValue = .object([
@@ -71,6 +131,154 @@ final class ApiClient {
         let data = try await sendWorkerRequest(
             method: "POST",
             path: "/api/auth/signup",
+            baseOverride: cleanBase,
+            body: try payload.encodeData(),
+            authenticated: false
+        )
+        return try parseAuthResponse(data, base: cleanBase, includeAi: session?.includeAi ?? false)
+    }
+
+    func signupV2(
+        email: String,
+        code: String,
+        authKey: String,
+        kdfSalt: String,
+        kdfIterations: UInt32,
+        wrappedVaultKey: String,
+        base: String
+    ) async throws -> AccountSession {
+        let cleanBase = normalizeBase(base)
+        let payload: JsonValue = .object([
+            "email": .string(email.trimmingCharacters(in: .whitespacesAndNewlines)),
+            "code": .string(code.trimmingCharacters(in: .whitespacesAndNewlines)),
+            "authVersion": .number(2),
+            "authKey": .string(authKey),
+            "kdfSalt": .string(kdfSalt),
+            "kdfIterations": .number(Double(kdfIterations)),
+            "wrappedVaultKey": .string(wrappedVaultKey),
+        ])
+        let data = try await sendWorkerRequest(
+            method: "POST",
+            path: "/api/auth/signup",
+            baseOverride: cleanBase,
+            body: try payload.encodeData(),
+            authenticated: false
+        )
+        return try parseAuthResponse(data, base: cleanBase, includeAi: session?.includeAi ?? false)
+    }
+
+    func me() async throws -> AccountMeResponse {
+        let data = try await sendWorkerRequest(method: "GET", path: "/api/auth/me", authenticated: true)
+        let root = try JsonValue.parse(data)
+        return AccountMeResponse(
+            email: root["email"]?.stringValue ?? "",
+            authVersion: root["authVersion"]?.intValue ?? 1,
+            kdfSalt: root["kdfSalt"]?.stringValue ?? "",
+            kdfIterations: UInt32(max(0, root["kdfIterations"]?.intValue ?? 0)),
+            wrappedVaultKey: root["wrappedVaultKey"]?.stringValue ?? "",
+            hasRecoveryKey: root["hasRecoveryKey"]?.boolValue ?? false
+        )
+    }
+
+    func upgradeAccount(
+        currentPassword: String,
+        authKey: String,
+        kdfSalt: String,
+        kdfIterations: UInt32,
+        wrappedVaultKey: String,
+        tokenOverride: String? = nil,
+        baseOverride: String? = nil
+    ) async throws -> Bool {
+        let payload: JsonValue = .object([
+            "currentPassword": .string(currentPassword),
+            "authKey": .string(authKey),
+            "kdfSalt": .string(kdfSalt),
+            "kdfIterations": .number(Double(kdfIterations)),
+            "wrappedVaultKey": .string(wrappedVaultKey),
+        ])
+        if let tokenOverride {
+            let base = normalizeBase(baseOverride ?? apiBase)
+            guard let url = URL(string: "\(base)/api/auth/upgrade") else {
+                throw ApiError.message("Invalid server URL.")
+            }
+            var req = URLRequest(url: url)
+            req.httpMethod = "POST"
+            req.timeoutInterval = 30
+            req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            req.setValue("application/json", forHTTPHeaderField: "Accept")
+            req.setValue("Bearer \(tokenOverride)", forHTTPHeaderField: "Authorization")
+            req.httpBody = try payload.encodeData()
+            let (data, resp) = try await urlSession.data(for: req)
+            guard let http = resp as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
+                throw ApiError.message(extractErrorMessage(from: data))
+            }
+            let root = try JsonValue.parse(data)
+            return root["hasRecoveryKey"]?.boolValue ?? false
+        }
+        let data = try await sendWorkerRequest(
+            method: "POST",
+            path: "/api/auth/upgrade",
+            body: try payload.encodeData(),
+            authenticated: true
+        )
+        let root = try JsonValue.parse(data)
+        return root["hasRecoveryKey"]?.boolValue ?? false
+    }
+
+    func saveRecoveryKey(recoveryAuthKey: String, recoveryWrappedKey: String) async throws {
+        let payload: JsonValue = .object([
+            "recoveryAuthKey": .string(recoveryAuthKey),
+            "recoveryWrappedKey": .string(recoveryWrappedKey),
+        ])
+        _ = try await sendWorkerRequest(
+            method: "POST",
+            path: "/api/auth/recovery-key",
+            body: try payload.encodeData(),
+            authenticated: true
+        )
+    }
+
+    func recoveryParams(email: String, recoveryAuthKey: String, base: String) async throws -> String {
+        let cleanBase = normalizeBase(base)
+        let payload: JsonValue = .object([
+            "email": .string(email.trimmingCharacters(in: .whitespacesAndNewlines)),
+            "recoveryAuthKey": .string(recoveryAuthKey),
+        ])
+        let data = try await sendWorkerRequest(
+            method: "POST",
+            path: "/api/auth/recover/params",
+            baseOverride: cleanBase,
+            body: try payload.encodeData(),
+            authenticated: false
+        )
+        let root = try JsonValue.parse(data)
+        guard let wrapped = root["recoveryWrappedKey"]?.stringValue, !wrapped.isEmpty else {
+            throw ApiError.message("Invalid recovery response.")
+        }
+        return wrapped
+    }
+
+    func recoverAccount(
+        email: String,
+        recoveryAuthKey: String,
+        authKey: String,
+        kdfSalt: String,
+        kdfIterations: UInt32,
+        wrappedVaultKey: String,
+        base: String
+    ) async throws -> AccountSession {
+        let cleanBase = normalizeBase(base)
+        let payload: JsonValue = .object([
+            "email": .string(email.trimmingCharacters(in: .whitespacesAndNewlines)),
+            "recoveryAuthKey": .string(recoveryAuthKey),
+            "authKey": .string(authKey),
+            "kdfSalt": .string(kdfSalt),
+            "kdfIterations": .number(Double(kdfIterations)),
+            "wrappedVaultKey": .string(wrappedVaultKey),
+        ])
+        let data = try await sendWorkerRequest(
+            method: "POST",
+            path: "/api/auth/recover",
             baseOverride: cleanBase,
             body: try payload.encodeData(),
             authenticated: false
@@ -92,28 +300,59 @@ final class ApiClient {
 
     // MARK: - Vault
 
-    func getVault() async throws -> (revision: Int, document: JsonValue?) {
-        let data = try await sendWorkerRequest(method: "GET", path: "/api/vault", authenticated: true)
-        let root = try JsonValue.parse(data)
-        let rev = root["revision"]?.intValue ?? 0
-        if let doc = root["document"], !doc.isNull {
-            return (rev, doc)
-        }
-        return (rev, nil)
+    func getVault() async throws -> VaultResponse {
+        let data = try await sendWorkerRequest(method: "GET", path: "/api/vault", authenticated: true, timeout: 60)
+        return try parseVaultResponse(data)
     }
 
-    func putVault(_ doc: JsonValue) async throws -> (revision: Int, document: JsonValue) {
+    func putVault(_ doc: JsonValue) async throws -> VaultResponse {
         let payload: JsonValue = .object(["document": doc])
         let data = try await sendWorkerRequest(
             method: "PUT",
             path: "/api/vault",
             body: try payload.encodeData(),
-            authenticated: true
+            authenticated: true,
+            timeout: 60
         )
+        return try parseVaultResponse(data)
+    }
+
+    func putEncryptedVault(ciphertext: String, expectedRevision: Int) async throws -> VaultResponse {
+        let payload: JsonValue = .object([
+            "ciphertext": .string(ciphertext),
+            "format": .string("BLV1"),
+            "expectedRevision": .number(Double(expectedRevision)),
+        ])
+        let data = try await sendWorkerRequest(
+            method: "PUT",
+            path: "/api/vault",
+            body: try payload.encodeData(),
+            authenticated: true,
+            timeout: 60,
+            allowConflict: true
+        )
+        return try parseVaultResponse(data)
+    }
+
+    private func parseVaultResponse(_ data: Data) throws -> VaultResponse {
         let root = try JsonValue.parse(data)
         let rev = root["revision"]?.intValue ?? 0
-        let merged = root["document"] ?? doc
-        return (rev, merged)
+        let encrypted = root["encrypted"]?.boolValue ?? false
+        let conflict = root["conflict"]?.boolValue ?? false
+        let ciphertext = root["ciphertext"]?.stringValue
+        let docVal: JsonValue?
+        if let doc = root["document"], !doc.isNull {
+            docVal = doc
+        } else {
+            docVal = nil
+        }
+        return VaultResponse(
+            revision: rev,
+            encrypted: encrypted,
+            conflict: conflict,
+            ciphertext: ciphertext,
+            document: docVal
+        )
     }
 
     // MARK: - Collaborative Sharing
@@ -1262,7 +1501,8 @@ final class ApiClient {
         body: Data? = nil,
         authenticated: Bool,
         allowRefresh: Bool = true,
-        timeout: TimeInterval = 30
+        timeout: TimeInterval = 30,
+        allowConflict: Bool = false
     ) async throws -> Data {
         let base = baseOverride ?? apiBase
         guard let url = URL(string: "\(base)\(path)") else {
@@ -1301,12 +1541,17 @@ final class ApiClient {
                     body: body,
                     authenticated: true,
                     allowRefresh: false,
-                    timeout: timeout
+                    timeout: timeout,
+                    allowConflict: allowConflict
                 )
             } else {
                 onSessionExpired?()
                 throw ApiError.unauthorized
             }
+        }
+
+        if allowConflict && http.statusCode == 409 {
+            return data
         }
 
         guard (200..<300).contains(http.statusCode) else {
@@ -1332,7 +1577,12 @@ final class ApiClient {
             guard let (data, resp) = try? await self.urlSession.data(for: req),
                   let http = resp as? HTTPURLResponse,
                   (200..<300).contains(http.statusCode),
-                  let next = try? self.parseAuthResponse(data, base: base, includeAi: current.includeAi)
+                  let next = try? self.parseAuthResponse(
+                    data,
+                    base: base,
+                    includeAi: current.includeAi,
+                    vaultKey: current.vaultKey
+                  )
             else {
                 return nil
             }
@@ -1346,11 +1596,18 @@ final class ApiClient {
 
     // MARK: - Parsers
 
-    private func parseAuthResponse(_ data: Data, base: String, includeAi: Bool) throws -> AccountSession {
+    private func parseAuthResponse(
+        _ data: Data,
+        base: String,
+        includeAi: Bool,
+        vaultKey: String = ""
+    ) throws -> AccountSession {
         let root = try JsonValue.parse(data)
         let email = root["email"]?.stringValue ?? ""
         let token = root["token"]?.stringValue ?? ""
         let refreshToken = root["refreshToken"]?.stringValue ?? ""
+        let authVersion = root["authVersion"]?.intValue ?? 1
+        let hasRecoveryKey = root["hasRecoveryKey"]?.boolValue ?? false
         guard !email.isEmpty, !token.isEmpty else {
             throw ApiError.message(extractErrorMessage(from: data))
         }
@@ -1359,7 +1616,10 @@ final class ApiClient {
             token: token,
             refreshToken: refreshToken,
             apiBase: base,
-            includeAi: includeAi
+            includeAi: includeAi,
+            authVersion: authVersion,
+            vaultKey: vaultKey,
+            hasRecoveryKey: hasRecoveryKey
         )
     }
 

@@ -315,6 +315,91 @@ Flickable {
                 enabled: !backend.syncing
                 onClicked: backend.push()
             }
+            Button {
+                text: backend.hasRecoveryKey ? qsTr("Rotate recovery key") : qsTr("Generate recovery key")
+                visible: backend.signedIn && backend.authVersion >= 2 && backend.vaultUnlocked
+                enabled: !backend.syncing
+                onClicked: backend.generateRecoveryKey()
+            }
+            Button {
+                text: backend.authVersion >= 2 ? qsTr("Unlock vault") : qsTr("Enable E2EE")
+                visible: backend.signedIn && !backend.vaultUnlocked
+                enabled: !backend.syncing
+                onClicked: backend.unlockOrUpgrade(password.text)
+            }
+        }
+        Label {
+            visible: backend.signedIn
+            text: backend.authVersion >= 2 && backend.vaultUnlocked
+                ? qsTr("Private vault is end-to-end encrypted.")
+                : (backend.authVersion >= 2
+                    ? qsTr("Private vault is locked. Enter your password above and click Unlock vault.")
+                    : qsTr("Enter your password above and click Enable E2EE to encrypt your private vault."))
+            color: win.skin.muted
+            wrapMode: Text.WordWrap
+            Layout.fillWidth: true
+        }
+        ColumnLayout {
+            visible: backend.recoveryKeyBanner.length > 0
+            Layout.fillWidth: true
+            spacing: 4
+            Label {
+                text: qsTr("Save this recovery key now (shown once):")
+                color: win.skin.accent
+                wrapMode: Text.WordWrap
+                Layout.fillWidth: true
+            }
+            Label {
+                text: backend.recoveryKeyBanner
+                color: win.skin.fg
+                wrapMode: Text.WrapAnywhere
+                Layout.fillWidth: true
+            }
+            Flow {
+                Layout.fillWidth: true
+                spacing: 8
+                Button {
+                    text: qsTr("Copy key")
+                    onClicked: backend.copyRecoveryKeyBanner()
+                }
+                Button {
+                    text: qsTr("Done")
+                    onClicked: backend.dismissRecoveryKeyBanner()
+                }
+            }
+        }
+        ColumnLayout {
+            id: recoveryBox
+            property bool open: false
+            visible: !backend.signedIn
+            Layout.fillWidth: true
+            spacing: 6
+            Button {
+                text: qsTr("Recover with recovery key")
+                flat: true
+                onClicked: recoveryBox.open = !recoveryBox.open
+            }
+            TextField {
+                id: recoveryKeyField
+                visible: recoveryBox.open
+                placeholderText: qsTr("Recovery key")
+                Material.accent: win.skin.accent
+                Layout.fillWidth: true
+            }
+            TextField {
+                id: recoveryNewPassField
+                visible: recoveryBox.open
+                placeholderText: qsTr("New password")
+                echoMode: TextInput.Password
+                Material.accent: win.skin.accent
+                Layout.fillWidth: true
+            }
+            Button {
+                visible: recoveryBox.open
+                text: qsTr("Recover account")
+                enabled: !backend.syncing
+                onClicked: backend.recoverAccount(email.text, recoveryKeyField.text, recoveryNewPassField.text)
+            }
         }
         RowLayout {
             Layout.fillWidth: true

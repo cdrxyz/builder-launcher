@@ -1056,6 +1056,11 @@ internal fun BackupSettingsPage(
     var accountEmail by remember { mutableStateOf(settings.accountEmail) }
     var accountPassword by remember { mutableStateOf("") }
     var signupCode by remember { mutableStateOf("") }
+    var recoveryKeyShown by remember { mutableStateOf("") }
+    var showRecoveryForm by remember { mutableStateOf(false) }
+    var recoveryKeyInput by remember { mutableStateOf("") }
+    var recoveryNewPassword by remember { mutableStateOf("") }
+    var unlockPassword by remember { mutableStateOf("") }
     var backupMsg by remember { mutableStateOf<String?>(null) }
     var backupBusy by remember { mutableStateOf(false) }
     var confirmRestore by remember { mutableStateOf(false) }
@@ -1082,12 +1087,118 @@ internal fun BackupSettingsPage(
             style = MaterialTheme.typography.bodyMedium,
         )
         if (settings.accountToken.isNotBlank()) {
+            val isE2ee = settings.accountAuthVersion >= 2
+            val unlocked = settings.accountVaultKey.isNotBlank()
+            val badge = when {
+                isE2ee && unlocked -> " · E2EE"
+                isE2ee -> " · locked"
+                else -> ""
+            }
             Text(
-                "Signed in as ${settings.accountEmail}",
+                "Signed in as ${settings.accountEmail}$badge",
                 color = Accent,
                 style = MaterialTheme.typography.bodyMedium,
-                modifier = Modifier.padding(vertical = 8.dp),
+                modifier = Modifier.padding(top = 8.dp, bottom = 4.dp),
             )
+            Text(
+                when {
+                    isE2ee && unlocked && settings.accountHasRecoveryKey ->
+                        "Private vault is end-to-end encrypted. Recovery key is set."
+                    isE2ee && unlocked ->
+                        "Private vault is end-to-end encrypted. Generate a recovery key in case you forget your password."
+                    isE2ee ->
+                        "Private vault is end-to-end encrypted. Enter your password to unlock on this phone."
+                    else ->
+                        "Enter your password to upgrade this account to end-to-end vault encryption."
+                },
+                color = Dim,
+                style = MaterialTheme.typography.bodyMedium,
+                modifier = Modifier.padding(bottom = 8.dp),
+            )
+            if (recoveryKeyShown.isNotBlank()) {
+                Text(
+                    "Save this recovery key now (shown once):",
+                    color = Accent,
+                    style = MaterialTheme.typography.bodyMedium,
+                )
+                Text(
+                    recoveryKeyShown,
+                    color = Paper,
+                    style = MaterialTheme.typography.bodyLarge,
+                    modifier = Modifier.padding(vertical = 6.dp),
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                    Text(
+                        "Copy key",
+                        color = Accent,
+                        modifier = Modifier
+                            .clickable {
+                                val cm = ctx.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as? android.content.ClipboardManager
+                                cm?.setPrimaryClip(android.content.ClipData.newPlainText("Recovery key", recoveryKeyShown))
+                                backupMsg = "Recovery key copied."
+                            }
+                            .padding(vertical = 6.dp),
+                    )
+                    Text(
+                        "Done",
+                        color = Dim,
+                        modifier = Modifier
+                            .clickable { recoveryKeyShown = "" }
+                            .padding(vertical = 6.dp),
+                    )
+                }
+            }
+            if (isE2ee && unlocked) {
+                Text(
+                    if (settings.accountHasRecoveryKey) "Rotate recovery key" else "Generate recovery key",
+                    color = if (backupBusy) Dim else Paper,
+                    modifier = Modifier
+                        .clickable(enabled = !backupBusy) {
+                            backupBusy = true
+                            scope.launch {
+                                runCatching { withContext(Dispatchers.IO) { backup.generateRecoveryKey() } }.fold(
+                                    onSuccess = { key ->
+                                        recoveryKeyShown = key
+                                        backupMsg = "Recovery key created. Save it somewhere safe."
+                                    },
+                                    onFailure = {
+                                        backupMsg = it.message ?: "Could not create recovery key"
+                                    },
+                                )
+                                backupBusy = false
+                            }
+                        }
+                        .padding(vertical = 8.dp),
+                )
+            } else {
+                LabeledField(
+                    "Password",
+                    unlockPassword,
+                    "8+ characters",
+                    keyboardType = KeyboardType.Password,
+                    password = true,
+                ) { unlockPassword = it }
+                Text(
+                    if (isE2ee) "Unlock vault" else "Enable E2EE",
+                    color = if (backupBusy) Dim else Accent,
+                    modifier = Modifier
+                        .clickable(enabled = !backupBusy) {
+                            backupBusy = true
+                            scope.launch {
+                                backupMsg = runCatching {
+                                    withContext(Dispatchers.IO) {
+                                        val msg = backup.unlockOrUpgrade(unlockPassword)
+                                        val merged = backup.mergeAccount()
+                                        "$msg. $merged"
+                                    }
+                                }.getOrElse { it.message ?: "Unlock failed" }
+                                unlockPassword = ""
+                                backupBusy = false
+                            }
+                        }
+                        .padding(vertical = 8.dp),
+                )
+            }
             Text(
                 "Sign out",
                 color = Paper,
@@ -1095,6 +1206,7 @@ internal fun BackupSettingsPage(
                     .clickable(enabled = !backupBusy) {
                         backupBusy = true
                         scope.launch {
+                            recoveryKeyShown = ""
                             backupMsg = runCatching { withContext(Dispatchers.IO) { backup.logout() } }
                                 .getOrElse { it.message ?: "Sign out failed" }
                             backupBusy = false
@@ -1205,6 +1317,46 @@ internal fun BackupSettingsPage(
                     }
                     .padding(vertical = 8.dp),
             )
+            Text(
+                if (showRecoveryForm) "Hide recovery" else "Recover with recovery key",
+                color = Dim,
+                style = MaterialTheme.typography.bodyMedium,
+                modifier = Modifier
+                    .clickable { showRecoveryForm = !showRecoveryForm }
+                    .padding(vertical = 8.dp),
+            )
+            if (showRecoveryForm) {
+                LabeledField("Recovery key", recoveryKeyInput, "XXXX-XXXX-…") { recoveryKeyInput = it }
+                LabeledField(
+                    "New password",
+                    recoveryNewPassword,
+                    "8+ characters",
+                    keyboardType = KeyboardType.Password,
+                    password = true,
+                ) { recoveryNewPassword = it }
+                Text(
+                    "Recover account",
+                    color = if (backupBusy) Dim else Accent,
+                    modifier = Modifier
+                        .clickable(enabled = !backupBusy) {
+                            backupBusy = true
+                            scope.launch {
+                                backupMsg = runCatching {
+                                    withContext(Dispatchers.IO) {
+                                        val msg = backup.recoverWithKey(accountEmail, recoveryKeyInput, recoveryNewPassword)
+                                        val merged = backup.mergeAccount()
+                                        backup.hydrateMedia()
+                                        "$msg. $merged"
+                                    }
+                                }.getOrElse { it.message ?: "Recovery failed" }
+                                recoveryKeyInput = ""
+                                recoveryNewPassword = ""
+                                backupBusy = false
+                            }
+                        }
+                        .padding(vertical = 8.dp),
+                )
+            }
         }
         Spacer(Modifier.height(16.dp))
         Text(

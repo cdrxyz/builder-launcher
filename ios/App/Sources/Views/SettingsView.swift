@@ -14,6 +14,10 @@ struct SettingsView: View {
     @State private var isSignUpMode = false
     @State private var authBusy = false
     @State private var authError = ""
+    @State private var unlockPassword = ""
+    @State private var showRecoveryForm = false
+    @State private var recoveryKeyInput = ""
+    @State private var recoveryNewPassword = ""
 
     // AI / Hermes
     @State private var provider = "HERMES"
@@ -63,7 +67,7 @@ struct SettingsView: View {
             if let session = store.session, session.isSignedIn {
                 HStack {
                     VStack(alignment: .leading, spacing: 3) {
-                        Text(session.email)
+                        Text("\(session.email)\(session.authVersion >= 2 ? (session.isVaultUnlocked ? " · E2EE" : " · locked") : "")")
                             .font(theme.font(15, weight: .semibold))
                             .foregroundStyle(theme.fg)
                         Text(session.apiBase)
@@ -115,6 +119,79 @@ struct SettingsView: View {
                 .tint(theme.accent)
                 .font(theme.font(14))
                 .foregroundStyle(theme.fg)
+
+                if !store.recoveryKeyBanner.isEmpty {
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text("Save this recovery key now (shown once):")
+                            .font(theme.font(12, weight: .semibold))
+                            .foregroundStyle(theme.accent)
+                        Text(store.recoveryKeyBanner)
+                            .font(theme.mono(12))
+                            .foregroundStyle(theme.fg)
+                            .textSelection(.enabled)
+                        HStack(spacing: 12) {
+                            Button("Copy Key") {
+                                UIPasteboard.general.string = store.recoveryKeyBanner
+                                store.showBanner("Recovery key copied")
+                            }
+                            .font(theme.font(12, weight: .semibold))
+                            .foregroundStyle(theme.accent)
+                            Button("Done") {
+                                store.recoveryKeyBanner = ""
+                            }
+                            .font(theme.font(12))
+                            .foregroundStyle(theme.muted)
+                        }
+                    }
+                    .padding(10)
+                    .background(theme.surfaceAlt, in: RoundedRectangle(cornerRadius: 8))
+                }
+
+                if session.authVersion >= 2 && session.isVaultUnlocked {
+                    Button(session.hasRecoveryKey ? "Rotate Recovery Key" : "Generate Recovery Key") {
+                        authBusy = true
+                        authError = ""
+                        Task {
+                            do {
+                                try await store.generateRecoveryKey()
+                            } catch {
+                                authError = error.localizedDescription
+                            }
+                            authBusy = false
+                        }
+                    }
+                    .font(theme.font(13, weight: .medium))
+                    .foregroundStyle(theme.accent)
+                    .disabled(authBusy)
+                } else {
+                    Text(session.authVersion >= 2
+                        ? "Private vault is end-to-end encrypted. Enter your password to unlock."
+                        : "Enter your password to enable end-to-end private vault encryption.")
+                        .font(theme.font(12))
+                        .foregroundStyle(theme.muted)
+                    secureField("Password", text: $unlockPassword)
+                    Button(session.authVersion >= 2 ? "Unlock Vault" : "Enable E2EE") {
+                        authBusy = true
+                        authError = ""
+                        Task {
+                            do {
+                                try await store.unlockOrUpgradeVault(password: unlockPassword)
+                                unlockPassword = ""
+                            } catch {
+                                authError = error.localizedDescription
+                            }
+                            authBusy = false
+                        }
+                    }
+                    .font(theme.font(13, weight: .semibold))
+                    .foregroundStyle(theme.accent)
+                    .disabled(authBusy)
+                }
+                if !authError.isEmpty {
+                    Text(authError)
+                        .font(theme.font(12))
+                        .foregroundStyle(theme.danger)
+                }
             } else {
                 Picker("Auth", selection: $isSignUpMode) {
                     Text("Sign In").tag(false)
@@ -151,6 +228,40 @@ struct SettingsView: View {
                     .background(theme.accent, in: RoundedRectangle(cornerRadius: 10))
                 }
                 .disabled(authBusy)
+
+                Button(showRecoveryForm ? "Hide Recovery" : "Recover with Recovery Key") {
+                    showRecoveryForm.toggle()
+                }
+                .font(theme.font(12))
+                .foregroundStyle(theme.muted)
+
+                if showRecoveryForm {
+                    field("Recovery key", text: $recoveryKeyInput)
+                    secureField("New password", text: $recoveryNewPassword)
+                    Button("Recover Account") {
+                        authBusy = true
+                        authError = ""
+                        Task {
+                            do {
+                                try await store.recoverAccountWithKey(
+                                    email: email,
+                                    recoveryKey: recoveryKeyInput,
+                                    newPassword: recoveryNewPassword,
+                                    base: serverBase
+                                )
+                                recoveryKeyInput = ""
+                                recoveryNewPassword = ""
+                                showRecoveryForm = false
+                            } catch {
+                                authError = error.localizedDescription
+                            }
+                            authBusy = false
+                        }
+                    }
+                    .font(theme.font(13, weight: .semibold))
+                    .foregroundStyle(theme.accent)
+                    .disabled(authBusy)
+                }
             }
         }
         .builderCard()

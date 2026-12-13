@@ -238,11 +238,16 @@ export function buildBackupCard({ onExportBackup, onImportFile }) {
 export function buildAccountCard({
 	account,
 	signedIn = false,
+	recoveryKeyBanner = '',
 	onPromptAccountPassword,
 	onPull,
 	onSignOut,
 	onSubmitAccount,
 	onJoinWaitlist,
+	onUnlockOrUpgrade,
+	onGenerateRecoveryKey,
+	onDismissRecoveryKey,
+	onRecoverAccount,
 }) {
 	const form = document.createElement('form');
 	form.className = 'settings';
@@ -252,8 +257,46 @@ export function buildAccountCard({
 	form.autocomplete = 'on';
 	const heading = document.createElement('p');
 	heading.className = 'hint';
-	heading.textContent = signedIn ? `Signed in as ${account.email}` : 'Builder account (recommended)';
+	const isE2ee = Number(account?.authVersion || 1) >= 2;
+	const hasVaultKey = Boolean(account?.vaultKey);
+	heading.textContent = signedIn
+		? `Signed in as ${account.email}${isE2ee ? (hasVaultKey ? ' · E2EE' : ' · locked') : ''}`
+		: 'Builder account (recommended)';
 	form.append(heading);
+	if (signedIn) {
+		const e2eeHint = document.createElement('p');
+		e2eeHint.className = 'hint';
+		if (isE2ee && hasVaultKey) {
+			e2eeHint.textContent = account?.hasRecoveryKey
+				? 'Private vault is end-to-end encrypted. Recovery key is set.'
+				: 'Private vault is end-to-end encrypted. Generate a recovery key in case you forget your password.';
+		} else if (isE2ee && !hasVaultKey) {
+			e2eeHint.textContent = 'Private vault is end-to-end encrypted on another device. Enter your password below and click unlock vault.';
+		} else {
+			e2eeHint.textContent = 'Enter your password below and click enable E2EE to encrypt your private vault at rest.';
+		}
+		form.append(e2eeHint);
+	}
+	if (recoveryKeyBanner) {
+		const box = document.createElement('div');
+		box.className = 'settings';
+		const label = document.createElement('p');
+		label.className = 'hint';
+		label.textContent = 'Save this recovery key now (it will not be shown again):';
+		const codeEl = document.createElement('code');
+		codeEl.textContent = recoveryKeyBanner;
+		codeEl.style.display = 'block';
+		codeEl.style.wordBreak = 'break-all';
+		codeEl.style.margin = '6px 0';
+		const row = document.createElement('div');
+		row.className = 'actions';
+		row.append(
+			button('copy key', () => navigator.clipboard?.writeText?.(recoveryKeyBanner), 'primary'),
+			button('done', () => onDismissRecoveryKey?.(), 'ghost'),
+		);
+		box.append(label, codeEl, row);
+		form.append(box);
+	}
 	// The sign-in form stays reachable even while a session looks live: a
 	// saved email is not proof the token works, and hiding these fields is
 	// how a dead session blocked its own replacement.
@@ -270,6 +313,15 @@ export function buildAccountCard({
 			button('sync now', () => onPull?.(), 'primary'),
 			button('sign out', () => onSignOut?.(), 'ghost'),
 		);
+		if (isE2ee && hasVaultKey) {
+			actions.append(
+				button(account?.hasRecoveryKey ? 'rotate recovery key' : 'generate recovery key', () => onGenerateRecoveryKey?.(), 'ghost'),
+			);
+		} else {
+			actions.append(
+				button(isE2ee ? 'unlock vault' : 'enable E2EE', () => onUnlockOrUpgrade?.(form), 'ghost'),
+			);
+		}
 	}
 	{
 		const gate = document.createElement('button');
@@ -306,6 +358,23 @@ export function buildAccountCard({
 		actions.append(signIn, gate);
 	}
 	form.append(actions);
+	if (onRecoverAccount) {
+		const details = document.createElement('details');
+		details.style.marginTop = '10px';
+		const summary = document.createElement('summary');
+		summary.className = 'hint';
+		summary.textContent = 'Forgot password? Recover with recovery key';
+		details.append(summary);
+		const recKeyField = field('Recovery key', 'recoveryKey', '', 'XXXX-XXXX-…', 'text');
+		const recNewPassField = field('New password', 'newPassword', '', '8+ characters', 'password');
+		const recActions = document.createElement('div');
+		recActions.className = 'actions';
+		recActions.append(
+			button('recover account', () => onRecoverAccount?.(form), 'ghost'),
+		);
+		details.append(recKeyField, recNewPassField, recActions);
+		form.append(details);
+	}
 	return form;
 }
 

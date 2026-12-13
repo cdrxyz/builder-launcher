@@ -22,13 +22,111 @@ class AccountClient(
         post("/api/waitlist", body, token = "")
     }
 
+    fun authParams(email: String): AuthParamsResponse {
+        val body = json.encodeToString(EmailBody.serializer(), EmailBody(email.trim()))
+        val raw = post("/api/auth/params", body, token = "")
+        return json.decodeFromString(AuthParamsResponse.serializer(), raw)
+    }
+
     fun signup(email: String, password: String, code: String): AccountSession {
         val body = json.encodeToString(SignupBody.serializer(), SignupBody(email.trim(), password, code.trim()))
         val raw = post("/api/auth/signup", body, token = "")
         return json.decodeFromString(AccountSession.serializer(), raw)
     }
 
+    fun signupV2(
+        email: String,
+        code: String,
+        authKey: String,
+        kdfSalt: String,
+        kdfIterations: Int,
+        wrappedVaultKey: String,
+    ): AccountSession {
+        val body = json.encodeToString(
+            SignupV2Body.serializer(),
+            SignupV2Body(
+                email = email.trim(),
+                code = code.trim(),
+                authVersion = 2,
+                authKey = authKey,
+                kdfSalt = kdfSalt,
+                kdfIterations = kdfIterations,
+                wrappedVaultKey = wrappedVaultKey,
+            ),
+        )
+        val raw = post("/api/auth/signup", body, token = "")
+        return json.decodeFromString(AccountSession.serializer(), raw)
+    }
+
     fun login(email: String, password: String): AccountSession = auth("/api/auth/login", email, password)
+
+    fun loginV2(email: String, authKey: String): AccountSession {
+        val body = json.encodeToString(LoginV2Body.serializer(), LoginV2Body(email.trim(), authKey))
+        val raw = post("/api/auth/login", body, token = "")
+        return json.decodeFromString(AccountSession.serializer(), raw)
+    }
+
+    fun upgradeAccount(
+        token: String,
+        currentPassword: String,
+        authKey: String,
+        kdfSalt: String,
+        kdfIterations: Int,
+        wrappedVaultKey: String,
+    ): AccountSession {
+        val body = json.encodeToString(
+            UpgradeBody.serializer(),
+            UpgradeBody(
+                currentPassword = currentPassword,
+                authKey = authKey,
+                kdfSalt = kdfSalt,
+                kdfIterations = kdfIterations,
+                wrappedVaultKey = wrappedVaultKey,
+            ),
+        )
+        val raw = post("/api/auth/upgrade", body, token)
+        return json.decodeFromString(AccountSession.serializer(), raw)
+    }
+
+    fun saveRecoveryKey(token: String, recoveryAuthKey: String, recoveryWrappedKey: String) {
+        val body = json.encodeToString(
+            RecoveryKeyBody.serializer(),
+            RecoveryKeyBody(recoveryAuthKey = recoveryAuthKey, recoveryWrappedKey = recoveryWrappedKey),
+        )
+        post("/api/auth/recovery-key", body, token)
+    }
+
+    fun recoveryParams(email: String, recoveryAuthKey: String): RecoveryParamsResponse {
+        val body = json.encodeToString(
+            RecoveryParamsBody.serializer(),
+            RecoveryParamsBody(email = email.trim(), recoveryAuthKey = recoveryAuthKey),
+        )
+        val raw = post("/api/auth/recover/params", body, token = "")
+        return json.decodeFromString(RecoveryParamsResponse.serializer(), raw)
+    }
+
+    fun recoverAccount(
+        email: String,
+        recoveryAuthKey: String,
+        authKey: String,
+        kdfSalt: String,
+        kdfIterations: Int,
+        wrappedVaultKey: String,
+    ): AccountSession {
+        val body = json.encodeToString(
+            RecoverBody.serializer(),
+            RecoverBody(
+                email = email.trim(),
+                recoveryAuthKey = recoveryAuthKey,
+                authKey = authKey,
+                kdfSalt = kdfSalt,
+                kdfIterations = kdfIterations,
+                wrappedVaultKey = wrappedVaultKey,
+            ),
+        )
+        val raw = post("/api/auth/recover", body, token = "")
+        return json.decodeFromString(AccountSession.serializer(), raw)
+    }
 
     fun logout(token: String, refreshToken: String = "") {
         val body = json.encodeToString(RefreshBody.serializer(), RefreshBody(refreshToken))
@@ -55,6 +153,30 @@ class AccountClient(
         val body = json.encodeToString(VaultPut.serializer(), VaultPut(document.slimForAccount()))
         val raw = put("/api/vault", body, token)
         return decodeVaultEnvelope(raw)
+    }
+
+    fun putEncryptedVault(token: String, ciphertext: String, expectedRevision: Int): VaultEnvelope {
+        val body = json.encodeToString(
+            EncryptedVaultPut.serializer(),
+            EncryptedVaultPut(ciphertext = ciphertext, format = VaultCrypto.VAULT_MAGIC, expectedRevision = expectedRevision),
+        )
+        val req = Request.Builder()
+            .url("$origin/api/vault")
+            .put(body.toRequestBody(JSON))
+            .apply { if (token.isNotBlank()) header("Authorization", "Bearer $token") }
+            .build()
+        http.newCall(req).execute().use { resp ->
+            val text = resp.body?.string().orEmpty()
+            if (resp.code == 409) {
+                val env = runCatching { decodeVaultEnvelope(text) }.getOrNull()
+                if (env != null && env.conflict) return env
+            }
+            if (!resp.isSuccessful) {
+                val err = runCatching { json.decodeFromString(ErrorBody.serializer(), text).error }.getOrNull()
+                throw IllegalStateException(err ?: "HTTP ${resp.code}")
+            }
+            return decodeVaultEnvelope(text)
+        }
     }
 
     fun getShares(token: String): SharesResponse {
@@ -232,10 +354,72 @@ class AccountClient(
 }
 
 @Serializable
+data class EmailBody(val email: String)
+
+@Serializable
+data class AuthParamsResponse(
+    val ok: Boolean = true,
+    val authVersion: Int = 1,
+    val kdfSalt: String = "",
+    val kdfIterations: Int = 0,
+)
+
+@Serializable
 data class AuthBody(val email: String, val password: String)
 
 @Serializable
+data class LoginV2Body(val email: String, val authKey: String)
+
+@Serializable
 data class SignupBody(val email: String, val password: String, val code: String = "")
+
+@Serializable
+data class SignupV2Body(
+    val email: String,
+    val code: String = "",
+    val authVersion: Int = 2,
+    val authKey: String,
+    val kdfSalt: String,
+    val kdfIterations: Int,
+    val wrappedVaultKey: String,
+)
+
+@Serializable
+data class UpgradeBody(
+    val currentPassword: String,
+    val authKey: String,
+    val kdfSalt: String,
+    val kdfIterations: Int,
+    val wrappedVaultKey: String,
+)
+
+@Serializable
+data class RecoveryKeyBody(
+    val recoveryAuthKey: String,
+    val recoveryWrappedKey: String,
+)
+
+@Serializable
+data class RecoveryParamsBody(
+    val email: String,
+    val recoveryAuthKey: String,
+)
+
+@Serializable
+data class RecoveryParamsResponse(
+    val ok: Boolean = true,
+    val recoveryWrappedKey: String = "",
+)
+
+@Serializable
+data class RecoverBody(
+    val email: String,
+    val recoveryAuthKey: String,
+    val authKey: String,
+    val kdfSalt: String,
+    val kdfIterations: Int,
+    val wrappedVaultKey: String,
+)
 
 @Serializable
 data class WaitlistBody(val email: String)
@@ -246,6 +430,11 @@ data class AccountSession(
     val email: String = "",
     val token: String = "",
     val refreshToken: String = "",
+    val authVersion: Int = 1,
+    val kdfSalt: String = "",
+    val kdfIterations: Int = 0,
+    val wrappedVaultKey: String = "",
+    val hasRecoveryKey: Boolean = false,
 )
 
 @Serializable
@@ -255,9 +444,20 @@ data class RefreshBody(val refreshToken: String = "")
 data class VaultPut(val document: BackupDocument)
 
 @Serializable
+data class EncryptedVaultPut(
+    val ciphertext: String,
+    val format: String = VaultCrypto.VAULT_MAGIC,
+    val expectedRevision: Int,
+)
+
+@Serializable
 data class VaultEnvelope(
     val ok: Boolean = true,
+    val conflict: Boolean = false,
     val revision: Int = 0,
+    val encrypted: Boolean = false,
+    val format: String? = null,
+    val ciphertext: String? = null,
     val document: BackupDocument? = null,
     val updatedAt: String? = null,
 )

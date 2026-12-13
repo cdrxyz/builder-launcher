@@ -8,6 +8,9 @@ struct AccountSession: Codable, Equatable, Sendable {
     var refreshToken: String
     var apiBase: String
     var includeAi: Bool
+    var authVersion: Int
+    var vaultKey: String
+    var hasRecoveryKey: Bool
 
     static let defaultApiBase = "https://builder.cdr.xyz"
 
@@ -16,18 +19,41 @@ struct AccountSession: Codable, Equatable, Sendable {
         token: String = "",
         refreshToken: String = "",
         apiBase: String = AccountSession.defaultApiBase,
-        includeAi: Bool = false
+        includeAi: Bool = false,
+        authVersion: Int = 1,
+        vaultKey: String = "",
+        hasRecoveryKey: Bool = false
     ) {
         self.email = email
         self.token = token
         self.refreshToken = refreshToken
         self.apiBase = apiBase.isEmpty ? AccountSession.defaultApiBase : apiBase
         self.includeAi = includeAi
+        self.authVersion = authVersion
+        self.vaultKey = vaultKey
+        self.hasRecoveryKey = hasRecoveryKey
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        email = try c.decodeIfPresent(String.self, forKey: .email) ?? ""
+        token = try c.decodeIfPresent(String.self, forKey: .token) ?? ""
+        refreshToken = try c.decodeIfPresent(String.self, forKey: .refreshToken) ?? ""
+        let rawBase = try c.decodeIfPresent(String.self, forKey: .apiBase) ?? AccountSession.defaultApiBase
+        apiBase = rawBase.isEmpty ? AccountSession.defaultApiBase : rawBase
+        includeAi = try c.decodeIfPresent(Bool.self, forKey: .includeAi) ?? false
+        authVersion = try c.decodeIfPresent(Int.self, forKey: .authVersion) ?? 1
+        vaultKey = try c.decodeIfPresent(String.self, forKey: .vaultKey) ?? ""
+        hasRecoveryKey = try c.decodeIfPresent(Bool.self, forKey: .hasRecoveryKey) ?? false
     }
 
     var isSignedIn: Bool {
         !email.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             && !token.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    var isVaultUnlocked: Bool {
+        !vaultKey.isEmpty
     }
 }
 

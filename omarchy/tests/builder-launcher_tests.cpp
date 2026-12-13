@@ -235,6 +235,7 @@ private slots:
     void settingsParityPodcastsArticlesAndStocks();
     void settingsParityClockHabitsCaptionsAutoSyncAiAndWeather();
     void translatorLanguageOverrideSwitchesLive();
+    void vaultCryptoMatchesCanonicalVector();
     void qmlComponentsCompileCleanly();
 
 private:
@@ -4634,6 +4635,52 @@ void BuilderLauncherTests::qmlComponentsCompileCleanly() {
     }
     QCOMPARE(barComp.status(), QQmlComponent::Ready);
     QVERIFY(barComp.errors().isEmpty());
+}
+
+void BuilderLauncherTests::vaultCryptoMatchesCanonicalVector() {
+    QFile file(QStringLiteral(QT_TESTCASE_BUILDDIR "/../../tests/fixtures/vault-crypto.json"));
+    if (!file.exists())
+        file.setFileName(QStringLiteral("fixtures/vault-crypto.json"));
+    QVERIFY(file.open(QIODevice::ReadOnly));
+    const auto v = QJsonDocument::fromJson(file.readAll()).object();
+    QString err;
+    const auto derived = derivePasswordKeys(
+        v.value(QStringLiteral("password")).toString(),
+        v.value(QStringLiteral("kdfSalt")).toString(),
+        v.value(QStringLiteral("kdfIterations")).toInt(),
+        &err);
+    QVERIFY2(derived.ok, qPrintable(err));
+    QCOMPARE(QString::fromLatin1(derived.masterKey.toHex()), v.value(QStringLiteral("masterKeyHex")).toString());
+    QCOMPARE(derived.authKeyHex, v.value(QStringLiteral("authKeyHex")).toString());
+    QCOMPARE(QString::fromLatin1(derived.kek.toHex()), v.value(QStringLiteral("kekHex")).toString());
+
+    const QByteArray vk = QByteArray::fromHex(v.value(QStringLiteral("vaultKeyHex")).toString().toLatin1());
+    const QString wrapped = wrapVaultKey(vk, derived.kek,
+                                         QByteArray::fromHex(v.value(QStringLiteral("wrapIvHex")).toString().toLatin1()),
+                                         &err);
+    QCOMPARE(wrapped, v.value(QStringLiteral("wrappedVaultKey")).toString());
+    QCOMPARE(unwrapVaultKey(wrapped, derived.kek, &err), vk);
+
+    const QString ct = encryptVaultText(v.value(QStringLiteral("plaintext")).toString().toUtf8(), vk,
+                                        QByteArray::fromHex(v.value(QStringLiteral("vaultIvHex")).toString().toLatin1()),
+                                        &err);
+    QCOMPARE(ct, v.value(QStringLiteral("ciphertext")).toString());
+    QCOMPARE(QString::fromUtf8(decryptVaultText(ct, vk, &err)), v.value(QStringLiteral("plaintext")).toString());
+
+    const auto bundle = generateRecoveryBundle(
+        vk,
+        QByteArray::fromHex(v.value(QStringLiteral("recoveryBytesHex")).toString().toLatin1()),
+        QByteArray::fromHex(v.value(QStringLiteral("recoveryIvHex")).toString().toLatin1()),
+        &err);
+    QVERIFY2(bundle.ok, qPrintable(err));
+    QCOMPARE(bundle.recoveryKey, v.value(QStringLiteral("recoveryKey")).toString());
+    QCOMPARE(bundle.recoveryAuthKeyHex, v.value(QStringLiteral("recoveryAuthKeyHex")).toString());
+    QCOMPARE(bundle.recoveryWrappedKey, v.value(QStringLiteral("recoveryWrappedKey")).toString());
+
+    const auto parsed = deriveRecoveryKeys(bundle.recoveryKey.toLower().replace(QLatin1Char('-'), QLatin1Char(' ')), &err);
+    QVERIFY2(parsed.ok, qPrintable(err));
+    QCOMPARE(parsed.recoveryAuthKeyHex, v.value(QStringLiteral("recoveryAuthKeyHex")).toString());
+    QCOMPARE(unwrapVaultKey(bundle.recoveryWrappedKey, parsed.recoveryKek, &err), vk);
 }
 
 QTEST_MAIN(BuilderLauncherTests)

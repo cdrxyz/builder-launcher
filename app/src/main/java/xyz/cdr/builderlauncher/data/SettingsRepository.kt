@@ -60,6 +60,9 @@ data class BuilderSettings(
     val accountEmail: String = "",
     val accountToken: String = "",
     val accountRefresh: String = "",
+    val accountAuthVersion: Int = 1,
+    val accountVaultKey: String = "",
+    val accountHasRecoveryKey: Boolean = false,
     val backupFrequency: BackupFrequency = BackupFrequency.AUTO,
     val lastBackupAtEpochMs: Long = 0L,
     val lastSyncError: String = "",
@@ -269,6 +272,9 @@ class SettingsRepository(context: Context) {
             accountEmail = prefs.getString(KEY_ACCOUNT_EMAIL, "") ?: "",
             accountToken = prefs.getString(KEY_ACCOUNT_TOKEN, "") ?: "",
             accountRefresh = prefs.getString(KEY_ACCOUNT_REFRESH, "") ?: "",
+            accountAuthVersion = prefs.getInt(KEY_ACCOUNT_AUTH_VERSION, 1),
+            accountVaultKey = prefs.getString(KEY_ACCOUNT_VAULT_KEY, "") ?: "",
+            accountHasRecoveryKey = prefs.getBoolean(KEY_ACCOUNT_HAS_RECOVERY_KEY, false),
             backupFrequency = BackupFrequency.parse(prefs.getString(KEY_BACKUP_FREQ, BackupFrequency.AUTO.name)),
             lastBackupAtEpochMs = prefs.getString(KEY_BACKUP_LAST, "0")?.toLongOrNull() ?: 0L,
             lastSyncError = prefs.getString(KEY_SYNC_ERROR, "") ?: "",
@@ -333,6 +339,9 @@ class SettingsRepository(context: Context) {
             .putString(KEY_ACCOUNT_EMAIL, next.accountEmail)
             .putString(KEY_ACCOUNT_TOKEN, next.accountToken)
             .putString(KEY_ACCOUNT_REFRESH, next.accountRefresh)
+            .putInt(KEY_ACCOUNT_AUTH_VERSION, next.accountAuthVersion)
+            .putString(KEY_ACCOUNT_VAULT_KEY, next.accountVaultKey)
+            .putBoolean(KEY_ACCOUNT_HAS_RECOVERY_KEY, next.accountHasRecoveryKey)
             .putString(KEY_BACKUP_FREQ, next.backupFrequency.name)
             .putString(KEY_BACKUP_LAST, next.lastBackupAtEpochMs.toString())
             .putString(KEY_SYNC_ERROR, next.lastSyncError)
@@ -444,6 +453,9 @@ class SettingsRepository(context: Context) {
         private const val KEY_ACCOUNT_EMAIL = "account_email"
         private const val KEY_ACCOUNT_TOKEN = "account_token"
         private const val KEY_ACCOUNT_REFRESH = "account_refresh"
+        private const val KEY_ACCOUNT_AUTH_VERSION = "account_auth_version"
+        private const val KEY_ACCOUNT_VAULT_KEY = "account_vault_key"
+        private const val KEY_ACCOUNT_HAS_RECOVERY_KEY = "account_has_recovery_key"
         private const val KEY_BACKUP_FREQ = "backup_frequency"
         private const val KEY_BACKUP_LAST = "backup_last"
         private const val KEY_SYNC_ERROR = "sync_error"
