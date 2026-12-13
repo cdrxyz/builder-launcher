@@ -1088,7 +1088,7 @@ final class ApiClient {
             req.timeoutInterval = 120
             req.setValue("application/json", forHTTPHeaderField: "Content-Type")
             req.setValue("text/event-stream, application/json", forHTTPHeaderField: "Accept")
-            if let token = accountToken, !token.isEmpty {
+            if let token = session?.token, !token.isEmpty {
                 req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
             }
             req.httpBody = try JsonValue.object(payloadObj).encodeData()
