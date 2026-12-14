@@ -6,6 +6,9 @@ if command -v node >/dev/null 2>&1; then
   node "$ROOT/bin/check-merge.mjs"
   node "$ROOT/bin/check-i18n.mjs"
 fi
+if [ -x "$ROOT/tests/test-update.sh" ]; then
+  "$ROOT/tests/test-update.sh"
+fi
 
 mkdir -p "$ROOT/build/tests"
 cd "$ROOT/build/tests"
