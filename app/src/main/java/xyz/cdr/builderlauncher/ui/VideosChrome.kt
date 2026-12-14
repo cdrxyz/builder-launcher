@@ -5,7 +5,7 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
-import android.view.SurfaceView
+import android.view.TextureView
 import android.widget.Toast
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -45,6 +45,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.contentDescription
@@ -208,6 +209,83 @@ fun VideosHost(
         }
 
         Column(Modifier.fillMaxSize()) {
+            val videoBoxContent: @Composable (Modifier) -> Unit = { boxModifier ->
+                if (isThis && !playback.audioOnly && playback.hasPicture) {
+                    var textureRef by remember(openId) { mutableStateOf<TextureView?>(null) }
+                    DisposableEffect(player, openId) {
+                        onDispose { player.detach(textureRef) }
+                    }
+                    Box(modifier = boxModifier.background(Color.Black)) {
+                        AndroidView(
+                            factory = { context ->
+                                TextureView(context).also { view ->
+                                    textureRef = view
+                                    player.attachTexture(view)
+                                }
+                            },
+                            update = { view ->
+                                if (textureRef !== view) {
+                                    textureRef = view
+                                    player.attachTexture(view)
+                                }
+                            },
+                            modifier = Modifier.fillMaxSize(),
+                        )
+                        playback.lastSkipLabel?.takeIf { it.isNotBlank() }?.let { skipLabel ->
+                            Text(
+                                text = skipLabel,
+                                color = Accent,
+                                style = MaterialTheme.typography.labelSmall,
+                                modifier = Modifier
+                                    .align(Alignment.TopEnd)
+                                    .padding(8.dp)
+                                    .background(Color.Black.copy(alpha = 0.78f), RoundedCornerShape(4.dp))
+                                    .padding(horizontal = 8.dp, vertical = 4.dp),
+                            )
+                        }
+                        if (playback.captionsEnabled && playback.activeCaptionText.isNotBlank()) {
+                            CaptionOverlayPill(
+                                text = playback.activeCaptionText,
+                                modifier = Modifier
+                                    .align(Alignment.BottomCenter)
+                                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                            )
+                        }
+                    }
+                } else {
+                    Box(
+                        modifier = if (fullscreen) {
+                            boxModifier.background(Color.Black)
+                        } else {
+                            Modifier.fillMaxWidth().height(96.dp).border(1.dp, Line)
+                        },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            text = when {
+                                isLoading -> "Loading video…"
+                                isThis && playback.audioOnly -> "Audio only"
+                                else -> "Tap play to watch"
+                            },
+                            color = Dim,
+                            style = MaterialTheme.typography.bodyMedium,
+                        )
+                        if (isThis) {
+                            playback.lastSkipLabel?.takeIf { it.isNotBlank() }?.let { skipLabel ->
+                                Text(
+                                    text = skipLabel,
+                                    color = Accent,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    modifier = Modifier
+                                        .align(Alignment.TopEnd)
+                                        .padding(6.dp),
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
             if (fullscreen) {
                 Row(
                     modifier = Modifier.fillMaxWidth().padding(bottom = 6.dp),
@@ -238,139 +316,6 @@ fun VideosHost(
                     title = Videos.TITLE,
                     leading = { ScreenBack("<", onBack = onBack) },
                 )
-                Spacer(Modifier.height(6.dp))
-                Text(
-                    text = title,
-                    color = Paper,
-                    style = MaterialTheme.typography.titleLarge,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                if (author.isNotBlank() || channelId.isNotBlank()) {
-                    Spacer(Modifier.height(2.dp))
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                    ) {
-                        if (author.isNotBlank()) {
-                            Text(
-                                text = author,
-                                color = Dim,
-                                style = MaterialTheme.typography.bodyMedium,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.weight(1f),
-                            )
-                        } else {
-                            Spacer(Modifier.weight(1f))
-                        }
-                        if (channelId.isNotBlank()) {
-                            Spacer(Modifier.width(8.dp))
-                            VideoChip(
-                                label = if (subscribed) "Subscribed" else "Subscribe",
-                                selected = subscribed,
-                                onClick = {
-                                    if (subscribed) {
-                                        repo.unsubscribeChannel(channelId)
-                                        Toast.makeText(ctx, "Unsubscribed", Toast.LENGTH_SHORT).show()
-                                    } else {
-                                        repo.subscribeChannel(
-                                            SavedChannel(
-                                                channelId = channelId,
-                                                title = author.ifBlank { channelId },
-                                                feedUrl = Videos.channelFeedUrl(channelId),
-                                            ),
-                                        )
-                                        Toast.makeText(ctx, "Subscribed", Toast.LENGTH_SHORT).show()
-                                    }
-                                },
-                            )
-                        }
-                    }
-                }
-                Spacer(Modifier.height(8.dp))
-            }
-
-            if (isThis && !playback.audioOnly && playback.hasPicture) {
-                var surfaceRef by remember(openId) { mutableStateOf<SurfaceView?>(null) }
-                DisposableEffect(player, openId) {
-                    onDispose { player.detach(surfaceRef) }
-                }
-                Box(
-                    modifier = if (fullscreen) {
-                        Modifier.fillMaxWidth().weight(1f).background(Color.Black)
-                    } else {
-                        Modifier.fillMaxWidth().aspectRatio(16f / 9f).background(Color.Black)
-                    },
-                ) {
-                    AndroidView(
-                        factory = { context ->
-                            SurfaceView(context).also { view ->
-                                surfaceRef = view
-                                player.attach(view)
-                            }
-                        },
-                        update = { view ->
-                            if (surfaceRef !== view) {
-                                surfaceRef = view
-                                player.attach(view)
-                            }
-                        },
-                        modifier = Modifier.fillMaxSize(),
-                    )
-                    playback.lastSkipLabel?.takeIf { it.isNotBlank() }?.let { skipLabel ->
-                        Text(
-                            text = skipLabel,
-                            color = Accent,
-                            style = MaterialTheme.typography.labelSmall,
-                            modifier = Modifier
-                                .align(Alignment.TopEnd)
-                                .padding(8.dp)
-                                .background(Color.Black.copy(alpha = 0.78f), RoundedCornerShape(4.dp))
-                                .padding(horizontal = 8.dp, vertical = 4.dp),
-                        )
-                    }
-                    if (playback.captionsEnabled && playback.activeCaptionText.isNotBlank()) {
-                        CaptionOverlayPill(
-                            text = playback.activeCaptionText,
-                            modifier = Modifier
-                                .align(Alignment.BottomCenter)
-                                .padding(horizontal = 12.dp, vertical = 8.dp),
-                        )
-                    }
-                }
-            } else {
-                Box(
-                    modifier = if (fullscreen) {
-                        Modifier.fillMaxWidth().weight(1f).background(Color.Black)
-                    } else {
-                        Modifier.fillMaxWidth().height(96.dp).border(1.dp, Line)
-                    },
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Text(
-                        text = when {
-                            isLoading -> "Loading video…"
-                            isThis && playback.audioOnly -> "Audio only"
-                            else -> "Tap play to watch"
-                        },
-                        color = Dim,
-                        style = MaterialTheme.typography.bodyMedium,
-                    )
-                    if (isThis) {
-                        playback.lastSkipLabel?.takeIf { it.isNotBlank() }?.let { skipLabel ->
-                            Text(
-                                text = skipLabel,
-                                color = Accent,
-                                style = MaterialTheme.typography.labelSmall,
-                                modifier = Modifier
-                                    .align(Alignment.TopEnd)
-                                    .padding(6.dp),
-                            )
-                        }
-                    }
-                }
             }
 
             val controlsContent: @Composable () -> Unit = {
@@ -511,6 +456,7 @@ fun VideosHost(
             }
 
             if (fullscreen) {
+                videoBoxContent(Modifier.fillMaxWidth().weight(1f))
                 Spacer(Modifier.height(6.dp))
                 controlsContent()
             } else {
@@ -518,8 +464,62 @@ fun VideosHost(
                     modifier = Modifier
                         .weight(1f)
                         .fillMaxWidth()
+                        .clipToBounds()
                         .verticalScroll(rememberScrollState()),
                 ) {
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        text = title,
+                        color = Paper,
+                        style = MaterialTheme.typography.titleLarge,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    if (author.isNotBlank() || channelId.isNotBlank()) {
+                        Spacer(Modifier.height(2.dp))
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            if (author.isNotBlank()) {
+                                Text(
+                                    text = author,
+                                    color = Dim,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f),
+                                )
+                            } else {
+                                Spacer(Modifier.weight(1f))
+                            }
+                            if (channelId.isNotBlank()) {
+                                Spacer(Modifier.width(8.dp))
+                                VideoChip(
+                                    label = if (subscribed) "Subscribed" else "Subscribe",
+                                    selected = subscribed,
+                                    onClick = {
+                                        if (subscribed) {
+                                            repo.unsubscribeChannel(channelId)
+                                            Toast.makeText(ctx, "Unsubscribed", Toast.LENGTH_SHORT).show()
+                                        } else {
+                                            repo.subscribeChannel(
+                                                SavedChannel(
+                                                    channelId = channelId,
+                                                    title = author.ifBlank { channelId },
+                                                    feedUrl = Videos.channelFeedUrl(channelId),
+                                                ),
+                                            )
+                                            Toast.makeText(ctx, "Subscribed", Toast.LENGTH_SHORT).show()
+                                        }
+                                    },
+                                )
+                            }
+                        }
+                    }
+                    Spacer(Modifier.height(8.dp))
+                    videoBoxContent(Modifier.fillMaxWidth().aspectRatio(16f / 9f))
                     Spacer(Modifier.height(4.dp))
                     controlsContent()
 

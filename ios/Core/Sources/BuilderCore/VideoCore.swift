@@ -230,7 +230,7 @@ public enum VideoCore {
     private static let idRegex = try! NSRegularExpression(pattern: "^[A-Za-z0-9_-]{11}$")
     private static let heightRegex = try! NSRegularExpression(pattern: "(\\d{3,4})p", options: .caseInsensitive)
     private static let muxedAudioRegex = try! NSRegularExpression(pattern: "mp4a|opus", options: .caseInsensitive)
-    private static let botRegex = try! NSRegularExpression(pattern: "sign in|not a bot", options: .caseInsensitive)
+    private static let botRegex = try! NSRegularExpression(pattern: "sign in|not a bot|no longer supported", options: .caseInsensitive)
     private static let adRegex = try! NSRegularExpression(pattern: "ad|sponsored", options: .caseInsensitive)
     private static let skipSearchKeysRegex = try! NSRegularExpression(
         pattern: "^(adSlot|promoted|displayAd|searchPyv|reelShelf|reelItem|shortsLockup|inFeedAd|merchandiseShelf)",
@@ -450,7 +450,7 @@ public enum VideoCore {
         videoId: String,
         baseUrl: String = "https://www.youtube.com"
     ) -> [InnerTubeRequest] {
-        ["ANDROID_VR", "ANDROID", "IOS", "TV_EMBEDDED"].map {
+        ["ANDROID_VR", "ANDROID", "IOS"].map {
             innerTubePlayerRequest(videoId: videoId, client: $0, baseUrl: baseUrl)
         }
     }

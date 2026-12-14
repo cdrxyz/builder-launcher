@@ -157,7 +157,7 @@ bool isPublicYtDlpProtocol(const QString &proto) {
 
 QString publicReason(const QString &raw) {
     const QString text = raw.trimmed();
-    static const QRegularExpression botRe(QStringLiteral("sign in|not a bot"), QRegularExpression::CaseInsensitiveOption);
+    static const QRegularExpression botRe(QStringLiteral("sign in|not a bot|no longer supported"), QRegularExpression::CaseInsensitiveOption);
     if (text.isEmpty() || botRe.match(text).hasMatch())
         return QStringLiteral("Could not play that video.");
     return text;

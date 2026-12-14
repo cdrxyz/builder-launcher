@@ -206,9 +206,9 @@ test('resolve falls back across InnerTube clients to Piped resolver and preserve
 		const res = await handleVideos(req(url), url, env);
 		assert.ok(res);
 		assert.equal(res.status, 200);
-		// 4 InnerTube attempts + 1 Piped call.
-		assert.equal(calls.length, 5);
-		assert.equal(calls[4], 'https://pipedapi.example.com/streams/dQw4w9WgXcQ');
+		// 3 InnerTube attempts + 1 Piped call.
+		assert.equal(calls.length, 4);
+		assert.equal(calls[3], 'https://pipedapi.example.com/streams/dQw4w9WgXcQ');
 
 		const body = (await res.json()) as {
 			ok: boolean;

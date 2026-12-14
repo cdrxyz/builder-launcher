@@ -27,7 +27,7 @@ final class VideoCoreTests: XCTestCase {
 
     func testInnerTubeRequestsPlayerAndSearch() throws {
         let attempts = VideoCore.innerTubePlayerAttempts(videoId: "dQw4w9WgXcQ")
-        XCTAssertEqual(attempts.map(\.client), ["ANDROID_VR", "ANDROID", "IOS", "TV_EMBEDDED"])
+        XCTAssertEqual(attempts.map(\.client), ["ANDROID_VR", "ANDROID", "IOS"])
         XCTAssertTrue(attempts[0].url.absoluteString.contains("/youtubei/v1/player"))
 
         let searchReq = VideoCore.innerTubeSearchRequest(query: "woodworking")

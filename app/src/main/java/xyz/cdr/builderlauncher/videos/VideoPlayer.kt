@@ -6,6 +6,8 @@ import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
 import android.view.SurfaceView
+import android.view.TextureView
+import android.view.View
 import androidx.annotation.OptIn
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
@@ -64,8 +66,8 @@ class VideoPlayer(context: Context) {
     private val main = Handler(Looper.getMainLooper())
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var player: ExoPlayer? = null
-    private var surface: SurfaceView? = null
-    private var attachedSurface: SurfaceView? = null
+    private var surface: View? = null
+    private var attachedSurface: View? = null
     private var attachedExo: ExoPlayer? = null
     private var picked: PickedVideo? = null
     private var localFile: File? = null
@@ -225,12 +227,20 @@ class VideoPlayer(context: Context) {
     }
 
     fun attach(surface: SurfaceView?) {
-        this.surface = surface
+        attachView(surface)
+    }
+
+    fun attachTexture(texture: TextureView?) {
+        attachView(texture)
+    }
+
+    private fun attachView(view: View?) {
+        this.surface = view
         val exo = player ?: return
         applySurface(exo, _state.value.audioOnly)
     }
 
-    fun detach(surface: SurfaceView?) {
+    fun detach(surface: View?) {
         if (surface == null || this.surface === surface) {
             this.surface = null
             if (attachedSurface != null) {
@@ -243,10 +253,11 @@ class VideoPlayer(context: Context) {
     private fun applySurface(exo: ExoPlayer, audioOnly: Boolean) {
         val target = if (audioOnly) null else surface
         if (attachedExo === exo && attachedSurface === target) return
-        if (target == null) {
-            exo.clearVideoSurface()
-        } else {
-            exo.setVideoSurfaceView(target)
+        when (target) {
+            null -> exo.clearVideoSurface()
+            is SurfaceView -> exo.setVideoSurfaceView(target)
+            is TextureView -> exo.setVideoTextureView(target)
+            else -> exo.clearVideoSurface()
         }
         attachedExo = exo
         attachedSurface = target
