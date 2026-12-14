@@ -1,5 +1,5 @@
 import { objectUrl, regionFor, sign } from '../../website/public/web/s3.js';
-import { cleanupDatabase, clientIp, currentUser, handleAuth, rateLimit } from './auth.ts';
+import { cleanupDatabase, clientIp, currentUser, handleAuth, rateLimits } from './auth.ts';
 import {
 	FEED_TIMEOUT_MS,
 	isFyydHost,
@@ -150,14 +150,14 @@ async function handleApi(request: Request, url: URL, env: Env, ctx: ExecutionCon
 		if ((url.pathname === '/api/articles' || url.pathname === '/api/read') && request.method === 'GET') {
 			const gated = await requireUserAndLimit(request, env, 'articles', 60, 60 * 60);
 			if (gated) return gated;
-			return fetchArticle(url.searchParams.get('url') || '');
+			return fetchArticle(url.searchParams.get('url') || '', ctx);
 		}
 		if (url.pathname === '/api/articles/extract' && request.method === 'POST') {
 			const gated = await requireUserAndLimit(request, env, 'articles-extract', 240, 60 * 60);
 			if (gated) return gated;
 			return extractClientArticle(request);
 		}
-		const videos = await handleVideos(request, url, { DB: env.DB, VAULT: env.VAULT, STREAM_SECRET: env.STREAM_SECRET });
+		const videos = await handleVideos(request, url, { DB: env.DB, VAULT: env.VAULT, STREAM_SECRET: env.STREAM_SECRET }, ctx);
 		if (videos) return videos;
 		if (url.pathname === '/api/articles/audio') {
 			if (!env.DB) return jsonError('Account sync is not configured on this Worker', 503);
@@ -232,11 +232,10 @@ async function requireUserAndLimits(
 	if (!env.DB) return jsonError('Account sync is not configured on this Worker', 503);
 	const user = await currentUser(request, { DB: env.DB });
 	if (!user) return jsonError('Not signed in', 401);
-	for (const w of windows) {
-		const limited = await rateLimit(env.DB, `${w.bucket}:${user.id}`, w.max, w.windowSec);
-		if (limited) return limited;
-	}
-	return null;
+	return rateLimits(
+		env.DB,
+		windows.map((w) => ({ key: `${w.bucket}:${user.id}`, max: w.max, windowSec: w.windowSec })),
+	);
 }
 
 async function publicIpLimits(
@@ -246,11 +245,10 @@ async function publicIpLimits(
 ): Promise<Response | null> {
 	if (!env.DB) return null;
 	const ip = clientIp(request) || 'anon';
-	for (const w of windows) {
-		const limited = await rateLimit(env.DB, `pub:${w.bucket}:${ip}`, w.max, w.windowSec);
-		if (limited) return limited;
-	}
-	return null;
+	return rateLimits(
+		env.DB,
+		windows.map((w) => ({ key: `pub:${w.bucket}:${ip}`, max: w.max, windowSec: w.windowSec })),
+	);
 }
 
 type Creds = { endpoint: string; bucket: string; accessKey: string; secretKey: string };
@@ -290,6 +288,26 @@ async function s3Get(request: Request): Promise<Response> {
 	});
 }
 
+const BASE64_RE = /^[A-Za-z0-9+/]*={0,2}$/;
+
+function decodeBase64(b64: string): Uint8Array | null {
+	const clean = /\s/.test(b64) ? b64.replace(/\s+/g, '') : b64;
+	if (!clean || clean.length % 4 === 1 || !BASE64_RE.test(clean)) return null;
+	const bufCtor = (globalThis as unknown as { Buffer?: { from(input: string, encoding: string): Uint8Array } }).Buffer;
+	if (bufCtor && typeof bufCtor.from === 'function') {
+		const buf = bufCtor.from(clean, 'base64');
+		return new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength);
+	}
+	try {
+		const bin = atob(clean);
+		const out = new Uint8Array(bin.length);
+		for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+		return out;
+	} catch {
+		return null;
+	}
+}
+
 async function s3Put(request: Request): Promise<Response> {
 	const rawBytes = await readBoundedBytes(request, MAX_S3_PUT_JSON_BYTES);
 	if (!rawBytes) return jsonError('Backup too large', 413);
@@ -304,12 +322,8 @@ async function s3Put(request: Request): Promise<Response> {
 	const b64 = String(body.bodyB64 || '');
 	if (!b64) return jsonError('bodyB64 is required', 400);
 	if (Math.floor((b64.length * 3) / 4) > MAX_S3_BYTES + 4) return jsonError('Backup too large', 413);
-	let raw: Uint8Array;
-	try {
-		raw = Uint8Array.from(atob(b64), (c) => c.charCodeAt(0));
-	} catch {
-		return jsonError('Invalid base64 payload', 400);
-	}
+	const raw = decodeBase64(b64);
+	if (!raw) return jsonError('Invalid base64 payload', 400);
 	if (raw.length > MAX_S3_BYTES) return jsonError('Backup too large', 413);
 	const result = await s3Fetch('PUT', parsed.creds, raw, { 'content-type': 'application/octet-stream' });
 	if ('error' in result) return result.error;
@@ -586,9 +600,21 @@ async function extractClientArticle(request: Request): Promise<Response> {
 	);
 }
 
-async function fetchArticle(raw: string): Promise<Response> {
+async function fetchArticle(raw: string, ctx: ExecutionContext): Promise<Response> {
 	const start = fetchUrl(raw);
 	if (!start || !isSafePublicUrl(start)) return jsonError('Article URL must be http or https on a public host');
+	const cache = workerCache();
+	const cacheKey = cache
+		? new Request(`https://cache.builder.internal/article/${encodeURIComponent(start)}`, { method: 'GET' })
+		: null;
+	if (cache && cacheKey) {
+		const hit = await cache.match(cacheKey);
+		if (hit) {
+			const headers = new Headers(hit.headers);
+			headers.set('cache-control', 'no-store');
+			return new Response(hit.body, { status: hit.status, headers });
+		}
+	}
 	let firstError: { error: string; status: number } | null = null;
 	let teaser: { url: string; title: string; publication: string; text: string } | null = null;
 	let canonical = start;
@@ -619,10 +645,24 @@ async function fetchArticle(raw: string): Promise<Response> {
 			if (!teaser) teaser = { url, ...article };
 			return null;
 		}
-		return Response.json(
-			{ url, title: article.title, publication: article.publication, text: article.text },
-			{ headers: { 'cache-control': 'no-store' } },
-		);
+		const payload = JSON.stringify({ url, title: article.title, publication: article.publication, text: article.text });
+		if (cache && cacheKey) {
+			ctx.waitUntil(
+				cache
+					.put(
+						cacheKey,
+						new Response(payload, {
+							status: 200,
+							headers: { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'public, max-age=1800' },
+						}),
+					)
+					.catch(() => {}),
+			);
+		}
+		return new Response(payload, {
+			status: 200,
+			headers: { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' },
+		});
 	};
 	try {
 		const tried = new Set<string>();

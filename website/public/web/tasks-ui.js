@@ -68,6 +68,7 @@ export function attachTaskDrag(row, id, { getItems, onMoveTodo, setSuppressEdit 
 	let startX = 0;
 	let dragging = false;
 	let origin = 0;
+	let dragCount = 0;
 	let lastTo = 0;
 	let rowH = 0;
 	const clear = () => window.clearTimeout(timer);
@@ -83,7 +84,9 @@ export function attachTaskDrag(row, id, { getItems, onMoveTodo, setSuppressEdit 
 		pointerId = event.pointerId;
 		startY = event.clientY;
 		startX = event.clientX;
-		origin = openTodos(getItems()).findIndex((item) => item.id === id);
+		const list = openTodos(getItems());
+		origin = list.findIndex((item) => item.id === id);
+		dragCount = list.length;
 		lastTo = origin;
 		dragging = false;
 		clear();
@@ -117,9 +120,8 @@ export function attachTaskDrag(row, id, { getItems, onMoveTodo, setSuppressEdit 
 			}
 			event.preventDefault();
 			row.style.transform = `translateY(${dy}px)`;
-			const count = openTodos(getItems()).length;
 			const shift = rowH > 1 ? Math.round(dy / rowH) : 0;
-			lastTo = Math.max(0, Math.min(count - 1, origin + shift));
+			lastTo = Math.max(0, Math.min(dragCount - 1, origin + shift));
 		},
 		{ passive: false },
 	);
@@ -205,7 +207,8 @@ export function buildTasksScreen({
 	const wrap = document.createElement('div');
 	const open = displayOpenTodos(items, pendingComplete);
 	const done = displayDoneTodos(items, pendingComplete);
-	const movable = open.filter((item) => item.completedAt == null);
+	const movableCount = open.reduce((n, item) => n + (item.completedAt == null ? 1 : 0), 0);
+	let movableIndex = 0;
 	if (!open.length && !done.length) wrap.append(empty('No tasks yet. Sync your account or type -buy milk.'));
 	for (const item of open) {
 		const row = buildTodoRow(item, item.completedAt != null, true, {
@@ -219,14 +222,16 @@ export function buildTasksScreen({
 			onBeginEditTodo,
 			onRemoveItem,
 		});
-		if (item.completedAt == null && movable.length > 1) {
-			const index = movable.findIndex((rowItem) => rowItem.id === item.id);
-			row.append(buildTaskMoveButtons(item.id, index, movable.length, onMoveTodo));
-			attachTaskDrag(row, item.id, {
-				getItems: getItems || (() => items),
-				onMoveTodo,
-				setSuppressEdit: setSuppressEdit || (() => {}),
-			});
+		if (item.completedAt == null) {
+			const index = movableIndex++;
+			if (movableCount > 1) {
+				row.append(buildTaskMoveButtons(item.id, index, movableCount, onMoveTodo));
+				attachTaskDrag(row, item.id, {
+					getItems: getItems || (() => items),
+					onMoveTodo,
+					setSuppressEdit: setSuppressEdit || (() => {}),
+				});
+			}
 		}
 		wrap.append(row);
 	}
@@ -266,6 +271,7 @@ export function attachHabitDrag(row, id, { getHabits, onMoveHabit, setSuppressEd
 	let startX = 0;
 	let dragging = false;
 	let origin = 0;
+	let dragCount = 0;
 	let lastTo = 0;
 	let rowH = 0;
 	const clear = () => window.clearTimeout(timer);
@@ -281,7 +287,9 @@ export function attachHabitDrag(row, id, { getHabits, onMoveHabit, setSuppressEd
 		pointerId = event.pointerId;
 		startY = event.clientY;
 		startX = event.clientX;
-		origin = orderedHabits(getHabits()).findIndex((item) => item.id === id);
+		const list = orderedHabits(getHabits());
+		origin = list.findIndex((item) => item.id === id);
+		dragCount = list.length;
 		lastTo = origin;
 		dragging = false;
 		clear();
@@ -315,9 +323,8 @@ export function attachHabitDrag(row, id, { getHabits, onMoveHabit, setSuppressEd
 			}
 			event.preventDefault();
 			row.style.transform = `translateY(${dy}px)`;
-			const count = orderedHabits(getHabits()).length;
 			const shift = rowH > 1 ? Math.round(dy / rowH) : 0;
-			lastTo = Math.max(0, Math.min(count - 1, origin + shift));
+			lastTo = Math.max(0, Math.min(dragCount - 1, origin + shift));
 		},
 		{ passive: false },
 	);

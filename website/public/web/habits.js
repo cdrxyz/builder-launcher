@@ -119,8 +119,36 @@ export function parseTimeInput(value) {
 	return Number(match[1]) * 60 + Number(match[2]);
 }
 
+let cachedDefaultZone = '';
+
 export function zoneOf(zone) {
-	return zone || Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
+	if (zone) return zone;
+	if (!cachedDefaultZone) {
+		cachedDefaultZone = Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
+	}
+	return cachedDefaultZone;
+}
+
+const partsFmtCache = new Map();
+
+function getPartsFormatter(zone) {
+	const tz = zoneOf(zone);
+	let fmt = partsFmtCache.get(tz);
+	if (!fmt) {
+		fmt = new Intl.DateTimeFormat('en-US', {
+			timeZone: tz,
+			year: 'numeric',
+			month: '2-digit',
+			day: '2-digit',
+			hour: '2-digit',
+			minute: '2-digit',
+			second: '2-digit',
+			hourCycle: 'h23',
+		});
+		if (partsFmtCache.size >= 64) partsFmtCache.clear();
+		partsFmtCache.set(tz, fmt);
+	}
+	return fmt;
 }
 
 export function dayStart(epoch, zone) {
@@ -134,28 +162,59 @@ export function plusDays(start, days, zone) {
 	return zonedEpoch(next.getUTCFullYear(), next.getUTCMonth() + 1, next.getUTCDate(), 0, zone);
 }
 
-export function slotsOnDay(habit, start, zone) {
+function slotsOnDayWithEnd(habit, start, end, zone) {
 	if (!habit || habit.enabled === false) return [];
-	const end = plusDays(start, 1, zone);
-	if ((habit.createdAt || 0) >= end) return [];
+	const created = habit.createdAt || 0;
+	if (created >= end) return [];
 	if (habit.kind === 'daily') return [start];
 	const minutes = habit.kind === 'interval' ? intervalMinutes(habit) : habit.times || [];
+	if (!minutes.length) return [];
+	if (end - start === 86_400_000) {
+		const out = [];
+		for (let i = 0; i < minutes.length; i += 1) {
+			const slot = start + minutes[i] * 60_000;
+			if (slot >= created && slot < end) out.push(slot);
+		}
+		return out;
+	}
 	const parts = partsOf(start + 12 * 3600_000, zone);
-	return minutes
-		.map((minute) => zonedEpoch(parts.year, parts.month, parts.day, minute, zone))
-		.filter((slot) => slot >= (habit.createdAt || 0) && slot < end);
+	const out = [];
+	for (let i = 0; i < minutes.length; i += 1) {
+		const slot = zonedEpoch(parts.year, parts.month, parts.day, minutes[i], zone);
+		if (slot >= created && slot < end) out.push(slot);
+	}
+	return out;
+}
+
+export function slotsOnDay(habit, start, zone) {
+	if (!habit || habit.enabled === false) return [];
+	return slotsOnDayWithEnd(habit, start, plusDays(start, 1, zone), zone);
 }
 
 export function openSlot(habit, now, zone) {
-	const slots = slotsOnDay(habit, dayStart(now, zone), zone);
+	const start = dayStart(now, zone);
+	const slots = slotsOnDay(habit, start, zone);
 	if (!slots.length) return null;
 	if (habit.kind === 'daily') return slots[0];
-	const current = [...slots].reverse().find((slot) => slot <= now);
-	return current ?? slots.find((slot) => slot > now) ?? null;
+	for (let i = slots.length - 1; i >= 0; i -= 1) {
+		if (slots[i] <= now) return slots[i];
+	}
+	for (let i = 0; i < slots.length; i += 1) {
+		if (slots[i] > now) return slots[i];
+	}
+	return null;
 }
 
 export function markId(habitId, slotAt) {
 	return `${habitId}:${slotAt}`;
+}
+
+export function doneMarkSet(marks) {
+	const done = new Set();
+	for (const mark of marks || []) {
+		if (mark && mark.done) done.add(`${mark.habitId}:${mark.slotAt}`);
+	}
+	return done;
 }
 
 export function isDone(marks, habitId, slotAt) {
@@ -170,13 +229,19 @@ export function toggleMark(marks, habitId, slotAt, now) {
 }
 
 export function graph(habits, marks, starts, zone) {
+	const tz = zoneOf(zone);
+	const doneSet = doneMarkSet(marks);
+	const list = habits || [];
 	return (starts || []).map((start) => {
+		const end = plusDays(start, 1, tz);
 		let due = 0;
 		let completed = 0;
-		for (const habit of habits || []) {
-			for (const slot of slotsOnDay(habit, start, zone)) {
+		for (let i = 0; i < list.length; i += 1) {
+			const habit = list[i];
+			const slots = slotsOnDayWithEnd(habit, start, end, tz);
+			for (let j = 0; j < slots.length; j += 1) {
 				due += 1;
-				if (isDone(marks, habit.id, slot)) completed += 1;
+				if (doneSet.has(`${habit.id}:${slots[j]}`)) completed += 1;
 			}
 		}
 		return { startMs: start, completed, due, percent: due ? Math.floor((completed * 100) / due) : 0 };
@@ -209,12 +274,30 @@ export function reminderAt(habit, slotAt, zone) {
 }
 
 export function dueReminder(habits, marks, now, reminded, zone) {
+	const tz = zoneOf(zone);
+	const doneSet = doneMarkSet(marks);
+	const today = dayStart(now, tz);
+	const tomorrow = plusDays(today, 1, tz);
 	for (const habit of habits || []) {
 		if (habit.enabled === false || habit.remind === false) continue;
-		const slot = openSlot(habit, now, zone);
-		if (slot == null || isDone(marks, habit.id, slot)) continue;
-		if (now < reminderAt(habit, slot, zone)) continue;
-		const key = markId(habit.id, slot);
+		const slots = slotsOnDayWithEnd(habit, today, tomorrow, tz);
+		if (!slots.length) continue;
+		let slot = null;
+		if (habit.kind === 'daily') {
+			slot = slots[0];
+		} else {
+			for (let i = slots.length - 1; i >= 0; i -= 1) {
+				if (slots[i] <= now) {
+					slot = slots[i];
+					break;
+				}
+			}
+			if (slot == null) slot = slots[0];
+		}
+		if (slot == null) continue;
+		const key = `${habit.id}:${slot}`;
+		if (doneSet.has(key)) continue;
+		if (now < reminderAt(habit, slot, tz)) continue;
 		if (reminded && reminded.has(key)) continue;
 		return { habitId: habit.id, slotAt: slot, name: habit.name };
 	}
@@ -222,16 +305,45 @@ export function dueReminder(habits, marks, now, reminded, zone) {
 }
 
 export function nextReminderAt(habits, marks, now, zone) {
+	const tz = zoneOf(zone);
+	const doneSet = doneMarkSet(marks);
 	let next = null;
-	const today = dayStart(now, zone);
+	const today = dayStart(now, tz);
+	const tomorrow = plusDays(today, 1, tz);
+	const dayAfter = plusDays(tomorrow, 1, tz);
+	const days = [
+		[today, tomorrow],
+		[tomorrow, dayAfter],
+	];
 	for (const habit of habits || []) {
 		if (habit.enabled === false || habit.remind === false) continue;
-		for (const day of [today, plusDays(today, 1, zone)]) {
-			for (const slot of slotsOnDay(habit, day, zone)) {
-				if (isDone(marks, habit.id, slot)) continue;
-				const at = reminderAt(habit, slot, zone);
+		let todaySlots = null;
+		let openForHabit;
+		for (let d = 0; d < 2; d += 1) {
+			const [start, end] = days[d];
+			const slots = slotsOnDayWithEnd(habit, start, end, tz);
+			if (d === 0) todaySlots = slots;
+			for (let j = 0; j < slots.length; j += 1) {
+				const slot = slots[j];
+				if (doneSet.has(`${habit.id}:${slot}`)) continue;
+				const at = reminderAt(habit, slot, tz);
 				if (at <= now) {
-					if (openSlot(habit, now, zone) === slot) next = now;
+					if (openForHabit === undefined) {
+						const ts = todaySlots || [];
+						if (!ts.length) openForHabit = null;
+						else if (habit.kind === 'daily') openForHabit = ts[0];
+						else {
+							openForHabit = null;
+							for (let k = ts.length - 1; k >= 0; k -= 1) {
+								if (ts[k] <= now) {
+									openForHabit = ts[k];
+									break;
+								}
+							}
+							if (openForHabit == null) openForHabit = ts[0];
+						}
+					}
+					if (openForHabit === slot) next = now;
 					continue;
 				}
 				if (next == null || at < next) next = at;
@@ -360,33 +472,38 @@ function cleanName(raw) {
 }
 
 function partsOf(epoch, zone) {
-	const fmt = new Intl.DateTimeFormat('en-US', {
-		timeZone: zoneOf(zone),
-		year: 'numeric',
-		month: '2-digit',
-		day: '2-digit',
-		hour: '2-digit',
-		minute: '2-digit',
-		second: '2-digit',
-		hourCycle: 'h23',
-	});
-	const bag = Object.fromEntries(fmt.formatToParts(new Date(epoch)).map((part) => [part.type, part.value]));
-	return { year: Number(bag.year), month: Number(bag.month), day: Number(bag.day) };
+	const parts = getPartsFormatter(zone).formatToParts(epoch);
+	let year = 0;
+	let month = 0;
+	let day = 0;
+	for (let i = 0; i < parts.length; i += 1) {
+		const p = parts[i];
+		if (p.type === 'year') year = Number(p.value);
+		else if (p.type === 'month') month = Number(p.value);
+		else if (p.type === 'day') day = Number(p.value);
+	}
+	return { year, month, day };
 }
 
 function offsetAt(epoch, zone) {
-	const fmt = new Intl.DateTimeFormat('en-US', {
-		timeZone: zoneOf(zone),
-		year: 'numeric',
-		month: '2-digit',
-		day: '2-digit',
-		hour: '2-digit',
-		minute: '2-digit',
-		second: '2-digit',
-		hourCycle: 'h23',
-	});
-	const bag = Object.fromEntries(fmt.formatToParts(new Date(epoch)).map((part) => [part.type, part.value]));
-	const asUtc = Date.UTC(Number(bag.year), Number(bag.month) - 1, Number(bag.day), Number(bag.hour), Number(bag.minute), Number(bag.second));
+	const parts = getPartsFormatter(zone).formatToParts(epoch);
+	let year = 0;
+	let month = 0;
+	let day = 0;
+	let hour = 0;
+	let minute = 0;
+	let second = 0;
+	for (let i = 0; i < parts.length; i += 1) {
+		const p = parts[i];
+		const t = p.type;
+		if (t === 'year') year = Number(p.value);
+		else if (t === 'month') month = Number(p.value);
+		else if (t === 'day') day = Number(p.value);
+		else if (t === 'hour') hour = Number(p.value);
+		else if (t === 'minute') minute = Number(p.value);
+		else if (t === 'second') second = Number(p.value);
+	}
+	const asUtc = Date.UTC(year, month - 1, day, hour, minute, second);
 	return asUtc - epoch;
 }
 

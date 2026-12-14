@@ -81,6 +81,7 @@ import {
 	applyEdit as applyHabitEdit,
 	scheduleLabel,
 	toggleMark,
+	zoneOf,
 } from './habits.js';
 import {
 	DEFAULT_PROMPT,
@@ -97,6 +98,7 @@ import {
 	clampSkipSeconds,
 	feedKey,
 	finished,
+	formatPercent,
 	formatPosition,
 	formatSpeed,
 	podcastIndexShowsArticle,
@@ -436,37 +438,28 @@ document.addEventListener('visibilitychange', () => {
 setAccountRefresher(refreshAccount);
 boot();
 
+function updateHomeTicker() {
+	const mark = app.querySelector('.ticker-mark');
+	if (!mark) return;
+	const list = watchlist(state.doc);
+	if (!list.length) return;
+	const item = list[state.tickerAt % list.length];
+	const live = state.quotes?.[String(item.symbol).toUpperCase()];
+	const pct = live?.changePercent ?? item.changePercent;
+	const nameEl = mark.firstElementChild;
+	const pctEl = mark.lastElementChild;
+	if (nameEl) nameEl.textContent = item.symbol;
+	if (pctEl && pctEl !== nameEl) {
+		pctEl.className = `pct${pct == null ? '' : pct >= 0 ? ' up' : ' down'}`;
+		pctEl.textContent = formatPercent(pct) || '—';
+	}
+}
+
 async function boot() {
 	pinVisualViewport();
-	{
-		const cat = await loadCatalog();
-		state.doc = restoreCatalog(state.doc, cat);
-	}
-	state.api = await probeApi();
-	globalThis.__BL_PROXY = state.api;
-	if (state.api) {
-		try {
-			const me = await apiJson('/api/auth/me', { token: state.account?.token });
-			if (shouldWipeLocalSnapshot(loadLocalOwner(), me.email)) clearLocalSnapshot();
-			state.cookieAuthed = true;
-			state.account = accountRecord({ ...state.account, email: me.email });
-			saveAccount(state.account);
-			saveLocalOwner(me.email);
-		} catch (err) {
-			state.cookieAuthed = false;
-			if (err?.message === 'Not signed in' && !state.account?.refreshToken) {
-				state.account = accountRecord({ email: state.account?.email || '' });
-				saveAccount(state.account);
-			}
-		}
-	}
-	if (!hasSync() && !state.doc) {
-		state.tab = 'settings';
-		state.prompt = DEFAULT_PROMPT;
-	}
 	setInterval(() => {
 		state.tickerAt += 1;
-		if (state.tab === 'home' && !document.activeElement?.classList?.contains('command-input')) render();
+		if (state.tab === 'home' && !document.activeElement?.classList?.contains('command-input')) updateHomeTicker();
 	}, 5000);
 	setInterval(() => tickClock(), 500);
 	armAutoSync();
@@ -496,21 +489,48 @@ async function boot() {
 	document.addEventListener('keydown', onGlobalKeydown);
 	document.addEventListener('visibilitychange', () => {
 		if (document.visibilityState === 'hidden') {
+			flushPendingSnapshot();
 			saveReadingPlace(true);
 			checkpointVideo(true);
 		}
 	});
 	window.addEventListener('pagehide', () => {
+		flushPendingSnapshot();
 		saveReadingPlace(true);
 		checkpointVideo(true);
 	});
+	// Render immediately from localStorage snapshot so first paint never blocks on IDB or /api/up.
+	if (state.doc) render();
+
+	const [cat, apiOk] = await Promise.all([loadCatalog(), probeApi()]);
+	if (cat.length) state.doc = restoreCatalog(state.doc, cat);
+	state.api = apiOk;
+	globalThis.__BL_PROXY = state.api;
+	if (state.api) {
+		try {
+			const me = await apiJson('/api/auth/me', { token: state.account?.token });
+			if (shouldWipeLocalSnapshot(loadLocalOwner(), me.email)) clearLocalSnapshot();
+			state.cookieAuthed = true;
+			state.account = accountRecord({ ...state.account, email: me.email });
+			saveAccount(state.account);
+			saveLocalOwner(me.email);
+		} catch (err) {
+			state.cookieAuthed = false;
+			if (err?.message === 'Not signed in' && !state.account?.refreshToken) {
+				state.account = accountRecord({ email: state.account?.email || '' });
+				saveAccount(state.account);
+			}
+		}
+	}
+	if (!hasSync() && !state.doc) {
+		state.tab = 'settings';
+		state.prompt = DEFAULT_PROMPT;
+	}
 	render();
 	// Fill shows before the account round trip so Podcasts can open from the catalog.
 	refreshPodcastFeeds().catch(() => {});
 	(async () => {
 		if (hasSync() && (!state.doc || signedIn())) await pull({ quiet: true, skipHydrate: true });
-		const cat = await loadCatalog();
-		state.doc = restoreCatalog(state.doc, cat);
 		await hydrateMedia();
 	})().catch(() => {});
 }
@@ -919,10 +939,21 @@ async function loadCatalog() {
 	}
 }
 
+let noteSnapshotTimer = 0;
+let noteSnapshotPending = false;
+
+function flushPendingSnapshot() {
+	if (!noteSnapshotPending) return;
+	clearTimeout(noteSnapshotTimer);
+	noteSnapshotTimer = 0;
+	noteSnapshotPending = false;
+	if (state.doc) saveSnapshot(state.doc);
+}
+
 function rememberCatalog(doc) {
-	const episodes = compactCatalog(podcastsOf(doc).episodes);
 	clearTimeout(catalogTimer);
 	catalogTimer = setTimeout(() => {
+		const episodes = compactCatalog(podcastsOf(state.doc || doc).episodes);
 		writeCatalog(episodes).catch(() => {});
 	}, 300);
 }
@@ -964,11 +995,16 @@ function mutate(next, kind = 'write') {
 	const prevEpisodes = state.doc?.podcasts?.episodes;
 	state.doc = { ...state.doc, ...next };
 	state.dirty = true;
+	clearTimeout(noteSnapshotTimer);
+	noteSnapshotTimer = 0;
+	noteSnapshotPending = false;
 	saveSnapshot(state.doc);
 	if (next.podcasts && next.podcasts.episodes !== prevEpisodes) rememberCatalog(state.doc);
 	render();
 	maybeSyncSave();
-	armHabitReminders();
+	if (next.habits !== undefined || next.habitMarks !== undefined || next.settings !== undefined) {
+		armHabitReminders();
+	}
 }
 
 function setItems(next) {
@@ -1582,8 +1618,10 @@ function main() {
 }
 
 function go(tab, prompt, opts = {}) {
+	flushPendingSnapshot();
 	if (state.tab === 'article' && tab !== 'article') saveReadingPlace(true);
 	if (state.tab === 'video' && tab !== 'video') checkpointVideo(true);
+	if (tab === 'clock') lastZoneMinute = -1;
 	const changingPage = tab !== state.tab;
 	if (tab === 'video' && state.tab !== 'video') videoSpeak.returnTab = state.tab || 'videos';
 	state.tab = tab;
@@ -2065,7 +2103,7 @@ let habitTimer = 0;
 function armHabitReminders() {
 	clearTimeout(habitTimer);
 	if (!state.doc || !habitRemindersOn(state.doc.settings)) return;
-	const zone = Intl.DateTimeFormat().resolvedOptions().timeZone;
+	const zone = zoneOf();
 	const now = Date.now();
 	const due = dueReminder(state.doc.habits, state.doc.habitMarks, now, remindedHabits, zone);
 	if (due && typeof Notification !== 'undefined' && Notification.permission === 'granted') {
@@ -2223,6 +2261,8 @@ function removeTimer(id) {
 	render();
 }
 
+let lastZoneMinute = -1;
+
 function tickClock() {
 	const now = Date.now();
 	let changed = false;
@@ -2250,10 +2290,14 @@ function tickClock() {
 			const el = app.querySelector(`[data-timer-id="${CSS.escape(timer.id)}"]`);
 			if (el) el.textContent = formatTimer(remainingTimerMs(timer, now));
 		}
-		app.querySelectorAll('.zone-time').forEach((el) => {
-			const zid = el.dataset.zoneId;
-			if (zid) el.textContent = formatZoneTime(zid, now);
-		});
+		const curMinute = Math.floor(now / 60_000);
+		if (curMinute !== lastZoneMinute) {
+			lastZoneMinute = curMinute;
+			app.querySelectorAll('.zone-time').forEach((el) => {
+				const zid = el.dataset.zoneId;
+				if (zid) el.textContent = formatZoneTime(zid, now);
+			});
+		}
 	}
 	// Check synced alarms once per minute
 	const alarms = state.doc?.alarms || [];
@@ -3451,7 +3495,9 @@ function updateNote(id, text) {
 		items: items().map((item) => (item.id === id ? { ...item, text, updatedAt: now } : item)),
 	};
 	state.dirty = true;
-	saveSnapshot(state.doc);
+	noteSnapshotPending = true;
+	clearTimeout(noteSnapshotTimer);
+	noteSnapshotTimer = setTimeout(flushPendingSnapshot, 350);
 	holdSync('text');
 	maybeSyncSave();
 }
@@ -3718,8 +3764,8 @@ async function searchOrSubscribe(query) {
 	if (!q) return;
 	if (q.includes('<opml') || q.includes('<outline')) {
 		const hits = parseOpml(q);
-		for (const hit of hits) await subscribeHit(hit, false);
-		render();
+		if (!hits.length) return;
+		await subscribeOpmlHits(hits);
 		return;
 	}
 	if (looksLikeFeedUrl(q)) {
@@ -3751,29 +3797,55 @@ async function searchPodcastCatalog(q) {
 	return parseItunes(await fetchText(`/api/podcasts/search?q=${encodeURIComponent(q)}`));
 }
 
+async function fetchFeedForHit(hit) {
+	try {
+		const xml = await fetchText(feedSource(hit.feedUrl));
+		const parsed = parseRss(xml, hit.feedUrl);
+		if (parsed) return parsed;
+	} catch {
+		/* fall back to stub show */
+	}
+	return {
+		show: {
+			feedUrl: hit.feedUrl,
+			title: hit.title,
+			author: hit.author || '',
+			artworkUrl: hit.artworkUrl || '',
+			subscribedAt: Date.now(),
+			episodeOrder: 'NEWEST',
+		},
+		episodes: [],
+	};
+}
+
+async function subscribeOpmlHits(hits) {
+	ensureDoc();
+	const concurrency = 6;
+	const parsed = new Array(hits.length);
+	let cursor = 0;
+	const workers = Array.from({ length: Math.min(concurrency, hits.length) }, async () => {
+		while (cursor < hits.length) {
+			const idx = cursor++;
+			const hit = hits[idx];
+			parsed[idx] = { feedUrl: hit.feedUrl, feed: await fetchFeedForHit(hit) };
+		}
+	});
+	await Promise.all(workers);
+	const bag = podcastsOf(state.doc);
+	const now = Date.now();
+	const applied = applyCheckedFeeds(bag.shows, bag.episodes, parsed, now);
+	const deletedShowAt = { ...(bag.deletedShowAt || {}) };
+	for (const hit of hits) delete deletedShowAt[feedKey(hit.feedUrl)];
+	state.hits = [];
+	state.tab = 'show';
+	state.showId = hits[hits.length - 1].feedUrl;
+	mutate({ podcasts: { ...bag, shows: applied.shows, episodes: applied.episodes, deletedShowAt } });
+}
+
 async function subscribeHit(hit, rerender = true) {
 	ensureDoc();
 	const bag = podcastsOf(state.doc);
-	let feed;
-	try {
-		const xml = await fetchText(feedSource(hit.feedUrl));
-		feed = parseRss(xml, hit.feedUrl);
-	} catch {
-		feed = null;
-	}
-	if (!feed) {
-		feed = {
-			show: {
-				feedUrl: hit.feedUrl,
-				title: hit.title,
-				author: hit.author || '',
-				artworkUrl: hit.artworkUrl || '',
-				subscribedAt: Date.now(),
-				episodeOrder: 'NEWEST',
-			},
-			episodes: [],
-		};
-	}
+	const feed = await fetchFeedForHit(hit);
 	const merged = mergeFeed(bag.shows, bag.episodes, feed);
 	const deletedShowAt = { ...(bag.deletedShowAt || {}) };
 	delete deletedShowAt[feedKey(hit.feedUrl)];
@@ -3839,13 +3911,13 @@ function togglePlay(episode) {
 
 function checkpoint(force, ended = false) {
 	if (!state.episodeId || !state.doc) return;
+	const now = Date.now();
+	if (!shouldSyncPlayback(lastSavedAt, now, force || ended)) return;
 	const bag = podcastsOf(state.doc);
 	const prev = progressMap(bag.progress).get(state.episodeId);
 	const pos = Math.floor(audio.currentTime * 1000);
 	if (audio.readyState < 1 && pos === 0 && (prev?.positionMs || 0) > 0 && !ended) return;
 	const dur = Number.isFinite(audio.duration) && audio.duration > 0 ? Math.floor(audio.duration * 1000) : 0;
-	const now = Date.now();
-	if (!shouldSyncPlayback(lastSavedAt, now, force || ended)) return;
 	lastSavedAt = now;
 	lastSavedPos = pos;
 	const next = {
@@ -4070,9 +4142,23 @@ function seekTo(ms) {
 	updatePlayerChrome();
 }
 
+let cachedPlayerEpisodeId = null;
+let cachedPlayerEpisodesRef = null;
+let cachedPlayerEpisode = null;
+
+function activePlayerEpisode(bag) {
+	if (state.episodeId === cachedPlayerEpisodeId && bag.episodes === cachedPlayerEpisodesRef) {
+		return cachedPlayerEpisode;
+	}
+	cachedPlayerEpisodeId = state.episodeId;
+	cachedPlayerEpisodesRef = bag.episodes;
+	cachedPlayerEpisode = state.episodeId ? bag.episodes.find((item) => item.id === state.episodeId) || null : null;
+	return cachedPlayerEpisode;
+}
+
 function updatePlayerChrome() {
 	const bag = podcastsOf(state.doc);
-	const episode = bag.episodes.find((item) => item.id === state.episodeId);
+	const episode = activePlayerEpisode(bag);
 	const durMs = playerDurationMs(episode);
 	const posMs = audio.currentTime * 1000;
 	const el = document.getElementById('play-pos');
@@ -4294,6 +4380,8 @@ function readCheckpoint(force) {
 	paintReadPos();
 }
 
+let activeReadSentence = null;
+
 function paintReadPos() {
 	const el = document.getElementById('play-pos');
 	if (el) el.textContent = positionLabel(readSpeak.positionMs, readSpeak.durationMs);
@@ -4305,9 +4393,15 @@ function paintReadPos() {
 		scrub.setAttribute('aria-valuemax', String(Math.max(0, Math.round((readSpeak.durationMs || 0) / 1000))));
 		scrub.setAttribute('aria-valuenow', String(Math.max(0, Math.round((readSpeak.positionMs || 0) / 1000))));
 	}
-	document.querySelectorAll('.read-sentence').forEach((node) => {
-		node.classList.toggle('read-current', Number(node.dataset.i) === readSpeak.index && readSpeak.playing);
-	});
+	const next = readSpeak.playing ? document.querySelector(`.read-sentence[data-i="${readSpeak.index}"]`) : null;
+	if (activeReadSentence && activeReadSentence !== next) {
+		activeReadSentence.classList.remove('read-current');
+	} else if (!activeReadSentence) {
+		const stale = document.querySelector('.read-sentence.read-current');
+		if (stale && stale !== next) stale.classList.remove('read-current');
+	}
+	if (next) next.classList.add('read-current');
+	activeReadSentence = next;
 	publishArticlePosition();
 }
 
@@ -4316,15 +4410,18 @@ let readingRestoreScroll = null;
 let readingUserMoved = false;
 let readingSavedAt = 0;
 let readingSavedPos = -1;
+let readingScrollTimer = 0;
 
 function saveReadingPlace(force) {
 	if (state.tab !== 'article' || !state.articleId || !state.doc) return;
 	if (readSpeak.playing && readSpeak.id === state.articleId) return;
+	if (!readingUserMoved) return;
+	const now = Date.now();
+	if (!force && now - readingSavedAt < 250) return;
 	const article = readsOf(state.doc).articles.find((item) => item.id === state.articleId);
 	if (!article) return;
 	const pos = readingPositionMs(article);
 	if (pos == null) return;
-	const now = Date.now();
 	if (!shouldSaveReading(readingSavedAt, now, readingSavedPos, pos, readingUserMoved, force, PLAY_SAVE_MS)) return;
 	readingSavedAt = now;
 	readingSavedPos = pos;
@@ -4339,14 +4436,23 @@ function saveReadingPlace(force) {
 function readingPositionMs(article) {
 	const mainEl = document.querySelector('main');
 	if (!mainEl) return null;
-	const nodes = [...document.querySelectorAll('.read-sentence')];
-	if (!nodes.length) return 0;
-	const viewportTop = mainEl.getBoundingClientRect().top;
-	const sentences = nodes.map((node) => ({
-		start: Number(node.dataset.start || 0),
-		top: node.getBoundingClientRect().top,
-	}));
-	return positionMsAtChar(article.text, readingCharAt(sentences, viewportTop));
+	const nodes = document.querySelectorAll('.read-sentence');
+	const count = nodes.length;
+	if (!count) return 0;
+	const threshold = mainEl.getBoundingClientRect().top + 8;
+	let lo = 0;
+	let hi = count - 1;
+	if (nodes[0].getBoundingClientRect().top > threshold) {
+		lo = 0;
+	} else {
+		while (lo < hi) {
+			const mid = (lo + hi + 1) >> 1;
+			if (nodes[mid].getBoundingClientRect().top <= threshold) lo = mid;
+			else hi = mid - 1;
+		}
+	}
+	const charIndex = Number(nodes[lo].dataset.start || 0);
+	return positionMsAtChar(article.text, charIndex);
 }
 
 function restoreReadingPlace() {
@@ -4383,8 +4489,13 @@ function bindReadingPlace() {
 	if (!mainEl || state.tab !== 'article') return;
 	mainEl.addEventListener('scroll', () => {
 		if (readingPlacedFor !== state.articleId || readingRestoreScroll == null) return;
-		if (readingMoved(readingRestoreScroll, mainEl.scrollTop)) readingUserMoved = true;
-		saveReadingPlace(false);
+		if (!readingUserMoved && readingMoved(readingRestoreScroll, mainEl.scrollTop)) readingUserMoved = true;
+		if (!readingUserMoved) return;
+		clearTimeout(readingScrollTimer);
+		readingScrollTimer = setTimeout(() => {
+			readingScrollTimer = 0;
+			saveReadingPlace(false);
+		}, 150);
 	}, { passive: true });
 }
 
@@ -4501,26 +4612,44 @@ function audioState(article) {
 	return el;
 }
 
+const MAX_AUDIO_PROBE_CONCURRENCY = 4;
+let activeAudioProbes = 0;
+const audioProbeQueue = [];
+
+function drainAudioProbeQueue() {
+	while (activeAudioProbes < MAX_AUDIO_PROBE_CONCURRENCY && audioProbeQueue.length) {
+		const run = audioProbeQueue.shift();
+		activeAudioProbes += 1;
+		run().finally(() => {
+			activeAudioProbes -= 1;
+			drainAudioProbeQueue();
+		});
+	}
+}
+
 function probeAudio(article) {
 	if (!signedIn() || !article?.text) return;
-	const key = audioJobKey(article);
+	const voice = voiceId(state.voice);
+	const hash = speechHash(article.text);
+	const key = `${article.id}:${voice}:${hash}`;
 	const current = audioJobs.get(key);
 	if (audioProbes.has(key) || current?.status === 'preparing' || current?.status === 'failed' || current?.status === 'ready') return;
 	audioProbes.add(key);
-	const voice = voiceId(state.voice);
-	const hash = speechHash(article.text);
 	const total = storedPieces(article.text).length;
-	apiFetch(`/api/articles/audio?${new URLSearchParams({ id: article.id, voice, hash })}`, {
-		token: state.account?.token || '',
-	})
-		.then((res) => (res.ok ? res.json() : null))
-		.then((body) => {
-			if (!body || audioJobs.get(key)?.status === 'preparing' || audioJobs.get(key)?.status === 'failed') return;
-			const done = Array.isArray(body.ready) ? body.ready.length : 0;
-			if (total && done >= total) setAudioJob(key, { status: 'ready', done: total, total, articleId: article.id });
-			else if (done > 0) setAudioJob(key, { status: 'preparing', done, total, articleId: article.id });
+	audioProbeQueue.push(() =>
+		apiFetch(`/api/articles/audio?${new URLSearchParams({ id: article.id, voice, hash })}`, {
+			token: state.account?.token || '',
 		})
-		.catch(() => {});
+			.then((res) => (res.ok ? res.json() : null))
+			.then((body) => {
+				if (!body || audioJobs.get(key)?.status === 'preparing' || audioJobs.get(key)?.status === 'failed') return;
+				const done = Array.isArray(body.ready) ? body.ready.length : 0;
+				if (total && done >= total) setAudioJob(key, { status: 'ready', done: total, total, articleId: article.id });
+				else if (done > 0) setAudioJob(key, { status: 'preparing', done, total, articleId: article.id });
+			})
+			.catch(() => {}),
+	);
+	drainAudioProbeQueue();
 }
 
 const speechRuns = new Map();
@@ -4535,8 +4664,9 @@ function cachedClip(article, index) {
 }
 
 function cachedIndexes(article, total) {
+	const prefix = `${article.id}:${voiceId(state.voice)}:${speechHash(article.text)}:`;
 	const ready = [];
-	for (let i = 0; i < total; i += 1) if (clipUrls.has(clipKey(article, i))) ready.push(i);
+	for (let i = 0; i < total; i += 1) if (clipUrls.has(`${prefix}${i}`)) ready.push(i);
 	return ready;
 }
 

@@ -87,8 +87,9 @@ class LocalLists internal constructor(
 
     fun replaceAll(next: List<LocalItem>, deleted: List<String>) {
         val drop = deleted.distinct()
+        val dropSet = drop.toHashSet()
         persistDeleted(drop)
-        persist(next.filterNot { it.id in drop.toSet() })
+        persist(next.filterNot { it.id in dropSet })
     }
 
     private fun persist(next: List<LocalItem>) {

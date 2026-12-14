@@ -421,31 +421,49 @@ void Backend::refreshPodcastFeeds() {
 }
 
 void Backend::pumpFeeds() {
-    if (m_feedBusy)
-        return;
-    if (m_token.isEmpty() || m_token == QLatin1String("demo") || m_feedQueue.isEmpty()) {
+    constexpr int kMaxConcurrentFeeds = 6;
+    if (m_token.isEmpty() || m_token == QLatin1String("demo")) {
         m_feedQueue.clear();
+        m_feedSavePending = false;
+        m_feedRebuildPending = false;
         return;
     }
-    m_feedBusy = true;
     const int auth = m_authGen;
-    const QString feedUrl = m_feedQueue.takeFirst();
-    apiBytes(QStringLiteral("GET"),
-             QStringLiteral("/api/feed?url=") + QString::fromUtf8(QUrl::toPercentEncoding(feedUrl)), {},
-             QByteArrayLiteral("application/rss+xml, application/atom+xml, application/xml, text/xml, */*"), true,
-             [this, feedUrl, auth](QByteArray body, QString error) {
-                 m_feedBusy = false;
-                 if (auth != m_authGen) {
-                     m_feedQueue.clear();
-                     return;
-                 }
-                 if (error.isEmpty() && !body.isEmpty())
-                     storeFeed(feedUrl, body);
-                 pumpFeeds();
-             });
+    while (m_feedsInFlight < kMaxConcurrentFeeds && !m_feedQueue.isEmpty()) {
+        const QString feedUrl = m_feedQueue.takeFirst();
+        ++m_feedsInFlight;
+        apiBytes(QStringLiteral("GET"),
+                 QStringLiteral("/api/feed?url=") + QString::fromUtf8(QUrl::toPercentEncoding(feedUrl)), {},
+                 QByteArrayLiteral("application/rss+xml, application/atom+xml, application/xml, text/xml, */*"), true,
+                 [this, feedUrl, auth](QByteArray body, QString error) {
+                     m_feedsInFlight = qMax(0, m_feedsInFlight - 1);
+                     if (auth != m_authGen) {
+                         m_feedQueue.clear();
+                         m_feedsInFlight = 0;
+                         m_feedSavePending = false;
+                         m_feedRebuildPending = false;
+                         return;
+                     }
+                     if (error.isEmpty() && !body.isEmpty())
+                         storeFeed(feedUrl, body, true);
+                     pumpFeeds();
+                     if (m_feedsInFlight == 0 && m_feedQueue.isEmpty()) {
+                         if (m_feedSavePending) {
+                             m_feedSavePending = false;
+                             saveVault();
+                         }
+                         if (m_feedRebuildPending) {
+                             m_feedRebuildPending = false;
+                             if (!m_showPodcastHits &&
+                                 (m_page == QLatin1String("podcasts") || m_page == QLatin1String("show")))
+                                 rebuild();
+                         }
+                     }
+                 });
+    }
 }
 
-void Backend::storeFeed(const QString &feedUrl, const QByteArray &xml) {
+void Backend::storeFeed(const QString &feedUrl, const QByteArray &xml, bool deferPersist) {
     const auto parsed = parseFeedEpisodes(xml, feedUrl);
     if (parsed.isEmpty())
         return;
@@ -475,16 +493,41 @@ void Backend::storeFeed(const QString &feedUrl, const QByteArray &xml) {
     pods.insert(QStringLiteral("shows"), shows);
     pods.insert(QStringLiteral("episodes"), episodes);
     m_doc.insert(QStringLiteral("podcasts"), pods);
-    saveVault();
     const bool openShow = m_page == QLatin1String("show") && m_detailId.compare(feedUrl, Qt::CaseInsensitive) == 0;
-    if (!m_showPodcastHits && (m_page == QLatin1String("podcasts") || openShow))
-        rebuild();
+    if (deferPersist) {
+        m_feedSavePending = true;
+        if (!m_showPodcastHits && openShow)
+            rebuild();
+        else if (!m_showPodcastHits && m_page == QLatin1String("podcasts"))
+            m_feedRebuildPending = true;
+    } else {
+        saveVault();
+        if (!m_showPodcastHits && (m_page == QLatin1String("podcasts") || openShow))
+            rebuild();
+    }
 }
 
 void Backend::cancelQuoteRefresh() {
     ++m_quotesGen;
     m_quoteQueue.clear();
     m_quotesInFlight = 0;
+    m_quoteRebuildTimer.stop();
+    m_quoteRebuildPending = false;
+}
+
+void Backend::scheduleQuoteRebuild() {
+    m_quoteRebuildPending = true;
+    if (!m_quoteRebuildTimer.isActive())
+        m_quoteRebuildTimer.start();
+}
+
+void Backend::flushQuoteRebuild() {
+    m_quoteRebuildTimer.stop();
+    if (!m_quoteRebuildPending)
+        return;
+    m_quoteRebuildPending = false;
+    if (m_page == QLatin1String("stocks") || m_page == QLatin1String("home"))
+        rebuild();
 }
 
 void Backend::refreshQuotes() {
@@ -515,16 +558,26 @@ void Backend::pumpQuotes(int gen) {
                 if (gen != m_quotesGen || auth != m_authGen)
                     return;
                 m_quotesInFlight = qMax(0, m_quotesInFlight - 1);
+                bool updated = false;
                 if (error.isEmpty()) {
                     const Quote quote = quoteFromChart(body);
                     if (quote.ok) {
                         m_quotes.insert(symbol, quote);
                         scheduleBar();
-                        if (m_page == QLatin1String("stocks") || m_page == QLatin1String("home"))
-                            rebuild();
+                        updated = true;
                     }
                 }
                 pumpQuotes(gen);
+                if (updated && (m_page == QLatin1String("stocks") || m_page == QLatin1String("home"))) {
+                    if (m_quotesInFlight == 0 && m_quoteQueue.isEmpty()) {
+                        m_quoteRebuildPending = true;
+                        flushQuoteRebuild();
+                    } else {
+                        scheduleQuoteRebuild();
+                    }
+                } else if (m_quotesInFlight == 0 && m_quoteQueue.isEmpty() && m_quoteRebuildPending) {
+                    flushQuoteRebuild();
+                }
             });
     }
 }
@@ -590,10 +643,12 @@ void Backend::beginStockLoad() {
     ++m_stockFundGen;
     refreshStockView();
     emit stockChanged();
+    emit stockScrubChanged();
     if (m_detailId.isEmpty()) {
         m_stockChartPending = false;
         refreshStockView();
         emit stockChanged();
+        emit stockScrubChanged();
         return;
     }
     fetchStockChart();
@@ -609,6 +664,7 @@ void Backend::fetchStockChart() {
         m_stockChartPending = false;
         refreshStockView();
         emit stockChanged();
+        emit stockScrubChanged();
         return;
     }
     const QString path = QStringLiteral("/api/yahoo/chart?symbol=%1&range=%2&interval=%3")
@@ -623,6 +679,7 @@ void Backend::fetchStockChart() {
             setStatus(error);
             refreshStockView();
             emit stockChanged();
+            emit stockScrubChanged();
             return;
         }
         m_stockChart = stockChartFromYahoo(body, QDateTime::currentSecsSinceEpoch());
@@ -630,6 +687,7 @@ void Backend::fetchStockChart() {
             setStatus(tr("Chart failed"));
             refreshStockView();
             emit stockChanged();
+            emit stockScrubChanged();
             return;
         }
         if (shownRange == QLatin1String("1D"))
@@ -643,6 +701,7 @@ void Backend::fetchStockChart() {
         }
         refreshStockView();
         emit stockChanged();
+        emit stockScrubChanged();
     });
 }
 
@@ -666,6 +725,7 @@ void Backend::fetchStockFacts() {
                     m_stockDayCache.insert(symbol, day);
                     refreshStockView();
                     emit stockChanged();
+                    emit stockScrubChanged();
                 }
             });
     }
@@ -684,6 +744,7 @@ void Backend::fetchStockFacts() {
             recomputeStockBeta();
             refreshStockView();
             emit stockChanged();
+            emit stockScrubChanged();
         });
     api(QStringLiteral("GET"), QStringLiteral("/api/yahoo/chart?symbol=%1&range=3mo&interval=1d").arg(encoded), {}, true,
         [this, current, now](QJsonObject body, QString error) {
@@ -696,6 +757,7 @@ void Backend::fetchStockFacts() {
             }
             refreshStockView();
             emit stockChanged();
+            emit stockScrubChanged();
         });
     api(QStringLiteral("GET"), QStringLiteral("/api/yahoo/timeseries?symbol=%1").arg(encoded), {}, true,
         [this, current](QJsonObject body, QString error) {
@@ -705,6 +767,7 @@ void Backend::fetchStockFacts() {
                 m_stockFunds = stockFundamentalsFromYahoo(body);
             refreshStockView();
             emit stockChanged();
+            emit stockScrubChanged();
         });
     if (symbol != QLatin1String("SPY") && m_marketPoints.size() < 30) {
         api(QStringLiteral("GET"), QStringLiteral("/api/yahoo/chart?symbol=SPY&range=10y&interval=1wk"), {}, true,
@@ -727,6 +790,7 @@ void Backend::fetchStockFacts() {
                 recomputeStockBeta();
                 refreshStockView();
                 emit stockChanged();
+                emit stockScrubChanged();
             });
     }
 }
@@ -759,52 +823,45 @@ void Backend::refreshStockView() {
     m_viewSymbol = m_stockChart.ok && !m_stockChart.symbol.isEmpty() ? m_stockChart.symbol : m_detailId;
     m_viewName = name;
 
-    const bool scrubbing = m_stockChart.ok && m_stockScrub >= 0 && m_stockScrub < m_stockChart.points.size();
-    QString currency = m_stockChart.ok ? m_stockChart.currency : (dayCache.ok ? dayCache.currency : cached.currency);
-    double shownPrice = 0;
-    bool hasPrice = false;
-    if (scrubbing) {
-        shownPrice = m_stockChart.points.at(m_stockScrub).close;
-        hasPrice = true;
-    } else if (m_stockChart.ok) {
-        shownPrice = m_stockChart.price;
-        hasPrice = true;
+    const QString currency = m_stockChart.ok ? m_stockChart.currency : (dayCache.ok ? dayCache.currency : cached.currency);
+    m_stockCurrency = currency;
+    m_stockTimeZone = QTimeZone::systemTimeZone();
+    double livePrice = 0;
+    bool hasLivePrice = false;
+    if (m_stockChart.ok) {
+        livePrice = m_stockChart.price;
+        hasLivePrice = true;
     } else if (dayCache.ok) {
-        shownPrice = dayCache.price;
-        hasPrice = true;
+        livePrice = dayCache.price;
+        hasLivePrice = true;
     } else if (cached.ok) {
-        shownPrice = cached.price;
-        hasPrice = true;
+        livePrice = cached.price;
+        hasLivePrice = true;
     }
-    m_viewPrice = hasPrice ? formatStockPrice(shownPrice, currency) : QStringLiteral("—");
+    m_stockLivePrice = hasLivePrice ? formatStockPrice(livePrice, currency) : QStringLiteral("—");
 
     const auto moveLine = [](double change, double percent) {
         return formatStockChange(change) + QStringLiteral(" (") + formatStockPercent(percent) + QLatin1Char(')');
     };
-    if (scrubbing) {
-        double base = 0;
-        if (stockScrubBaseline(m_stockChart.points, m_stockRange, m_stockChart.previousClose, &base) && base > 0) {
-            const double change = shownPrice - base;
-            const double percent = change / base * 100.0;
-            m_viewChange = moveLine(change, percent);
-            m_viewTone = percent >= 0 ? QStringLiteral("up") : QStringLiteral("down");
-        } else {
-            m_viewChange.clear();
-            m_viewTone = QStringLiteral("up");
-        }
-    } else if (m_stockChart.ok) {
-        m_viewChange = moveLine(m_stockChart.change, m_stockChart.percent);
-        m_viewTone = m_stockChart.percent >= 0 ? QStringLiteral("up") : QStringLiteral("down");
+    if (m_stockChart.ok) {
+        m_stockLiveChange = moveLine(m_stockChart.change, m_stockChart.percent);
+        m_stockLiveTone = m_stockChart.percent >= 0 ? QStringLiteral("up") : QStringLiteral("down");
     } else if (dayCache.ok) {
-        m_viewChange = moveLine(dayCache.change, dayCache.percent);
-        m_viewTone = dayCache.percent >= 0 ? QStringLiteral("up") : QStringLiteral("down");
+        m_stockLiveChange = moveLine(dayCache.change, dayCache.percent);
+        m_stockLiveTone = dayCache.percent >= 0 ? QStringLiteral("up") : QStringLiteral("down");
     } else if (cached.ok) {
-        m_viewChange = formatStockPercent(cached.percent);
-        m_viewTone = cached.percent >= 0 ? QStringLiteral("up") : QStringLiteral("down");
+        m_stockLiveChange = formatStockPercent(cached.percent);
+        m_stockLiveTone = cached.percent >= 0 ? QStringLiteral("up") : QStringLiteral("down");
     } else {
-        m_viewChange.clear();
-        m_viewTone = QStringLiteral("up");
+        m_stockLiveChange.clear();
+        m_stockLiveTone = QStringLiteral("up");
     }
+
+    double base = 0;
+    m_stockHasScrubBase =
+        m_stockChart.ok && stockScrubBaseline(m_stockChart.points, m_stockRange, m_stockChart.previousClose, &base) &&
+        base > 0;
+    m_stockScrubBase = m_stockHasScrubBase ? base : 0;
 
     double livePercent = 0;
     bool liveKnown = false;
@@ -820,22 +877,16 @@ void Backend::refreshStockView() {
     }
     m_viewChartTone = (!liveKnown || livePercent >= 0) ? QStringLiteral("up") : QStringLiteral("down");
 
-    if (scrubbing)
-        m_viewDate = formatStockChartTime(m_stockChart.points.at(m_stockScrub).time, m_stockRange, QTimeZone::systemTimeZone(), m_locale);
-    else
-        m_viewDate.clear();
-
     const StockChart &extSource = m_stockChart.ok ? m_stockChart : dayCache;
-    if (scrubbing || !extSource.ok) {
-        m_viewExtended.clear();
-    } else {
-        m_viewExtended = formatStockExtended(extSource);
-    }
+    m_stockLiveExtended = extSource.ok ? formatStockExtended(extSource) : QString();
     const double extendedMove = extSource.hasExtendedChange ? extSource.extendedChange : 0;
     m_viewExtendedTone = extendedMove >= 0 ? QStringLiteral("up") : QStringLiteral("down");
 
+    refreshStockScrubView();
+
     m_viewCloses.clear();
     if (m_stockChart.ok) {
+        m_viewCloses.reserve(m_stockChart.points.size());
         for (const auto &point : m_stockChart.points)
             m_viewCloses.append(point.close);
     }
@@ -886,6 +937,32 @@ void Backend::refreshStockView() {
     m_viewNote = m_stockChartPending && !m_stockChart.ok ? tr("Loading chart…") : QString();
 }
 
+void Backend::refreshStockScrubView() {
+    const bool scrubbing = m_stockChart.ok && m_stockScrub >= 0 && m_stockScrub < m_stockChart.points.size();
+    if (!scrubbing) {
+        m_viewPrice = m_stockLivePrice;
+        m_viewChange = m_stockLiveChange;
+        m_viewTone = m_stockLiveTone;
+        m_viewDate.clear();
+        m_viewExtended = m_stockLiveExtended;
+        return;
+    }
+    const StockPoint &pt = m_stockChart.points.at(m_stockScrub);
+    m_viewPrice = formatStockPrice(pt.close, m_stockCurrency);
+    if (m_stockHasScrubBase && m_stockScrubBase > 0) {
+        const double change = pt.close - m_stockScrubBase;
+        const double percent = change / m_stockScrubBase * 100.0;
+        m_viewChange = formatStockChange(change) + QStringLiteral(" (") + formatStockPercent(percent) + QLatin1Char(')');
+        m_viewTone = percent >= 0 ? QStringLiteral("up") : QStringLiteral("down");
+    } else {
+        m_viewChange.clear();
+        m_viewTone = QStringLiteral("up");
+    }
+    const QTimeZone tz = m_stockTimeZone.isValid() ? m_stockTimeZone : QTimeZone::systemTimeZone();
+    m_viewDate = formatStockChartTime(pt.time, m_stockRange, tz, m_locale);
+    m_viewExtended.clear();
+}
+
 void Backend::setStockRange(const QString &label) {
     if (m_page != QLatin1String("stock"))
         return;
@@ -909,6 +986,7 @@ void Backend::setStockRange(const QString &label) {
     setStatus({});
     refreshStockView();
     emit stockChanged();
+    emit stockScrubChanged();
     fetchStockChart();
 }
 
@@ -919,8 +997,8 @@ void Backend::setStockScrub(double x, double width) {
     if (index == m_stockScrub)
         return;
     m_stockScrub = index;
-    refreshStockView();
-    emit stockChanged();
+    refreshStockScrubView();
+    emit stockScrubChanged();
 }
 
 void Backend::stepStockScrub(int delta) {
@@ -935,14 +1013,14 @@ void Backend::stepStockScrub(int delta) {
     if (next == m_stockScrub)
         return;
     m_stockScrub = next;
-    refreshStockView();
-    emit stockChanged();
+    refreshStockScrubView();
+    emit stockScrubChanged();
 }
 
 void Backend::clearStockScrub() {
     if (m_stockScrub < 0)
         return;
     m_stockScrub = -1;
-    refreshStockView();
-    emit stockChanged();
+    refreshStockScrubView();
+    emit stockScrubChanged();
 }

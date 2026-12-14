@@ -118,8 +118,10 @@ class SettingsRepository(context: Context) {
 
     fun update(transform: (BuilderSettings) -> BuilderSettings) {
         synchronized(lock) {
-            val next = transform(_settings.value)
-            write(next)
+            val prev = _settings.value
+            val prevAccounts = accounts
+            val next = transform(prev)
+            write(prev, next, prevAccounts)
             _settings.value = next
         }
     }
@@ -138,12 +140,13 @@ class SettingsRepository(context: Context) {
 
     private fun saveOAuthLocked(provider: LlmProvider, tokens: OAuthTokens) {
         val current = _settings.value
+        val prevAccounts = accounts
         val (nextAccounts, nextSettings) = ProviderAccounts.saveOAuth(accounts, current, provider, tokens)
         accounts = nextAccounts
         if (current.provider == provider) {
-            write(nextSettings)
+            write(current, nextSettings, prevAccounts)
             _settings.value = nextSettings
-        } else {
+        } else if (accounts != prevAccounts) {
             prefs.edit()
                 .putString(KEY_ACCOUNTS, json.encodeToString(accounts))
                 .apply()
@@ -295,70 +298,100 @@ class SettingsRepository(context: Context) {
         }.getOrDefault(emptyMap())
     }
 
-    private fun write(next: BuilderSettings) {
+    private fun write(
+        prev: BuilderSettings,
+        next: BuilderSettings,
+        prevAccounts: Map<String, ProviderAccount>,
+    ) {
         accounts = ProviderAccounts.remember(accounts, next)
-        prefs.edit()
-            .putString(KEY_PROVIDER, next.provider.name)
-            .putString(KEY_HERMES, next.hermesBaseUrl)
-            .putBoolean(KEY_HERMES_HERMEX, next.hermesOpenInHermex)
-            .putString(KEY_HERMES_WEB, next.hermesWebUrl)
-            .putString(KEY_API, next.apiKey)
-            .putString(KEY_MODEL, next.model)
-            .putString(KEY_KB, next.keyboardMode.name)
-            .putString(KEY_WEATHER_PLACE, next.weatherPlace)
-            .putString(KEY_WEATHER_LAT, next.weatherLat?.toString() ?: "")
-            .putString(KEY_WEATHER_LON, next.weatherLon?.toString() ?: "")
-            .putString(KEY_WEATHER_UNITS, next.weatherUnits.name)
-            .putString(KEY_OAUTH_ACCESS, next.oauthAccess)
-            .putString(KEY_OAUTH_REFRESH, next.oauthRefresh)
-            .putString(KEY_OAUTH_EXPIRES, next.oauthExpiresAtEpochMs.toString())
-            .putString(KEY_OAUTH_ACCOUNT, next.oauthAccount)
-            .putString(KEY_ACCENT, AccentColor.normalize(next.accentHex))
-            .putString(KEY_UI_THEME, next.uiTheme.name)
-            .putString(KEY_UI_TONE, next.uiTone.name)
-            .putString(KEY_STOCK_INSERT, next.stockInsert.name)
-            .putString(KEY_CLOCK_SOUND, next.clockSound.name)
-            .putString(KEY_CLOCK_VOLUME, Clock.volumePercent(next.clockVolume).toString())
-            .putBoolean(KEY_HABIT_REMINDERS, next.habitReminders)
-            .putString(KEY_HABIT_SOUND, next.habitSound.name)
-            .putString(KEY_APP_ICONS, next.appIcons.name)
-            .putBoolean(KEY_PIN_USAGE, next.pinUsage)
-            .putString(KEY_CLOCK_FACE, next.clockFace.name)
-            .putString(KEY_HOME_TODO_COUNT, HomeTodos.clampPreview(next.homeTodoCount).toString())
-            .putString(KEY_S3_ENDPOINT, next.s3Endpoint)
-            .putString(KEY_S3_BUCKET, next.s3Bucket)
-            .putString(KEY_S3_ACCESS, next.s3AccessKey)
-            .putString(KEY_S3_SECRET, next.s3SecretKey)
-            .putString(KEY_S3_ENCRYPTION, next.s3EncryptionKey)
-            .putString(KEY_ACCOUNT_EMAIL, next.accountEmail)
-            .putString(KEY_ACCOUNT_TOKEN, next.accountToken)
-            .putString(KEY_ACCOUNT_REFRESH, next.accountRefresh)
-            .putString(KEY_BACKUP_FREQ, next.backupFrequency.name)
-            .putString(KEY_BACKUP_LAST, next.lastBackupAtEpochMs.toString())
-            .putString(KEY_SYNC_ERROR, next.lastSyncError)
-            .putString(KEY_SYNC_ERROR_AT, next.lastSyncErrorAtEpochMs.toString())
-            .putString(KEY_BACKUP_AI, if (next.backupIncludeAiCredentials) "true" else "false")
-            .putString(
-                KEY_CALENDAR_RESTRICT,
-                CalendarSelection.encodeRestrict(CalendarSelection(next.calendarRestrict, next.calendarIds)),
-            )
-            .putString(
-                KEY_CALENDAR_IDS,
-                CalendarSelection.encodeIds(CalendarSelection(next.calendarRestrict, next.calendarIds)),
-            )
-            .putString(
-                KEY_HUB_RESTRICT,
-                HubAppSelection.encodeRestrict(HubAppSelection(next.hubRestrict, next.hubPackages)),
-            )
-            .putString(
-                KEY_HUB_PACKAGES,
-                HubAppSelection.encodePackages(HubAppSelection(next.hubRestrict, next.hubPackages)),
-            )
-            .putString(KEY_VIDEO_RESOLVER_URL, next.videoResolverUrl)
-            .putBoolean(KEY_SPONSOR_BLOCK_ENABLED, next.sponsorBlockEnabled)
-            .putBoolean(KEY_CAPTIONS_ENABLED, next.captionsEnabled)
-            .putString(KEY_ACCOUNTS, json.encodeToString(accounts))
-            .apply()
+        val accountsChanged = accounts != prevAccounts
+        if (prev == next && !accountsChanged) return
+        val editor = prefs.edit()
+        var dirty = false
+        fun putStr(key: String, oldVal: String, newVal: String) {
+            if (oldVal != newVal) {
+                editor.putString(key, newVal)
+                dirty = true
+            }
+        }
+        fun putBool(key: String, oldVal: Boolean, newVal: Boolean) {
+            if (oldVal != newVal) {
+                editor.putBoolean(key, newVal)
+                dirty = true
+            }
+        }
+        putStr(KEY_PROVIDER, prev.provider.name, next.provider.name)
+        putStr(KEY_HERMES, prev.hermesBaseUrl, next.hermesBaseUrl)
+        putBool(KEY_HERMES_HERMEX, prev.hermesOpenInHermex, next.hermesOpenInHermex)
+        putStr(KEY_HERMES_WEB, prev.hermesWebUrl, next.hermesWebUrl)
+        putStr(KEY_API, prev.apiKey, next.apiKey)
+        putStr(KEY_MODEL, prev.model, next.model)
+        putStr(KEY_KB, prev.keyboardMode.name, next.keyboardMode.name)
+        putStr(KEY_WEATHER_PLACE, prev.weatherPlace, next.weatherPlace)
+        putStr(KEY_WEATHER_LAT, prev.weatherLat?.toString() ?: "", next.weatherLat?.toString() ?: "")
+        putStr(KEY_WEATHER_LON, prev.weatherLon?.toString() ?: "", next.weatherLon?.toString() ?: "")
+        putStr(KEY_WEATHER_UNITS, prev.weatherUnits.name, next.weatherUnits.name)
+        putStr(KEY_OAUTH_ACCESS, prev.oauthAccess, next.oauthAccess)
+        putStr(KEY_OAUTH_REFRESH, prev.oauthRefresh, next.oauthRefresh)
+        putStr(KEY_OAUTH_EXPIRES, prev.oauthExpiresAtEpochMs.toString(), next.oauthExpiresAtEpochMs.toString())
+        putStr(KEY_OAUTH_ACCOUNT, prev.oauthAccount, next.oauthAccount)
+        putStr(KEY_ACCENT, AccentColor.normalize(prev.accentHex), AccentColor.normalize(next.accentHex))
+        putStr(KEY_UI_THEME, prev.uiTheme.name, next.uiTheme.name)
+        putStr(KEY_UI_TONE, prev.uiTone.name, next.uiTone.name)
+        putStr(KEY_STOCK_INSERT, prev.stockInsert.name, next.stockInsert.name)
+        putStr(KEY_CLOCK_SOUND, prev.clockSound.name, next.clockSound.name)
+        putStr(
+            KEY_CLOCK_VOLUME,
+            Clock.volumePercent(prev.clockVolume).toString(),
+            Clock.volumePercent(next.clockVolume).toString(),
+        )
+        putBool(KEY_HABIT_REMINDERS, prev.habitReminders, next.habitReminders)
+        putStr(KEY_HABIT_SOUND, prev.habitSound.name, next.habitSound.name)
+        putStr(KEY_APP_ICONS, prev.appIcons.name, next.appIcons.name)
+        putBool(KEY_PIN_USAGE, prev.pinUsage, next.pinUsage)
+        putStr(KEY_CLOCK_FACE, prev.clockFace.name, next.clockFace.name)
+        putStr(
+            KEY_HOME_TODO_COUNT,
+            HomeTodos.clampPreview(prev.homeTodoCount).toString(),
+            HomeTodos.clampPreview(next.homeTodoCount).toString(),
+        )
+        putStr(KEY_S3_ENDPOINT, prev.s3Endpoint, next.s3Endpoint)
+        putStr(KEY_S3_BUCKET, prev.s3Bucket, next.s3Bucket)
+        putStr(KEY_S3_ACCESS, prev.s3AccessKey, next.s3AccessKey)
+        putStr(KEY_S3_SECRET, prev.s3SecretKey, next.s3SecretKey)
+        putStr(KEY_S3_ENCRYPTION, prev.s3EncryptionKey, next.s3EncryptionKey)
+        putStr(KEY_ACCOUNT_EMAIL, prev.accountEmail, next.accountEmail)
+        putStr(KEY_ACCOUNT_TOKEN, prev.accountToken, next.accountToken)
+        putStr(KEY_ACCOUNT_REFRESH, prev.accountRefresh, next.accountRefresh)
+        putStr(KEY_BACKUP_FREQ, prev.backupFrequency.name, next.backupFrequency.name)
+        putStr(KEY_BACKUP_LAST, prev.lastBackupAtEpochMs.toString(), next.lastBackupAtEpochMs.toString())
+        putStr(KEY_SYNC_ERROR, prev.lastSyncError, next.lastSyncError)
+        putStr(KEY_SYNC_ERROR_AT, prev.lastSyncErrorAtEpochMs.toString(), next.lastSyncErrorAtEpochMs.toString())
+        putStr(
+            KEY_BACKUP_AI,
+            if (prev.backupIncludeAiCredentials) "true" else "false",
+            if (next.backupIncludeAiCredentials) "true" else "false",
+        )
+        if (prev.calendarRestrict != next.calendarRestrict || prev.calendarIds != next.calendarIds) {
+            val cal = CalendarSelection(next.calendarRestrict, next.calendarIds)
+            editor.putString(KEY_CALENDAR_RESTRICT, CalendarSelection.encodeRestrict(cal))
+            editor.putString(KEY_CALENDAR_IDS, CalendarSelection.encodeIds(cal))
+            dirty = true
+        }
+        if (prev.hubRestrict != next.hubRestrict || prev.hubPackages != next.hubPackages) {
+            val hub = HubAppSelection(next.hubRestrict, next.hubPackages)
+            editor.putString(KEY_HUB_RESTRICT, HubAppSelection.encodeRestrict(hub))
+            editor.putString(KEY_HUB_PACKAGES, HubAppSelection.encodePackages(hub))
+            dirty = true
+        }
+        putStr(KEY_VIDEO_RESOLVER_URL, prev.videoResolverUrl, next.videoResolverUrl)
+        putBool(KEY_SPONSOR_BLOCK_ENABLED, prev.sponsorBlockEnabled, next.sponsorBlockEnabled)
+        putBool(KEY_CAPTIONS_ENABLED, prev.captionsEnabled, next.captionsEnabled)
+        if (accountsChanged) {
+            editor.putString(KEY_ACCOUNTS, json.encodeToString(accounts))
+            dirty = true
+        }
+        if (dirty) editor.apply()
     }
 
     companion object {

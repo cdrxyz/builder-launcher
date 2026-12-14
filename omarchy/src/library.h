@@ -45,6 +45,8 @@ QJsonObject addNote(QJsonObject doc, const QString &title, qint64 now);
 
 QVector<QJsonObject> openTodos(const QJsonObject &doc);
 QVector<QJsonObject> doneTodos(const QJsonObject &doc);
+int countOpenTodos(const QJsonObject &doc);
+int countNotes(const QJsonObject &doc);
 
 // A checked task stays in the open list through a pause, then a slow leave.
 // Clicking it again during either phase restores it. The check is stored
@@ -348,11 +350,15 @@ QString habitPhrase(const QJsonObject &habit);
 QString habitSchedule(const QJsonObject &habit);
 qint64 openHabitSlot(const QJsonObject &habit, qint64 now);
 bool habitDone(const QJsonObject &doc, const QString &habitId, qint64 slot);
+QSet<QString> doneHabitMarkKeys(const QJsonObject &doc);
+QString habitMarkKey(const QString &habitId, qint64 slot);
 QJsonObject addHabit(QJsonObject doc, const QJsonObject &draft, qint64 now);
 QJsonObject updateHabit(QJsonObject doc, const QString &id, const QJsonObject &draft, qint64 now);
 QJsonObject toggleHabit(QJsonObject doc, const QString &id, qint64 slot, qint64 now);
 QJsonObject deleteHabit(QJsonObject doc, const QString &id, qint64 now);
 QString habitDayLabel(const QJsonObject &doc, qint64 now);
+QString habitDayLabel(const QJsonObject &doc, qint64 now, const QSet<QString> &doneMarks);
 QVariantList habitHistory14(const QJsonObject &doc, qint64 now, const QLocale &locale = QLocale());
+QVariantList habitHistory14(const QJsonObject &doc, qint64 now, const QLocale &locale, const QSet<QString> &doneMarks);
 QJsonObject dueHabit(const QJsonObject &doc, qint64 now, const QSet<QString> &reminded);
 

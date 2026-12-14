@@ -27,21 +27,68 @@ object PodcastRss {
             artworkUrl = artwork,
         )
         val items = children(channel, "item").mapNotNull { item ->
-            val enclosure = first(item, "enclosure")
-            val url = attr(enclosure, "url").ifBlank { text(item, "link") }
+            var enclosureUrl = ""
+            var link = ""
+            var guid = ""
+            var epTitle = ""
+            var pubDateRaw = ""
+            var durationRaw = ""
+            var encoded = ""
+            var itunesSummary = ""
+            var summary = ""
+            var description = ""
+            val kids = item.childNodes
+            for (i in 0 until kids.length) {
+                val n = kids.item(i) as? Element ?: continue
+                val tag = n.tagName
+                val loc = localName(tag)
+                when {
+                    enclosureUrl.isEmpty() && loc == "enclosure" -> {
+                        enclosureUrl = attr(n, "url")
+                    }
+                    link.isEmpty() && loc == "link" -> {
+                        link = n.textContent.trim()
+                    }
+                    guid.isEmpty() && loc == "guid" -> {
+                        guid = n.textContent.trim()
+                    }
+                    epTitle.isEmpty() && loc == "title" -> {
+                        epTitle = n.textContent.trim()
+                    }
+                    pubDateRaw.isEmpty() && loc == "pubdate" -> {
+                        pubDateRaw = n.textContent.trim()
+                    }
+                    durationRaw.isEmpty() && (tag.equals("itunes:duration", ignoreCase = true) || loc == "duration") -> {
+                        durationRaw = n.textContent.trim()
+                    }
+                    encoded.isEmpty() && (tag.equals("content:encoded", ignoreCase = true) || loc == "encoded") -> {
+                        encoded = n.textContent.trim()
+                    }
+                    tag.equals("itunes:summary", ignoreCase = true) && itunesSummary.isEmpty() -> {
+                        itunesSummary = n.textContent.trim()
+                    }
+                    summary.isEmpty() && loc == "summary" -> {
+                        summary = n.textContent.trim()
+                    }
+                    description.isEmpty() && loc == "description" -> {
+                        description = n.textContent.trim()
+                    }
+                }
+            }
+            val url = enclosureUrl.ifBlank { link }
             if (url.isBlank()) return@mapNotNull null
-            val guid = text(item, "guid").ifBlank { url }
+            val resolvedGuid = guid.ifBlank { url }
             PodcastEpisode(
-                id = guid,
+                id = resolvedGuid,
                 showId = feedUrl,
-                title = text(item, "title").ifBlank { "untitled" },
-                pubDate = parsePubDate(text(item, "pubDate")),
-                durationMs = Podcasts.parseDuration(text(item, "itunes:duration")),
+                title = epTitle.ifBlank { "untitled" },
+                pubDate = parsePubDate(pubDateRaw),
+                durationMs = Podcasts.parseDuration(durationRaw),
                 enclosureUrl = url,
                 description = Podcasts.pickNotes(
-                    encoded = text(item, "content:encoded"),
-                    summary = text(item, "itunes:summary").ifBlank { text(item, "summary") },
-                    description = text(item, "description"),
+                    encoded = encoded,
+                    summary = itunesSummary.ifBlank { summary },
+                    description = description,
                 ),
             )
         }
@@ -65,20 +112,16 @@ object PodcastRss {
     internal fun first(parent: Node?, name: String): Element? {
         if (parent == null) return null
         val kids = parent.childNodes
+        val targetLocal = localName(name)
+        var localFallback: Element? = null
         for (i in 0 until kids.length) {
             val n = kids.item(i)
-            if (n is Element && n.tagName.equals(name, ignoreCase = true)) return n
+            if (n is Element) {
+                if (n.tagName.equals(name, ignoreCase = true)) return n
+                if (localFallback == null && local(n) == targetLocal) localFallback = n
+            }
         }
-        for (i in 0 until kids.length) {
-            val n = kids.item(i)
-            if (n is Element && local(n) == localName(name)) return n
-        }
-        val kidsDeep = if (parent is Element) parent.getElementsByTagName("*") else return null
-        for (i in 0 until kidsDeep.length) {
-            val n = kidsDeep.item(i)
-            if (n is Element && local(n) == localName(name) && n.parentNode == parent) return n
-        }
-        return null
+        return localFallback
     }
 
     internal fun children(parent: Node, name: String): List<Element> {
@@ -110,16 +153,20 @@ object PodcastRss {
         return if (i >= 0) name.substring(i + 1).lowercase() else name.lowercase()
     }
 
+    private val GMT = TimeZone.getTimeZone("GMT")
+    private val PUB_DATE_FORMATS = ThreadLocal.withInitial {
+        arrayOf(
+            SimpleDateFormat("EEE, dd MMM yyyy HH:mm:ss Z", Locale.US),
+            SimpleDateFormat("EEE, dd MMM yyyy HH:mm:ss z", Locale.US),
+            SimpleDateFormat("dd MMM yyyy HH:mm:ss Z", Locale.US),
+        )
+    }
+
     internal fun parsePubDate(raw: String): Long {
         if (raw.isBlank()) return 0L
-        val patterns = listOf(
-            "EEE, dd MMM yyyy HH:mm:ss Z",
-            "EEE, dd MMM yyyy HH:mm:ss z",
-            "dd MMM yyyy HH:mm:ss Z",
-        )
-        for (pattern in patterns) {
-            val fmt = SimpleDateFormat(pattern, Locale.US)
-            fmt.timeZone = TimeZone.getTimeZone("GMT")
+        val formats = PUB_DATE_FORMATS.get()!!
+        for (fmt in formats) {
+            fmt.timeZone = GMT
             runCatching { fmt.parse(raw)?.time }.getOrNull()?.let { return it }
         }
         return 0L

@@ -110,6 +110,7 @@ QString jsonStringField(const QByteArray &raw, const QString &key) {
 
 struct ChatSseParser {
     QByteArray buffer;
+    qsizetype offset = 0;
     QString doneText;
     QString errorText;
     bool sawDone = false;
@@ -166,24 +167,47 @@ struct ChatSseParser {
 
     void feed(const QByteArray &chunk, const std::function<void(const QString &)> &onSearch,
               const std::function<void(const QVariantMap &)> &onHermes = nullptr) {
-        buffer.append(chunk);
-        buffer.replace("\r\n", "\n");
+        if (chunk.isEmpty())
+            return;
+        const qsizetype prevSize = buffer.size();
+        if (chunk.contains('\r')) {
+            QByteArray normalized = chunk;
+            normalized.replace("\r\n", "\n");
+            if (prevSize > offset && buffer.back() == '\r' && !normalized.isEmpty() && normalized.front() == '\n')
+                buffer.chop(1);
+            buffer.append(normalized);
+        } else {
+            if (prevSize > offset && buffer.back() == '\r' && chunk.front() == '\n')
+                buffer.chop(1);
+            buffer.append(chunk);
+        }
         while (true) {
-            const int sep = buffer.indexOf("\n\n");
+            const qsizetype sep = buffer.indexOf("\n\n", offset);
             if (sep < 0)
                 break;
-            const QByteArray frameBytes = buffer.left(sep);
-            buffer.remove(0, sep + 2);
-            processFrame(QString::fromUtf8(frameBytes), onSearch, onHermes);
+            const QString frame = QString::fromUtf8(buffer.constData() + offset, sep - offset);
+            offset = sep + 2;
+            processFrame(frame, onSearch, onHermes);
+        }
+        if (offset >= buffer.size()) {
+            buffer.clear();
+            offset = 0;
+        } else if (offset > 4096 && offset * 2 >= buffer.size()) {
+            buffer.remove(0, offset);
+            offset = 0;
         }
     }
 
     void finish(const std::function<void(const QString &)> &onSearch,
                 const std::function<void(const QVariantMap &)> &onHermes = nullptr) {
-        buffer.replace("\r\n", "\n");
-        if (!buffer.trimmed().isEmpty())
-            processFrame(QString::fromUtf8(buffer), onSearch, onHermes);
+        if (offset < buffer.size()) {
+            QByteArray rem = buffer.mid(offset);
+            rem.replace("\r\n", "\n");
+            if (!rem.trimmed().isEmpty())
+                processFrame(QString::fromUtf8(rem), onSearch, onHermes);
+        }
         buffer.clear();
+        offset = 0;
     }
 };
 
@@ -627,8 +651,18 @@ void Backend::fetchHermesModelsDirect(const QString &webUrl, const QString &apiB
         });
 }
 
+void Backend::flushHermesStreamNotify() {
+    m_hermesStreamTimer.stop();
+    if (!m_hermesStreamPending)
+        return;
+    m_hermesStreamPending = false;
+    emit changed();
+}
+
 void Backend::clearHermesLiveState() {
     stopHermesPendingPoll();
+    m_hermesStreamTimer.stop();
+    m_hermesStreamPending = false;
     m_hermesSessionId.clear();
     m_hermesActiveRoot.clear();
     m_hermesActiveKey.clear();
@@ -697,12 +731,16 @@ void Backend::applyHermesStreamEvent(const QVariantMap &ev) {
     }
     if (type == QLatin1String("token")) {
         m_hermesStreamDraft += ev.value(QStringLiteral("text")).toString();
-        emit changed();
+        m_hermesStreamPending = true;
+        if (!m_hermesStreamTimer.isActive())
+            m_hermesStreamTimer.start();
         return;
     }
     if (type == QLatin1String("delta")) {
         m_hermesStreamDraft = ev.value(QStringLiteral("text")).toString();
-        emit changed();
+        m_hermesStreamPending = true;
+        if (!m_hermesStreamTimer.isActive())
+            m_hermesStreamTimer.start();
         return;
     }
     if (type == QLatin1String("tool")) {
@@ -717,6 +755,8 @@ void Backend::applyHermesStreamEvent(const QVariantMap &ev) {
             {QStringLiteral("duration"), -1.0},
             {QStringLiteral("status"), QStringLiteral("running")},
         });
+        m_hermesStreamTimer.stop();
+        m_hermesStreamPending = false;
         setStatus(tr("Running %1…").arg(safeName));
         emit changed();
         return;
@@ -753,6 +793,8 @@ void Backend::applyHermesStreamEvent(const QVariantMap &ev) {
             m_hermesActivity[idx] = completed;
         else
             m_hermesActivity.append(completed);
+        m_hermesStreamTimer.stop();
+        m_hermesStreamPending = false;
         emit changed();
         return;
     }
@@ -769,7 +811,9 @@ void Backend::applyHermesStreamEvent(const QVariantMap &ev) {
                 {QStringLiteral("text"), text},
             });
         }
-        emit changed();
+        m_hermesStreamPending = true;
+        if (!m_hermesStreamTimer.isActive())
+            m_hermesStreamTimer.start();
         return;
     }
     if (type == QLatin1String("interim")) {
@@ -777,6 +821,8 @@ void Backend::applyHermesStreamEvent(const QVariantMap &ev) {
             {QStringLiteral("kind"), QStringLiteral("interim")},
             {QStringLiteral("text"), ev.value(QStringLiteral("text")).toString()},
         });
+        m_hermesStreamTimer.stop();
+        m_hermesStreamPending = false;
         emit changed();
         return;
     }
@@ -785,6 +831,8 @@ void Backend::applyHermesStreamEvent(const QVariantMap &ev) {
         if (!sid.isEmpty())
             m_hermesSessionId = sid;
         m_hermesPendingApproval = ev.value(QStringLiteral("pending")).toMap();
+        m_hermesStreamTimer.stop();
+        m_hermesStreamPending = false;
         if (!m_hermesPendingApproval.isEmpty())
             setStatus(tr("Approval required"));
         emit changed();
@@ -795,6 +843,8 @@ void Backend::applyHermesStreamEvent(const QVariantMap &ev) {
         if (!sid.isEmpty())
             m_hermesSessionId = sid;
         m_hermesPendingClarify = ev.value(QStringLiteral("pending")).toMap();
+        m_hermesStreamTimer.stop();
+        m_hermesStreamPending = false;
         if (!m_hermesPendingClarify.isEmpty())
             setStatus(tr("Hermes needs clarification"));
         emit changed();

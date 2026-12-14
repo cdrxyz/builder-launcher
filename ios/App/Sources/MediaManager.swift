@@ -107,19 +107,24 @@ final class MediaManager: NSObject, ObservableObject {
     private var artworkImage: UIImage?
     private var loadedArtworkUrl: String = ""
     private var wasPlayingBeforeInterruption: Bool = false
+    private let offlineVideosDir: URL
+    private var downloadedVideoIds: Set<String> = []
 
     weak var apiClient: ApiClient?
-    var onVideoProgress: ((String, Int64, Int64) -> Void)?
-    var onArticleProgress: ((String, Int64, Int64, String) -> Void)?
-    var onPodcastProgress: ((String, Int64, Int64) -> Void)?
+    var onVideoProgress: ((String, Int64, Int64, Bool) -> Void)?
+    var onArticleProgress: ((String, Int64, Int64, String, Bool) -> Void)?
+    var onPodcastProgress: ((String, Int64, Int64, Bool) -> Void)?
     var onRestoreVideoUI: ((String) -> Void)?
 
     override init() {
+        let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+        self.offlineVideosDir = docs.appendingPathComponent("videos", isDirectory: true)
         super.init()
         videoPlayer.automaticallyWaitsToMinimizeStalling = true
         splitAudioPlayer.automaticallyWaitsToMinimizeStalling = true
         audioPlayer.automaticallyWaitsToMinimizeStalling = true
 
+        refreshDownloadedVideoIds()
         setupAudioSessionObservers()
         setupRemoteCommands()
 
@@ -452,16 +457,28 @@ final class MediaManager: NSObject, ObservableObject {
 
     // MARK: - Video Playback
 
+    private func refreshDownloadedVideoIds() {
+        var ids = Set<String>()
+        if let entries = try? FileManager.default.contentsOfDirectory(atPath: offlineVideosDir.path) {
+            for name in entries where name.hasSuffix(".mp4") {
+                let stem = String(name.dropLast(4))
+                let ytId = VideoCore.youtubeId(stem)
+                if !ytId.isEmpty {
+                    ids.insert(ytId)
+                }
+            }
+        }
+        downloadedVideoIds = ids
+    }
+
     func offlineVideoURL(youtubeId: String) -> URL {
-        let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
-        return docs.appendingPathComponent("videos", isDirectory: true)
-            .appendingPathComponent("\(youtubeId).mp4")
+        offlineVideosDir.appendingPathComponent("\(youtubeId).mp4")
     }
 
     func hasOfflineVideo(youtubeId: String) -> Bool {
         let id = VideoCore.youtubeId(youtubeId)
         guard !id.isEmpty else { return false }
-        return FileManager.default.fileExists(atPath: offlineVideoURL(youtubeId: id).path)
+        return downloadedVideoIds.contains(id)
     }
 
     func loadVideo(
@@ -496,7 +513,9 @@ final class MediaManager: NSObject, ObservableObject {
         lastCheckpointMs = 0
 
         let localUrl = offlineVideoURL(youtubeId: youtubeId)
-        if FileManager.default.fileExists(atPath: localUrl.path) {
+        let normalizedYtId = VideoCore.youtubeId(youtubeId)
+        let cachedOffline = !normalizedYtId.isEmpty && downloadedVideoIds.contains(normalizedYtId)
+        if cachedOffline && FileManager.default.fileExists(atPath: localUrl.path) {
             isPlayingOfflineVideo = true
             isLoading = false
             selectedQualityLabel = "Offline"
@@ -515,6 +534,10 @@ final class MediaManager: NSObject, ObservableObject {
             return
         }
 
+        if cachedOffline {
+            downloadedVideoIds.remove(normalizedYtId)
+            offlineDownloadRevision += 1
+        }
         isPlayingOfflineVideo = false
         guard let api = apiClient else {
             isLoading = false
@@ -730,11 +753,16 @@ final class MediaManager: NSObject, ObservableObject {
             ?? (!resolved.videoUrl.isEmpty ? resolved.videoUrl : resolved.audioUrl)
         guard let remoteUrl = URL(string: muxedStr) else { return false }
 
+        let targetYouTubeId = activeYouTubeId
         isDownloadingVideo = true
         defer { isDownloadingVideo = false }
         do {
-            let dest = offlineVideoURL(youtubeId: activeYouTubeId)
+            let dest = offlineVideoURL(youtubeId: targetYouTubeId)
             try await api.downloadFile(from: remoteUrl, to: dest)
+            let normalized = VideoCore.youtubeId(targetYouTubeId)
+            if !normalized.isEmpty {
+                downloadedVideoIds.insert(normalized)
+            }
             offlineDownloadRevision += 1
             return true
         } catch {
@@ -744,10 +772,14 @@ final class MediaManager: NSObject, ObservableObject {
     }
 
     func removeOfflineVideo(youtubeId: String) {
-        let dest = offlineVideoURL(youtubeId: youtubeId)
+        let normalized = VideoCore.youtubeId(youtubeId)
+        let key = normalized.isEmpty ? youtubeId : normalized
+        let dest = offlineVideoURL(youtubeId: key)
         try? FileManager.default.removeItem(atPath: dest.path)
+        downloadedVideoIds.remove(key)
+        downloadedVideoIds.remove(youtubeId)
         offlineDownloadRevision += 1
-        if activeYouTubeId == youtubeId {
+        if activeYouTubeId == key || activeYouTubeId == youtubeId {
             isPlayingOfflineVideo = false
         }
     }
@@ -1114,13 +1146,21 @@ final class MediaManager: NSObject, ObservableObject {
 
         if kind == .article && articlePieceIndex < articleRows.count {
             let pieceStart = articleRows[articlePieceIndex].startMs
-            positionMs = pieceStart + localMs
+            let nextPos = pieceStart + localMs
+            if nextPos != positionMs {
+                positionMs = nextPos
+            }
         } else {
-            positionMs = localMs
+            if localMs != positionMs {
+                positionMs = localMs
+            }
             if let itemDur = currentPlayer.currentItem?.duration {
                 let dSec = CMTimeGetSeconds(itemDur)
                 if dSec.isFinite && dSec > 0 {
-                    durationMs = Int64((dSec * 1000.0).rounded())
+                    let nextDur = Int64((dSec * 1000.0).rounded())
+                    if nextDur != durationMs {
+                        durationMs = nextDur
+                    }
                 }
             }
         }
@@ -1204,15 +1244,15 @@ final class MediaManager: NSObject, ObservableObject {
         switch kind {
         case .video:
             if !activeVideoId.isEmpty {
-                onVideoProgress?(activeVideoId, positionMs, durationMs)
+                onVideoProgress?(activeVideoId, positionMs, durationMs, force)
             }
         case .article:
             if !activeArticleId.isEmpty {
-                onArticleProgress?(activeArticleId, positionMs, durationMs, activeArticleVoice)
+                onArticleProgress?(activeArticleId, positionMs, durationMs, activeArticleVoice, force)
             }
         case .podcast:
             if !activeEpisodeId.isEmpty {
-                onPodcastProgress?(activeEpisodeId, positionMs, durationMs)
+                onPodcastProgress?(activeEpisodeId, positionMs, durationMs, force)
             }
         case .none:
             break

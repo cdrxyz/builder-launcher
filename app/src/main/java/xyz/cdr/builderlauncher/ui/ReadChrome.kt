@@ -44,11 +44,14 @@ import android.net.Uri
 import android.os.SystemClock
 import android.widget.Toast
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.FlowPreview
+import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.launch
 import xyz.cdr.builderlauncher.backup.AccountSync
 import xyz.cdr.builderlauncher.backup.BackupService
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.SpanStyle
@@ -105,7 +108,7 @@ fun ReadListChrome(
         LazyColumn(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             itemsIndexed(articles, key = { _, article -> article.id }) { index, article ->
                 val saved = progress[article.id]?.positionMs ?: 0L
-                val duration = Reads.durationMs(article.text)
+                val duration = remember(article.id, article.text) { Reads.durationMs(article.text) }
                 Row(
                     Modifier
                         .fillMaxWidth()
@@ -183,6 +186,7 @@ fun ReadListChrome(
     }
 }
 
+@OptIn(FlowPreview::class)
 @Composable
 fun ReadPlayerChrome(
     publication: String,
@@ -215,24 +219,29 @@ fun ReadPlayerChrome(
 ) {
     val scroll = rememberScrollState()
     val sample = remember(articleKey) { ReadingSample() }
+    val chunks = remember(articleKey, text) { Reads.chunks(text) }
+    val totalDurationMs = remember(chunks) { chunks.lastOrNull()?.endMs ?: 0L }
     var layout by remember(articleKey) { mutableStateOf<TextLayoutResult?>(null) }
+    val lines = remember(layout) {
+        val result = layout ?: return@remember emptyList<Reads.ReadingLine>()
+        List(result.lineCount) { i ->
+            Reads.ReadingLine(result.getLineTop(i).toInt(), result.getLineStart(i))
+        }
+    }
     var textWindowTop by remember(articleKey) { mutableIntStateOf(0) }
     var textPositioned by remember(articleKey) { mutableStateOf(false) }
     var columnWindowTop by remember(articleKey) { mutableIntStateOf(0) }
     val lifecycleOwner = LocalLifecycleOwner.current
     sample.playing = playing
     fun placeMs(): Long {
-        val result = layout ?: return sample.positionMs
-        val lines = (0 until result.lineCount).map { i ->
-            Reads.ReadingLine(result.getLineTop(i).toInt(), result.getLineStart(i))
-        }
+        if (lines.isEmpty()) return sample.positionMs
         val textTop = textWindowTop - columnWindowTop + scroll.value
-        return Reads.positionMsAtChar(text, Reads.charAtReadingScroll(scroll.value, textTop, lines))
+        return Reads.positionMsAtChar(chunks, Reads.charAtReadingScroll(scroll.value, textTop, lines), totalDurationMs)
     }
-    fun flush(force: Boolean) {
+    fun flush(force: Boolean, precomputedMs: Long? = null) {
         if (!sample.placed || sample.playing || !sample.moved) return
         val now = SystemClock.elapsedRealtime()
-        val next = placeMs()
+        val next = precomputedMs ?: placeMs()
         if (!Reads.shouldSaveReading(sample.lastSavedAt, now, sample.savedMs, next, sample.moved, force)) return
         sample.lastSavedAt = now
         sample.savedMs = next
@@ -240,16 +249,12 @@ fun ReadPlayerChrome(
         onReadingPlace(next)
     }
     LaunchedEffect(articleKey, layout, textWindowTop, columnWindowTop, textPositioned, savedPositionMs) {
-        val result = layout ?: return@LaunchedEffect
-        if (result.lineCount == 0 || !textPositioned) return@LaunchedEffect
+        if (lines.isEmpty() || !textPositioned) return@LaunchedEffect
         val jump = sample.placed && kotlin.math.abs(savedPositionMs - sample.restoredMs) >= Reads.SKIP_MS
         if (sample.placed && !jump) return@LaunchedEffect
         if (sample.moved && !jump) return@LaunchedEffect
-        val lines = (0 until result.lineCount).map { i ->
-            Reads.ReadingLine(result.getLineTop(i).toInt(), result.getLineStart(i))
-        }
         val textTop = textWindowTop - columnWindowTop + scroll.value
-        val char = Reads.charIndexAtPosition(text, savedPositionMs)
+        val char = Reads.charIndexAtPosition(chunks, savedPositionMs)
         val target = Reads.scrollForReadingChar(textTop, lines, char).coerceIn(0, scroll.maxValue.coerceAtLeast(0))
         if (savedPositionMs > 0L && target == 0 && scroll.maxValue == 0) return@LaunchedEffect
         scroll.scrollTo(target)
@@ -261,12 +266,15 @@ fun ReadPlayerChrome(
         if (jump) sample.moved = false
     }
     LaunchedEffect(articleKey, scroll) {
-        snapshotFlow { scroll.value }.collect {
-            if (!sample.placed) return@collect
-            if (Reads.readingMoved(sample.restoreScroll, scroll.value)) sample.moved = true
-            sample.positionMs = placeMs()
-            flush(force = false)
-        }
+        snapshotFlow { scroll.value }
+            .debounce(250L)
+            .collect { value ->
+                if (!sample.placed) return@collect
+                if (Reads.readingMoved(sample.restoreScroll, value)) sample.moved = true
+                val next = placeMs()
+                sample.positionMs = next
+                flush(force = false, precomputedMs = next)
+            }
     }
     DisposableEffect(lifecycleOwner, articleKey) {
         val observer = LifecycleEventObserver { _, event ->
@@ -391,8 +399,12 @@ fun ReadPlayerChrome(
                 )
             }
             Spacer(Modifier.height(12.dp))
+            val highlightColor = Accent
+            val bodyText = remember(text, highlightStart, highlightEnd, highlightColor) {
+                highlighted(text, highlightStart, highlightEnd, highlightColor)
+            }
             BasicText(
-                text = highlighted(text, highlightStart, highlightEnd),
+                text = bodyText,
                 style = MaterialTheme.typography.bodyLarge.copy(color = Paper),
                 onTextLayout = { layout = it },
                 modifier = Modifier.onGloballyPositioned {
@@ -416,14 +428,13 @@ private class ReadingSample {
     var lastSavedAt: Long = 0L
 }
 
-@Composable
-private fun highlighted(text: String, start: Int, end: Int) = buildAnnotatedString {
+private fun highlighted(text: String, start: Int, end: Int, accent: Color) = buildAnnotatedString {
     if (start < 0 || end <= start || end > text.length) {
         append(text)
         return@buildAnnotatedString
     }
     if (start > 0) append(text.substring(0, start))
-    withStyle(SpanStyle(color = Accent)) { append(text.substring(start, end)) }
+    withStyle(SpanStyle(color = accent)) { append(text.substring(start, end)) }
     if (end < text.length) append(text.substring(end))
 }
 

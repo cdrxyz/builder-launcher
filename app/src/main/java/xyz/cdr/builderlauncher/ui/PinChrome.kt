@@ -74,6 +74,7 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.ColorMatrix
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
@@ -224,7 +225,8 @@ import java.util.Locale
 internal fun HomeAppRow(
     app: LaunchableApp,
     icons: Boolean,
-    drawable: Drawable?,
+    drawable: Drawable? = null,
+    bitmap: ImageBitmap? = null,
     onClick: () -> Unit,
     onLongClick: () -> Unit,
 ) {
@@ -237,6 +239,8 @@ internal fun HomeAppRow(
     ) {
         if (icons) {
             AppIcon(
+                packageName = app.packageName,
+                bitmap = bitmap,
                 drawable = drawable,
                 grayscale = true,
                 modifier = Modifier
@@ -325,7 +329,8 @@ internal fun PinnedAppsTextList(
 @Composable
 internal fun PinnedAppsRow(
     apps: List<LaunchableApp>,
-    icon: (LaunchableApp) -> Drawable?,
+    icon: (LaunchableApp) -> Drawable? = { null },
+    iconBitmap: ((LaunchableApp) -> ImageBitmap?)? = null,
     usage: (LaunchableApp) -> PinUsageMark? = { null },
     onLaunch: (LaunchableApp) -> Unit,
     onMove: (Int, Int) -> Unit,
@@ -393,7 +398,9 @@ internal fun PinnedAppsRow(
                     .clickable { onLaunch(app) },
             ) {
                 AppIcon(
-                    drawable = icon(app),
+                    packageName = app.packageName,
+                    bitmap = iconBitmap?.invoke(app),
+                    drawable = if (iconBitmap == null) icon(app) else null,
                     grayscale = true,
                     modifier = Modifier.size(48.dp),
                 )
@@ -441,8 +448,14 @@ internal fun PinUsageCaption(mark: PinUsageMark?) {
 private val GrayscaleFilter = ColorFilter.colorMatrix(ColorMatrix().apply { setToSaturation(0f) })
 
 @Composable
-internal fun AppIcon(drawable: Drawable?, modifier: Modifier = Modifier, grayscale: Boolean = false) {
-    val bmp = remember(drawable) {
+internal fun AppIcon(
+    drawable: Drawable? = null,
+    modifier: Modifier = Modifier,
+    grayscale: Boolean = false,
+    packageName: String? = null,
+    bitmap: ImageBitmap? = null,
+) {
+    val bmp = bitmap ?: remember(packageName ?: drawable) {
         runCatching { drawable?.toBitmap(width = 84, height = 84)?.asImageBitmap() }.getOrNull()
     }
     if (bmp != null) {

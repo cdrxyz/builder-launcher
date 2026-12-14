@@ -243,7 +243,10 @@ enum WeatherCodes {
 
 /// Lightweight RSS 2.0 & Atom podcast feed parser using Foundation's XMLParser.
 final class PodcastRssParser: NSObject, XMLParserDelegate {
+    static let defaultMaxEpisodes = 200
+
     private let feedUrl: String
+    private let maxEpisodes: Int
     private var channelTitle = ""
     private var channelAuthor = ""
     private var channelArtwork = ""
@@ -263,12 +266,13 @@ final class PodcastRssParser: NSObject, XMLParserDelegate {
     private var itemSummary = ""
     private var itemArtwork = ""
 
-    init(feedUrl: String) {
+    init(feedUrl: String, maxEpisodes: Int = PodcastRssParser.defaultMaxEpisodes) {
         self.feedUrl = feedUrl
+        self.maxEpisodes = max(1, maxEpisodes)
     }
 
-    static func parse(_ data: Data, feedUrl: String) -> PodcastParsedFeed {
-        let helper = PodcastRssParser(feedUrl: feedUrl)
+    static func parse(_ data: Data, feedUrl: String, maxEpisodes: Int = defaultMaxEpisodes) -> PodcastParsedFeed {
+        let helper = PodcastRssParser(feedUrl: feedUrl, maxEpisodes: maxEpisodes)
         let parser = XMLParser(data: data)
         parser.delegate = helper
         parser.parse()
@@ -362,6 +366,9 @@ final class PodcastRssParser: NSObject, XMLParserDelegate {
                     summary: cleanSummary,
                     artworkUrl: itemArtwork.isEmpty ? channelArtwork : itemArtwork
                 ))
+                if episodes.count >= maxEpisodes {
+                    parser.abortParsing()
+                }
             }
             insideItem = false
         } else if !insideItem && tag == "image" {

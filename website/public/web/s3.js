@@ -122,11 +122,14 @@ async function proxyPut(creds, body) {
 	return bytes;
 }
 
-function bytesToB64(body) {
-	let bin = '';
+export function bytesToB64(body) {
 	const bytes = body instanceof Uint8Array ? body : new Uint8Array(body);
-	for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
-	return btoa(bin);
+	const CHUNK = 0x8000;
+	const parts = [];
+	for (let i = 0; i < bytes.length; i += CHUNK) {
+		parts.push(String.fromCharCode.apply(null, bytes.subarray(i, i + CHUNK)));
+	}
+	return btoa(parts.join(''));
 }
 
 function proxyMessage(status, bytes, upload) {

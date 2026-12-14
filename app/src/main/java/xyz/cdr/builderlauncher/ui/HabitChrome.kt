@@ -207,9 +207,12 @@ internal fun HabitPreview(
     onToggle: (String, Long) -> Unit,
     onMore: () -> Unit,
 ) {
+    val doneKeys = remember(marks) {
+        marks.asSequence().filter { it.done }.mapTo(HashSet()) { it.id }
+    }
     val rows = Habits.ordered(habits).mapNotNull { habit ->
         Habits.openSlot(habit, now, zone)?.let { slot -> habit to slot }
-    }.sortedBy { Habits.done(marks, it.first.id, it.second) }.take(Habits.PREVIEW)
+    }.sortedBy { Habits.markId(it.first.id, it.second) in doneKeys }.take(Habits.PREVIEW)
     Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
         if (rows.isEmpty()) {
             Text(Habits.EMPTY, color = Dim, style = MaterialTheme.typography.bodyMedium)
@@ -217,7 +220,7 @@ internal fun HabitPreview(
         rows.forEach { (habit, slot) ->
             HabitLine(
                 habit = habit,
-                checked = Habits.done(marks, habit.id, slot),
+                checked = Habits.markId(habit.id, slot) in doneKeys,
                 onToggle = { onToggle(habit.id, slot) },
             )
         }
@@ -248,8 +251,14 @@ internal fun HabitScreen(
     modifier: Modifier = Modifier,
 ) {
     val ordered = remember(habits) { Habits.ordered(habits) }
-    val starts = Habits.recentDayStarts(now, zone = zone)
-    val stats = Habits.graph(ordered, marks, starts, zone)
+    val dayStart = remember(now, zone) { Habits.dayStart(now, zone) }
+    val stats = remember(ordered, marks, dayStart, zone) {
+        val starts = Habits.recentDayStarts(dayStart, zone = zone)
+        Habits.graph(ordered, marks, starts, zone)
+    }
+    val doneKeys = remember(marks) {
+        marks.asSequence().filter { it.done }.mapTo(HashSet()) { it.id }
+    }
     val today = stats.lastOrNull()
     var dragFrom by remember { mutableStateOf<Int?>(null) }
     var dragTo by remember { mutableStateOf<Int?>(null) }
@@ -291,7 +300,7 @@ internal fun HabitScreen(
                         }
                         HabitLine(
                             habit = habit,
-                            checked = slot != null && Habits.done(marks, habit.id, slot),
+                            checked = slot != null && Habits.markId(habit.id, slot) in doneKeys,
                             onToggle = { if (slot != null) onToggle(habit.id, slot) },
                             onDelete = { onDelete(habit.id) },
                             onEdit = { onOpen(habit) },

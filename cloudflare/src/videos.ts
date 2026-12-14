@@ -1,4 +1,18 @@
-import { clientIp, currentUser, rateLimit } from './auth.ts';
+import {
+	checkRateLimitCooldown,
+	clientIp,
+	currentUser,
+	currentUserStmt,
+	evalRateLimitRow,
+	rateLimit,
+	rateLimitStmt,
+	runBatch,
+	sessionToken,
+	type BatchOp,
+	type RateLimitRow,
+	type RateLimitSpec,
+} from './auth.ts';
+import { sha256Hex } from './crypto.ts';
 import { isSafeHttpsUrl, jsonError, readBoundedBytes, readBoundedText, safeFetch } from './safe.ts';
 import {
 	PLAYER_UA,
@@ -62,7 +76,39 @@ type PickedOk = {
 const STREAM_TTL_SEC = 2 * 60 * 60;
 const STREAM_SECRET_KEY = 'stream-auth/secret.txt';
 const MAX_INNERTUBE_JSON_BYTES = 4_000_000;
+const encoder = new TextEncoder();
+const decoder = new TextDecoder();
+const HEX = Array.from({ length: 256 }, (_, i) => i.toString(16).padStart(2, '0'));
 let cachedSecret: string | null = null;
+let cachedHmacSecret = '';
+let cachedHmacKey: Promise<CryptoKey> | null = null;
+
+function videosCache(): Cache | null {
+	try {
+		return typeof caches !== 'undefined' && caches?.default ? caches.default : null;
+	} catch {
+		return null;
+	}
+}
+
+function cachePut(cache: Cache, key: Request, res: Response, ctx?: ExecutionContext): void {
+	const p = cache.put(key, res).catch(() => {});
+	if (ctx && typeof ctx.waitUntil === 'function') ctx.waitUntil(p);
+}
+
+function toHex(buf: ArrayBuffer | Uint8Array): string {
+	const bytes = buf instanceof Uint8Array ? buf : new Uint8Array(buf);
+	let out = '';
+	for (let i = 0; i < bytes.length; i++) out += HEX[bytes[i]];
+	return out;
+}
+
+function hmacKey(secret: string): Promise<CryptoKey> {
+	if (secret === cachedHmacSecret && cachedHmacKey) return cachedHmacKey;
+	cachedHmacSecret = secret;
+	cachedHmacKey = crypto.subtle.importKey('raw', encoder.encode(secret), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
+	return cachedHmacKey;
+}
 
 async function streamSecret(env: VideosEnv): Promise<string> {
 	if (env.STREAM_SECRET) return env.STREAM_SECRET;
@@ -97,14 +143,13 @@ async function streamSecret(env: VideosEnv): Promise<string> {
 function randomHex(bytes: number): string {
 	const buf = new Uint8Array(bytes);
 	crypto.getRandomValues(buf);
-	return [...buf].map((b) => b.toString(16).padStart(2, '0')).join('');
+	return toHex(buf);
 }
 
 async function signStream(secret: string, uid: string, kind: string, id: string, src: string, exp: number): Promise<string> {
-	const enc = new TextEncoder();
-	const key = await crypto.subtle.importKey('raw', enc.encode(secret), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
-	const mac = await crypto.subtle.sign('HMAC', key, enc.encode(`${uid}\n${kind}\n${id}\n${src}\n${exp}`));
-	return [...new Uint8Array(mac)].map((b) => b.toString(16).padStart(2, '0')).join('');
+	const key = await hmacKey(secret);
+	const mac = await crypto.subtle.sign('HMAC', key, encoder.encode(`${uid}\n${kind}\n${id}\n${src}\n${exp}`));
+	return toHex(mac);
 }
 
 function timingSafeEqualHex(a: string, b: string): boolean {
@@ -114,32 +159,39 @@ function timingSafeEqualHex(a: string, b: string): boolean {
 	return diff === 0;
 }
 
-async function signedPageStreamUrl(env: VideosEnv, uid: string, kind: string, id: string, upstream: string): Promise<string> {
-	const base = pageStreamUrl(kind, id, upstream);
-	if (!upstream) return base;
-	const exp = Math.floor(Date.now() / 1000) + STREAM_TTL_SEC;
-	const secret = await streamSecret(env);
-	const sig = await signStream(secret, uid, kind, id, upstream, exp);
-	return `${base}&uid=${encodeURIComponent(uid)}&exp=${exp}&sig=${sig}`;
-}
-
-async function formatStreamUrl(env: VideosEnv, uid: string, kind: string, id: string, upstream: string): Promise<string> {
-	if (!upstream) return '';
-	if (streamHostAllowed(upstream)) return signedPageStreamUrl(env, uid, kind, id, upstream);
-	return isSafeHttpsUrl(upstream) ? upstream : '';
-}
-
 async function signPickedStreams(env: VideosEnv, uid: string, id: string, picked: PickedOk): Promise<PickedOk> {
-	const audioUrl = await formatStreamUrl(env, uid, 'audio', id, picked.audioUrl);
-	const videoUrl = await formatStreamUrl(env, uid, 'video', id, picked.videoUrl);
+	const exp = Math.floor(Date.now() / 1000) + STREAM_TTL_SEC;
+	const secretPromise = streamSecret(env);
+	const uidEncoded = encodeURIComponent(uid);
+	const urlCache = new Map<string, Promise<string>>();
+	const format = (kind: string, upstream: string): Promise<string> => {
+		if (!upstream) return Promise.resolve('');
+		const cacheKey = `${kind}\n${upstream}`;
+		let hit = urlCache.get(cacheKey);
+		if (!hit) {
+			if (streamHostAllowed(upstream)) {
+				const base = pageStreamUrl(kind, id, upstream);
+				hit = secretPromise
+					.then((secret) => signStream(secret, uid, kind, id, upstream, exp))
+					.then((sig) => `${base}&uid=${uidEncoded}&exp=${exp}&sig=${sig}`);
+			} else {
+				hit = Promise.resolve(isSafeHttpsUrl(upstream) ? upstream : '');
+			}
+			urlCache.set(cacheKey, hit);
+		}
+		return hit;
+	};
 	const rawQualities = Array.isArray(picked.qualities) ? picked.qualities : [];
-	const signedQualities = await Promise.all(
-		rawQualities.map(async (q) => ({
-			...q,
-			videoUrl: await formatStreamUrl(env, uid, 'video', id, q.videoUrl),
-			audioUrl: await formatStreamUrl(env, uid, 'audio', id, q.audioUrl),
-		})),
-	);
+	const [audioUrl, videoUrl, signedQualities] = await Promise.all([
+		format('audio', picked.audioUrl),
+		format('video', picked.videoUrl),
+		Promise.all(
+			rawQualities.map(async (q) => {
+				const [qv, qa] = await Promise.all([format('video', q.videoUrl), format('audio', q.audioUrl)]);
+				return { ...q, videoUrl: qv, audioUrl: qa };
+			}),
+		),
+	]);
 	return {
 		...picked,
 		audioUrl,
@@ -172,15 +224,20 @@ async function gateVideosUser(
 	return { userId: user.id };
 }
 
-export async function handleVideos(request: Request, url: URL, env: VideosEnv = {}): Promise<Response | null> {
+export async function handleVideos(
+	request: Request,
+	url: URL,
+	env: VideosEnv = {},
+	ctx?: ExecutionContext,
+): Promise<Response | null> {
 	if (url.pathname === '/api/videos/stream' && (request.method === 'GET' || request.method === 'HEAD')) {
 		return streamVideo(request, url, env);
 	}
-	if (url.pathname === '/api/videos/resolve' && request.method === 'GET') return resolveVideo(request, url, env);
-	if (url.pathname === '/api/videos/search' && request.method === 'GET') return searchVideos(request, url, env);
-	if (url.pathname === '/api/videos/captions' && request.method === 'GET') return fetchCaptions(request, url, env);
-	if (url.pathname === '/api/videos/sponsorblock' && request.method === 'GET') return fetchSponsorBlock(request, url, env);
-	if (url.pathname === '/api/videos/channel' && request.method === 'GET') return fetchChannel(request, url, env);
+	if (url.pathname === '/api/videos/resolve' && request.method === 'GET') return resolveVideo(request, url, env, ctx);
+	if (url.pathname === '/api/videos/search' && request.method === 'GET') return searchVideos(request, url, env, ctx);
+	if (url.pathname === '/api/videos/captions' && request.method === 'GET') return fetchCaptions(request, url, env, ctx);
+	if (url.pathname === '/api/videos/sponsorblock' && request.method === 'GET') return fetchSponsorBlock(request, url, env, ctx);
+	if (url.pathname === '/api/videos/channel' && request.method === 'GET') return fetchChannel(request, url, env, ctx);
 	return null;
 }
 
@@ -230,7 +287,7 @@ function safeStreamContentType(upstreamType: string | null, src: string, kind: s
 	return kind === 'audio' ? 'audio/mp4' : 'video/mp4';
 }
 
-async function resolveVideo(request: Request, url: URL, env: VideosEnv): Promise<Response> {
+async function resolveVideo(request: Request, url: URL, env: VideosEnv, ctx?: ExecutionContext): Promise<Response> {
 	const gated = await gateVideosUser(request, env);
 	if ('error' in gated) return gated.error;
 	const uid = gated.userId;
@@ -242,6 +299,44 @@ async function resolveVideo(request: Request, url: URL, env: VideosEnv): Promise
 		resolverBase = safeResolverBase(rawResolver);
 		if (!resolverBase) return jsonError('Resolver URL must be https on a public host', 400);
 	}
+	const cache = videosCache();
+	const cacheKey = cache
+		? new Request(
+				`https://cache.builder.internal/videos-resolve/${encodeURIComponent(id)}?r=${encodeURIComponent(resolverBase)}`,
+				{ method: 'GET' },
+			)
+		: null;
+	if (cache && cacheKey) {
+		const hit = await cache.match(cacheKey);
+		if (hit) {
+			try {
+				const cachedPicked = (await hit.json()) as PickedOk;
+				if (cachedPicked && cachedPicked.ok) {
+					return Response.json(await signPickedStreams(env, uid, id, cachedPicked), {
+						headers: { 'cache-control': 'no-store' },
+					});
+				}
+			} catch {
+				// Fall through to live resolve.
+			}
+		}
+	}
+	const cacheAndSign = async (picked: PickedOk): Promise<Response> => {
+		if (cache && cacheKey) {
+			cachePut(
+				cache,
+				cacheKey,
+				new Response(JSON.stringify(picked), {
+					status: 200,
+					headers: { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'public, max-age=300' },
+				}),
+				ctx,
+			);
+		}
+		return Response.json(await signPickedStreams(env, uid, id, picked), {
+			headers: { 'cache-control': 'no-store' },
+		});
+	};
 	let last = 'Could not play that video.';
 	for (const call of playerAttempts(id)) {
 		let player: unknown;
@@ -274,9 +369,7 @@ async function resolveVideo(request: Request, url: URL, env: VideosEnv): Promise
 			last = 'Stream blocked by YouTube.';
 			continue;
 		}
-		return Response.json(await signPickedStreams(env, uid, id, picked as PickedOk), {
-			headers: { 'cache-control': 'no-store' },
-		});
+		return cacheAndSign(picked as PickedOk);
 	}
 	if (resolverBase) {
 		try {
@@ -295,9 +388,7 @@ async function resolveVideo(request: Request, url: URL, env: VideosEnv): Promise
 					const data = JSON.parse(raw);
 					const picked = parsePipedStreams(id, data);
 					if (picked.ok) {
-						return Response.json(await signPickedStreams(env, uid, id, picked as PickedOk), {
-							headers: { 'cache-control': 'no-store' },
-						});
+						return cacheAndSign(picked as PickedOk);
 					}
 					if (picked.reason) last = publicVideoError(picked.reason);
 				}
@@ -311,7 +402,7 @@ async function resolveVideo(request: Request, url: URL, env: VideosEnv): Promise
 	return jsonError(last, last === 'Could not reach YouTube.' ? 502 : 422);
 }
 
-async function searchVideos(request: Request, url: URL, env: VideosEnv): Promise<Response> {
+async function searchVideos(request: Request, url: URL, env: VideosEnv, ctx?: ExecutionContext): Promise<Response> {
 	const gated = await gateVideosUser(request, env);
 	if ('error' in gated) return gated.error;
 	const q = (url.searchParams.get('q') || '').trim().slice(0, 120);
@@ -322,6 +413,39 @@ async function searchVideos(request: Request, url: URL, env: VideosEnv): Promise
 		resolverBase = safeResolverBase(rawResolver);
 		if (!resolverBase) return jsonError('Resolver URL must be https on a public host', 400);
 	}
+	const cache = videosCache();
+	const cacheKey = cache
+		? new Request(
+				`https://cache.builder.internal/videos-search/${encodeURIComponent(q.toLowerCase())}?r=${encodeURIComponent(resolverBase)}`,
+				{ method: 'GET' },
+			)
+		: null;
+	if (cache && cacheKey) {
+		const hit = await cache.match(cacheKey);
+		if (hit) {
+			const headers = new Headers(hit.headers);
+			headers.set('cache-control', 'no-store');
+			return new Response(hit.body, { status: 200, headers });
+		}
+	}
+	const respondAndCache = (results: unknown[]): Response => {
+		const body = JSON.stringify({ results });
+		if (cache && cacheKey) {
+			cachePut(
+				cache,
+				cacheKey,
+				new Response(body, {
+					status: 200,
+					headers: { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'public, max-age=300' },
+				}),
+				ctx,
+			);
+		}
+		return new Response(body, {
+			status: 200,
+			headers: { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' },
+		});
+	};
 	let innerTubeOk = false;
 	try {
 		const call = searchRequest(q);
@@ -338,7 +462,7 @@ async function searchVideos(request: Request, url: URL, env: VideosEnv): Promise
 				const results = parseSearchResults(data);
 				innerTubeOk = true;
 				if (results.length > 0 || !resolverBase) {
-					return Response.json({ results }, { headers: { 'cache-control': 'no-store' } });
+					return respondAndCache(results);
 				}
 			}
 		} else {
@@ -363,7 +487,7 @@ async function searchVideos(request: Request, url: URL, env: VideosEnv): Promise
 				if (raw) {
 					const data = JSON.parse(raw);
 					const results = parsePipedSearch(data);
-					return Response.json({ results }, { headers: { 'cache-control': 'no-store' } });
+					return respondAndCache(results);
 				}
 			} else {
 				try { await res.body?.cancel(); } catch { /* ignore */ }
@@ -372,7 +496,7 @@ async function searchVideos(request: Request, url: URL, env: VideosEnv): Promise
 			// Fall through.
 		}
 	}
-	if (innerTubeOk) return Response.json({ results: [] }, { headers: { 'cache-control': 'no-store' } });
+	if (innerTubeOk) return respondAndCache([]);
 	return jsonError('Could not search videos.', 502);
 }
 
@@ -389,12 +513,36 @@ async function streamAuthorized(request: Request, url: URL, env: VideosEnv): Pro
 	}
 	const expected = await signStream(await streamSecret(env), uid, kind, id, src, exp);
 	if (!timingSafeEqualHex(sig, expected)) return jsonError('Not signed in', 401);
-	const user = await currentUser(request, { DB: env.DB });
-	if (user && user.id !== uid) return jsonError('Not signed in', 401);
-	const limited =
-		(await rateLimit(env.DB, `videos-stream:${uid}`, 300, 60 * 60)) ||
-		(await rateLimit(env.DB, `videos-stream-ip:${clientIp(request) || 'anon'}`, 300, 60 * 60));
-	return limited;
+
+	const token = sessionToken(request);
+	const uidSpec: RateLimitSpec = { key: `videos-stream:${uid}`, max: 300, windowSec: 60 * 60 };
+	const ipSpec: RateLimitSpec = { key: `videos-stream-ip:${clientIp(request) || 'anon'}`, max: 300, windowSec: 60 * 60 };
+	const now = Date.now();
+	if (!token) {
+		const c1 = checkRateLimitCooldown(env.DB, uidSpec, now);
+		if (c1) return c1;
+		const c2 = checkRateLimitCooldown(env.DB, ipSpec, now);
+		if (c2) return c2;
+	}
+	const ops: BatchOp[] = [];
+	const hasSession = Boolean(token);
+	if (hasSession) {
+		const hash = await sha256Hex(token);
+		ops.push({ stmt: currentUserStmt(env.DB, hash), kind: 'first' });
+	}
+	ops.push({ stmt: rateLimitStmt(env.DB, uidSpec), kind: 'first' });
+	ops.push({ stmt: rateLimitStmt(env.DB, ipSpec), kind: 'first' });
+	const results = await runBatch(env.DB, ops);
+	let offset = 0;
+	if (hasSession) {
+		const user = results[0]?.first as { id: string; email: string } | null;
+		if (user && user.id !== uid) return jsonError('Not signed in', 401);
+		offset = 1;
+	}
+	return (
+		evalRateLimitRow(env.DB, uidSpec, results[offset]?.first as RateLimitRow | null, now) ||
+		evalRateLimitRow(env.DB, ipSpec, results[offset + 1]?.first as RateLimitRow | null, now)
+	);
 }
 
 async function streamVideo(request: Request, url: URL, env: VideosEnv): Promise<Response> {
@@ -468,7 +616,7 @@ const MAX_CAPTION_BYTES = 2_000_000;
 const MAX_CHANNEL_HTML_BYTES = 2_500_000;
 const MAX_CHANNEL_FEED_BYTES = 2_000_000;
 
-async function fetchCaptions(request: Request, url: URL, env: VideosEnv): Promise<Response> {
+async function fetchCaptions(request: Request, url: URL, env: VideosEnv, ctx?: ExecutionContext): Promise<Response> {
 	const gated = await gateVideosUser(request, env, 'videos-aux', 240);
 	if ('error' in gated) return gated.error;
 	const rawUrl = (url.searchParams.get('url') || '').trim();
@@ -485,6 +633,19 @@ async function fetchCaptions(request: Request, url: URL, env: VideosEnv): Promis
 		return isSafeHttpsUrl(candidate);
 	};
 	if (!validateCaptionUrl(rawUrl)) return jsonError('Caption URL host refused.', 403);
+	const cache = videosCache();
+	const cacheKey = cache
+		? new Request(`https://cache.builder.internal/videos-captions/${encodeURIComponent(rawUrl)}`, { method: 'GET' })
+		: null;
+	if (cache && cacheKey) {
+		const hit = await cache.match(cacheKey);
+		if (hit) {
+			return new Response(hit.body, {
+				status: 200,
+				headers: { 'content-type': 'text/vtt; charset=utf-8', 'cache-control': 'private, max-age=3600' },
+			});
+		}
+	}
 	try {
 		const { response: res } = await safeFetch(
 			rawUrl,
@@ -504,8 +665,19 @@ async function fetchCaptions(request: Request, url: URL, env: VideosEnv): Promis
 		}
 		const buf = await readBoundedBytes(res, MAX_CAPTION_BYTES);
 		if (!buf) return jsonError('Captions too large.', 413);
-		const raw = new TextDecoder().decode(buf);
+		const raw = decoder.decode(buf);
 		const vtt = timedTextToVtt(raw);
+		if (cache && cacheKey) {
+			cachePut(
+				cache,
+				cacheKey,
+				new Response(vtt, {
+					status: 200,
+					headers: { 'content-type': 'text/vtt; charset=utf-8', 'cache-control': 'public, max-age=3600' },
+				}),
+				ctx,
+			);
+		}
 		return new Response(vtt, {
 			status: 200,
 			headers: {
@@ -518,11 +690,24 @@ async function fetchCaptions(request: Request, url: URL, env: VideosEnv): Promis
 	}
 }
 
-async function fetchSponsorBlock(request: Request, url: URL, env: VideosEnv): Promise<Response> {
+async function fetchSponsorBlock(request: Request, url: URL, env: VideosEnv, ctx?: ExecutionContext): Promise<Response> {
 	const gated = await gateVideosUser(request, env, 'videos-aux', 240);
 	if ('error' in gated) return gated.error;
 	const id = youtubeId(url.searchParams.get('id') || url.searchParams.get('url') || '');
 	if (!id) return jsonError('Valid YouTube video id is required', 400);
+	const cache = videosCache();
+	const cacheKey = cache
+		? new Request(`https://cache.builder.internal/videos-sb/${encodeURIComponent(id)}`, { method: 'GET' })
+		: null;
+	if (cache && cacheKey) {
+		const hit = await cache.match(cacheKey);
+		if (hit) {
+			return new Response(hit.body, {
+				status: 200,
+				headers: { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'private, max-age=300' },
+			});
+		}
+	}
 	const categories = '%5B%22sponsor%22%2C%22selfpromo%22%2C%22interaction%22%2C%22intro%22%2C%22outro%22%5D';
 	const target = `https://sponsor.ajay.app/api/skipSegments?videoID=${encodeURIComponent(id)}&categories=${categories}`;
 	try {
@@ -530,13 +715,26 @@ async function fetchSponsorBlock(request: Request, url: URL, env: VideosEnv): Pr
 			headers: { accept: 'application/json' },
 			signal: AbortSignal.timeout(4_000),
 		});
+		const segments = res.ok ? parseSponsorBlockSegments((await readBoundedText(res, 1_000_000)) || '') : [];
 		if (!res.ok) {
 			try { await res.body?.cancel(); } catch { /* ignore */ }
-			return Response.json({ ok: true, segments: [] }, { headers: { 'cache-control': 'private, max-age=300' } });
 		}
-		const text = (await readBoundedText(res, 1_000_000)) || '';
-		const segments = parseSponsorBlockSegments(text);
-		return Response.json({ ok: true, segments }, { headers: { 'cache-control': 'private, max-age=300' } });
+		const body = JSON.stringify({ ok: true, segments });
+		if (cache && cacheKey) {
+			cachePut(
+				cache,
+				cacheKey,
+				new Response(body, {
+					status: 200,
+					headers: { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'public, max-age=300' },
+				}),
+				ctx,
+			);
+		}
+		return new Response(body, {
+			status: 200,
+			headers: { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'private, max-age=300' },
+		});
 	} catch {
 		return Response.json({ ok: true, segments: [] }, { headers: { 'cache-control': 'private, max-age=60' } });
 	}
@@ -564,7 +762,10 @@ function extractChannelIdFromHtml(html: string): string {
 	return '';
 }
 
-async function resolveChannelIdFromUrl(rawUrl: string): Promise<{ channelId?: string; error?: string; status?: number }> {
+async function resolveChannelIdFromUrl(
+	rawUrl: string,
+	ctx?: ExecutionContext,
+): Promise<{ channelId?: string; error?: string; status?: number }> {
 	const text = rawUrl.trim();
 	if (CHANNEL_ID_RE.test(text)) return { channelId: text };
 	const withScheme = text.includes('://') ? text : `https://${text}`;
@@ -600,6 +801,17 @@ async function resolveChannelIdFromUrl(rawUrl: string): Promise<{ channelId?: st
 	if (!isAllowedYouTubeChannelHost(pageUrl)) {
 		return { error: 'Channel URL must be on youtube.com.', status: 400 };
 	}
+	const cache = videosCache();
+	const cacheKey = cache
+		? new Request(`https://cache.builder.internal/videos-chan-id/${encodeURIComponent(pageUrl)}`, { method: 'GET' })
+		: null;
+	if (cache && cacheKey) {
+		const hit = await cache.match(cacheKey);
+		if (hit) {
+			const cachedId = (await hit.text()).trim();
+			if (CHANNEL_ID_RE.test(cachedId)) return { channelId: cachedId };
+		}
+	}
 	try {
 		const { response: res } = await safeFetch(
 			pageUrl,
@@ -620,16 +832,27 @@ async function resolveChannelIdFromUrl(rawUrl: string): Promise<{ channelId?: st
 		}
 		const buf = await readBoundedBytes(res, MAX_CHANNEL_HTML_BYTES);
 		if (!buf) return { error: 'Channel page too large.', status: 413 };
-		const html = new TextDecoder().decode(buf);
+		const html = decoder.decode(buf);
 		const found = extractChannelIdFromHtml(html);
 		if (!found) return { error: 'Could not find channel ID.', status: 404 };
+		if (cache && cacheKey) {
+			cachePut(
+				cache,
+				cacheKey,
+				new Response(found, {
+					status: 200,
+					headers: { 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'public, max-age=86400' },
+				}),
+				ctx,
+			);
+		}
 		return { channelId: found };
 	} catch {
 		return { error: 'Could not reach YouTube.', status: 502 };
 	}
 }
 
-async function fetchChannel(request: Request, url: URL, env: VideosEnv): Promise<Response> {
+async function fetchChannel(request: Request, url: URL, env: VideosEnv, ctx?: ExecutionContext): Promise<Response> {
 	const gated = await gateVideosUser(request, env, 'videos-aux', 240);
 	if ('error' in gated) return gated.error;
 	const rawId = (url.searchParams.get('id') || '').trim();
@@ -639,11 +862,25 @@ async function fetchChannel(request: Request, url: URL, env: VideosEnv): Promise
 		if (!CHANNEL_ID_RE.test(rawId)) return jsonError('Invalid channel id.', 400);
 		channelId = rawId;
 	} else if (rawUrl) {
-		const resolved = await resolveChannelIdFromUrl(rawUrl);
+		const resolved = await resolveChannelIdFromUrl(rawUrl, ctx);
 		if (!resolved.channelId) return jsonError(resolved.error || 'Could not resolve channel.', resolved.status || 400);
 		channelId = resolved.channelId;
 	} else {
 		return jsonError('Channel id or url is required.', 400);
+	}
+
+	const cache = videosCache();
+	const cacheKey = cache
+		? new Request(`https://cache.builder.internal/videos-chan-feed/${encodeURIComponent(channelId)}`, { method: 'GET' })
+		: null;
+	if (cache && cacheKey) {
+		const hit = await cache.match(cacheKey);
+		if (hit) {
+			return new Response(hit.body, {
+				status: 200,
+				headers: { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'private, max-age=300' },
+			});
+		}
 	}
 
 	const feedUrl = channelFeedUrl(channelId);
@@ -661,18 +898,30 @@ async function fetchChannel(request: Request, url: URL, env: VideosEnv): Promise
 		}
 		const buf = await readBoundedBytes(res, MAX_CHANNEL_FEED_BYTES);
 		if (!buf) return jsonError('Channel feed too large.', 413);
-		const xml = new TextDecoder().decode(buf);
+		const xml = decoder.decode(buf);
 		const parsed = parseYouTubeChannelFeed(xml);
-		return Response.json(
-			{
-				ok: true,
-				channelId: parsed.channelId || channelId,
-				title: parsed.title,
-				feedUrl: parsed.feedUrl || feedUrl,
-				videos: parsed.videos,
-			},
-			{ headers: { 'cache-control': 'private, max-age=300' } },
-		);
+		const body = JSON.stringify({
+			ok: true,
+			channelId: parsed.channelId || channelId,
+			title: parsed.title,
+			feedUrl: parsed.feedUrl || feedUrl,
+			videos: parsed.videos,
+		});
+		if (cache && cacheKey) {
+			cachePut(
+				cache,
+				cacheKey,
+				new Response(body, {
+					status: 200,
+					headers: { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'public, max-age=300' },
+				}),
+				ctx,
+			);
+		}
+		return new Response(body, {
+			status: 200,
+			headers: { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'private, max-age=300' },
+		});
 	} catch {
 		return jsonError('Could not reach YouTube.', 502);
 	}

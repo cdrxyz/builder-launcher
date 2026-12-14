@@ -12,27 +12,24 @@ import java.util.Locale
 object ArticleExtract {
     data class Article(val title: String, val publication: String, val text: String, val paywalled: Boolean = false)
 
-    private val META = Regex("""<meta\b[^>]*>""", RegexOption.IGNORE_CASE)
-    private val DROP = Regex(
-        """<(script|style|nav|header|footer|aside|form|noscript|svg|iframe|button)\b[^>]*>[\s\S]*?</\1>""",
-        RegexOption.IGNORE_CASE,
-    )
-    private val BR = Regex("""<br\s*/?>""", RegexOption.IGNORE_CASE)
-    private val BLOCK = Regex("""</(p|div|h[1-6]|li|blockquote|tr|section|article|figcaption)>""", RegexOption.IGNORE_CASE)
-    private val TAGS = Regex("""<[^>]+>""")
+    private val WS = Regex("""\s+""")
+    private val ATTR_PROPERTY = Regex("""\bproperty\s*=\s*(?:"([^"]*)"|'([^']*)')""", RegexOption.IGNORE_CASE)
+    private val ATTR_NAME = Regex("""\bname\s*=\s*(?:"([^"]*)"|'([^']*)')""", RegexOption.IGNORE_CASE)
+    private val ATTR_CONTENT = Regex("""\bcontent\s*=\s*(?:"([^"]*)"|'([^']*)')""", RegexOption.IGNORE_CASE)
 
     fun extract(html: String, pageUrl: String): Article? {
-        val title = meta(html, "og:title")
-            ?: meta(html, "twitter:title")
+        val metas = collectMetas(html)
+        val title = metas["og:title"]
+            ?: metas["twitter:title"]
             ?: elementText(html, "title")
             ?: ""
-        val publication = meta(html, "og:site_name")
-            ?: meta(html, "application-name")
-            ?: meta(html, "publisher")
+        val publication = metas["og:site_name"]
+            ?: metas["application-name"]
+            ?: metas["publisher"]
             ?: Reads.publicationFromUrl(pageUrl)
         val substack = substackPost(html)
         if (substack != null) {
-            val bodyText = plain(substack.bodyHtml).take(Reads.MAX_TEXT)
+            val bodyText = plain(substack.bodyHtml, Reads.MAX_TEXT)
             if (bodyText.length >= 40) {
                 return Article(
                     title = substack.title.ifBlank { title.ifBlank { bodyText.lineSequence().first() } }.trim().take(180),
@@ -46,12 +43,12 @@ object ArticleExtract {
             ?: elementInner(html, "main")
             ?: elementInner(html, "body")
             ?: html
-        var text = plain(region).take(Reads.MAX_TEXT)
+        var text = plain(region, Reads.MAX_TEXT)
         var ldHeadline = ""
         var ldPublisher = ""
         val ld = jsonLdArticle(html)
         if (ld != null) {
-            val ldText = plain(ld.body).take(Reads.MAX_TEXT)
+            val ldText = plain(ld.body, Reads.MAX_TEXT)
             if (ldText.length > text.length) {
                 text = ldText
                 ldHeadline = ld.headline
@@ -77,6 +74,7 @@ object ArticleExtract {
     private val LD_TYPE = Regex("Article|BlogPosting")
 
     fun jsonLdArticle(html: String): JsonLdArticle? {
+        if (indexOfAsciiIgnoreCase(html, "ld+json", 0) < 0) return null
         var best: JsonLdArticle? = null
         fun visit(node: JsonElement) {
             when (node) {
@@ -133,9 +131,10 @@ object ArticleExtract {
 
     data class SubstackPost(val title: String, val publication: String, val bodyHtml: String, val paywalled: Boolean)
 
-    private fun clean(raw: String): String = decode(raw).replace(Regex("""\s+"""), " ").trim()
+    private fun clean(raw: String): String = WS.replace(decode(raw), " ").trim()
 
     fun substackPost(html: String): SubstackPost? {
+        if (indexOfAsciiIgnoreCase(html, "preloads-json", 0) < 0) return null
         val match = SUBSTACK_PRELOADS.find(html) ?: return null
         val data = runCatching { Json.parseToJsonElement(match.groupValues[1]).jsonObject }.getOrNull() ?: return null
         val post = data["post"]?.jsonObject ?: return null
@@ -230,60 +229,317 @@ object ArticleExtract {
     fun stripArchiveChrome(html: String): String =
         WAYBACK_IPP.replace(WAYBACK_TOOLBAR.replace(html, " "), " ")
 
-    private fun meta(html: String, key: String): String? {
-        for (match in META.findAll(html)) {
-            val tag = match.value
-            val name = attr(tag, "property") ?: attr(tag, "name") ?: continue
-            if (!name.equals(key, ignoreCase = true)) continue
-            val content = attr(tag, "content")?.let(::decode)?.trim().orEmpty()
-            if (content.isNotEmpty()) return content
+    private fun indexOfAsciiIgnoreCase(haystack: String, lowerNeedle: String, fromIndex: Int): Int {
+        val hLen = haystack.length
+        val nLen = lowerNeedle.length
+        if (nLen == 0) return fromIndex
+        val limit = hLen - nLen
+        if (fromIndex > limit) return -1
+        val firstLower = lowerNeedle[0]
+        val firstUpper = if (firstLower in 'a'..'z') (firstLower.code - 32).toChar() else firstLower
+        var i = fromIndex
+        while (i <= limit) {
+            val ch = haystack[i]
+            if (ch == firstLower || ch == firstUpper) {
+                var matched = true
+                for (j in 1 until nLen) {
+                    val hc = haystack[i + j]
+                    val nc = lowerNeedle[j]
+                    if (hc != nc && (hc !in 'A'..'Z' || (hc.code + 32).toChar() != nc)) {
+                        matched = false
+                        break
+                    }
+                }
+                if (matched) return i
+            }
+            i++
         }
-        return null
+        return -1
+    }
+
+    private fun collectMetas(html: String): Map<String, String> {
+        val out = HashMap<String, String>(8)
+        val len = html.length
+        var search = 0
+        while (search < len) {
+            val start = indexOfAsciiIgnoreCase(html, "<meta", search)
+            if (start < 0) break
+            val after = start + 5
+            if (after < len) {
+                val boundary = html[after]
+                if (boundary.isLetterOrDigit() || boundary == '_' || boundary == '-') {
+                    search = after
+                    continue
+                }
+            }
+            val gt = html.indexOf('>', after)
+            if (gt < 0) break
+            val tag = html.substring(start, gt + 1)
+            val name = attr(tag, ATTR_PROPERTY) ?: attr(tag, ATTR_NAME)
+            if (name != null) {
+                val key = name.lowercase(Locale.ROOT)
+                if (key !in out) {
+                    val content = attr(tag, ATTR_CONTENT)?.let(::decode)?.trim().orEmpty()
+                    if (content.isNotEmpty()) out[key] = content
+                }
+            }
+            search = gt + 1
+        }
+        return out
     }
 
     private fun elementText(html: String, tag: String): String? =
         elementInner(html, tag)?.let(::plain)?.ifBlank { null }
 
     private fun elementInner(html: String, tag: String): String? {
-        val re = Regex("""<$tag\b[^>]*>([\s\S]*?)</$tag>""", RegexOption.IGNORE_CASE)
-        return re.find(html)?.groupValues?.get(1)
+        val lowerTag = tag.lowercase(Locale.ROOT)
+        val openNeedle = "<$lowerTag"
+        val closeNeedle = "</$lowerTag>"
+        val len = html.length
+        var search = 0
+        while (search < len) {
+            val start = indexOfAsciiIgnoreCase(html, openNeedle, search)
+            if (start < 0) return null
+            val afterName = start + openNeedle.length
+            if (afterName < len) {
+                val boundary = html[afterName]
+                if (boundary.isLetterOrDigit() || boundary == '_' || boundary == '-') {
+                    search = afterName
+                    continue
+                }
+            }
+            val gt = html.indexOf('>', afterName)
+            if (gt < 0) return null
+            val close = indexOfAsciiIgnoreCase(html, closeNeedle, gt + 1)
+            if (close < 0) return null
+            return html.substring(gt + 1, close)
+        }
+        return null
     }
 
-    private fun attr(tag: String, name: String): String? {
-        val re = Regex("""\b${Regex.escape(name)}\s*=\s*(?:"([^"]*)"|'([^']*)')""", RegexOption.IGNORE_CASE)
-        val match = re.find(tag) ?: return null
+    private fun attr(tag: String, pattern: Regex): String? {
+        val match = pattern.find(tag) ?: return null
         return match.groupValues[1].ifEmpty { match.groupValues[2] }
     }
 
-    private fun plain(html: String): String {
-        var body = DROP.replace(html, " ")
-        body = BR.replace(body, "\n")
-        body = BLOCK.replace(body, "\n")
-        body = TAGS.replace(body, " ")
-        return decode(body)
-            .lines()
-            .map { it.replace(Regex("""\s+"""), " ").trim() }
-            .filter { it.isNotEmpty() }
-            .joinToString("\n")
+    private fun plain(html: String, maxChars: Int = Int.MAX_VALUE): String {
+        val len = html.length
+        val out = StringBuilder(minOf(len, minOf(maxChars, 65_536)))
+        var lineStarted = false
+        var pendingSpace = false
+        var hasLine = false
+        var i = 0
+        while (i < len && out.length < maxChars) {
+            val c = html[i]
+            if (c == '<') {
+                val gt = html.indexOf('>', i + 1)
+                if (gt > i) {
+                    var p = i + 1
+                    val closing = p < gt && html[p] == '/'
+                    if (closing) p++
+                    val nameStart = p
+                    while (p < gt && html[p].isLetterOrDigit()) p++
+                    val nameLen = p - nameStart
+                    if (!closing) {
+                        val dropTag = matchDropTag(html, nameStart, nameLen)
+                        if (dropTag != null) {
+                            val closeEnd = indexOfAsciiIgnoreCase(html, "</$dropTag>", gt + 1)
+                            if (closeEnd >= 0) {
+                                if (lineStarted) pendingSpace = true
+                                i = closeEnd + dropTag.length + 3
+                                continue
+                            }
+                        }
+                        if (nameLen == 2 && html.regionMatches(nameStart, "br", 0, 2, ignoreCase = true)) {
+                            lineStarted = false
+                            pendingSpace = false
+                        } else if (lineStarted) {
+                            pendingSpace = true
+                        }
+                    } else if (isBlockEndTag(html, nameStart, nameLen)) {
+                        lineStarted = false
+                        pendingSpace = false
+                    } else if (lineStarted) {
+                        pendingSpace = true
+                    }
+                    i = gt + 1
+                    continue
+                }
+            }
+            if (c == '&') {
+                val semi = findEntityEnd(html, i, len)
+                if (semi > i) {
+                    val codePoint = decodeEntityCodePoint(html, i + 1, semi)
+                    if (codePoint > 0) {
+                        if (codePoint == ' '.code || codePoint == '\t'.code) {
+                            if (lineStarted) pendingSpace = true
+                        } else if (codePoint == '\n'.code || codePoint == '\r'.code) {
+                            lineStarted = false
+                            pendingSpace = false
+                        } else {
+                            if (!lineStarted) {
+                                if (hasLine) {
+                                    if (out.length >= maxChars) break
+                                    out.append('\n')
+                                }
+                                hasLine = true
+                                lineStarted = true
+                            } else if (pendingSpace) {
+                                if (out.length >= maxChars) break
+                                out.append(' ')
+                            }
+                            pendingSpace = false
+                            if (out.length >= maxChars) break
+                            if (codePoint <= 0xFFFF) {
+                                out.append(codePoint.toChar())
+                            } else {
+                                val pair = Character.toChars(codePoint)
+                                for (dc in pair) {
+                                    if (out.length < maxChars) out.append(dc)
+                                }
+                            }
+                        }
+                        i = semi + 1
+                        continue
+                    }
+                }
+            }
+            if (c == '\n' || c == '\r') {
+                if (c == '\r' && i + 1 < len && html[i + 1] == '\n') i++
+                lineStarted = false
+                pendingSpace = false
+            } else if (c == ' ' || c == '\t' || (c > '\u007F' && c.isWhitespace()) || c < ' ') {
+                if (lineStarted) pendingSpace = true
+            } else {
+                if (!lineStarted) {
+                    if (hasLine) {
+                        if (out.length >= maxChars) break
+                        out.append('\n')
+                    }
+                    hasLine = true
+                    lineStarted = true
+                } else if (pendingSpace) {
+                    if (out.length >= maxChars) break
+                    out.append(' ')
+                }
+                pendingSpace = false
+                if (out.length >= maxChars) break
+                out.append(c)
+            }
+            i++
+        }
+        return out.toString()
+    }
+
+    private fun matchDropTag(s: String, start: Int, len: Int): String? = when (len) {
+        3 -> when {
+            s.regionMatches(start, "nav", 0, 3, ignoreCase = true) -> "nav"
+            s.regionMatches(start, "svg", 0, 3, ignoreCase = true) -> "svg"
+            else -> null
+        }
+        4 -> if (s.regionMatches(start, "form", 0, 4, ignoreCase = true)) "form" else null
+        5 -> when {
+            s.regionMatches(start, "style", 0, 5, ignoreCase = true) -> "style"
+            s.regionMatches(start, "aside", 0, 5, ignoreCase = true) -> "aside"
+            else -> null
+        }
+        6 -> when {
+            s.regionMatches(start, "script", 0, 6, ignoreCase = true) -> "script"
+            s.regionMatches(start, "header", 0, 6, ignoreCase = true) -> "header"
+            s.regionMatches(start, "footer", 0, 6, ignoreCase = true) -> "footer"
+            s.regionMatches(start, "iframe", 0, 6, ignoreCase = true) -> "iframe"
+            s.regionMatches(start, "button", 0, 6, ignoreCase = true) -> "button"
+            else -> null
+        }
+        8 -> if (s.regionMatches(start, "noscript", 0, 8, ignoreCase = true)) "noscript" else null
+        else -> null
+    }
+
+    private fun isBlockEndTag(s: String, start: Int, len: Int): Boolean = when (len) {
+        1 -> s[start] == 'p' || s[start] == 'P'
+        2 -> s.regionMatches(start, "li", 0, 2, ignoreCase = true) ||
+            s.regionMatches(start, "tr", 0, 2, ignoreCase = true) ||
+            ((s[start] == 'h' || s[start] == 'H') && s[start + 1] in '1'..'6')
+        3 -> s.regionMatches(start, "div", 0, 3, ignoreCase = true)
+        7 -> s.regionMatches(start, "section", 0, 7, ignoreCase = true) ||
+            s.regionMatches(start, "article", 0, 7, ignoreCase = true)
+        10 -> s.regionMatches(start, "blockquote", 0, 10, ignoreCase = true) ||
+            s.regionMatches(start, "figcaption", 0, 10, ignoreCase = true)
+        else -> false
+    }
+
+    private fun findEntityEnd(s: String, ampIdx: Int, len: Int): Int {
+        val max = minOf(len, ampIdx + 12)
+        var j = ampIdx + 1
+        while (j < max) {
+            val ch = s[j]
+            if (ch == ';') return j
+            if (ch == '&' || ch == '<' || ch.isWhitespace()) return -1
+            j++
+        }
+        return -1
+    }
+
+    private fun decodeEntityCodePoint(s: String, start: Int, end: Int): Int {
+        val n = end - start
+        if (n <= 0) return -1
+        if (s[start] == '#') {
+            if (n < 2) return -1
+            val code = if (s[start + 1] == 'x' || s[start + 1] == 'X') {
+                parseIntRange(s, start + 2, end, 16)
+            } else {
+                parseIntRange(s, start + 1, end, 10)
+            }
+            return if (code != null && code in 1..0x10FFFF) code else -1
+        }
+        return when {
+            n == 4 && s.regionMatches(start, "nbsp", 0, 4) -> ' '.code
+            n == 3 && s.regionMatches(start, "amp", 0, 3) -> '&'.code
+            n == 2 && s.regionMatches(start, "lt", 0, 2) -> '<'.code
+            n == 2 && s.regionMatches(start, "gt", 0, 2) -> '>'.code
+            n == 4 && s.regionMatches(start, "quot", 0, 4) -> '"'.code
+            n == 4 && s.regionMatches(start, "apos", 0, 4) -> '\''.code
+            else -> -1
+        }
+    }
+
+    private fun parseIntRange(s: String, start: Int, end: Int, radix: Int): Int? {
+        if (start >= end) return null
+        var acc = 0
+        var i = start
+        while (i < end) {
+            val d = Character.digit(s[i], radix)
+            if (d < 0) return null
+            acc = acc * radix + d
+            if (acc > 0x10FFFF) return null
+            i++
+        }
+        return acc
     }
 
     internal fun decode(raw: String): String {
-        val named = raw
-            .replace("&nbsp;", " ")
-            .replace("&amp;", "&")
-            .replace("&lt;", "<")
-            .replace("&gt;", ">")
-            .replace("&quot;", "\"")
-            .replace("&#39;", "'")
-            .replace("&apos;", "'")
-        return Regex("""&#(x?[0-9a-fA-F]+);""").replace(named) { match ->
-            val token = match.groupValues[1]
-            val code = if (token.startsWith("x", ignoreCase = true)) {
-                token.drop(1).toIntOrNull(16)
-            } else {
-                token.toIntOrNull()
+        val firstAmp = raw.indexOf('&')
+        if (firstAmp < 0) return raw
+        val len = raw.length
+        val out = StringBuilder(len)
+        out.append(raw, 0, firstAmp)
+        var i = firstAmp
+        while (i < len) {
+            val c = raw[i]
+            if (c == '&') {
+                val semi = findEntityEnd(raw, i, len)
+                if (semi > i) {
+                    val cp = decodeEntityCodePoint(raw, i + 1, semi)
+                    if (cp > 0) {
+                        if (cp <= 0xFFFF) out.append(cp.toChar()) else out.append(Character.toChars(cp))
+                        i = semi + 1
+                        continue
+                    }
+                }
             }
-            if (code == null || code !in 1..0x10FFFF) match.value else String(Character.toChars(code))
+            out.append(c)
+            i++
         }
+        return out.toString()
     }
 }

@@ -274,25 +274,24 @@ internal fun ClockHeader(
             }
         }
     }
-    val clockText = SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date(now.value))
+    val locale = Locale.getDefault()
+    val timeFmt = remember(locale) { SimpleDateFormat("HH:mm", locale) }
+    val dateFmt = remember(locale) { SimpleDateFormat("EEE d MMM", locale) }
+    val cal = remember { Calendar.getInstance() }
+    val clockText = timeFmt.format(Date(now.value))
     val time = Clock.homeClockLabel(runningTimers, alarms, now.value, clockText)
     val snoozeCountdown = !Clock.anyTimerRunning(runningTimers) && Clock.activeSnooze(alarms, now.value) != null
-    val date = SimpleDateFormat("EEE d MMM", Locale.getDefault()).format(Date(now.value))
-    val cal = Calendar.getInstance().apply { timeInMillis = now.value }
+    val date = dateFmt.format(Date(now.value))
+    cal.timeInMillis = now.value
     val eventLine = event?.let { UpcomingEvents.line(it, now.value) }
     var pausedForMs by remember { mutableStateOf<Long?>(null) }
     LaunchedEffect(playing, episodeLoaded) {
         if (playing && episodeLoaded) {
             pausedForMs = null
         } else if (episodeLoaded) {
-            val start = System.currentTimeMillis()
             pausedForMs = 0L
-            while (true) {
-                delay(200)
-                val elapsed = System.currentTimeMillis() - start
-                pausedForMs = elapsed
-                if (elapsed >= Podcasts.HOME_MARK_IDLE_MS) break
-            }
+            delay(Podcasts.HOME_MARK_IDLE_MS)
+            pausedForMs = Podcasts.HOME_MARK_IDLE_MS
         } else {
             pausedForMs = null
         }

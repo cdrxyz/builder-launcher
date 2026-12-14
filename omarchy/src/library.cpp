@@ -616,33 +616,33 @@ QJsonObject stampUndo(const QJsonObject &current, QJsonObject restored, qint64 n
 }
 
 QJsonObject toggleTask(QJsonObject doc, const QString &id, qint64 now) {
-    QJsonArray items;
-    for (const auto &value : itemsOf(doc)) {
-        auto item = value.toObject();
-        if (itemId(item) != id) {
-            items.append(item);
+    QJsonArray items = doc.take(QStringLiteral("items")).toArray();
+    for (int i = 0; i < items.size(); ++i) {
+        auto item = items.at(i).toObject();
+        if (itemId(item) != id)
             continue;
-        }
         const bool markingDone = item.value(QStringLiteral("completedAt")).isNull() ||
                                  item.value(QStringLiteral("completedAt")).isUndefined();
         item.insert(QStringLiteral("completedAt"), markingDone ? QJsonValue(double(now)) : QJsonValue(QJsonValue::Null));
         item.insert(QStringLiteral("updatedAt"), double(now));
-        items.append(item);
+        items.replace(i, item);
+        break;
     }
-    return replaceItems(doc, items, now);
+    return replaceItems(std::move(doc), items, now);
 }
 
 QJsonObject updateItemText(QJsonObject doc, const QString &id, const QString &text, qint64 now) {
-    QJsonArray items;
-    for (const auto &value : itemsOf(doc)) {
-        auto item = value.toObject();
-        if (itemId(item) == id) {
-            item.insert(QStringLiteral("text"), text);
-            item.insert(QStringLiteral("updatedAt"), double(now));
-        }
-        items.append(item);
+    QJsonArray items = doc.take(QStringLiteral("items")).toArray();
+    for (int i = 0; i < items.size(); ++i) {
+        auto item = items.at(i).toObject();
+        if (itemId(item) != id)
+            continue;
+        item.insert(QStringLiteral("text"), text);
+        item.insert(QStringLiteral("updatedAt"), double(now));
+        items.replace(i, item);
+        break;
     }
-    return replaceItems(doc, items, now);
+    return replaceItems(std::move(doc), items, now);
 }
 
 QJsonObject deleteItem(QJsonObject doc, const QString &id, qint64 now) {
@@ -751,8 +751,17 @@ QJsonObject addTicker(QJsonObject doc, const QString &symbol, const QString &nam
 }
 
 QString noteTitle(const QString &text) {
-    const QString line = text.split('\n').value(0).trimmed().remove(QRegularExpression(QStringLiteral("^#+\\s*")));
-    return line.isEmpty() ? QCoreApplication::translate("Backend", "untitled") : line;
+    const qsizetype nl = text.indexOf(QLatin1Char('\n'));
+    QStringView line = (nl < 0 ? QStringView(text) : QStringView(text).left(nl)).trimmed();
+    if (!line.isEmpty() && line.at(0) == QLatin1Char('#')) {
+        qsizetype i = 0;
+        while (i < line.size() && line.at(i) == QLatin1Char('#'))
+            ++i;
+        while (i < line.size() && line.at(i).isSpace())
+            ++i;
+        line = line.mid(i);
+    }
+    return line.isEmpty() ? QCoreApplication::translate("Backend", "untitled") : line.toString();
 }
 
 void prepareNoteDocument(QTextDocument &document, const QString &markdown) {
@@ -797,29 +806,68 @@ QJsonObject addNote(QJsonObject doc, const QString &title, qint64 now) {
 }
 
 QVector<QJsonObject> openTodos(const QJsonObject &doc) {
-    QVector<QJsonObject> open;
-    for (const auto &value : itemsOf(doc)) {
+    struct Ranked {
+        double rank = 0;
+        QJsonObject item;
+    };
+    const auto arr = itemsOf(doc);
+    QVector<Ranked> ranked;
+    ranked.reserve(arr.size());
+    for (const auto &value : arr) {
         const auto item = value.toObject();
         if (isTodo(item) && !isDone(item))
-            open.append(item);
+            ranked.append(Ranked{rankOf(item), item});
     }
-    std::stable_sort(open.begin(), open.end(), [](const QJsonObject &a, const QJsonObject &b) {
-        return rankOf(a) > rankOf(b);
+    std::stable_sort(ranked.begin(), ranked.end(), [](const Ranked &a, const Ranked &b) {
+        return a.rank > b.rank;
     });
+    QVector<QJsonObject> open;
+    open.reserve(ranked.size());
+    for (auto &entry : ranked)
+        open.append(std::move(entry.item));
     return open;
 }
 
 QVector<QJsonObject> doneTodos(const QJsonObject &doc) {
-    QVector<QJsonObject> done;
-    for (const auto &value : itemsOf(doc)) {
+    struct Ranked {
+        double completedAt = 0;
+        QJsonObject item;
+    };
+    const auto arr = itemsOf(doc);
+    QVector<Ranked> ranked;
+    ranked.reserve(arr.size());
+    for (const auto &value : arr) {
         const auto item = value.toObject();
         if (isTodo(item) && isDone(item))
-            done.append(item);
+            ranked.append(Ranked{docNum(item, "completedAt"), item});
     }
-    std::stable_sort(done.begin(), done.end(), [](const QJsonObject &a, const QJsonObject &b) {
-        return docNum(a, "completedAt") > docNum(b, "completedAt");
+    std::stable_sort(ranked.begin(), ranked.end(), [](const Ranked &a, const Ranked &b) {
+        return a.completedAt > b.completedAt;
     });
+    QVector<QJsonObject> done;
+    done.reserve(ranked.size());
+    for (auto &entry : ranked)
+        done.append(std::move(entry.item));
     return done;
+}
+
+int countOpenTodos(const QJsonObject &doc) {
+    int count = 0;
+    for (const auto &value : itemsOf(doc)) {
+        const auto item = value.toObject();
+        if (isTodo(item) && !isDone(item))
+            ++count;
+    }
+    return count;
+}
+
+int countNotes(const QJsonObject &doc) {
+    int count = 0;
+    for (const auto &value : itemsOf(doc)) {
+        if (isNote(value.toObject()))
+            ++count;
+    }
+    return count;
 }
 
 TaskSettleMap beginTaskSettle(TaskSettleMap settling, const QString &id, int index, qint64 now) {
@@ -860,6 +908,8 @@ TaskSettleMap advanceTaskSettle(TaskSettleMap settling, qint64 now) {
 
 QVector<QJsonObject> displayOpenTodos(const QJsonObject &doc, const TaskSettleMap &settling) {
     auto open = openTodos(doc);
+    if (settling.isEmpty())
+        return open;
     struct Held {
         int index = 0;
         QJsonObject item;
@@ -878,8 +928,12 @@ QVector<QJsonObject> displayOpenTodos(const QJsonObject &doc, const TaskSettleMa
 }
 
 QVector<QJsonObject> displayDoneTodos(const QJsonObject &doc, const TaskSettleMap &settling) {
+    auto done = doneTodos(doc);
+    if (settling.isEmpty())
+        return done;
     QVector<QJsonObject> shown;
-    for (const auto &item : doneTodos(doc)) {
+    shown.reserve(done.size());
+    for (const auto &item : done) {
         if (!settling.contains(item.value(QStringLiteral("id")).toString()))
             shown.append(item);
     }
@@ -887,15 +941,25 @@ QVector<QJsonObject> displayDoneTodos(const QJsonObject &doc, const TaskSettleMa
 }
 
 QVector<QJsonObject> notesOf(const QJsonObject &doc) {
-    QVector<QJsonObject> notes;
-    for (const auto &value : itemsOf(doc)) {
+    struct Ranked {
+        double rank = 0;
+        QJsonObject item;
+    };
+    const auto arr = itemsOf(doc);
+    QVector<Ranked> ranked;
+    ranked.reserve(arr.size());
+    for (const auto &value : arr) {
         const auto item = value.toObject();
         if (isNote(item))
-            notes.append(item);
+            ranked.append(Ranked{noteRank(item), item});
     }
-    std::stable_sort(notes.begin(), notes.end(), [](const QJsonObject &a, const QJsonObject &b) {
-        return noteRank(a) > noteRank(b);
+    std::stable_sort(ranked.begin(), ranked.end(), [](const Ranked &a, const Ranked &b) {
+        return a.rank > b.rank;
     });
+    QVector<QJsonObject> notes;
+    notes.reserve(ranked.size());
+    for (auto &entry : ranked)
+        notes.append(std::move(entry.item));
     return notes;
 }
 
@@ -1875,11 +1939,30 @@ QStringList feedsToRefresh(const QJsonObject &doc, qint64 now, const QString &op
 
 qint64 speechDurationMs(const QString &text) {
     int words = 0;
-    static const QRegularExpression splitter(QStringLiteral("\\s+"));
-    static const QRegularExpression letter(QStringLiteral("[0-9A-Za-z]"));
-    for (const auto &word : text.split(splitter, Qt::SkipEmptyParts))
-        if (word.contains(letter))
-            ++words;
+    bool inWord = false;
+    bool hasAlnum = false;
+    const QChar *data = text.constData();
+    const qsizetype n = text.size();
+    for (qsizetype i = 0; i < n; ++i) {
+        const ushort u = data[i].unicode();
+        const bool isSpace = (u <= 0x20) ? (u == ' ' || (u >= '\t' && u <= '\r')) : data[i].isSpace();
+        if (isSpace) {
+            if (inWord) {
+                if (hasAlnum)
+                    ++words;
+                inWord = false;
+                hasAlnum = false;
+            }
+        } else {
+            inWord = true;
+            if (!hasAlnum &&
+                ((u >= '0' && u <= '9') || (u >= 'A' && u <= 'Z') || (u >= 'a' && u <= 'z'))) {
+                hasAlnum = true;
+            }
+        }
+    }
+    if (inWord && hasAlnum)
+        ++words;
     if (words <= 0)
         return 0;
     return words * 60000LL / 160;
@@ -1965,28 +2048,59 @@ double articleReadingFraction(const QJsonObject &doc, const QString &articleId) 
 QJsonObject saveArticleProgress(QJsonObject doc, const QString &articleId, qint64 positionMs, qint64 now) {
     if (articleId.isEmpty())
         return doc;
-    auto reads = doc.value(QStringLiteral("reads")).toObject();
-    QJsonArray kept;
-    for (const auto &value : reads.value(QStringLiteral("progress")).toArray()) {
-        const auto row = value.toObject();
-        if (row.value(QStringLiteral("articleId")).toString() != articleId)
-            kept.append(value);
-    }
+    auto reads = doc.take(QStringLiteral("reads")).toObject();
+    auto progress = reads.take(QStringLiteral("progress")).toArray();
     QJsonObject next;
     next.insert(QStringLiteral("articleId"), articleId);
     next.insert(QStringLiteral("positionMs"), double(qMax<qint64>(0, positionMs)));
     next.insert(QStringLiteral("updatedAt"), double(now));
-    kept.append(next);
-    reads.insert(QStringLiteral("progress"), kept);
+    int foundIdx = -1;
+    for (int i = progress.size() - 1; i >= 0; --i) {
+        if (progress.at(i).toObject().value(QStringLiteral("articleId")).toString() == articleId) {
+            if (foundIdx < 0)
+                foundIdx = i;
+            else
+                progress.removeAt(i);
+        }
+    }
+    if (foundIdx >= 0)
+        progress.replace(foundIdx, next);
+    else
+        progress.append(next);
+    reads.insert(QStringLiteral("progress"), progress);
     doc.insert(QStringLiteral("reads"), reads);
-    return touchExported(doc, now);
+    return touchExported(std::move(doc), now);
 }
 
+namespace {
+
+inline bool isYoutubeVideoId(QStringView s) {
+    if (s.size() != 11)
+        return false;
+    for (int i = 0; i < 11; ++i) {
+        const ushort u = s.at(i).unicode();
+        if (!((u >= '0' && u <= '9') || (u >= 'A' && u <= 'Z') || (u >= 'a' && u <= 'z') || u == '_' || u == '-'))
+            return false;
+    }
+    return true;
+}
+
+} // namespace
+
 QString youtubeIdOf(const QString &raw) {
-    const QString text = raw.trimmed();
-    static const QRegularExpression id(QStringLiteral("^[A-Za-z0-9_-]{11}$"));
-    if (id.match(text).hasMatch())
-        return text;
+    const QStringView trimmed = QStringView(raw).trimmed();
+    if (isYoutubeVideoId(trimmed))
+        return trimmed.toString();
+    static constexpr QLatin1String kWatchPrefix("https://www.youtube.com/watch?v=");
+    if (trimmed.startsWith(kWatchPrefix) && trimmed.size() >= kWatchPrefix.size() + 11) {
+        const QStringView cand = trimmed.mid(kWatchPrefix.size(), 11);
+        const bool boundary = (trimmed.size() == kWatchPrefix.size() + 11) ||
+                              trimmed.at(kWatchPrefix.size() + 11) == QLatin1Char('&') ||
+                              trimmed.at(kWatchPrefix.size() + 11) == QLatin1Char('#');
+        if (boundary && isYoutubeVideoId(cand))
+            return cand.toString();
+    }
+    const QString text = trimmed.toString();
     QUrl url(text.contains(QLatin1String("://")) ? text : QStringLiteral("https://") + text);
     if (!url.isValid())
         return {};
@@ -1995,18 +2109,18 @@ QString youtubeIdOf(const QString &raw) {
         host = host.mid(4);
     if (host == QLatin1String("youtu.be")) {
         const QString part = url.path().split('/', Qt::SkipEmptyParts).value(0);
-        return id.match(part).hasMatch() ? part : QString();
+        return isYoutubeVideoId(part) ? part : QString();
     }
     if (host != QLatin1String("youtube.com") && host != QLatin1String("m.youtube.com") &&
         host != QLatin1String("music.youtube.com"))
         return {};
     const QString fromQuery = url.query(QUrl::FullyDecoded).contains(QLatin1String("v=")) ? QUrlQuery(url).queryItemValue(QStringLiteral("v")) : QString();
-    if (id.match(fromQuery).hasMatch())
+    if (isYoutubeVideoId(fromQuery))
         return fromQuery;
     const auto parts = url.path().split('/', Qt::SkipEmptyParts);
     const QStringList markers = {QStringLiteral("shorts"), QStringLiteral("embed"), QStringLiteral("live"), QStringLiteral("v")};
     for (int index = 0; index < parts.size(); ++index) {
-        if (markers.contains(parts.at(index)) && index + 1 < parts.size() && id.match(parts.at(index + 1)).hasMatch())
+        if (markers.contains(parts.at(index)) && index + 1 < parts.size() && isYoutubeVideoId(parts.at(index + 1)))
             return parts.at(index + 1);
     }
     return {};
@@ -2217,9 +2331,23 @@ QString quoteTone(double percent) {
 }
 
 QString deskDataDir() {
-    const QString dir = QStandardPaths::writableLocation(QStandardPaths::AppDataLocation);
-    QDir().mkpath(dir);
-    return dir;
+    static QByteArray cachedXdg;
+    static QByteArray cachedHome;
+    static bool cachedTestMode = false;
+    static QString cachedDir;
+    static bool initialized = false;
+    const QByteArray xdg = qgetenv("XDG_DATA_HOME");
+    const QByteArray home = qgetenv("HOME");
+    const bool testMode = QStandardPaths::isTestModeEnabled();
+    if (!initialized || xdg != cachedXdg || home != cachedHome || testMode != cachedTestMode) {
+        cachedXdg = xdg;
+        cachedHome = home;
+        cachedTestMode = testMode;
+        cachedDir = QStandardPaths::writableLocation(QStandardPaths::AppDataLocation);
+        QDir().mkpath(cachedDir);
+        initialized = true;
+    }
+    return cachedDir;
 }
 
 QString barSocketPath() {
@@ -2413,15 +2541,20 @@ qint64 savedResumeMs(const QJsonObject &doc, const QString &episodeId) {
 
 QJsonObject saveEpisodeProgress(QJsonObject doc, const QString &episodeId, qint64 positionMs, qint64 durationMs, qint64 now,
                                 bool ended) {
-    auto pods = doc.value(QStringLiteral("podcasts")).toObject();
-    QJsonArray kept;
+    auto pods = doc.take(QStringLiteral("podcasts")).toObject();
+    auto progress = pods.take(QStringLiteral("progress")).toArray();
     QJsonObject prev;
-    for (const auto &value : pods.value(QStringLiteral("progress")).toArray()) {
-        const auto row = value.toObject();
-        if (row.value(QStringLiteral("episodeId")).toString() == episodeId)
-            prev = row;
-        else
-            kept.append(value);
+    int foundIdx = -1;
+    for (int i = progress.size() - 1; i >= 0; --i) {
+        const auto row = progress.at(i).toObject();
+        if (row.value(QStringLiteral("episodeId")).toString() == episodeId) {
+            if (foundIdx < 0) {
+                foundIdx = i;
+                prev = row;
+            } else {
+                progress.removeAt(i);
+            }
+        }
     }
     const qint64 dur = durationMs > 0 ? durationMs : qint64(prev.value(QStringLiteral("durationMs")).toDouble());
     const qint64 pos = qMax<qint64>(0, positionMs);
@@ -2434,10 +2567,13 @@ QJsonObject saveEpisodeProgress(QJsonObject doc, const QString &episodeId, qint6
     next.insert(QStringLiteral("skipped"), false);
     if (prev.contains(QStringLiteral("savedAt")) && prev.value(QStringLiteral("savedAt")).toDouble() > 0)
         next.insert(QStringLiteral("savedAt"), prev.value(QStringLiteral("savedAt")));
-    kept.append(next);
-    pods.insert(QStringLiteral("progress"), kept);
+    if (foundIdx >= 0)
+        progress.replace(foundIdx, next);
+    else
+        progress.append(next);
+    pods.insert(QStringLiteral("progress"), progress);
     doc.insert(QStringLiteral("podcasts"), pods);
-    return touchExported(doc, now);
+    return touchExported(std::move(doc), now);
 }
 
 qint64 videoResumeMs(const QJsonObject &doc, const QString &videoId) {
@@ -2460,15 +2596,20 @@ qint64 videoResumeMs(const QJsonObject &doc, const QString &videoId) {
 QJsonObject saveVideoProgress(QJsonObject doc, const QString &videoId, qint64 positionMs, qint64 durationMs, qint64 now) {
     if (videoId.isEmpty())
         return doc;
-    auto videos = doc.value(QStringLiteral("videos")).toObject();
-    QJsonArray kept;
+    auto videos = doc.take(QStringLiteral("videos")).toObject();
+    auto progress = videos.take(QStringLiteral("progress")).toArray();
     QJsonObject prev;
-    for (const auto &value : videos.value(QStringLiteral("progress")).toArray()) {
-        const auto row = value.toObject();
-        if (row.value(QStringLiteral("videoId")).toString() == videoId)
-            prev = row;
-        else
-            kept.append(value);
+    int foundIdx = -1;
+    for (int i = progress.size() - 1; i >= 0; --i) {
+        const auto row = progress.at(i).toObject();
+        if (row.value(QStringLiteral("videoId")).toString() == videoId) {
+            if (foundIdx < 0) {
+                foundIdx = i;
+                prev = row;
+            } else {
+                progress.removeAt(i);
+            }
+        }
     }
     const qint64 dur = durationMs > 0 ? durationMs : qint64(prev.value(QStringLiteral("durationMs")).toDouble());
     const qint64 pos = qMax<qint64>(0, positionMs);
@@ -2477,10 +2618,13 @@ QJsonObject saveVideoProgress(QJsonObject doc, const QString &videoId, qint64 po
     next.insert(QStringLiteral("positionMs"), double(pos));
     next.insert(QStringLiteral("durationMs"), double(qMax<qint64>(0, dur)));
     next.insert(QStringLiteral("lastPlayedAt"), double(now));
-    kept.append(next);
-    videos.insert(QStringLiteral("progress"), kept);
+    if (foundIdx >= 0)
+        progress.replace(foundIdx, next);
+    else
+        progress.append(next);
+    videos.insert(QStringLiteral("progress"), progress);
     doc.insert(QStringLiteral("videos"), videos);
-    return touchExported(doc, now);
+    return touchExported(std::move(doc), now);
 }
 
 QString videoChannelFeedUrl(const QString &channelId) {
@@ -2725,10 +2869,9 @@ QVector<int> intervalMinutes(const QJsonObject &habit) {
     return minutes;
 }
 
-QVector<qint64> slotsOnDay(const QJsonObject &habit, qint64 start) {
+QVector<qint64> slotsOnDayRange(const QJsonObject &habit, qint64 start, qint64 end) {
     if (habit.value(QStringLiteral("enabled")).isBool() && !habit.value(QStringLiteral("enabled")).toBool())
         return {};
-    const qint64 end = plusDaysMs(start, 1);
     const qint64 created = static_cast<qint64>(habit.value(QStringLiteral("createdAt")).toDouble());
     if (created >= end)
         return {};
@@ -2744,12 +2887,17 @@ QVector<qint64> slotsOnDay(const QJsonObject &habit, qint64 start) {
     }
     // Named daySlots because Qt turns the word slots into a macro.
     QVector<qint64> daySlots;
+    daySlots.reserve(minutes.size());
     for (int minute : minutes) {
         const qint64 slot = start + static_cast<qint64>(minute) * 60'000;
         if (slot >= created && slot < end)
             daySlots.append(slot);
     }
     return daySlots;
+}
+
+QVector<qint64> slotsOnDay(const QJsonObject &habit, qint64 start) {
+    return slotsOnDayRange(habit, start, plusDaysMs(start, 1));
 }
 
 } // namespace
@@ -2852,6 +3000,25 @@ qint64 openHabitSlot(const QJsonObject &habit, qint64 now) {
             current = slot;
     }
     return current != 0 ? current : daySlots.first();
+}
+
+QString habitMarkKey(const QString &habitId, qint64 slot) {
+    return habitId + QLatin1Char(':') + QString::number(slot);
+}
+
+QSet<QString> doneHabitMarkKeys(const QJsonObject &doc) {
+    QSet<QString> done;
+    const auto marks = doc.value(QStringLiteral("habitMarks")).toArray();
+    done.reserve(marks.size());
+    for (const auto &value : marks) {
+        const auto mark = value.toObject();
+        if (!mark.value(QStringLiteral("done")).toBool())
+            continue;
+        const QString hid = mark.value(QStringLiteral("habitId")).toString();
+        const qint64 slot = static_cast<qint64>(mark.value(QStringLiteral("slotAt")).toDouble());
+        done.insert(habitMarkKey(hid, slot));
+    }
+    return done;
 }
 
 bool habitDone(const QJsonObject &doc, const QString &habitId, qint64 slot) {
@@ -2975,15 +3142,17 @@ QJsonObject deleteHabit(QJsonObject doc, const QString &id, qint64 now) {
     return touchExported(doc, now);
 }
 
-QString habitDayLabel(const QJsonObject &doc, qint64 now) {
+QString habitDayLabel(const QJsonObject &doc, qint64 now, const QSet<QString> &doneMarks) {
     const qint64 start = dayStartMs(now);
+    const qint64 end = plusDaysMs(start, 1);
     int due = 0;
     int completed = 0;
     for (const auto &value : doc.value(QStringLiteral("habits")).toArray()) {
         const auto habit = value.toObject();
-        for (qint64 slot : slotsOnDay(habit, start)) {
+        const QString id = habit.value(QStringLiteral("id")).toString();
+        for (qint64 slot : slotsOnDayRange(habit, start, end)) {
             due += 1;
-            if (habitDone(doc, habit.value(QStringLiteral("id")).toString(), slot))
+            if (!doneMarks.isEmpty() && doneMarks.contains(habitMarkKey(id, slot)))
                 completed += 1;
         }
     }
@@ -2991,21 +3160,66 @@ QString habitDayLabel(const QJsonObject &doc, qint64 now) {
     return QCoreApplication::translate("Backend", "%1 of %2 · %3%").arg(completed).arg(due).arg(percent);
 }
 
-QVariantList habitHistory14(const QJsonObject &doc, qint64 now, const QLocale &locale) {
+QString habitDayLabel(const QJsonObject &doc, qint64 now) {
+    return habitDayLabel(doc, now, doneHabitMarkKeys(doc));
+}
+
+QVariantList habitHistory14(const QJsonObject &doc, qint64 now, const QLocale &locale, const QSet<QString> &doneMarks) {
     const qint64 todayStart = dayStartMs(now);
-    const auto habits = doc.value(QStringLiteral("habits")).toArray();
+    const auto habitsArr = doc.value(QStringLiteral("habits")).toArray();
+
+    struct ParsedHabitSpec {
+        QString id;
+        qint64 created = 0;
+        bool isDaily = false;
+        QVector<int> minutes;
+    };
+    QVector<ParsedHabitSpec> specs;
+    specs.reserve(habitsArr.size());
+    for (const auto &value : habitsArr) {
+        const auto habit = value.toObject();
+        if (habit.value(QStringLiteral("enabled")).isBool() && !habit.value(QStringLiteral("enabled")).toBool())
+            continue;
+        ParsedHabitSpec spec;
+        spec.id = habit.value(QStringLiteral("id")).toString();
+        spec.created = static_cast<qint64>(habit.value(QStringLiteral("createdAt")).toDouble());
+        const QString kind = habit.value(QStringLiteral("kind")).toString();
+        if (kind == QLatin1String("daily")) {
+            spec.isDaily = true;
+        } else if (kind == QLatin1String("interval")) {
+            spec.minutes = intervalMinutes(habit);
+        } else {
+            for (const auto &mv : habit.value(QStringLiteral("times")).toArray())
+                spec.minutes.append(mv.toInt());
+        }
+        specs.append(std::move(spec));
+    }
+
     QVariantList out;
+    out.reserve(14);
+    const bool hasDone = !doneMarks.isEmpty();
+    qint64 start = plusDaysMs(todayStart, -13);
     for (int offset = -13; offset <= 0; ++offset) {
-        const qint64 start = plusDaysMs(todayStart, offset);
+        const qint64 end = plusDaysMs(todayStart, offset + 1);
         const QDate date = QDateTime::fromMSecsSinceEpoch(start).date();
         int due = 0;
         int completed = 0;
-        for (const auto &value : habits) {
-            const auto habit = value.toObject();
-            for (qint64 slot : slotsOnDay(habit, start)) {
+        for (const auto &spec : specs) {
+            if (spec.created >= end)
+                continue;
+            if (spec.isDaily) {
                 due += 1;
-                if (habitDone(doc, habit.value(QStringLiteral("id")).toString(), slot))
+                if (hasDone && doneMarks.contains(habitMarkKey(spec.id, start)))
                     completed += 1;
+            } else {
+                for (int minute : spec.minutes) {
+                    const qint64 slot = start + static_cast<qint64>(minute) * 60'000;
+                    if (slot >= spec.created && slot < end) {
+                        due += 1;
+                        if (hasDone && doneMarks.contains(habitMarkKey(spec.id, slot)))
+                            completed += 1;
+                    }
+                }
             }
         }
         const double ratio = due > 0 ? double(completed) / double(due) : 0.0;
@@ -3017,28 +3231,53 @@ QVariantList habitHistory14(const QJsonObject &doc, qint64 now, const QLocale &l
                                {QStringLiteral("due"), due},
                                {QStringLiteral("ratio"), ratio},
                                {QStringLiteral("isToday"), offset == 0}});
+        start = end;
     }
     return out;
 }
 
+QVariantList habitHistory14(const QJsonObject &doc, qint64 now, const QLocale &locale) {
+    return habitHistory14(doc, now, locale, doneHabitMarkKeys(doc));
+}
+
 QJsonObject dueHabit(const QJsonObject &doc, qint64 now, const QSet<QString> &reminded) {
-    for (const auto &value : doc.value(QStringLiteral("habits")).toArray()) {
+    const auto habits = doc.value(QStringLiteral("habits")).toArray();
+    if (habits.isEmpty())
+        return {};
+    const QSet<QString> doneMarks = doneHabitMarkKeys(doc);
+    const qint64 todayStart = dayStartMs(now);
+    const qint64 todayEnd = plusDaysMs(todayStart, 1);
+    for (const auto &value : habits) {
         const auto habit = value.toObject();
-        const qint64 slot = openHabitSlot(habit, now);
+        const auto daySlots = slotsOnDayRange(habit, todayStart, todayEnd);
+        if (daySlots.isEmpty())
+            continue;
+        qint64 slot = 0;
+        const QString kind = habit.value(QStringLiteral("kind")).toString();
+        if (kind == QLatin1String("daily")) {
+            slot = daySlots.first();
+        } else {
+            for (qint64 s : daySlots) {
+                if (s <= now)
+                    slot = s;
+            }
+            if (slot == 0)
+                slot = daySlots.first();
+        }
         if (slot == 0)
             continue;
         const QString id = habit.value(QStringLiteral("id")).toString();
-        if (habitDone(doc, id, slot))
+        const QString key = habitMarkKey(id, slot);
+        if (doneMarks.contains(key))
             continue;
         qint64 at = slot;
-        if (habit.value(QStringLiteral("kind")).toString() == QLatin1String("daily")) {
+        if (kind == QLatin1String("daily")) {
             const auto times = habit.value(QStringLiteral("times")).toArray();
             const int minute = times.isEmpty() ? kDefaultMinute : times.first().toInt();
-            at = dayStartMs(slot) + static_cast<qint64>(minute) * 60'000;
+            at = todayStart + static_cast<qint64>(minute) * 60'000;
         }
         if (now < at)
             continue;
-        const QString key = id + QLatin1Char(':') + QString::number(slot);
         if (reminded.contains(key))
             continue;
         QJsonObject due;

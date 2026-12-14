@@ -2,7 +2,7 @@ import { accessLabel, effectiveProvider, providerLabel } from './ai.js';
 import { formatAlarmTime } from './clock.js';
 import { DEFAULT_PROMPT, isModePrompt, slashMatches, typeMode, webPrefixes } from './commands.js';
 import { button, empty, title } from './dom-ui.js';
-import { isDone, openSlot, orderedHabits, pageAfterSwipe } from './habits.js';
+import { doneMarkSet, markId, openSlot, orderedHabits, pageAfterSwipe, zoneOf } from './habits.js';
 import { displayOpenTodos } from './items.js';
 import { HOME_MARK_IDLE_MS, formatPercent, homePodcastMark, podcastsOf, watchlist } from './media.js';
 import { dayActivityDots, resolveThemeSettings } from './theme.js';
@@ -433,12 +433,13 @@ export function buildHomeScreen({
 		todos.className = 'home-todos';
 		if (limit > 0) {
 			if (homePane === 1) {
-				const zone = Intl.DateTimeFormat().resolvedOptions().timeZone;
+				const zone = zoneOf();
 				const now = Date.now();
+				const doneSet = doneMarkSet(doc?.habitMarks);
 				const rows = orderedHabits(doc?.habits || [])
 					.map((habit) => ({ habit, slot: openSlot(habit, now, zone) }))
 					.filter((row) => row.slot != null)
-					.sort((a, b) => Number(isDone(doc.habitMarks, a.habit.id, a.slot)) - Number(isDone(doc.habitMarks, b.habit.id, b.slot)))
+					.sort((a, b) => Number(doneSet.has(markId(a.habit.id, a.slot))) - Number(doneSet.has(markId(b.habit.id, b.slot))))
 					.slice(0, limit);
 				if (!rows.length) todos.append(empty('No habits yet.'));
 				for (const row of rows) todos.append(renderHabitRow(row.habit, row.slot, false));

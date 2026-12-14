@@ -1,5 +1,6 @@
 package xyz.cdr.builderlauncher.backup
 
+import kotlinx.serialization.DeserializationStrategy
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
@@ -20,7 +21,14 @@ import kotlinx.serialization.json.longOrNull
  */
 object BackupStamps {
     fun decodeDocument(text: String, json: Json): BackupDocument =
-        json.decodeFromJsonElement(roundStamps(json.parseToJsonElement(text)))
+        runCatching { json.decodeFromString<BackupDocument>(text) }.getOrElse {
+            json.decodeFromJsonElement(roundStamps(json.parseToJsonElement(text)))
+        }
+
+    fun <T> decode(text: String, deserializer: DeserializationStrategy<T>, json: Json): T =
+        runCatching { json.decodeFromString(deserializer, text) }.getOrElse {
+            json.decodeFromJsonElement(deserializer, roundStamps(json.parseToJsonElement(text)))
+        }
 
     /**
      * Copies only the paths that change: an integral document comes back
@@ -30,41 +38,71 @@ object BackupStamps {
      */
     fun roundStamps(element: JsonElement): JsonElement = when (element) {
         is JsonObject -> {
-            var changed = false
-            val out = LinkedHashMap<String, JsonElement>(element.size)
+            var out: LinkedHashMap<String, JsonElement>? = null
+            var idx = 0
             for ((key, value) in element) {
                 val next = when {
                     value is JsonPrimitive && !value.isString && isStampKey(key) -> rounded(value)
                     value is JsonObject && isStampKey(key) -> roundStampMap(value)
                     else -> roundStamps(value)
                 }
-                if (next != value) changed = true
-                out[key] = next
+                if (out != null) {
+                    out[key] = next
+                } else if (next !== value && next != value) {
+                    val copy = LinkedHashMap<String, JsonElement>(element.size)
+                    var j = 0
+                    for ((prevKey, prevVal) in element) {
+                        if (j == idx) break
+                        copy[prevKey] = prevVal
+                        j++
+                    }
+                    copy[key] = next
+                    out = copy
+                }
+                idx++
             }
-            if (changed) JsonObject(out) else element
+            if (out != null) JsonObject(out) else element
         }
         is JsonArray -> {
-            var changed = false
-            val out = ArrayList<JsonElement>(element.size)
-            for (value in element) {
+            var out: ArrayList<JsonElement>? = null
+            for (i in 0 until element.size) {
+                val value = element[i]
                 val next = roundStamps(value)
-                if (next != value) changed = true
-                out.add(next)
+                if (out != null) {
+                    out.add(next)
+                } else if (next !== value && next != value) {
+                    val copy = ArrayList<JsonElement>(element.size)
+                    for (j in 0 until i) copy.add(element[j])
+                    copy.add(next)
+                    out = copy
+                }
             }
-            if (changed) JsonArray(out) else element
+            if (out != null) JsonArray(out) else element
         }
         else -> element
     }
 
     private fun roundStampMap(map: JsonObject): JsonObject {
-        var changed = false
-        val out = LinkedHashMap<String, JsonElement>(map.size)
+        var out: LinkedHashMap<String, JsonElement>? = null
+        var idx = 0
         for ((k, v) in map) {
             val next = if (v is JsonPrimitive && !v.isString) rounded(v) else v
-            if (next != v) changed = true
-            out[k] = next
+            if (out != null) {
+                out[k] = next
+            } else if (next !== v && next != v) {
+                val copy = LinkedHashMap<String, JsonElement>(map.size)
+                var j = 0
+                for ((pk, pv) in map) {
+                    if (j == idx) break
+                    copy[pk] = pv
+                    j++
+                }
+                copy[k] = next
+                out = copy
+            }
+            idx++
         }
-        return if (changed) JsonObject(out) else map
+        return if (out != null) JsonObject(out) else map
     }
 
     private fun isStampKey(key: String): Boolean =

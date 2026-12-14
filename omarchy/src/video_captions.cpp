@@ -1,99 +1,292 @@
 #include "video_captions.h"
 
-#include <QRegularExpression>
 #include <QStringList>
+#include <QStringView>
 #include <algorithm>
 #include <cmath>
 
 namespace {
 
-QString decodeEntities(QString text) {
-    static const QRegularExpression entityRe(
-        QStringLiteral("&(#x[0-9a-fA-F]+|#\\d+|amp|lt|gt|quot|apos|nbsp);"));
+inline bool isWordChar(QChar ch) {
+    const ushort u = ch.unicode();
+    return (u >= '0' && u <= '9') || (u >= 'A' && u <= 'Z') || (u >= 'a' && u <= 'z') || u == '_';
+}
+
+QString decodeEntities(QStringView text) {
+    if (!text.contains(QLatin1Char('&')))
+        return text.toString();
     QString out;
     out.reserve(text.size());
-    int last = 0;
-    auto it = entityRe.globalMatch(text);
-    while (it.hasNext()) {
-        const auto m = it.next();
-        out += text.mid(last, m.capturedStart() - last);
-        const QString ent = m.captured(1);
-        if (ent == QLatin1String("amp"))
-            out += QLatin1Char('&');
-        else if (ent == QLatin1String("lt"))
-            out += QLatin1Char('<');
-        else if (ent == QLatin1String("gt"))
-            out += QLatin1Char('>');
-        else if (ent == QLatin1String("quot"))
-            out += QLatin1Char('"');
-        else if (ent == QLatin1String("apos"))
-            out += QLatin1Char('\'');
-        else if (ent == QLatin1String("nbsp"))
-            out += QLatin1Char(' ');
-        else if (ent.startsWith(QLatin1String("#x"), Qt::CaseInsensitive)) {
-            bool ok = false;
-            const uint cp = ent.mid(2).toUInt(&ok, 16);
-            if (ok && cp > 0 && cp <= 0x10ffff)
-                out += QString::fromUcs4(reinterpret_cast<const char32_t *>(&cp), 1);
-            else
-                out += m.captured(0);
-        } else if (ent.startsWith(QLatin1Char('#'))) {
-            bool ok = false;
-            const uint cp = ent.mid(1).toUInt(&ok, 10);
-            if (ok && cp > 0 && cp <= 0x10ffff)
-                out += QString::fromUcs4(reinterpret_cast<const char32_t *>(&cp), 1);
-            else
-                out += m.captured(0);
-        } else {
-            out += m.captured(0);
+    qsizetype pos = 0;
+    const qsizetype n = text.size();
+    while (pos < n) {
+        const qsizetype amp = text.indexOf(QLatin1Char('&'), pos);
+        if (amp < 0) {
+            out.append(text.mid(pos));
+            break;
         }
-        last = m.capturedEnd();
+        out.append(text.mid(pos, amp - pos));
+        const qsizetype semi = text.indexOf(QLatin1Char(';'), amp + 1);
+        if (semi > amp + 1 && semi - amp <= 12) {
+            const QStringView ent = text.mid(amp + 1, semi - amp - 1);
+            bool matched = true;
+            if (ent == QLatin1String("amp")) {
+                out.append(QLatin1Char('&'));
+            } else if (ent == QLatin1String("lt")) {
+                out.append(QLatin1Char('<'));
+            } else if (ent == QLatin1String("gt")) {
+                out.append(QLatin1Char('>'));
+            } else if (ent == QLatin1String("quot")) {
+                out.append(QLatin1Char('"'));
+            } else if (ent == QLatin1String("apos")) {
+                out.append(QLatin1Char('\''));
+            } else if (ent == QLatin1String("nbsp")) {
+                out.append(QLatin1Char(' '));
+            } else if (ent.size() >= 3 && ent.at(0) == QLatin1Char('#') &&
+                       (ent.at(1) == QLatin1Char('x') || ent.at(1) == QLatin1Char('X'))) {
+                uint cp = 0;
+                bool valid = true;
+                for (qsizetype i = 2; i < ent.size(); ++i) {
+                    const ushort u = ent.at(i).unicode();
+                    uint digit = 0;
+                    if (u >= '0' && u <= '9')
+                        digit = u - '0';
+                    else if (u >= 'a' && u <= 'f')
+                        digit = 10 + (u - 'a');
+                    else if (u >= 'A' && u <= 'F')
+                        digit = 10 + (u - 'A');
+                    else {
+                        valid = false;
+                        break;
+                    }
+                    cp = (cp << 4) | digit;
+                    if (cp > 0x10ffff) {
+                        valid = false;
+                        break;
+                    }
+                }
+                if (valid && cp > 0 && cp <= 0x10ffff)
+                    out.append(QString::fromUcs4(reinterpret_cast<const char32_t *>(&cp), 1));
+                else
+                    matched = false;
+            } else if (ent.size() >= 2 && ent.at(0) == QLatin1Char('#')) {
+                uint cp = 0;
+                bool valid = true;
+                for (qsizetype i = 1; i < ent.size(); ++i) {
+                    const ushort u = ent.at(i).unicode();
+                    if (u < '0' || u > '9') {
+                        valid = false;
+                        break;
+                    }
+                    cp = cp * 10 + (u - '0');
+                    if (cp > 0x10ffff) {
+                        valid = false;
+                        break;
+                    }
+                }
+                if (valid && cp > 0 && cp <= 0x10ffff)
+                    out.append(QString::fromUcs4(reinterpret_cast<const char32_t *>(&cp), 1));
+                else
+                    matched = false;
+            } else {
+                matched = false;
+            }
+            if (matched) {
+                pos = semi + 1;
+                continue;
+            }
+        }
+        out.append(QLatin1Char('&'));
+        pos = amp + 1;
     }
-    out += text.mid(last);
     return out;
 }
 
-QString cleanCueText(QString raw) {
-    static const QRegularExpression tagRe(QStringLiteral("<[^>]+>"));
-    raw.remove(tagRe);
-    raw = decodeEntities(raw);
-    raw.replace(QStringLiteral("\r\n"), QStringLiteral("\n"));
-    raw.replace(QLatin1Char('\r'), QLatin1Char('\n'));
-    QStringList lines;
-    for (const QString &line : raw.split(QLatin1Char('\n'))) {
-        const QString trimmed = line.trimmed();
-        if (!trimmed.isEmpty())
-            lines.append(trimmed);
+QString stripHtmlTags(QStringView raw) {
+    QString out;
+    out.reserve(raw.size());
+    qsizetype pos = 0;
+    const qsizetype n = raw.size();
+    while (pos < n) {
+        const qsizetype lt = raw.indexOf(QLatin1Char('<'), pos);
+        if (lt < 0) {
+            out.append(raw.mid(pos));
+            break;
+        }
+        out.append(raw.mid(pos, lt - pos));
+        const qsizetype gt = raw.indexOf(QLatin1Char('>'), lt + 1);
+        if (gt > lt + 1) {
+            pos = gt + 1;
+        } else {
+            out.append(QLatin1Char('<'));
+            pos = lt + 1;
+        }
     }
-    return lines.join(QLatin1Char('\n'));
+    return out;
 }
 
-qint64 parseVttTimestampMs(const QString &raw) {
-    static const QRegularExpression tsRe(
-        QStringLiteral("^(?:(\\d+):)?(\\d{1,2}):(\\d{2})(?:[.,](\\d{1,3}))?$"));
-    const auto m = tsRe.match(raw.trimmed());
-    if (!m.hasMatch())
+QString cleanCueText(QStringView raw) {
+    QString storage;
+    QStringView current = raw;
+    if (current.contains(QLatin1Char('<'))) {
+        storage = stripHtmlTags(current);
+        current = storage;
+    }
+    if (current.contains(QLatin1Char('&'))) {
+        storage = decodeEntities(current);
+        current = storage;
+    }
+    QString out;
+    out.reserve(current.size());
+    qsizetype pos = 0;
+    const qsizetype n = current.size();
+    while (pos < n) {
+        qsizetype end = pos;
+        while (end < n && current.at(end) != QLatin1Char('\n') && current.at(end) != QLatin1Char('\r'))
+            ++end;
+        const QStringView trimmed = current.mid(pos, end - pos).trimmed();
+        if (!trimmed.isEmpty()) {
+            if (!out.isEmpty())
+                out.append(QLatin1Char('\n'));
+            out.append(trimmed);
+        }
+        if (end < n && current.at(end) == QLatin1Char('\r') && end + 1 < n && current.at(end + 1) == QLatin1Char('\n'))
+            pos = end + 2;
+        else
+            pos = end + 1;
+    }
+    return out;
+}
+
+qint64 parseVttTimestampMs(QStringView raw) {
+    const QStringView s = raw.trimmed();
+    const qsizetype n = s.size();
+    if (n < 4)
         return -1;
-    const qint64 hours = m.captured(1).isEmpty() ? 0 : m.captured(1).toLongLong();
-    const qint64 mins = m.captured(2).toLongLong();
-    const qint64 secs = m.captured(3).toLongLong();
-    QString msStr = m.captured(4);
-    while (msStr.size() < 3)
-        msStr.append(QLatin1Char('0'));
-    const qint64 millis = msStr.isEmpty() ? 0 : msStr.left(3).toLongLong();
-    if (mins >= 60 || secs >= 60)
+
+    auto readDigits = [&](qsizetype &i, int minLen, int maxLen, qint64 &out) -> int {
+        qsizetype start = i;
+        qint64 val = 0;
+        while (i < n) {
+            const ushort u = s.at(i).unicode();
+            if (u < '0' || u > '9')
+                break;
+            val = val * 10 + (u - '0');
+            ++i;
+            if (maxLen > 0 && (i - start) > maxLen)
+                return -1;
+        }
+        const int len = static_cast<int>(i - start);
+        if (len < minLen)
+            return -1;
+        out = val;
+        return len;
+    };
+
+    qsizetype i = 0;
+    qint64 first = 0;
+    const int firstLen = readDigits(i, 1, 0, first);
+    if (firstLen < 1 || i >= n || s.at(i) != QLatin1Char(':'))
+        return -1;
+    ++i;
+
+    qint64 second = 0;
+    const int secondLen = readDigits(i, 1, 2, second);
+    if (secondLen < 1)
+        return -1;
+
+    qint64 hours = 0;
+    qint64 mins = 0;
+    qint64 secs = 0;
+    if (i < n && s.at(i) == QLatin1Char(':')) {
+        ++i;
+        hours = first;
+        mins = second;
+        if (readDigits(i, 2, 2, secs) != 2)
+            return -1;
+    } else {
+        if (firstLen > 2 || secondLen != 2)
+            return -1;
+        mins = first;
+        secs = second;
+    }
+
+    qint64 millis = 0;
+    if (i < n && (s.at(i) == QLatin1Char('.') || s.at(i) == QLatin1Char(','))) {
+        ++i;
+        const int fracLen = readDigits(i, 1, 3, millis);
+        if (fracLen < 1)
+            return -1;
+        if (fracLen == 1)
+            millis *= 100;
+        else if (fracLen == 2)
+            millis *= 10;
+    }
+
+    if (i != n || mins >= 60 || secs >= 60)
         return -1;
     return ((hours * 3600 + mins * 60 + secs) * 1000) + millis;
 }
 
-QString xmlAttrValue(const QString &attrs, const QString &name) {
-    const QRegularExpression re(
-        QStringLiteral("(?:^|\\s)%1\\s*=\\s*(?:\"([^\"]*)\"|'([^']*)')").arg(QRegularExpression::escape(name)),
-        QRegularExpression::CaseInsensitiveOption);
-    const auto m = re.match(attrs);
-    if (!m.hasMatch())
-        return {};
-    return !m.captured(1).isNull() ? m.captured(1) : m.captured(2);
+QStringView xmlAttrValue(QStringView attrs, QLatin1String name) {
+    qsizetype pos = 0;
+    const qsizetype n = attrs.size();
+    while (pos < n) {
+        const qsizetype idx = attrs.indexOf(name, pos, Qt::CaseInsensitive);
+        if (idx < 0)
+            return {};
+        if (idx > 0 && !attrs.at(idx - 1).isSpace()) {
+            pos = idx + 1;
+            continue;
+        }
+        qsizetype cur = idx + name.size();
+        while (cur < n && attrs.at(cur).isSpace())
+            ++cur;
+        if (cur >= n || attrs.at(cur) != QLatin1Char('=')) {
+            pos = idx + 1;
+            continue;
+        }
+        ++cur;
+        while (cur < n && attrs.at(cur).isSpace())
+            ++cur;
+        if (cur >= n)
+            return {};
+        const QChar quote = attrs.at(cur);
+        if (quote != QLatin1Char('"') && quote != QLatin1Char('\'')) {
+            pos = idx + 1;
+            continue;
+        }
+        const qsizetype valStart = cur + 1;
+        const qsizetype valEnd = attrs.indexOf(quote, valStart);
+        if (valEnd < 0)
+            return {};
+        return attrs.mid(valStart, valEnd - valStart);
+    }
+    return {};
+}
+
+template <typename Fn>
+void scanXmlElements(QStringView xml, QLatin1String openTag, QLatin1String closeTag, Fn &&fn) {
+    qsizetype pos = 0;
+    const qsizetype n = xml.size();
+    while (pos < n) {
+        const qsizetype start = xml.indexOf(openTag, pos, Qt::CaseInsensitive);
+        if (start < 0)
+            break;
+        const qsizetype afterName = start + openTag.size();
+        if (afterName < n && isWordChar(xml.at(afterName))) {
+            pos = afterName;
+            continue;
+        }
+        const qsizetype gt = xml.indexOf(QLatin1Char('>'), afterName);
+        if (gt < 0)
+            break;
+        const qsizetype close = xml.indexOf(closeTag, gt + 1, Qt::CaseInsensitive);
+        if (close < 0)
+            break;
+        fn(xml.mid(afterName, gt - afterName), xml.mid(gt + 1, close - (gt + 1)));
+        pos = close + closeTag.size();
+    }
 }
 
 } // namespace
@@ -102,44 +295,82 @@ namespace VideoCaptions {
 
 QVector<CaptionCue> parseWebVtt(const QString &vtt) {
     QVector<CaptionCue> cues;
-    QString text = vtt;
-    if (text.startsWith(QChar(0xFEFF)))
-        text.remove(0, 1);
-    text.replace(QStringLiteral("\r\n"), QStringLiteral("\n"));
-    text.replace(QLatin1Char('\r'), QLatin1Char('\n'));
+    QString normalizedStorage;
+    QStringView text(vtt);
+    if (!text.isEmpty() && text.at(0) == QChar(0xFEFF))
+        text = text.mid(1);
+    if (text.contains(QLatin1Char('\r'))) {
+        normalizedStorage = text.toString();
+        normalizedStorage.replace(QStringLiteral("\r\n"), QStringLiteral("\n"));
+        normalizedStorage.replace(QLatin1Char('\r'), QLatin1Char('\n'));
+        text = normalizedStorage;
+    }
 
-    const QStringList blocks = text.split(QRegularExpression(QStringLiteral("\n{2,}")), Qt::SkipEmptyParts);
-    for (const QString &block : blocks) {
-        const QString trimmed = block.trimmed();
+    const qsizetype n = text.size();
+    qsizetype pos = 0;
+    while (pos < n) {
+        while (pos < n && text.at(pos) == QLatin1Char('\n'))
+            ++pos;
+        if (pos >= n)
+            break;
+        qsizetype blockEnd = pos;
+        while (blockEnd < n) {
+            const qsizetype nl = text.indexOf(QLatin1Char('\n'), blockEnd);
+            if (nl < 0) {
+                blockEnd = n;
+                break;
+            }
+            if (nl + 1 < n && text.at(nl + 1) == QLatin1Char('\n')) {
+                blockEnd = nl;
+                break;
+            }
+            blockEnd = nl + 1;
+        }
+        const QStringView block = text.mid(pos, blockEnd - pos);
+        pos = (blockEnd < n) ? (blockEnd + 2) : n;
+
+        const QStringView trimmed = block.trimmed();
         if (trimmed.isEmpty())
             continue;
         if (trimmed.startsWith(QLatin1String("WEBVTT")) || trimmed.startsWith(QLatin1String("NOTE")) ||
             trimmed.startsWith(QLatin1String("STYLE")) || trimmed.startsWith(QLatin1String("REGION"))) {
             continue;
         }
-        const QStringList lines = block.split(QLatin1Char('\n'));
-        int timingLine = -1;
-        for (int i = 0; i < lines.size(); ++i) {
-            if (lines.at(i).contains(QLatin1String("-->"))) {
-                timingLine = i;
+
+        // Scan lines inside block for "-->"
+        qsizetype linePos = 0;
+        const qsizetype bLen = block.size();
+        QStringView timing;
+        qsizetype bodyStart = bLen;
+        bool foundTiming = false;
+        while (linePos < bLen) {
+            qsizetype nl = block.indexOf(QLatin1Char('\n'), linePos);
+            const qsizetype lineEnd = nl < 0 ? bLen : nl;
+            const QStringView line = block.mid(linePos, lineEnd - linePos);
+            if (line.contains(QLatin1String("-->"))) {
+                timing = line;
+                bodyStart = nl < 0 ? bLen : (nl + 1);
+                foundTiming = true;
                 break;
             }
+            linePos = nl < 0 ? bLen : (nl + 1);
         }
-        if (timingLine < 0)
+        if (!foundTiming || bodyStart >= bLen)
             continue;
-        const QString timing = lines.at(timingLine);
-        const int arrow = timing.indexOf(QLatin1String("-->"));
-        const QString startPart = timing.left(arrow).trimmed();
-        const QString afterArrow = timing.mid(arrow + 3).trimmed();
-        const QString endPart = afterArrow.section(QRegularExpression(QStringLiteral("\\s+")), 0, 0);
+
+        const qsizetype arrow = timing.indexOf(QLatin1String("-->"));
+        const QStringView startPart = timing.left(arrow).trimmed();
+        const QStringView afterArrow = timing.mid(arrow + 3).trimmed();
+        qsizetype endTokenLen = 0;
+        while (endTokenLen < afterArrow.size() && !afterArrow.at(endTokenLen).isSpace())
+            ++endTokenLen;
+        const QStringView endPart = afterArrow.left(endTokenLen);
         const qint64 startMs = parseVttTimestampMs(startPart);
         const qint64 endMs = parseVttTimestampMs(endPart);
         if (startMs < 0 || endMs <= startMs)
             continue;
-        QStringList bodyLines;
-        for (int i = timingLine + 1; i < lines.size(); ++i)
-            bodyLines.append(lines.at(i));
-        const QString body = cleanCueText(bodyLines.join(QLatin1Char('\n')));
+
+        const QString body = cleanCueText(block.mid(bodyStart));
         if (body.isEmpty())
             continue;
         cues.append(CaptionCue{startMs, endMs, body});
@@ -160,54 +391,49 @@ QVector<CaptionCue> parseTimedTextXml(const QString &xml) {
         QString text;
     };
     QVector<RawCue> rawCues;
+    const QStringView view(xml);
 
     // Format 1: YouTube srv1 XML <text start="1.2" dur="3.3">...</text>
-    static const QRegularExpression textRe(QStringLiteral("<text\\b([^>]*)>([\\s\\S]*?)</text>"),
-                                           QRegularExpression::CaseInsensitiveOption);
-    auto it = textRe.globalMatch(xml);
-    while (it.hasNext()) {
-        const auto m = it.next();
-        const QString attrs = m.captured(1);
-        bool startOk = false;
-        const double startSec = xmlAttrValue(attrs, QStringLiteral("start")).toDouble(&startOk);
-        if (!startOk || !std::isfinite(startSec) || startSec < 0)
-            continue;
-        const QString durStr = xmlAttrValue(attrs, QStringLiteral("dur"));
-        bool durOk = false;
-        const double durSec = durStr.isEmpty() ? 0.0 : durStr.toDouble(&durOk);
-        const QString body = cleanCueText(m.captured(2));
-        if (body.isEmpty())
-            continue;
-        const qint64 startMs = qRound64(startSec * 1000.0);
-        const qint64 durMs = (durOk && std::isfinite(durSec) && durSec > 0) ? qRound64(durSec * 1000.0) : 0;
-        rawCues.append(RawCue{startMs, durMs, body});
-    }
+    scanXmlElements(view, QLatin1String("<text"), QLatin1String("</text>"),
+                    [&](QStringView attrs, QStringView inner) {
+                        bool startOk = false;
+                        const double startSec = xmlAttrValue(attrs, QLatin1String("start")).toDouble(&startOk);
+                        if (!startOk || !std::isfinite(startSec) || startSec < 0)
+                            return;
+                        const QStringView durStr = xmlAttrValue(attrs, QLatin1String("dur"));
+                        bool durOk = false;
+                        const double durSec = durStr.isEmpty() ? 0.0 : durStr.toDouble(&durOk);
+                        const QString body = cleanCueText(inner);
+                        if (body.isEmpty())
+                            return;
+                        const qint64 startMs = qRound64(startSec * 1000.0);
+                        const qint64 durMs =
+                            (durOk && std::isfinite(durSec) && durSec > 0) ? qRound64(durSec * 1000.0) : 0;
+                        rawCues.append(RawCue{startMs, durMs, body});
+                    });
 
     // Format 2: YouTube srv3 XML <p t="1200" d="3300">...</p>
     if (rawCues.isEmpty()) {
-        static const QRegularExpression pRe(QStringLiteral("<p\\b([^>]*)>([\\s\\S]*?)</p>"),
-                                            QRegularExpression::CaseInsensitiveOption);
-        auto pit = pRe.globalMatch(xml);
-        while (pit.hasNext()) {
-            const auto m = pit.next();
-            const QString attrs = m.captured(1);
-            const QString tStr = xmlAttrValue(attrs, QStringLiteral("t"));
-            if (tStr.isEmpty())
-                continue;
-            bool startOk = false;
-            const double startVal = tStr.toDouble(&startOk);
-            if (!startOk || !std::isfinite(startVal) || startVal < 0)
-                continue;
-            const QString dStr = xmlAttrValue(attrs, QStringLiteral("d"));
-            bool durOk = false;
-            const double durVal = dStr.isEmpty() ? 0.0 : dStr.toDouble(&durOk);
-            const QString body = cleanCueText(m.captured(2));
-            if (body.isEmpty())
-                continue;
-            const qint64 startMs = qRound64(startVal);
-            const qint64 durMs = (durOk && std::isfinite(durVal) && durVal > 0) ? qRound64(durVal) : 0;
-            rawCues.append(RawCue{startMs, durMs, body});
-        }
+        scanXmlElements(view, QLatin1String("<p"), QLatin1String("</p>"),
+                        [&](QStringView attrs, QStringView inner) {
+                            const QStringView tStr = xmlAttrValue(attrs, QLatin1String("t"));
+                            if (tStr.isEmpty())
+                                return;
+                            bool startOk = false;
+                            const double startVal = tStr.toDouble(&startOk);
+                            if (!startOk || !std::isfinite(startVal) || startVal < 0)
+                                return;
+                            const QStringView dStr = xmlAttrValue(attrs, QLatin1String("d"));
+                            bool durOk = false;
+                            const double durVal = dStr.isEmpty() ? 0.0 : dStr.toDouble(&durOk);
+                            const QString body = cleanCueText(inner);
+                            if (body.isEmpty())
+                                return;
+                            const qint64 startMs = qRound64(startVal);
+                            const qint64 durMs =
+                                (durOk && std::isfinite(durVal) && durVal > 0) ? qRound64(durVal) : 0;
+                            rawCues.append(RawCue{startMs, durMs, body});
+                        });
     }
 
     if (rawCues.isEmpty())
@@ -233,7 +459,7 @@ QVector<CaptionCue> parseCaptions(const QByteArray &raw) {
     QString text = QString::fromUtf8(raw);
     if (text.startsWith(QChar(0xFEFF)))
         text.remove(0, 1);
-    const QString trimmed = text.trimmed();
+    const QStringView trimmed = QStringView(text).trimmed();
     if (trimmed.isEmpty())
         return {};
     if (trimmed.startsWith(QLatin1String("WEBVTT")) || trimmed.contains(QLatin1String("-->"))) {
@@ -247,14 +473,45 @@ QVector<CaptionCue> parseCaptions(const QByteArray &raw) {
 QString activeCaptionAt(const QVector<CaptionCue> &cues, qint64 posMs) {
     if (cues.isEmpty() || posMs < 0)
         return {};
-    QStringList lines;
-    for (const auto &cue : cues) {
-        if (cue.startMs > posMs)
-            break;
-        if (posMs >= cue.startMs && posMs < cue.endMs) {
-            if (!lines.contains(cue.text))
-                lines.append(cue.text);
+    const auto endIt = std::upper_bound(cues.cbegin(), cues.cend(), posMs,
+                                        [](qint64 pos, const CaptionCue &cue) { return pos < cue.startMs; });
+    const qsizetype endIdx = endIt - cues.cbegin();
+    if (endIdx <= 0)
+        return {};
+
+    // Walk backward from the last cue with startMs <= posMs. Allow a small lookback
+    // across ended cues in case an earlier long cue overlaps shorter inner cues.
+    qsizetype firstMatchIdx = -1;
+    QVector<qsizetype> matchIndices;
+    int misses = 0;
+    for (qsizetype i = endIdx - 1; i >= 0; --i) {
+        const auto &cue = cues.at(i);
+        if (posMs < cue.endMs) {
+            if (firstMatchIdx < 0) {
+                firstMatchIdx = i;
+            } else {
+                if (matchIndices.isEmpty())
+                    matchIndices.append(firstMatchIdx);
+                matchIndices.append(i);
+            }
+            misses = 0;
+        } else {
+            ++misses;
+            if (misses >= 8 && (posMs - cue.startMs) > 15000)
+                break;
         }
+    }
+    if (firstMatchIdx < 0)
+        return {};
+    if (matchIndices.isEmpty())
+        return cues.at(firstMatchIdx).text;
+
+    QStringList lines;
+    lines.reserve(matchIndices.size());
+    for (qsizetype k = matchIndices.size() - 1; k >= 0; --k) {
+        const QString &t = cues.at(matchIndices.at(k)).text;
+        if (!lines.contains(t))
+            lines.append(t);
     }
     return lines.join(QLatin1Char('\n'));
 }

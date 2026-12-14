@@ -18,7 +18,11 @@ final class ForegroundNotificationDelegate: NSObject, UNUserNotificationCenterDe
 
 @MainActor
 final class AppStore: ObservableObject {
-    @Published var doc: JsonValue = VaultMerge.emptyDoc()
+    @Published var doc: JsonValue = VaultMerge.emptyDoc() {
+        didSet {
+            rebuildDocCaches()
+        }
+    }
     @Published var session: AccountSession?
     @Published var s3: S3Credentials = S3Credentials()
     @Published var route: Route = .home
@@ -78,6 +82,19 @@ final class AppStore: ObservableObject {
     private var bannerTask: Task<Void, Never>?
     private var editGeneration: UInt64 = 0
     private var pendingResync: Bool = false
+    private var lastSavedLocalAi: LocalAiCredentials?
+
+    // Derived O(1) lookup caches rebuilt whenever `doc` changes
+    private var cachedHabits: [[String: JsonValue]] = []
+    private var habitsById: [String: [String: JsonValue]] = [:]
+    private var doneSlotsByHabit: [String: Set<Int64>] = [:]
+    private var doneDayKeysByHabit: [String: Set<Int>] = [:]
+    private var cachedDayKeyTimeZone: TimeZone = .current
+    private var videoProgressById: [String: Int64] = [:]
+    private var articleProgressById: [String: Int64] = [:]
+    private var podcastProgressById: [String: Int64] = [:]
+    private var subscribedChannelIds: Set<String> = []
+
     private let timersDefaultsKey = "builder_countdown_timers_v1"
     private let autoSyncDefaultsKey = "builder_auto_sync_v1"
 
@@ -103,14 +120,14 @@ final class AppStore: ObservableObject {
         }
 
         media.apiClient = api
-        media.onVideoProgress = { [weak self] videoId, posMs, durMs in
-            self?.recordVideoProgress(videoId: videoId, positionMs: posMs, durationMs: durMs)
+        media.onVideoProgress = { [weak self] videoId, posMs, durMs, force in
+            self?.recordVideoProgress(videoId: videoId, positionMs: posMs, durationMs: durMs, immediateSync: force)
         }
-        media.onArticleProgress = { [weak self] articleId, posMs, durMs, voice in
-            self?.recordArticleProgress(articleId: articleId, positionMs: posMs, durationMs: durMs, voice: voice)
+        media.onArticleProgress = { [weak self] articleId, posMs, durMs, voice, force in
+            self?.recordArticleProgress(articleId: articleId, positionMs: posMs, durationMs: durMs, voice: voice, immediateSync: force)
         }
-        media.onPodcastProgress = { [weak self] episodeId, posMs, durMs in
-            self?.recordPodcastProgress(episodeId: episodeId, positionMs: posMs, durationMs: durMs)
+        media.onPodcastProgress = { [weak self] episodeId, posMs, durMs, force in
+            self?.recordPodcastProgress(episodeId: episodeId, positionMs: posMs, durationMs: durMs, immediateSync: force)
         }
         media.onRestoreVideoUI = { [weak self] videoId in
             self?.navigate(to: .videoDetail(videoId))
@@ -380,6 +397,7 @@ final class AppStore: ObservableObject {
 
         // Restore Keychain-protected local AI credentials when not stored in vault.json.
         let localAi = KeychainStore.loadLocalAiCredentials()
+        lastSavedLocalAi = localAi
         if !localAi.isEmpty {
             var root = loadedDoc.objectValue ?? [:]
             var settings = root["settings"]?.objectValue ?? [:]
@@ -403,6 +421,90 @@ final class AppStore: ObservableObject {
         }
 
         doc = loadedDoc
+        rebuildDocCaches()
+    }
+
+    private static func localDayKey(forEpochMs ms: Int64, calendar: Calendar = .current) -> Int {
+        let comps = calendar.dateComponents([.year, .month, .day], from: Date(timeIntervalSince1970: Double(ms) / 1000.0))
+        return (comps.year ?? 0) * 10_000 + (comps.month ?? 0) * 100 + (comps.day ?? 0)
+    }
+
+    private func rebuildDocCaches() {
+        let cal = Calendar.current
+        cachedDayKeyTimeZone = cal.timeZone
+
+        // Habits & ID index
+        let rawHabits = (doc["habits"]?.arrayValue ?? []).compactMap { $0.objectValue }
+        cachedHabits = rawHabits
+        var habitMap: [String: [String: JsonValue]] = [:]
+        habitMap.reserveCapacity(rawHabits.count)
+        for h in rawHabits {
+            if let id = h["id"]?.stringValue, !id.isEmpty, habitMap[id] == nil {
+                habitMap[id] = h
+            }
+        }
+        habitsById = habitMap
+
+        // Habit completion slot & day-key indices
+        var slotsMap: [String: Set<Int64>] = [:]
+        var daysMap: [String: Set<Int>] = [:]
+        if let rawMarks = doc["habitMarks"]?.arrayValue {
+            for val in rawMarks {
+                guard let mark = val.objectValue,
+                      let hid = mark["habitId"]?.stringValue, !hid.isEmpty,
+                      mark["done"]?.boolValue == true,
+                      let slot = mark["slotAt"]?.int64Value
+                else { continue }
+                slotsMap[hid, default: []].insert(slot)
+                daysMap[hid, default: []].insert(Self.localDayKey(forEpochMs: slot, calendar: cal))
+            }
+        }
+        doneSlotsByHabit = slotsMap
+        doneDayKeysByHabit = daysMap
+
+        // Video progress & subscribed channel IDs
+        var vProg: [String: Int64] = [:]
+        if let rows = doc["videos"]?["progress"]?.arrayValue {
+            vProg.reserveCapacity(rows.count)
+            for row in rows {
+                guard let vid = row["videoId"]?.stringValue, !vid.isEmpty, vProg[vid] == nil else { continue }
+                vProg[vid] = row["positionMs"]?.int64Value ?? 0
+            }
+        }
+        videoProgressById = vProg
+
+        var chIds = Set<String>()
+        if let channels = doc["videos"]?["channels"]?.arrayValue {
+            chIds.reserveCapacity(channels.count)
+            for ch in channels {
+                if let cid = ch["channelId"]?.stringValue, !cid.isEmpty {
+                    chIds.insert(cid)
+                }
+            }
+        }
+        subscribedChannelIds = chIds
+
+        // Article progress
+        var aProg: [String: Int64] = [:]
+        if let rows = doc["reads"]?["progress"]?.arrayValue {
+            aProg.reserveCapacity(rows.count)
+            for row in rows {
+                guard let aid = row["articleId"]?.stringValue, !aid.isEmpty, aProg[aid] == nil else { continue }
+                aProg[aid] = row["positionMs"]?.int64Value ?? 0
+            }
+        }
+        articleProgressById = aProg
+
+        // Podcast progress
+        var pProg: [String: Int64] = [:]
+        if let rows = doc["podcasts"]?["progress"]?.arrayValue {
+            pProg.reserveCapacity(rows.count)
+            for row in rows {
+                guard let eid = row["episodeId"]?.stringValue, !eid.isEmpty, pProg[eid] == nil else { continue }
+                pProg[eid] = row["positionMs"]?.int64Value ?? 0
+            }
+        }
+        podcastProgressById = pProg
     }
 
     private func extractLocalAiCredentials(from docVal: JsonValue) -> LocalAiCredentials {
@@ -443,11 +545,17 @@ final class AppStore: ObservableObject {
         let includeAi = session?.includeAi ?? false
         let diskDoc: JsonValue
         if includeAi {
-            KeychainStore.clearLocalAiCredentials()
+            if lastSavedLocalAi == nil || lastSavedLocalAi?.isEmpty == false {
+                KeychainStore.clearLocalAiCredentials()
+                lastSavedLocalAi = LocalAiCredentials()
+            }
             diskDoc = doc
         } else {
             let localAi = extractLocalAiCredentials(from: doc)
-            KeychainStore.saveLocalAiCredentials(localAi)
+            if lastSavedLocalAi != localAi {
+                KeychainStore.saveLocalAiCredentials(localAi)
+                lastSavedLocalAi = localAi
+            }
             diskDoc = VaultMerge.stripAiCredentials(doc)
         }
         vaultIoQueue.async {
@@ -489,20 +597,39 @@ final class AppStore: ObservableObject {
             || hasShows || hasArticles || hasVideos || hasChannels || hasSettings)
     }
 
-    func mutateDoc(debounceDiskWrite: Bool = false, _ transform: (JsonValue) -> JsonValue) {
+    func mutateDoc(
+        debounceDiskWrite: Bool = false,
+        throttleSync: Bool = false,
+        _ transform: (JsonValue) -> JsonValue
+    ) {
         doc = transform(doc)
         editGeneration &+= 1
         isDirty = true
         saveLocalVault(debounced: debounceDiskWrite)
-        scheduleAutoSync()
+        scheduleAutoSync(throttle: throttleSync)
     }
 
-    private func scheduleAutoSync() {
+    private func scheduleAutoSync(throttle: Bool = false) {
         guard autoSyncEnabled, session?.isSignedIn == true, !isOffline else { return }
+        if throttle && syncDebounceTask != nil {
+            return
+        }
         syncDebounceTask?.cancel()
+        let delayNs: UInt64 = throttle ? 30_000_000_000 : 2_000_000_000
         syncDebounceTask = Task { [weak self] in
-            try? await Task.sleep(nanoseconds: 2_000_000_000)
+            try? await Task.sleep(nanoseconds: delayNs)
             guard !Task.isCancelled else { return }
+            guard let self else { return }
+            self.syncDebounceTask = nil
+            await self.syncNow(quiet: true)
+        }
+    }
+
+    func flushPendingSync() {
+        guard isDirty, autoSyncEnabled, session?.isSignedIn == true, !isOffline else { return }
+        syncDebounceTask?.cancel()
+        syncDebounceTask = nil
+        Task { [weak self] in
             await self?.syncNow(quiet: true)
         }
     }
@@ -627,6 +754,7 @@ final class AppStore: ObservableObject {
         api.session = nil
         KeychainStore.clearSession()
         KeychainStore.clearLocalAiCredentials()
+        lastSavedLocalAi = LocalAiCredentials()
         doc = VaultMerge.emptyDoc(nowMs: 0)
         isDirty = false
         lastSyncedAt = nil
@@ -740,7 +868,7 @@ final class AppStore: ObservableObject {
     // MARK: - Habits
 
     var habits: [[String: JsonValue]] {
-        (doc["habits"]?.arrayValue ?? []).compactMap { $0.objectValue }
+        cachedHabits
     }
 
     var habitMarks: [[String: JsonValue]] {
@@ -872,17 +1000,15 @@ final class AppStore: ObservableObject {
     }
 
     func isHabitSlotDone(habitId: String, slotAt: Int64, allowSameDayFallback: Bool = false) -> Bool {
-        let cal = Calendar.current
-        let targetDate = Date(timeIntervalSince1970: Double(slotAt) / 1000.0)
-        for mark in habitMarks {
-            guard (mark["habitId"]?.stringValue ?? "") == habitId,
-                  mark["done"]?.boolValue == true,
-                  let markSlot = mark["slotAt"]?.int64Value
-            else { continue }
-            if markSlot == slotAt { return true }
-            if allowSameDayFallback {
-                let d1 = Date(timeIntervalSince1970: Double(markSlot) / 1000.0)
-                if cal.isDate(d1, inSameDayAs: targetDate) { return true }
+        if let slots = doneSlotsByHabit[habitId], slots.contains(slotAt) {
+            return true
+        }
+        if allowSameDayFallback {
+            if cachedDayKeyTimeZone != TimeZone.current {
+                rebuildDocCaches()
+            }
+            if let days = doneDayKeysByHabit[habitId] {
+                return days.contains(Self.localDayKey(forEpochMs: slotAt))
             }
         }
         return false
@@ -910,7 +1036,7 @@ final class AppStore: ObservableObject {
     }
 
     func isHabitDone(habitId: String, daysAgo: Int = 0) -> Bool {
-        if let habit = habits.first(where: { ($0["id"]?.stringValue ?? "") == habitId }) {
+        if let habit = habitsById[habitId] {
             let kind = (habit["kind"]?.stringValue ?? "daily").lowercased()
             if kind != "daily" {
                 let slots = habitSlotsOnDay(habit, daysAgo: daysAgo)
@@ -925,7 +1051,7 @@ final class AppStore: ObservableObject {
 
     func toggleHabitToday(habitId: String) {
         let slot: Int64
-        if let habit = habits.first(where: { ($0["id"]?.stringValue ?? "") == habitId }) {
+        if let habit = habitsById[habitId] {
             slot = openHabitSlot(habit)
         } else {
             slot = daySlotMs(daysAgo: 0)
@@ -1011,17 +1137,11 @@ final class AppStore: ObservableObject {
     }
 
     func videoProgressMs(videoId: String) -> Int64 {
-        let rows = doc["videos"]?["progress"]?.arrayValue ?? []
-        for row in rows {
-            if (row["videoId"]?.stringValue ?? "") == videoId {
-                return row["positionMs"]?.int64Value ?? 0
-            }
-        }
-        return 0
+        videoProgressById[videoId] ?? 0
     }
 
-    func recordVideoProgress(videoId: String, positionMs: Int64, durationMs: Int64) {
-        mutateDoc {
+    func recordVideoProgress(videoId: String, positionMs: Int64, durationMs: Int64, immediateSync: Bool = true) {
+        mutateDoc(debounceDiskWrite: !immediateSync, throttleSync: !immediateSync) {
             VaultMerge.upsertVideoProgress($0, videoId: videoId, positionMs: positionMs, durationMs: durationMs)
         }
     }
@@ -1029,7 +1149,7 @@ final class AppStore: ObservableObject {
     func isChannelSubscribed(channelId: String) -> Bool {
         let cid = VideoCore.extractChannelId(channelId)
         guard !cid.isEmpty else { return false }
-        return subscribedChannels.contains(where: { ($0["channelId"]?.stringValue ?? "") == cid })
+        return subscribedChannelIds.contains(cid)
     }
 
     func subscribeChannel(channelId: String, title: String, feedUrl: String = "") {
@@ -1146,16 +1266,36 @@ final class AppStore: ObservableObject {
     }
 
     func refreshChannelFeeds() async {
-        let channels = subscribedChannels
-        guard !channels.isEmpty else { return }
+        let channelIds = subscribedChannels.compactMap { row -> String? in
+            let cid = row["channelId"]?.stringValue ?? ""
+            return cid.isEmpty ? nil : cid
+        }
+        guard !channelIds.isEmpty else { return }
         isRefreshingChannels = true
         defer { isRefreshingChannels = false }
+
+        let maxConcurrent = 6
+        let client = api
         var combined: [YouTubeChannelVideo] = []
-        for ch in channels {
-            let cid = ch["channelId"]?.stringValue ?? ""
-            guard !cid.isEmpty else { continue }
-            if let feed = try? await api.fetchChannelFeed(channelId: cid) {
-                combined.append(contentsOf: feed.videos)
+        await withTaskGroup(of: [YouTubeChannelVideo].self) { group in
+            var nextIdx = 0
+            let initial = min(maxConcurrent, channelIds.count)
+            while nextIdx < initial {
+                let cid = channelIds[nextIdx]
+                nextIdx += 1
+                group.addTask {
+                    (try? await client.fetchChannelFeed(channelId: cid))?.videos ?? []
+                }
+            }
+            for await videos in group {
+                combined.append(contentsOf: videos)
+                if nextIdx < channelIds.count {
+                    let cid = channelIds[nextIdx]
+                    nextIdx += 1
+                    group.addTask {
+                        (try? await client.fetchChannelFeed(channelId: cid))?.videos ?? []
+                    }
+                }
             }
         }
         mergeChannelFeedVideos(combined)
@@ -1179,12 +1319,7 @@ final class AppStore: ObservableObject {
     }
 
     func articleProgressMs(articleId: String) -> Int64 {
-        for row in doc["reads"]?["progress"]?.arrayValue ?? [] {
-            if (row["articleId"]?.stringValue ?? "") == articleId {
-                return row["positionMs"]?.int64Value ?? 0
-            }
-        }
-        return 0
+        articleProgressById[articleId] ?? 0
     }
 
     func saveArticle(fromUrl rawUrl: String) async {
@@ -1260,9 +1395,15 @@ final class AppStore: ObservableObject {
         }
     }
 
-    func recordArticleProgress(articleId: String, positionMs: Int64, durationMs: Int64, voice: String) {
+    func recordArticleProgress(
+        articleId: String,
+        positionMs: Int64,
+        durationMs: Int64,
+        voice: String,
+        immediateSync: Bool = true
+    ) {
         let nowMs = VaultMerge.currentEpochMs()
-        mutateDoc { current in
+        mutateDoc(debounceDiskWrite: !immediateSync, throttleSync: !immediateSync) { current in
             var root = current.objectValue ?? [:]
             var reads = root["reads"]?.objectValue ?? [:]
             var list = (reads["progress"]?.arrayValue ?? []).filter { ($0["articleId"]?.stringValue ?? "") != articleId }
@@ -1314,17 +1455,12 @@ final class AppStore: ObservableObject {
     }
 
     func podcastProgressMs(episodeId: String) -> Int64 {
-        for row in doc["podcasts"]?["progress"]?.arrayValue ?? [] {
-            if (row["episodeId"]?.stringValue ?? "") == episodeId {
-                return row["positionMs"]?.int64Value ?? 0
-            }
-        }
-        return 0
+        podcastProgressById[episodeId] ?? 0
     }
 
-    func recordPodcastProgress(episodeId: String, positionMs: Int64, durationMs: Int64) {
+    func recordPodcastProgress(episodeId: String, positionMs: Int64, durationMs: Int64, immediateSync: Bool = true) {
         let nowMs = VaultMerge.currentEpochMs()
-        mutateDoc { current in
+        mutateDoc(debounceDiskWrite: !immediateSync, throttleSync: !immediateSync) { current in
             var root = current.objectValue ?? [:]
             var pods = root["podcasts"]?.objectValue ?? [:]
             var list = (pods["progress"]?.arrayValue ?? []).filter { ($0["episodeId"]?.stringValue ?? "") != episodeId }
@@ -1738,25 +1874,66 @@ final class AppStore: ObservableObject {
         }
     }
 
+    private func stockInterval(for range: String) -> String {
+        switch range {
+        case "1d": return "5m"
+        case "5d": return "15m"
+        case "1mo", "3mo", "1y": return "1d"
+        default: return "1wk"
+        }
+    }
+
     func refreshAllStocks() async {
         let symbols = watchlistSymbols
         guard !symbols.isEmpty else { return }
         isLoadingStocks = true
         defer { isLoadingStocks = false }
-        for s in symbols {
-            await refreshStock(symbol: s)
+
+        let range = selectedStockRange
+        let interval = stockInterval(for: range)
+        let maxConcurrent = 6
+        let client = api
+        var fetched: [String: StockChartData] = [:]
+        fetched.reserveCapacity(symbols.count)
+
+        await withTaskGroup(of: (String, StockChartData?).self) { group in
+            var nextIdx = 0
+            let initial = min(maxConcurrent, symbols.count)
+            while nextIdx < initial {
+                let sym = symbols[nextIdx]
+                nextIdx += 1
+                group.addTask {
+                    let data = try? await client.fetchStockChart(symbol: sym, range: range, interval: interval)
+                    return (sym.uppercased(), data)
+                }
+            }
+            for await (key, data) in group {
+                if let data {
+                    fetched[key] = data
+                }
+                if nextIdx < symbols.count {
+                    let sym = symbols[nextIdx]
+                    nextIdx += 1
+                    group.addTask {
+                        let data = try? await client.fetchStockChart(symbol: sym, range: range, interval: interval)
+                        return (sym.uppercased(), data)
+                    }
+                }
+            }
+        }
+
+        if !fetched.isEmpty {
+            var nextCharts = stockCharts
+            for (key, data) in fetched {
+                nextCharts[key] = data
+            }
+            stockCharts = nextCharts
         }
     }
 
     func refreshStock(symbol: String, range: String? = nil) async {
         let r = range ?? selectedStockRange
-        let interval: String
-        switch r {
-        case "1d": interval = "5m"
-        case "5d": interval = "15m"
-        case "1mo", "3mo", "1y": interval = "1d"
-        default: interval = "1wk"
-        }
+        let interval = stockInterval(for: r)
         if let data = try? await api.fetchStockChart(symbol: symbol, range: r, interval: interval) {
             stockCharts[symbol.uppercased()] = data
         }

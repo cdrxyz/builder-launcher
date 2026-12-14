@@ -377,7 +377,7 @@ if (filtering) {
             HomeAppRow(
                 app = app,
                 icons = settings.appIcons == AppIcons.ICONS,
-                drawable = apps.icon(app),
+                bitmap = if (settings.appIcons == AppIcons.ICONS) apps.iconBitmap(app) else null,
                 onClick = { pickApp(app) },
                 onLongClick = {
                     if (pins.isPinned(app.packageName)) {
@@ -406,7 +406,7 @@ if (filtering) {
         if (settings.appIcons == AppIcons.ICONS) {
             PinnedAppsRow(
                 apps = pinned,
-                icon = { apps.icon(it) },
+                iconBitmap = { apps.iconBitmap(it) },
                 usage = { if (settings.pinUsage) usageToday.mark(it.packageName) else null },
                 onLaunch = { apps.launch(it) },
                 onMove = { from, to -> pins.moveVisible(pinned.map { it.packageName }, from, to) },
@@ -470,7 +470,7 @@ if (filtering) {
                 HomeAppRow(
                     app = app,
                     icons = settings.appIcons == AppIcons.ICONS,
-                    drawable = apps.icon(app),
+                    bitmap = if (settings.appIcons == AppIcons.ICONS) apps.iconBitmap(app) else null,
                     onClick = { pickApp(app) },
                     onLongClick = {
                         if (pins.isPinned(app.packageName)) {

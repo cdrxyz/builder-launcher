@@ -664,13 +664,19 @@ export function catalogEpisodes(shows, episodes) {
 
 export function homeRows(shows, episodes, progress, currentEpisodeId = null) {
 	const showById = new Map((shows || []).map((show) => [feedKey(show.feedUrl), show]));
+	const epList = episodes || [];
+	const epById = new Map();
+	for (let i = 0; i < epList.length; i += 1) {
+		const ep = epList[i];
+		if (ep && !epById.has(ep.id)) epById.set(ep.id, ep);
+	}
 	const byId = progressMap(progress);
 	const currentId = currentEpisodeId || null;
 	const continueRows = [...byId.values()]
 		.filter((row) => inRecent(row) && row.episodeId !== currentId)
 		.sort((a, b) => recentAt(b) - recentAt(a))
 		.map((row) => {
-			const episode = (episodes || []).find((item) => item.id === row.episodeId);
+			const episode = epById.get(row.episodeId);
 			const show = episode ? showById.get(feedKey(episode.showId)) : null;
 			if (!episode || !show) return null;
 			return { kind: 'continue', episode, show, progress: row };
@@ -679,18 +685,23 @@ export function homeRows(shows, episodes, progress, currentEpisodeId = null) {
 		.slice(0, PODCAST_CONTINUE);
 	const skipIds = new Set(continueRows.map((row) => row.episode.id));
 	if (currentId) skipIds.add(currentId);
-	const fresh = [...(episodes || [])]
-		.sort((a, b) => (b.pubDate || 0) - (a.pubDate || 0))
-		.map((episode) => {
-			if (skipIds.has(episode.id)) return null;
-			const p = byId.get(episode.id);
-			if (finished(p) || skipped(p)) return null;
-			const show = showById.get(feedKey(episode.showId));
-			if (!show) return null;
-			return { kind: 'fresh', episode, show };
-		})
-		.filter(Boolean)
-		.slice(0, PODCAST_NEW);
+	// O(E) single-pass top-K selection (stable on equal pubDate) instead of O(E log E) full sort.
+	const topFresh = [];
+	for (let i = 0; i < epList.length; i += 1) {
+		const episode = epList[i];
+		if (!episode || skipIds.has(episode.id)) continue;
+		const pub = episode.pubDate || 0;
+		if (topFresh.length === PODCAST_NEW && pub <= topFresh[PODCAST_NEW - 1].pub) continue;
+		const p = byId.get(episode.id);
+		if (finished(p) || skipped(p)) continue;
+		const show = showById.get(feedKey(episode.showId));
+		if (!show) continue;
+		let pos = topFresh.length;
+		while (pos > 0 && pub > topFresh[pos - 1].pub) pos -= 1;
+		topFresh.splice(pos, 0, { pub, row: { kind: 'fresh', episode, show } });
+		if (topFresh.length > PODCAST_NEW) topFresh.pop();
+	}
+	const fresh = topFresh.map((entry) => entry.row);
 	const subs = [...(shows || [])]
 		.sort((a, b) => String(a.title || '').localeCompare(String(b.title || ''), undefined, { sensitivity: 'base' }))
 		.map((show) => ({ kind: 'subscription', show }));
@@ -846,33 +857,66 @@ export function mergeFeed(existingShows, existingEpisodes, feed) {
 
 /** Merge feeds that parsed. A null feed leaves that show unchanged and lists it in failed. */
 export function applyCheckedFeeds(shows, episodes, parsed, checkedAt) {
-	let nextShows = shows || [];
-	let nextEpisodes = episodes || [];
+	const nextShows = [...(shows || [])];
+	const showIndexByKey = new Map();
+	for (let i = 0; i < nextShows.length; i += 1) {
+		const k = feedKey(nextShows[i]?.feedUrl);
+		if (k && !showIndexByKey.has(k)) showIndexByKey.set(k, i);
+	}
+	const replacedKeys = new Set();
+	const freshByFeed = new Map();
 	const failed = [];
 	for (const row of parsed || []) {
 		if (!row?.feed) {
 			if (row?.feedUrl) failed.push(row.feedUrl);
 			continue;
 		}
-		const merged = mergeFeed(nextShows, nextEpisodes, row.feed);
-		nextShows = merged.shows;
-		nextEpisodes = merged.episodes;
-		const key = feedKey(row.feed.show?.feedUrl);
-		const index = nextShows.findIndex((show) => feedKey(show.feedUrl) === key);
-		if (index >= 0) nextShows[index] = { ...nextShows[index], lastCheckedAt: checkedAt };
+		const targetKey = feedKey(row.feed.show?.feedUrl);
+		const idx = showIndexByKey.get(targetKey);
+		const prev = idx !== undefined ? nextShows[idx] : null;
+		const mergedShow = {
+			...(prev || {}),
+			...row.feed.show,
+			episodeOrder: prev ? prev.episodeOrder : row.feed.show.episodeOrder,
+			subscribedAt: prev ? prev.subscribedAt : row.feed.show.subscribedAt,
+			lastCheckedAt: checkedAt,
+		};
+		if (idx !== undefined) {
+			nextShows[idx] = mergedShow;
+		} else {
+			showIndexByKey.set(targetKey, nextShows.length);
+			nextShows.push(mergedShow);
+		}
+		replacedKeys.add(targetKey);
+		freshByFeed.set(targetKey, row.feed.episodes || []);
+	}
+	if (!replacedKeys.size) {
+		return { shows: nextShows, episodes: episodes || [], failed };
+	}
+	const nextEpisodes = [];
+	for (const episode of episodes || []) {
+		if (!replacedKeys.has(feedKey(episode.showId))) nextEpisodes.push(episode);
+	}
+	for (const list of freshByFeed.values()) {
+		for (let i = 0; i < list.length; i += 1) nextEpisodes.push(list[i]);
 	}
 	return { shows: nextShows, episodes: nextEpisodes, failed };
 }
 
 export function unsubscribe(shows, episodes, progress, feedUrl) {
 	const key = feedKey(feedUrl);
+	const nextEpisodes = [];
+	const keptIds = new Set();
+	for (const episode of episodes || []) {
+		if (feedKey(episode.showId) !== key) {
+			nextEpisodes.push(episode);
+			keptIds.add(episode.id);
+		}
+	}
 	return {
 		shows: (shows || []).filter((show) => feedKey(show.feedUrl) !== key),
-		episodes: (episodes || []).filter((episode) => feedKey(episode.showId) !== key),
-		progress: (progress || []).filter((row) => {
-			const ep = (episodes || []).find((item) => item.id === row.episodeId);
-			return ep && feedKey(ep.showId) !== key;
-		}),
+		episodes: nextEpisodes,
+		progress: (progress || []).filter((row) => keptIds.has(row.episodeId)),
 	};
 }
 

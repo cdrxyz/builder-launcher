@@ -514,6 +514,10 @@ export function buildVideosScreen({
 		wrap.append(savedHeading);
 	}
 
+	const progressById = new Map();
+	for (const row of progress || []) {
+		if (row?.videoId && !progressById.has(row.videoId)) progressById.set(row.videoId, row);
+	}
 	for (const video of videos) {
 		const line = document.createElement('div');
 		line.className = 'row';
@@ -524,7 +528,7 @@ export function buildVideosScreen({
 		titleEl.className = 'body';
 		titleEl.textContent = video.title || 'Video';
 		open.append(titleEl);
-		const saved = videoProgressFor(progress, video.id);
+		const saved = progressById.get(video.id) || null;
 		const durMs = Math.max(0, Number(video.durationMs || saved?.durationMs || 0));
 		const posMs = Math.max(0, Number(saved?.positionMs || 0));
 		const subParts = [];

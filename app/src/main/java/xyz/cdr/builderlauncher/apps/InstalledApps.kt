@@ -9,7 +9,11 @@ import android.content.pm.ResolveInfo
 import android.graphics.drawable.Drawable
 import android.net.Uri
 import android.provider.Settings
+import android.util.LruCache
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.core.content.ContextCompat
+import androidx.core.graphics.drawable.toBitmap
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -61,6 +65,19 @@ class InstalledApps(context: Context) {
     fun icon(app: LaunchableApp): Drawable? =
         runCatching { appContext.packageManager.getApplicationIcon(app.packageName) }.getOrNull()
 
+    fun iconBitmap(app: LaunchableApp): ImageBitmap? = iconBitmap(app.packageName)
+
+    fun iconBitmap(packageName: String): ImageBitmap? {
+        iconCache.get(packageName)?.let { return it }
+        val bmp = runCatching {
+            appContext.packageManager.getApplicationIcon(packageName)
+                .toBitmap(width = ICON_PX, height = ICON_PX)
+                .asImageBitmap()
+        }.getOrNull() ?: return null
+        iconCache.put(packageName, bmp)
+        return bmp
+    }
+
     fun openInfo(app: LaunchableApp) {
         val intent = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS)
             .setData(Uri.fromParts("package", app.packageName, null))
@@ -76,6 +93,8 @@ class InstalledApps(context: Context) {
     }
 
     companion object {
+        private const val ICON_PX = 84
+        private val iconCache = LruCache<String, ImageBitmap>(96)
         @Volatile
         private var cached: List<LaunchableApp>? = null
         private val _version = MutableStateFlow(0)
@@ -102,6 +121,7 @@ class InstalledApps(context: Context) {
                 )
             }.sortedBy { it.label.lowercase() }
             cached = list
+            iconCache.evictAll()
             _version.value = _version.value + 1
             return list
         }

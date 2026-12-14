@@ -84,7 +84,8 @@ class ReadsRepository(
         val (next, dropped) = Reads.add(_articles.value, article, now)
         _articles.value = next
         if (dropped.isNotEmpty()) {
-            _progress.update { map -> map.filterKeys { it !in dropped.toSet() } }
+            val droppedSet = dropped.toHashSet()
+            _progress.update { map -> map.filterKeys { it !in droppedSet } }
         }
         deletedIds = Reads.deletedIdsAfterAdd(deletedIds, article.id, dropped)
         deletedAt = Reads.deletedAtAfterAdd(deletedAt, article.id, dropped, now)

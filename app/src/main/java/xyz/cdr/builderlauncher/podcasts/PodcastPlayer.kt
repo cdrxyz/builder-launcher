@@ -44,9 +44,9 @@ object PodcastPlayer {
     private var lastSavedPositionMs = 0L
     private val tick = object : Runnable {
         override fun run() {
-            if (player == null) return
+            val exo = player ?: return
             poll()
-            if (player != null) handler.postDelayed(this, Podcasts.POSITION_PUBLISH_MS)
+            if (player === exo && playing(exo)) handler.postDelayed(this, Podcasts.POSITION_PUBLISH_MS)
         }
     }
 
@@ -111,6 +111,7 @@ object PodcastPlayer {
 
     fun pause() {
         val exo = player ?: return
+        stopTick()
         runCatching { exo.pause() }
         snapshot(playing = false, save = true)
     }
@@ -119,6 +120,7 @@ object PodcastPlayer {
         val exo = player ?: return
         runCatching { exo.play() }
         snapshot(playing = true, save = false)
+        scheduleTick()
     }
 
     fun toggle(episode: PodcastEpisode, source: File?, startMs: Long = 0L) {
@@ -276,12 +278,12 @@ object PodcastPlayer {
         )
         created.skipSilenceEnabled = _state.value.skipSilence
         created.playbackParameters = PlaybackParameters(_state.value.speed)
-        scheduleTick()
         created.addListener(
             object : Player.Listener {
                 override fun onPlaybackStateChanged(playbackState: Int) {
                     if (player !== created) return
                     if (playbackState == Player.STATE_ENDED) {
+                        stopTick()
                         val id = _state.value.episodeId ?: return
                         val dur = durationOf(created).coerceAtLeast(1L)
                         _state.value = PlaybackState(
@@ -301,6 +303,7 @@ object PodcastPlayer {
 
                 override fun onIsPlayingChanged(isPlaying: Boolean) {
                     if (player !== created) return
+                    if (isPlaying) scheduleTick() else stopTick()
                     snapshot(playing = isPlaying, save = !isPlaying)
                 }
 

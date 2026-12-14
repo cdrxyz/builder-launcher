@@ -2008,7 +2008,7 @@ ApplicationWindow {
                     }
                     Label { text: backend.alertTime; visible: backend.alert.length > 0; color: win.skin.fg; font.pixelSize: 28 }
                     Repeater {
-                        model: backend.alert.length > 0 ? [] : backend.shortcutRows()
+                        model: (win.helpVisible && backend.alert.length === 0) ? backend.shortcutRows() : []
                         Label { required property string modelData; text: modelData; color: win.skin.fg; width: parent.width; wrapMode: Text.WordWrap }
                     }
                     Row {

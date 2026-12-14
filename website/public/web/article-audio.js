@@ -10,8 +10,23 @@ export function speechBearer(secret, supplied) {
 	return String(supplied || '').trim();
 }
 
+const speechHashCache = new Map();
+const SPEECH_HASH_CACHE_MAX = 256;
+
 export function speechHash(text) {
-	return fnv1a64(`${SPEAK_STORE}\nclean\n${String(text || '')}`);
+	const key = String(text || '');
+	const hit = speechHashCache.get(key);
+	if (hit !== undefined) {
+		speechHashCache.delete(key);
+		speechHashCache.set(key, hit);
+		return hit;
+	}
+	const hash = fnv1a64(`${SPEAK_STORE}\nclean\n${key}`);
+	if (speechHashCache.size >= SPEECH_HASH_CACHE_MAX) {
+		speechHashCache.delete(speechHashCache.keys().next().value);
+	}
+	speechHashCache.set(key, hash);
+	return hash;
 }
 
 export function stripSpeechNoise(text) {

@@ -76,7 +76,8 @@ class VideosRepository(
         val (next, dropped) = Videos.addWithDropped(_videos.value, video, now)
         _videos.value = next
         if (dropped.isNotEmpty()) {
-            _progress.update { map -> map.filterKeys { it !in dropped.toSet() } }
+            val droppedSet = dropped.toHashSet()
+            _progress.update { map -> map.filterKeys { it !in droppedSet } }
         }
         deletedIds = Videos.deletedIdsAfterAdd(deletedIds, video.id, dropped)
         deletedAt = Videos.deletedAtAfterAdd(deletedAt, video.id, dropped, now)

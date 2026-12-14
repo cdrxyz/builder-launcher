@@ -58,7 +58,7 @@ class AccountClient(
     }
 
     private fun decodeVaultEnvelope(raw: String): VaultEnvelope =
-        json.decodeFromJsonElement(VaultEnvelope.serializer(), BackupStamps.roundStamps(json.parseToJsonElement(raw)))
+        BackupStamps.decode(raw, VaultEnvelope.serializer(), json)
 
     fun prepareArticleAudio(token: String, articleId: String, text: String, voice: String, bearer: String): ArticleAudioStatus {
         val body = json.encodeToString(

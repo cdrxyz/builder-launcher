@@ -3,7 +3,6 @@ import SwiftUI
 
 struct ReadsListView: View {
     @ObservedObject var store: AppStore
-    @ObservedObject var media: MediaManager
     @Environment(\.builderTheme) private var theme
 
     @State private var urlInput = ""

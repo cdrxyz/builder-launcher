@@ -211,10 +211,15 @@ object Reads {
         return "https://web.archive.org/web/2/$url"
     }
 
+    private val WAYBACK_PATH = Regex("^/web/\\d{6,14}/")
+    private val WAYBACK_TS = Regex("^\\d{14}$")
+    private val FILE_CLEAN = Regex("[^A-Za-z0-9._ -]")
+    private val WS = Regex("\\s+")
+
     fun isWaybackSnapshotUrl(raw: String): Boolean {
         val uri = runCatching { URI(raw) }.getOrNull() ?: return false
         if (uri.host?.lowercase(Locale.ROOT) != "web.archive.org") return false
-        return Regex("^/web/\\d{6,14}/").containsMatchIn(uri.rawPath ?: "")
+        return WAYBACK_PATH.containsMatchIn(uri.rawPath ?: "")
     }
 
     fun waybackCdxUrl(raw: String): String? {
@@ -236,7 +241,7 @@ object Reads {
             val row = rows[i] as? JsonArray ?: continue
             val ts = row.getOrNull(tsCol)?.jsonPrimitive?.contentOrNull.orEmpty()
             val original = row.getOrNull(origCol)?.jsonPrimitive?.contentOrNull.orEmpty()
-            if (!Regex("^\\d{14}$").matches(ts) || !original.startsWith("http")) continue
+            if (!WAYBACK_TS.matches(ts) || !original.startsWith("http")) continue
             out.add("https://web.archive.org/web/$ts/$original")
         }
         return out.reversed()
@@ -277,8 +282,37 @@ object Reads {
         return n - 1
     }
 
-    fun wordCount(text: String): Int =
-        text.split(Regex("""\s+""")).count { word -> word.any { it.isLetterOrDigit() } }
+    fun wordCount(text: String): Int = wordCountRange(text, 0, text.length)
+
+    private fun wordCountRange(text: String, start: Int, end: Int): Int {
+        var count = 0
+        var inWord = false
+        var hasAlnum = false
+        var i = start
+        while (i < end) {
+            val c = text[i]
+            if (c.isWhitespace()) {
+                if (inWord && hasAlnum) count++
+                inWord = false
+                hasAlnum = false
+            } else {
+                inWord = true
+                if (!hasAlnum && c.isLetterOrDigit()) hasAlnum = true
+            }
+            i++
+        }
+        if (inWord && hasAlnum) count++
+        return count
+    }
+
+    private fun hasLetterOrDigit(text: String, start: Int, end: Int): Boolean {
+        var i = start
+        while (i < end) {
+            if (text[i].isLetterOrDigit()) return true
+            i++
+        }
+        return false
+    }
 
     fun durationMs(text: String): Long {
         val words = wordCount(text)
@@ -334,7 +368,7 @@ object Reads {
     }
 
     fun articleFileName(title: String): String {
-        val clean = title.replace(Regex("[^A-Za-z0-9._ -]"), "").replace(Regex("\\s+"), " ").trim().take(80)
+        val clean = FILE_CLEAN.replace(title, "").replace(WS, " ").trim().take(80)
         return "${clean.ifBlank { "article" }}.mp3"
     }
 
@@ -495,7 +529,7 @@ object Reads {
         val capped = if (total > 0) done.coerceIn(0, total) else done.coerceAtLeast(0)
         return when (status) {
             "failed" -> {
-                val reason = error.replace(Regex("\\s+"), " ").trim().let { if (it.length > 80) it.take(77) + "…" else it }
+                val reason = WS.replace(error, " ").trim().let { if (it.length > 80) it.take(77) + "…" else it }
                 if (reason.isEmpty()) "audio failed" else "audio failed · $reason"
             }
             "ready" -> "audio ready"
@@ -548,63 +582,113 @@ object Reads {
     fun chunks(text: String): List<ReadChunk> {
         val spans = sentenceSpans(text)
         if (spans.isEmpty()) return emptyList()
-        val words = spans.map { wordCount(text.substring(it.first, it.second)).coerceAtLeast(1) }
-        val total = words.sum().coerceAtLeast(1)
+        val count = spans.size
+        val words = IntArray(count)
+        var total = 0
+        for (i in 0 until count) {
+            val span = spans[i]
+            val w = wordCountRange(text, span.first, span.second).coerceAtLeast(1)
+            words[i] = w
+            total += w
+        }
+        val denom = total.coerceAtLeast(1)
         val dur = durationMs(text).coerceAtLeast(1L)
         var cursor = 0L
-        return spans.mapIndexed { index, span ->
-            val slice = if (index == spans.lastIndex) dur - cursor else dur * words[index] / total
-            val chunk = ReadChunk(span.first, span.second, cursor, cursor + slice)
+        val out = ArrayList<ReadChunk>(count)
+        val lastIdx = count - 1
+        for (index in 0 until count) {
+            val span = spans[index]
+            val slice = if (index == lastIdx) dur - cursor else dur * words[index] / denom
+            out.add(ReadChunk(span.first, span.second, cursor, cursor + slice))
             cursor += slice
-            chunk
         }
+        return out
     }
 
     fun chunkIndexAt(chunks: List<ReadChunk>, positionMs: Long): Int {
         if (chunks.isEmpty()) return 0
         val pos = positionMs.coerceAtLeast(0L)
-        val hit = chunks.indexOfFirst { pos < it.endMs }
-        return if (hit < 0) chunks.lastIndex else hit
+        var lo = 0
+        var hi = chunks.size
+        while (lo < hi) {
+            val mid = (lo + hi) ushr 1
+            if (pos < chunks[mid].endMs) hi = mid else lo = mid + 1
+        }
+        return if (lo >= chunks.size) chunks.lastIndex else lo
     }
 
     data class ReadingLine(val topPx: Int, val start: Int)
+
+    fun positionMsAtChar(
+        chunks: List<ReadChunk>,
+        charIndex: Int,
+        totalDurationMs: Long = chunks.lastOrNull()?.endMs ?: 0L,
+    ): Long {
+        if (chunks.isEmpty()) return 0L
+        val maxChar = chunks.last().end
+        val index = charIndex.coerceIn(0, maxChar)
+        var lo = 0
+        var hi = chunks.size
+        while (lo < hi) {
+            val mid = (lo + hi) ushr 1
+            if (chunks[mid].start <= index) lo = mid + 1 else hi = mid
+        }
+        val hit = lo - 1
+        val row = chunks[if (hit < 0) 0 else hit]
+        if (index <= row.start) return row.startMs
+        val span = (row.end - row.start).coerceAtLeast(1)
+        val into = (index - row.start).coerceIn(0, span)
+        val ms = (row.endMs - row.startMs).coerceAtLeast(0L)
+        val raw = (row.startMs + ms * into / span).coerceIn(row.startMs, row.endMs.coerceAtLeast(row.startMs))
+        return if (totalDurationMs > 0L) raw.coerceAtMost(totalDurationMs) else raw
+    }
 
     fun positionMsAtChar(text: String, charIndex: Int): Long {
         if (text.isEmpty()) return 0L
         val rows = chunks(text)
         if (rows.isEmpty()) return 0L
-        val index = charIndex.coerceIn(0, text.length)
-        val hit = rows.indexOfLast { index >= it.start }
-        val row = rows[if (hit < 0) 0 else hit]
-        if (index <= row.start) return row.startMs
-        val span = (row.end - row.start).coerceAtLeast(1)
-        val into = (index - row.start).coerceIn(0, span)
-        val ms = (row.endMs - row.startMs).coerceAtLeast(0L)
-        return (row.startMs + ms * into / span).coerceIn(row.startMs, row.endMs.coerceAtLeast(row.startMs))
+        return positionMsAtChar(rows, charIndex, rows.last().endMs)
+    }
+
+    fun charIndexAtPosition(chunks: List<ReadChunk>, positionMs: Long): Int {
+        if (chunks.isEmpty()) return 0
+        val row = chunks[chunkIndexAt(chunks, positionMs)]
+        val spanMs = (row.endMs - row.startMs).coerceAtLeast(1L)
+        val into = (positionMs - row.startMs).coerceIn(0L, spanMs)
+        val span = (row.end - row.start).coerceAtLeast(0)
+        val index = row.start + (span.toLong() * into / spanMs)
+        return index.coerceIn(0L, chunks.last().end.toLong()).toInt()
     }
 
     fun charIndexAtPosition(text: String, positionMs: Long): Int {
         if (text.isEmpty()) return 0
         val rows = chunks(text)
         if (rows.isEmpty()) return 0
-        val row = rows[chunkIndexAt(rows, positionMs)]
-        val spanMs = (row.endMs - row.startMs).coerceAtLeast(1L)
-        val into = (positionMs - row.startMs).coerceIn(0L, spanMs)
-        val span = (row.end - row.start).coerceAtLeast(0)
-        val index = row.start + (span.toLong() * into / spanMs)
-        return index.coerceIn(0L, text.length.toLong()).toInt()
+        return charIndexAtPosition(rows, positionMs).coerceIn(0, text.length)
     }
 
     fun charAtReadingScroll(scrollPx: Int, textTopPx: Int, lines: List<ReadingLine>): Int {
         if (lines.isEmpty()) return 0
         val y = scrollPx - textTopPx
-        val hit = lines.indexOfLast { it.topPx <= y }
+        var lo = 0
+        var hi = lines.size
+        while (lo < hi) {
+            val mid = (lo + hi) ushr 1
+            if (lines[mid].topPx <= y) lo = mid + 1 else hi = mid
+        }
+        val hit = lo - 1
         return lines[if (hit < 0) 0 else hit].start
     }
 
     fun scrollForReadingChar(textTopPx: Int, lines: List<ReadingLine>, charIndex: Int): Int {
         if (charIndex <= 0 || lines.isEmpty()) return 0
-        val hit = lines.indexOfLast { it.start <= charIndex }
+        var lo = 0
+        var hi = lines.size
+        while (lo < hi) {
+            val mid = (lo + hi) ushr 1
+            if (lines[mid].start <= charIndex) lo = mid + 1 else hi = mid
+        }
+        val hit = lo - 1
         val line = lines[if (hit < 0) 0 else hit]
         if (line.start <= 0 && charIndex <= 0) return 0
         return (textTopPx + line.topPx).coerceAtLeast(0)
@@ -755,35 +839,50 @@ object Reads {
 
     private fun sentenceSpans(text: String): List<Pair<Int, Int>> {
         if (text.isBlank()) return emptyList()
-        val spans = mutableListOf<Pair<Int, Int>>()
+        val spans = ArrayList<Pair<Int, Int>>()
         var start = 0
         var i = 0
-        while (i < text.length) {
+        val len = text.length
+        while (i < len) {
             val c = text[i]
             val boundary = c == '\n' ||
-                ((c == '.' || c == '!' || c == '?') && (i + 1 >= text.length || text[i + 1].isWhitespace()))
+                ((c == '.' || c == '!' || c == '?') && (i + 1 >= len || text[i + 1].isWhitespace()))
             if (boundary) {
                 val end = if (c == '\n') i else i + 1
-                if (text.substring(start, end).any { it.isLetterOrDigit() }) spans += start to end
+                if (hasLetterOrDigit(text, start, end)) {
+                    appendSplitLong(text, start, end, spans)
+                }
                 var next = end
-                while (next < text.length && text[next].isWhitespace()) next++
+                while (next < len && text[next].isWhitespace()) next++
                 start = next
                 i = next
                 continue
             }
             i++
         }
-        if (start < text.length && text.substring(start).any { it.isLetterOrDigit() }) {
-            spans += start to text.length
+        if (start < len && hasLetterOrDigit(text, start, len)) {
+            appendSplitLong(text, start, len, spans)
         }
-        return spans.flatMap { splitLong(text, it.first, it.second) }
+        return spans
     }
 
-    private fun splitLong(text: String, start: Int, end: Int): List<Pair<Int, Int>> {
-        if (end - start <= 240) return listOf(start to end)
-        val window = text.substring(start, end)
-        val cut = window.lastIndexOf(' ', 240).takeIf { it > 40 } ?: 240
-        val mid = start + cut
-        return splitLong(text, start, mid) + splitLong(text, mid, end)
+    private fun appendSplitLong(text: String, rawStart: Int, end: Int, out: MutableList<Pair<Int, Int>>) {
+        var start = rawStart
+        while (end - start > 240) {
+            var cut = -1
+            var j = start + 240
+            val minPos = start + 41
+            while (j >= minPos) {
+                if (text[j] == ' ') {
+                    cut = j - start
+                    break
+                }
+                j--
+            }
+            val mid = start + if (cut > 40) cut else 240
+            out.add(start to mid)
+            start = mid
+        }
+        out.add(start to end)
     }
 }

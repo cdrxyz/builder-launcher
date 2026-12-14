@@ -236,15 +236,28 @@ export function clockOf(raw) {
 	return m ? m[1] : null;
 }
 
+const hourFmtCache = new Map();
+const wallFmtCache = new Map();
+const weekdayFmt = new Intl.DateTimeFormat('en-US', { weekday: 'short', timeZone: 'UTC' });
+
 export function hourLabel(epochMs, zone) {
+	const tz = zone || 'UTC';
 	try {
-		const parts = new Intl.DateTimeFormat('en-US', {
-			timeZone: zone || 'UTC',
-			hour: '2-digit',
-			hourCycle: 'h23',
-		}).formatToParts(new Date(epochMs));
-		const hour = parts.find((p) => p.type === 'hour')?.value || '00';
-		return hour.padStart(2, '0');
+		let fmt = hourFmtCache.get(tz);
+		if (!fmt) {
+			fmt = new Intl.DateTimeFormat('en-US', {
+				timeZone: tz,
+				hour: '2-digit',
+				hourCycle: 'h23',
+			});
+			if (hourFmtCache.size >= 64) hourFmtCache.clear();
+			hourFmtCache.set(tz, fmt);
+		}
+		const parts = fmt.formatToParts(epochMs);
+		for (let i = 0; i < parts.length; i += 1) {
+			if (parts[i].type === 'hour') return parts[i].value.padStart(2, '0');
+		}
+		return '00';
 	} catch {
 		return String(new Date(epochMs).getUTCHours()).padStart(2, '0');
 	}
@@ -254,7 +267,7 @@ export function weekday(date, today = null) {
 	if (today && date === today) return 'Today';
 	const d = new Date(`${date}T12:00:00Z`);
 	if (Number.isNaN(d.getTime())) return date;
-	return new Intl.DateTimeFormat('en-US', { weekday: 'short', timeZone: 'UTC' }).format(d);
+	return weekdayFmt.format(d);
 }
 
 export function todayIso() {
@@ -398,20 +411,36 @@ function parseLocalMs(raw, tz) {
 }
 
 function wallParts(ms, tz) {
-	const fmt = new Intl.DateTimeFormat('en-US', {
-		timeZone: tz,
-		year: 'numeric',
-		month: '2-digit',
-		day: '2-digit',
-		hour: '2-digit',
-		minute: '2-digit',
-		hourCycle: 'h23',
-	});
-	const map = {};
-	for (const p of fmt.formatToParts(new Date(ms))) {
-		if (p.type !== 'literal') map[p.type] = p.value;
+	let fmt = wallFmtCache.get(tz);
+	if (!fmt) {
+		fmt = new Intl.DateTimeFormat('en-US', {
+			timeZone: tz,
+			year: 'numeric',
+			month: '2-digit',
+			day: '2-digit',
+			hour: '2-digit',
+			minute: '2-digit',
+			hourCycle: 'h23',
+		});
+		if (wallFmtCache.size >= 64) wallFmtCache.clear();
+		wallFmtCache.set(tz, fmt);
 	}
-	return { year: +map.year, month: +map.month, day: +map.day, hour: +map.hour, minute: +map.minute };
+	const parts = fmt.formatToParts(ms);
+	let year = 0;
+	let month = 0;
+	let day = 0;
+	let hour = 0;
+	let minute = 0;
+	for (let i = 0; i < parts.length; i += 1) {
+		const p = parts[i];
+		const t = p.type;
+		if (t === 'year') year = +p.value;
+		else if (t === 'month') month = +p.value;
+		else if (t === 'day') day = +p.value;
+		else if (t === 'hour') hour = +p.value;
+		else if (t === 'minute') minute = +p.value;
+	}
+	return { year, month, day, hour, minute };
 }
 
 export function weatherGlyphSvg(kind, isDay = true) {
