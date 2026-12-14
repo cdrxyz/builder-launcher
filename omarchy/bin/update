@@ -1,0 +1,380 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# Daily/on-demand user-space updater for Builder Launcher on Omarchy.
+# Maintains a dedicated clean checkout under $XDG_STATE_HOME/builder-launcher-update,
+# rebuilds only when omarchy/ changes on master, installs atomically to ~/.local/bin
+# (no sudo required), and restarts a hidden --resident daemon only when idle.
+
+REPO_URL="${BUILDER_LAUNCHER_REPO:-https://github.com/cdrxyz/builder-launcher.git}"
+BRANCH="${BUILDER_LAUNCHER_BRANCH:-master}"
+XDG_STATE_HOME="${XDG_STATE_HOME:-$HOME/.local/state}"
+XDG_DATA_HOME="${XDG_DATA_HOME:-$HOME/.local/share}"
+XDG_CONFIG_HOME="${XDG_CONFIG_HOME:-$HOME/.config}"
+STATE_DIR="${BUILDER_LAUNCHER_UPDATE_DIR:-$XDG_STATE_HOME/builder-launcher-update}"
+REPO_DIR="$STATE_DIR/repo"
+BIN_DIR="${BUILDER_LAUNCHER_BIN_DIR:-$HOME/.local/bin}"
+DATA_DIR="$XDG_DATA_HOME/builder-launcher"
+SYSTEMD_DIR="$XDG_CONFIG_HOME/systemd/user"
+BAR_JSON="$XDG_DATA_HOME/cdr/builder-launcher/bar.json"
+
+SCRIPT_PATH="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)/$(basename -- "$0")"
+
+FORCE=0
+RESTART_NOW=0
+NO_RESTART=0
+ACTION="update"
+
+usage() {
+  cat <<'EOF'
+Usage: builder-launcher-update [OPTIONS]
+
+Update Builder Launcher for Omarchy from GitHub (master) into ~/.local/bin
+without requiring sudo. Rebuilds only when omarchy/ has changed.
+
+Options:
+  --enable        Install and enable the daily systemd user timer
+  --disable       Disable and remove the daily systemd user timer
+  --status        Show installed commit and systemd timer status
+  --force         Rebuild and reinstall even if already up to date
+  --restart-now   Restart a running desk even if its window is open or media is playing
+  --no-restart    Install updates without restarting a running desk
+  -h, --help      Show this help and exit
+EOF
+}
+
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --enable)
+      ACTION="enable"
+      ;;
+    --disable)
+      ACTION="disable"
+      ;;
+    --status)
+      ACTION="status"
+      ;;
+    --force)
+      FORCE=1
+      ;;
+    --restart-now)
+      RESTART_NOW=1
+      ;;
+    --no-restart)
+      NO_RESTART=1
+      ;;
+    -h|--help)
+      usage
+      exit 0
+      ;;
+    *)
+      echo "builder-launcher-update: unknown option: $1" >&2
+      usage >&2
+      exit 2
+      ;;
+  esac
+  shift
+done
+
+atomic_install() {
+  local mode="$1"
+  local src="$2"
+  local dst="$3"
+  local dir tmp
+  dir="$(dirname -- "$dst")"
+  mkdir -p "$dir"
+  tmp="${dst}.new.$$"
+  install -m "$mode" "$src" "$tmp"
+  mv -f "$tmp" "$dst"
+}
+
+write_units() {
+  local exec_bin="$BIN_DIR/builder-launcher-update"
+  if [ "$BIN_DIR" = "$HOME/.local/bin" ]; then
+    exec_bin="%h/.local/bin/builder-launcher-update"
+  fi
+  mkdir -p "$SYSTEMD_DIR"
+  cat > "$SYSTEMD_DIR/builder-launcher-update.service" <<EOF
+[Unit]
+Description=Update Builder Launcher for Omarchy from ${BRANCH}
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=${exec_bin}
+Nice=10
+IOSchedulingClass=idle
+KillMode=process
+EOF
+
+  cat > "$SYSTEMD_DIR/builder-launcher-update.timer" <<'EOF'
+[Unit]
+Description=Daily Builder Launcher update for Omarchy
+
+[Timer]
+OnCalendar=daily
+RandomizedDelaySec=15m
+Persistent=true
+
+[Install]
+WantedBy=timers.target
+EOF
+}
+
+enable_timer() {
+  mkdir -p "$BIN_DIR"
+  if [ "$SCRIPT_PATH" != "$BIN_DIR/builder-launcher-update" ]; then
+    atomic_install 755 "$SCRIPT_PATH" "$BIN_DIR/builder-launcher-update"
+  fi
+  write_units
+  if [ "${BUILDER_LAUNCHER_SKIP_SYSTEMCTL:-0}" != "1" ]; then
+    systemctl --user daemon-reload
+    systemctl --user enable --now builder-launcher-update.timer
+  fi
+  echo "builder-launcher-update: daily timer enabled ($SYSTEMD_DIR/builder-launcher-update.timer)"
+}
+
+disable_timer() {
+  if [ "${BUILDER_LAUNCHER_SKIP_SYSTEMCTL:-0}" != "1" ]; then
+    systemctl --user disable --now builder-launcher-update.timer 2>/dev/null || true
+  fi
+  rm -f "$SYSTEMD_DIR/builder-launcher-update.timer" "$SYSTEMD_DIR/builder-launcher-update.service"
+  if [ "${BUILDER_LAUNCHER_SKIP_SYSTEMCTL:-0}" != "1" ]; then
+    systemctl --user daemon-reload 2>/dev/null || true
+  fi
+  echo "builder-launcher-update: daily timer disabled"
+}
+
+show_status() {
+  local commit="none"
+  local tree="none"
+  local pending="no"
+  [ -f "$STATE_DIR/installed-commit" ] && commit="$(cat "$STATE_DIR/installed-commit")"
+  [ -f "$STATE_DIR/installed-tree" ] && tree="$(cat "$STATE_DIR/installed-tree")"
+  [ -f "$STATE_DIR/restart-pending" ] && pending="yes"
+  echo "Binary:          $BIN_DIR/builder-launcher"
+  echo "Installed:       $commit (omarchy tree: $tree)"
+  echo "Restart pending: $pending"
+  if [ "${BUILDER_LAUNCHER_SKIP_SYSTEMCTL:-0}" != "1" ] && command -v systemctl >/dev/null 2>&1; then
+    echo ""
+    systemctl --user list-timers builder-launcher-update.timer --all --no-pager 2>&1 || true
+  fi
+}
+
+running_pids() {
+  local uid pid arg0
+  uid="$(id -u)"
+  for pid in $(ps -u "$uid" -o pid= 2>/dev/null); do
+    [ "$pid" = "$$" ] && continue
+    [ -r "/proc/$pid/cmdline" ] || continue
+    arg0="$(tr '\0' '\n' < "/proc/$pid/cmdline" 2>/dev/null | head -n 1 || true)"
+    case "$arg0" in
+      builder-launcher|*/builder-launcher)
+        printf '%s\n' "$pid"
+        ;;
+    esac
+  done
+}
+
+is_running() {
+  if [ -n "${BUILDER_LAUNCHER_TEST_RUNNING:-}" ]; then
+    [ "$BUILDER_LAUNCHER_TEST_RUNNING" = "1" ]
+    return
+  fi
+  [ -n "$(running_pids)" ]
+}
+
+is_busy() {
+  if [ -f "$BAR_JSON" ] && grep -Eq '"playing"[[:space:]]*:[[:space:]]*true' "$BAR_JSON"; then
+    return 0
+  fi
+  if [ "${BUILDER_LAUNCHER_SKIP_HYPRCTL:-0}" != "1" ] && command -v hyprctl >/dev/null 2>&1; then
+    if hyprctl clients -j 2>/dev/null | grep -Eq '"class"[[:space:]]*:[[:space:]]*"builder-launcher"|"title"[[:space:]]*:[[:space:]]*"Builder Launcher — Video"'; then
+      return 0
+    fi
+  fi
+  return 1
+}
+
+notify_user() {
+  local title="$1"
+  local body="$2"
+  if [ "${BUILDER_LAUNCHER_SKIP_NOTIFY:-0}" = "1" ]; then
+    return 0
+  fi
+  if command -v notify-send >/dev/null 2>&1 && { [ -n "${WAYLAND_DISPLAY:-}" ] || [ -n "${DISPLAY:-}" ]; }; then
+    notify-send -a "Builder Launcher" "$title" "$body" 2>/dev/null || true
+  fi
+}
+
+stop_running() {
+  if [ -n "${BUILDER_LAUNCHER_TEST_RUNNING:-}" ]; then
+    return 0
+  fi
+  local pids
+  pids="$(running_pids || true)"
+  [ -z "$pids" ] && return 0
+  kill $pids 2>/dev/null || true
+  local i
+  for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25; do
+    if [ -z "$(running_pids || true)" ]; then
+      return 0
+    fi
+    sleep 0.2
+  done
+  pids="$(running_pids || true)"
+  [ -n "$pids" ] && kill -9 $pids 2>/dev/null || true
+}
+
+start_resident() {
+  if [ -n "${BUILDER_LAUNCHER_TEST_RUNNING:-}" ]; then
+    echo "test-restarted" > "$STATE_DIR/last-restart"
+    return 0
+  fi
+  if [ -z "${WAYLAND_DISPLAY:-}" ] && [ -z "${DISPLAY:-}" ]; then
+    return 0
+  fi
+  if [ "${BUILDER_LAUNCHER_SKIP_SYSTEMCTL:-0}" != "1" ] && command -v systemd-run >/dev/null 2>&1 && systemctl --user show-environment >/dev/null 2>&1; then
+    systemd-run --user --quiet --collect --unit="builder-launcher-resident-$(date +%s)-$$" "$BIN_DIR/builder-launcher" --resident
+  else
+    setsid -f "$BIN_DIR/builder-launcher" --resident >/dev/null 2>&1 </dev/null
+  fi
+}
+
+maybe_restart() {
+  local sha="$1"
+  if [ "$NO_RESTART" -eq 1 ]; then
+    return 0
+  fi
+  if ! is_running; then
+    rm -f "$STATE_DIR/restart-pending"
+    return 0
+  fi
+  if [ "$RESTART_NOW" -ne 1 ] && is_busy; then
+    printf '1\n' > "$STATE_DIR/restart-pending"
+    echo "builder-launcher: updated to $sha; deferring restart while desk window or media is active"
+    notify_user "Builder Launcher updated ($sha)" "Restart Builder Launcher when ready to use the new build."
+    return 0
+  fi
+  stop_running
+  rm -f "$STATE_DIR/restart-pending"
+  start_resident
+  echo "builder-launcher: restarted resident desk ($sha)"
+}
+
+install_from_repo() {
+  local built_bin="$REPO_DIR/omarchy/build/builder-launcher"
+  atomic_install 755 "$built_bin" "$BIN_DIR/builder-launcher"
+
+  if [ -f "$REPO_DIR/omarchy/bin/update" ]; then
+    atomic_install 755 "$REPO_DIR/omarchy/bin/update" "$BIN_DIR/builder-launcher-update"
+  fi
+
+  if [ -f "$REPO_DIR/omarchy/bar/desk" ]; then
+    atomic_install 755 "$REPO_DIR/omarchy/bar/desk" "$DATA_DIR/bar/desk"
+  fi
+  if [ -f "$REPO_DIR/omarchy/bar/DeskBar.qml" ]; then
+    atomic_install 644 "$REPO_DIR/omarchy/bar/DeskBar.qml" "$DATA_DIR/bar/DeskBar.qml"
+  fi
+  if [ -d "$REPO_DIR/omarchy/bar/i18n" ]; then
+    local lang_file
+    for lang_file in "$REPO_DIR"/omarchy/bar/i18n/*.json; do
+      [ -f "$lang_file" ] || continue
+      atomic_install 644 "$lang_file" "$DATA_DIR/bar/i18n/$(basename -- "$lang_file")"
+    done
+  fi
+  if [ -f "$REPO_DIR/omarchy/pkgbuild/builder-launcher.desktop" ]; then
+    atomic_install 644 "$REPO_DIR/omarchy/pkgbuild/builder-launcher.desktop" \
+      "$XDG_DATA_HOME/applications/builder-launcher.desktop"
+  fi
+  if [ -f "$REPO_DIR/omarchy/pkgbuild/builder-launcher.svg" ]; then
+    atomic_install 644 "$REPO_DIR/omarchy/pkgbuild/builder-launcher.svg" \
+      "$XDG_DATA_HOME/icons/hicolor/scalable/apps/builder-launcher.svg"
+  fi
+}
+
+run_update() {
+  mkdir -p "$STATE_DIR" "$BIN_DIR"
+
+  if command -v flock >/dev/null 2>&1; then
+    exec 9>"$STATE_DIR/update.lock"
+    if ! flock -n 9; then
+      echo "builder-launcher-update: another update is already running"
+      exit 0
+    fi
+  fi
+
+  local target_ref
+  if [ ! -d "$REPO_DIR/.git" ]; then
+    rm -rf "$REPO_DIR"
+    git clone --depth 1 --branch "$BRANCH" --single-branch "$REPO_URL" "$REPO_DIR"
+    target_ref="HEAD"
+  else
+    git -C "$REPO_DIR" remote set-url origin "$REPO_URL"
+    git -C "$REPO_DIR" fetch --depth 1 origin "$BRANCH"
+    target_ref="FETCH_HEAD"
+  fi
+
+  local target_tree target_sha installed_tree=""
+  target_tree="$(git -C "$REPO_DIR" rev-parse "${target_ref}:omarchy")"
+  target_sha="$(git -C "$REPO_DIR" rev-parse --short "$target_ref")"
+  if [ -f "$STATE_DIR/installed-tree" ]; then
+    installed_tree="$(cat "$STATE_DIR/installed-tree")"
+  fi
+
+  if [ "$FORCE" -ne 1 ] && [ -n "$installed_tree" ] && [ "$installed_tree" = "$target_tree" ] && [ -x "$BIN_DIR/builder-launcher" ]; then
+    if [ -f "$STATE_DIR/restart-pending" ]; then
+      maybe_restart "$target_sha"
+    else
+      echo "builder-launcher: already up to date ($target_sha)"
+    fi
+    return 0
+  fi
+
+  git -C "$REPO_DIR" checkout --force "$target_ref"
+  git -C "$REPO_DIR" clean -fd -e omarchy/build
+
+  local had_build=0
+  [ -d "$REPO_DIR/omarchy/build" ] && had_build=1
+  if ! "$REPO_DIR/omarchy/bin/build"; then
+    if [ "$had_build" -eq 1 ]; then
+      echo "builder-launcher: incremental build failed, retrying clean build" >&2
+      rm -rf "$REPO_DIR/omarchy/build"
+      "$REPO_DIR/omarchy/bin/build"
+    else
+      return 1
+    fi
+  fi
+
+  local built_bin="$REPO_DIR/omarchy/build/builder-launcher"
+  if [ ! -x "$built_bin" ] || ! "$built_bin" --version >/dev/null 2>&1; then
+    echo "builder-launcher: built binary failed --version smoke check; keeping existing install" >&2
+    return 1
+  fi
+
+  install_from_repo
+
+  printf '%s\n' "$target_tree" > "$STATE_DIR/installed-tree.new.$$"
+  mv -f "$STATE_DIR/installed-tree.new.$$" "$STATE_DIR/installed-tree"
+  printf '%s\n' "$target_sha" > "$STATE_DIR/installed-commit.new.$$"
+  mv -f "$STATE_DIR/installed-commit.new.$$" "$STATE_DIR/installed-commit"
+
+  echo "builder-launcher: installed $target_sha to $BIN_DIR/builder-launcher"
+  maybe_restart "$target_sha"
+}
+
+case "$ACTION" in
+  enable)
+    enable_timer
+    ;;
+  disable)
+    disable_timer
+    ;;
+  status)
+    show_status
+    ;;
+  update)
+    run_update
+    ;;
+esac

@@ -41,6 +41,17 @@ The top bar shows the Builder mark. Click it and a panel opens under the bar wit
 
 After a later `git pull`, run `./bin/install` again. Sign in from Settings with the same account as the phone. Sign-in merges this desk with the account. It does not replace either side.
 
+## Daily auto-update
+
+To keep the Omarchy desk up to date automatically without `sudo` prompts, enable the user `systemd` daily timer:
+
+```sh
+./bin/update --enable
+./bin/update
+```
+
+`builder-launcher-update` maintains a clean shallow checkout under `~/.local/state/builder-launcher-update/repo`, skips rebuilding whenever `omarchy/` has not changed on `master`, smoke-tests the new binary with `--version` before atomically installing to `~/.local/bin/builder-launcher` (plus bar files, desktop entry, and icon under `~/.local/share/`), and restarts the hidden `--resident` daemon automatically once idle (deferring restart with a notification if the desk window is open or media is playing). Run `builder-launcher-update --status` to inspect the installed commit and timer, or `builder-launcher-update --disable` to turn off the daily timer.
+
 ## Keys
 
 | Key | Action |
