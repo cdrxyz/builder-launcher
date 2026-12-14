@@ -88,9 +88,9 @@ test('a player response keeps audio separate from the picture', () => {
 	assert.equal(pickStreams({ playabilityStatus: { status: 'LOGIN_REQUIRED', reason: 'Sign in' } }).ok, false);
 });
 
-test('playerAttempts uses ANDROID_VR, ANDROID, IOS, and TV_EMBEDDED in order and sanitizes bot errors', () => {
+test('playerAttempts uses ANDROID_VR, ANDROID, and IOS in order and sanitizes bot/deprecated errors', () => {
 	const attempts = playerAttempts('dQw4w9WgXcQ');
-	assert.equal(attempts.length, 4);
+	assert.equal(attempts.length, 3);
 	assert.equal(attempts[0].client, 'ANDROID_VR');
 	assert.match(attempts[0].headers['user-agent'], /com\.google\.android\.apps\.youtube\.vr\.oculus\/1\.60\.19/);
 	const vrBody = JSON.parse(attempts[0].body);
@@ -107,12 +107,9 @@ test('playerAttempts uses ANDROID_VR, ANDROID, IOS, and TV_EMBEDDED in order and
 	assert.equal(iosBody.context.client.clientName, 'IOS');
 	assert.equal(iosBody.context.client.clientVersion, '20.10.4');
 
-	const tvBody = JSON.parse(attempts[3].body);
-	assert.equal(tvBody.context.client.clientName, 'TVHTML5_SIMPLY_EMBEDDED_PLAYER');
-	assert.equal(tvBody.context.thirdParty.embedUrl, 'https://www.youtube.com/');
-
 	assert.equal(playerRequest('dQw4w9WgXcQ').client, 'ANDROID_VR');
 	assert.equal(publicVideoError("Sign in to confirm you're not a bot"), 'Could not play that video.');
+	assert.equal(publicVideoError('YouTube is no longer supported in this application or device.'), 'Could not play that video.');
 	assert.equal(publicVideoError('This video is private.'), 'This video is private.');
 });
 

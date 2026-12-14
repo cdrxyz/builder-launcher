@@ -139,7 +139,6 @@ export function playerAttempts(id) {
 		playerRequest(id, 'ANDROID_VR'),
 		playerRequest(id, 'ANDROID'),
 		playerRequest(id, 'IOS'),
-		playerRequest(id, 'TV_EMBEDDED'),
 	];
 }
 
@@ -167,7 +166,7 @@ export function searchRequest(query) {
 
 export function publicVideoError(reason) {
 	const text = String(reason || '').trim();
-	if (!text || /sign in|not a bot/i.test(text)) return 'Could not play that video.';
+	if (!text || /sign in|not a bot|no longer supported/i.test(text)) return 'Could not play that video.';
 	return text;
 }
 

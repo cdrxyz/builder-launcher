@@ -307,7 +307,6 @@ object Videos {
         ANDROID_VR_UA to androidVrBody(youtubeId),
         PLAYER_UA to playerBody(youtubeId),
         IOS_UA to iosBody(youtubeId),
-        TV_EMBEDDED_UA to tvEmbeddedBody(youtubeId),
     )
 
     fun isHlsUrl(url: String): Boolean {
