@@ -135,9 +135,10 @@ export async function xaiSpeechBytes(text: string, voice: string, bearer: string
 	}
 	const bytes = await readBoundedBytes(res, SPEECH_MAX_BYTES);
 	if (!bytes || bytes.byteLength < 64) throw new Error('Speech reply was empty');
-	const out = new ArrayBuffer(bytes.byteLength);
-	new Uint8Array(out).set(bytes);
-	return out;
+	if (bytes.byteOffset === 0 && bytes.byteLength === bytes.buffer.byteLength && bytes.buffer instanceof ArrayBuffer) {
+		return bytes.buffer;
+	}
+	return bytes.slice().buffer;
 }
 
 async function aiSpeech(request: Request): Promise<Response> {
@@ -651,6 +652,13 @@ async function hermesAsk(plan: Plan, send?: (event: string, data: unknown) => vo
 	let totalBytes = 0;
 	let acc = '';
 	let streamError = '';
+	let pendingDelta = false;
+	const flushDelta = () => {
+		if (pendingDelta) {
+			pendingDelta = false;
+			send?.('delta', { text: acc });
+		}
+	};
 
 	const consumeFrame = (frame: string) => {
 		const trimmed = frame.trim();
@@ -673,22 +681,29 @@ async function hermesAsk(plan: Plan, send?: (event: string, data: unknown) => vo
 		};
 		if (parsed.type === 'token' && parsed.text) {
 			acc += parsed.text;
-			send?.('delta', { text: acc });
+			pendingDelta = true;
 		} else if (parsed.type === 'tool') {
+			flushDelta();
 			send?.('tool', parsed);
 		} else if (parsed.type === 'tool_complete') {
+			flushDelta();
 			send?.('tool_complete', parsed);
 		} else if (parsed.type === 'reasoning' && parsed.text) {
+			flushDelta();
 			send?.('reasoning', { text: parsed.text });
 		} else if (parsed.type === 'interim' && parsed.text) {
+			flushDelta();
 			send?.('interim', { text: parsed.text, alreadyStreamed: Boolean(parsed.alreadyStreamed) });
 		} else if (parsed.type === 'approval') {
+			flushDelta();
 			lastApprovalSig = JSON.stringify(parsed.pending || null);
 			send?.('approval', { sessionId, pending: parsed.pending ?? null, pendingCount: parsed.pendingCount ?? 0 });
 		} else if (parsed.type === 'clarify') {
+			flushDelta();
 			lastClarifySig = JSON.stringify(parsed.pending || null);
 			send?.('clarify', { sessionId, pending: parsed.pending ?? null, pendingCount: parsed.pendingCount ?? 0 });
 		} else if (parsed.type === 'error') {
+			flushDelta();
 			streamError = parsed.message || 'Web UI stream error.';
 		}
 	};
@@ -711,12 +726,14 @@ async function hermesAsk(plan: Plan, send?: (event: string, data: unknown) => vo
 				const parts = buffer.split(/\r?\n\r?\n/);
 				buffer = parts.pop() || '';
 				for (const part of parts) consumeFrame(part);
+				flushDelta();
 			}
 		}
 		buffer += decoder.decode();
 		if (buffer.trim()) {
 			for (const part of buffer.split(/\r?\n\r?\n/)) consumeFrame(part);
 		}
+		flushDelta();
 	} catch {
 		if (!acc && !streamError) streamError = 'Could not reach the Web UI.';
 	} finally {

@@ -6,6 +6,8 @@ import android.content.pm.PackageManager
 import android.location.LocationManager
 import androidx.core.content.ContextCompat
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -91,12 +93,18 @@ class WeatherRepository(
             .build()
         val req = Request.Builder().url(url).get().build()
         runCatching {
-            http.newCall(req).execute().use { resp ->
-                if (!resp.isSuccessful) return@use
-                val raw = resp.body?.string().orEmpty()
-                val aqi = fetchAqi(point.latitude, point.longitude)
+            coroutineScope {
+                val aqiDeferred = async { fetchAqi(point.latitude, point.longitude) }
+                val raw = http.newCall(req).execute().use { resp ->
+                    if (!resp.isSuccessful) null else resp.body?.string().orEmpty()
+                }
+                if (raw == null) {
+                    aqiDeferred.cancel()
+                    return@coroutineScope
+                }
+                val aqi = aqiDeferred.await()
                 val parsed = WeatherForecastParser.parse(raw, fetchedAt = System.currentTimeMillis(), aqi = aqi)
-                    ?: return@use
+                    ?: return@coroutineScope
                 persistForecast(parsed)
             }
         }

@@ -409,7 +409,8 @@ internal fun ColumnScope.AppsListScreen(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     AppIcon(
-                        drawable = apps.icon(app),
+                        packageName = app.packageName,
+                        bitmap = apps.iconBitmap(app),
                         modifier = Modifier
                             .padding(end = 12.dp)
                             .size(28.dp),

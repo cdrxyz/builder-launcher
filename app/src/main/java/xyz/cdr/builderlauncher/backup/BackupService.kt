@@ -3,6 +3,8 @@ package xyz.cdr.builderlauncher.backup
 import android.content.Context
 import android.content.Intent
 import androidx.core.content.FileProvider
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.drop
@@ -69,14 +71,30 @@ class BackupService(
         cleanupShareCache()
     }
 
+    enum class SyncOutcome {
+        NONE,
+        PUSHED,
+        PULLED,
+        PULLED_MEDIA,
+    }
+
+    private data class UploadResult(
+        val message: String,
+        val pulledMedia: Boolean = false,
+    )
+
     fun document(nowMs: Long = System.currentTimeMillis()): BackupDocument {
         val snap = clock.snapshot()
         val current = settings.settings.value
+        val droppedItems = lists.deletedIds.value.toHashSet()
+        val droppedChats = chats.deletedIds.value.toHashSet()
+        val droppedAlarms = snap.deletedAlarmIds.toHashSet()
+        val droppedZones = snap.deletedZoneIds.toHashSet()
         return BackupDocument(
             exportedAt = nowMs,
-            items = lists.items.value.filterNot { it.id in lists.deletedIds.value.toSet() },
+            items = lists.items.value.filterNot { it.id in droppedItems },
             deletedIds = lists.deletedIds.value,
-            chats = chats.threads.value.filterNot { it.id in chats.deletedIds.value.toSet() },
+            chats = chats.threads.value.filterNot { it.id in droppedChats },
             deletedChatIds = chats.deletedIds.value,
             pins = pins.packages.value,
             pinChanges = pins.changes.value,
@@ -85,8 +103,8 @@ class BackupService(
             podcasts = podcasts.exportBackup(),
             reads = reads.exportBackup(),
             videos = videos.exportBackup(),
-            alarms = snap.alarms.filterNot { it.id in snap.deletedAlarmIds.toSet() },
-            zones = snap.zones.filterNot { it.id in snap.deletedZoneIds.toSet() },
+            alarms = snap.alarms.filterNot { it.id in droppedAlarms },
+            zones = snap.zones.filterNot { it.id in droppedZones },
             deletedZoneIds = snap.deletedZoneIds,
             habits = habits.state.value.habits,
             habitMarks = habits.state.value.marks,
@@ -101,10 +119,10 @@ class BackupService(
     fun decode(text: String): BackupDocument = BackupStamps.decodeDocument(text, json)
 
     fun upload(nowMs: Long = System.currentTimeMillis()): String = syncLock.withLock {
-        uploadLocked(nowMs)
+        uploadLocked(nowMs).message
     }
 
-    private fun uploadLocked(nowMs: Long): String {
+    private fun uploadLocked(nowMs: Long): UploadResult {
         val s = settings.settings.value
         if (s.accountToken.isNotBlank()) return syncUp(nowMs)
         requireReady(s)
@@ -119,12 +137,16 @@ class BackupService(
         val plain = encode(merged).toByteArray(Charsets.UTF_8)
         val blob = BackupCrypto.encrypt(plain, s.s3EncryptionKey)
         s3.put(s.s3Endpoint, s.s3Bucket, s.s3AccessKey, s.s3SecretKey, blob, nowMs)
-        if (remote != null) {
-            apply(BackupMerge.join(document(nowMs = System.currentTimeMillis()), merged))
+        var pulledMedia = false
+        if (remote != null && stampOf(merged) != stampOf(local)) {
+            val live = document(nowMs = System.currentTimeMillis())
+            val toApply = BackupMerge.join(live, merged)
+            pulledMedia = mediaChanged(live, toApply)
+            apply(toApply)
         }
         settings.markBackup(nowMs)
         rememberSynced()
-        return "Uploaded encrypted backup"
+        return UploadResult("Uploaded encrypted backup", pulledMedia)
     }
 
     fun restore(): String = syncLock.withLock {
@@ -225,7 +247,7 @@ class BackupService(
         }
     }
 
-    private fun syncUp(nowMs: Long): String {
+    private fun syncUp(nowMs: Long): UploadResult {
         val remote = withAccount { account.getVault(it) }
         if (remote.revision > 0 && remote.document == null) {
             error("Could not read the account snapshot. Nothing was uploaded.")
@@ -234,14 +256,22 @@ class BackupService(
         val merged = BackupMerge.join(local, remote.document).copy(exportedAt = maxOf(nowMs, local.exportedAt))
         val returned = withAccount { account.putVault(it, merged) }
         val serverDoc = returned.document ?: merged
-        apply(BackupMerge.join(document(nowMs = System.currentTimeMillis()), serverDoc))
+        val contentChanged = stampOf(serverDoc) != stampOf(local)
+        var pulledMedia = false
+        if (contentChanged) {
+            val live = document(nowMs = System.currentTimeMillis())
+            val toApply = BackupMerge.join(live, serverDoc)
+            pulledMedia = mediaChanged(live, toApply)
+            apply(toApply)
+        }
         settings.markBackup(System.currentTimeMillis())
         rememberSynced()
-        return "Synced to builder.cdr.xyz"
+        return UploadResult("Synced to builder.cdr.xyz", pulledMedia)
     }
 
     fun mergeAccount(): String = syncLock.withLock {
-        val changed = pullAccount(System.currentTimeMillis())
+        val outcome = pullAccount(System.currentTimeMillis())
+        val changed = outcome == SyncOutcome.PULLED || outcome == SyncOutcome.PULLED_MEDIA
         if (changed) "Merged with builder.cdr.xyz" else "Already matched builder.cdr.xyz"
     }
 
@@ -329,9 +359,9 @@ class BackupService(
         dirty = true
     }
 
-    fun tickAuto(nowMs: Long = System.currentTimeMillis()): Boolean {
+    fun tickAuto(nowMs: Long = System.currentTimeMillis()): SyncOutcome {
         val s = settings.settings.value
-        if (!BackupAuto.ready(s.accountToken, s3Ready(s))) return false
+        if (!BackupAuto.ready(s.accountToken, s3Ready(s))) return SyncOutcome.NONE
         val action = BackupAuto.action(
             frequency = s.backupFrequency,
             dirty = dirty,
@@ -340,39 +370,41 @@ class BackupService(
             nowMs = nowMs,
             ready = true,
         )
-        if (action == BackupAuto.Action.NONE) return false
-        if (!syncLock.tryLock()) return false
+        if (action == BackupAuto.Action.NONE) return SyncOutcome.NONE
+        if (!syncLock.tryLock()) return SyncOutcome.NONE
         return try {
             when (action) {
                 BackupAuto.Action.PUSH -> {
-                    uploadLocked(nowMs)
+                    val result = uploadLocked(nowMs)
                     lastPullAtEpochMs = nowMs
-                    true
+                    if (result.pulledMedia) SyncOutcome.PULLED_MEDIA else SyncOutcome.PUSHED
                 }
                 BackupAuto.Action.PULL -> {
-                    val applied = pullIfNewer(nowMs)
+                    val outcome = pullIfNewer(nowMs)
                     lastPullAtEpochMs = nowMs
                     val stillEmpty = settings.settings.value.lastBackupAtEpochMs <= 0L
-                    if (!applied && stillEmpty) {
-                        uploadLocked(nowMs)
-                        true
+                    if (outcome == SyncOutcome.NONE && stillEmpty) {
+                        val result = uploadLocked(nowMs)
+                        if (result.pulledMedia) SyncOutcome.PULLED_MEDIA else SyncOutcome.PUSHED
                     } else {
-                        applied
+                        outcome
                     }
                 }
-                BackupAuto.Action.NONE -> false
+                BackupAuto.Action.NONE -> SyncOutcome.NONE
             }
         } catch (err: Exception) {
             settings.markSyncError(err.message ?: "Sync failed", nowMs)
-            false
+            SyncOutcome.NONE
         } finally {
             syncLock.unlock()
         }
     }
 
-    suspend fun hydrateMedia() {
-        podcasts.refreshAll()
-        stocks.refreshQuotes()
+    suspend fun hydrateMedia() = coroutineScope {
+        val refreshPodcasts = async { podcasts.refreshAll() }
+        val refreshStocks = async { stocks.refreshQuotes() }
+        refreshPodcasts.await()
+        refreshStocks.await()
     }
 
     fun cleanupShareCache() {
@@ -406,18 +438,18 @@ class BackupService(
         context.startActivity(buildUnencryptedShareIntent())
     }
 
-    private fun pullIfNewer(nowMs: Long): Boolean {
+    private fun pullIfNewer(nowMs: Long): SyncOutcome {
         val s = settings.settings.value
         return if (s.accountToken.isNotBlank()) pullAccount(nowMs) else pullS3(nowMs)
     }
 
-    private fun pullAccount(nowMs: Long): Boolean = pullFrom(
+    private fun pullAccount(nowMs: Long): SyncOutcome = pullFrom(
         nowMs = nowMs,
         fetchRemote = { withAccount { account.getVault(it) }.document },
         pushRemote = { doc -> withAccount { account.putVault(it, doc) }.document },
     )
 
-    private fun pullS3(nowMs: Long): Boolean {
+    private fun pullS3(nowMs: Long): SyncOutcome {
         val s = settings.settings.value
         return pullFrom(
             nowMs = nowMs,
@@ -442,9 +474,9 @@ class BackupService(
         nowMs: Long,
         fetchRemote: () -> BackupDocument?,
         pushRemote: (BackupDocument) -> BackupDocument?,
-    ): Boolean {
+    ): SyncOutcome {
         val s = settings.settings.value
-        val remote = fetchRemote() ?: return false
+        val remote = fetchRemote() ?: return SyncOutcome.NONE
         val local = document(nowMs)
         val localKey = stampOf(local)
         val remoteKey = stampOf(remote)
@@ -454,35 +486,44 @@ class BackupService(
         if (outcome == BackupAuto.Outcome.MATCHED) {
             if (remote.exportedAt > s.lastBackupAtEpochMs) settings.markBackup(remote.exportedAt)
             rememberSynced()
-            return false
+            return SyncOutcome.NONE
         }
         val stamped = merged.copy(exportedAt = maxOf(nowMs, remote.exportedAt, local.exportedAt))
         if (outcome == BackupAuto.Outcome.PUSH_LOCAL) {
             // Local changes that never rode a push (dirty flag lost, process restart).
             val serverDoc = pushRemote(stamped)
             if (serverDoc != null && stampOf(serverDoc) != stampOf(stamped)) {
-                apply(BackupMerge.join(document(nowMs = System.currentTimeMillis()), serverDoc))
+                val live = document(nowMs = System.currentTimeMillis())
+                val toApply = BackupMerge.join(live, serverDoc)
+                val pulledMedia = mediaChanged(live, toApply)
+                apply(toApply)
                 settings.markBackup(maxOf(stamped.exportedAt, serverDoc.exportedAt))
                 rememberSynced()
-                return true
+                return if (pulledMedia) SyncOutcome.PULLED_MEDIA else SyncOutcome.PULLED
             }
             settings.markBackup(stamped.exportedAt)
             rememberSynced()
-            return false
+            return SyncOutcome.PUSHED
         }
         // Re-join live state at apply time: a chat reply (or any local write)
         // that landed after the snapshot above must not be clobbered by this
         // pull. Mirrors syncUp's apply(join(document(now), serverDoc)).
-        apply(BackupMerge.join(document(nowMs = System.currentTimeMillis()), stamped))
+        val live = document(nowMs = System.currentTimeMillis())
+        val toApply = BackupMerge.join(live, stamped)
+        var pulledMedia = mediaChanged(live, toApply)
+        apply(toApply)
         if (mergedKey != remoteKey) {
             val serverDoc = pushRemote(stamped)
             if (serverDoc != null && stampOf(serverDoc) != stampOf(stamped)) {
-                apply(BackupMerge.join(document(nowMs = System.currentTimeMillis()), serverDoc))
+                val live2 = document(nowMs = System.currentTimeMillis())
+                val toApply2 = BackupMerge.join(live2, serverDoc)
+                pulledMedia = pulledMedia || mediaChanged(live2, toApply2)
+                apply(toApply2)
             }
         }
         settings.markBackup(stamped.exportedAt)
         rememberSynced()
-        return true
+        return if (pulledMedia) SyncOutcome.PULLED_MEDIA else SyncOutcome.PULLED
     }
 
     private fun contentStamp(): String = stampOf(document(0L))
@@ -507,7 +548,7 @@ class BackupService(
         }
         if (!syncLock.tryLock()) return null
         return try {
-            runCatching { uploadLocked(nowMs) }.getOrElse { it.message }
+            runCatching { uploadLocked(nowMs).message }.getOrElse { it.message }
         } finally {
             syncLock.unlock()
         }
@@ -524,6 +565,20 @@ class BackupService(
     companion object {
         const val OVERWRITE_WARNING =
             "This will overwrite any local data on this device (todos, notes, chats, pins, stocks, podcasts, articles, alarms, and settings). OAuth tokens on this phone stay unless the snapshot includes them. Continue?"
+
+        internal fun mediaChanged(before: BackupDocument, after: BackupDocument): Boolean {
+            if (before.podcasts.shows.size != after.podcasts.shows.size ||
+                before.watchlist.size != after.watchlist.size
+            ) {
+                return true
+            }
+            val beforeShows = before.podcasts.shows.mapTo(HashSet(before.podcasts.shows.size)) { it.feedUrl.lowercase() }
+            val afterShows = after.podcasts.shows.mapTo(HashSet(after.podcasts.shows.size)) { it.feedUrl.lowercase() }
+            if (beforeShows != afterShows) return true
+            val beforeWatch = before.watchlist.mapTo(HashSet(before.watchlist.size)) { it.symbol.uppercase() }
+            val afterWatch = after.watchlist.mapTo(HashSet(after.watchlist.size)) { it.symbol.uppercase() }
+            return beforeWatch != afterWatch
+        }
 
         fun lastBackupLabel(epochMs: Long): String {
             if (epochMs <= 0L) return "never"

@@ -86,6 +86,8 @@ bool Backend::useLocalVideoExtraction() const {
 
 QString Backend::localVideoPath(const QString &videoIdOrYoutubeId) const {
     QString yt = youtubeIdOf(videoIdOrYoutubeId);
+    if (yt.isEmpty() && videoIdOrYoutubeId.size() == 12 && videoIdOrYoutubeId.startsWith(QLatin1Char('v')))
+        yt = youtubeIdOf(videoIdOrYoutubeId.mid(1));
     if (yt.isEmpty()) {
         const auto saved = findById(
             m_doc.value(QStringLiteral("videos")).toObject().value(QStringLiteral("videos")).toArray(), videoIdOrYoutubeId);
@@ -96,14 +98,28 @@ QString Backend::localVideoPath(const QString &videoIdOrYoutubeId) const {
     return deskDataDir() + QStringLiteral("/videos/") + yt + QStringLiteral(".mp4");
 }
 
-bool Backend::videoDownloaded() const {
-    if (m_videoId.isEmpty())
-        return false;
-    const QString path = localVideoPath(m_videoId);
-    if (path.isEmpty())
-        return false;
-    const QFileInfo info(path);
-    return info.exists() && info.size() > 0;
+void Backend::refreshVideoFlags() {
+    bool downloaded = false;
+    if (!m_videoId.isEmpty()) {
+        const QString path = localVideoPath(m_resolvedVideo.id.isEmpty() ? m_videoId : m_resolvedVideo.id);
+        if (!path.isEmpty()) {
+            const QFileInfo info(path);
+            downloaded = info.exists() && info.size() > 0;
+        }
+    }
+    m_videoDownloaded = downloaded;
+
+    bool subscribed = false;
+    const QString cid = m_resolvedVideo.channelId.trimmed();
+    if (!cid.isEmpty()) {
+        for (const auto &value : m_doc.value(QStringLiteral("videos")).toObject().value(QStringLiteral("channels")).toArray()) {
+            if (value.toObject().value(QStringLiteral("channelId")).toString().trimmed() == cid) {
+                subscribed = true;
+                break;
+            }
+        }
+    }
+    m_videoChannelSubscribed = subscribed;
 }
 
 bool Backend::captionsEnabled() const {
@@ -159,12 +175,14 @@ void Backend::setCaptionsEnabled(bool on) {
     if (!on) {
         m_activeCaptionText.clear();
         emit playbackChanged();
+        emit playbackPositionChanged();
         return;
     }
 
     if (!m_captionCues.isEmpty()) {
         updateActiveCaption(m_player.position());
         emit playbackChanged();
+        emit playbackPositionChanged();
         return;
     }
 
@@ -174,6 +192,7 @@ void Backend::setCaptionsEnabled(bool on) {
         fetchCaptionTrack(*track);
     }
     emit playbackChanged();
+    emit playbackPositionChanged();
 }
 
 void Backend::toggleCaptions() {
@@ -201,6 +220,7 @@ void Backend::selectCaptionTrack(const QString &lang) {
     m_captionCues.clear();
     m_activeCaptionText.clear();
     emit playbackChanged();
+    emit playbackPositionChanged();
     fetchCaptionTrack(*chosen);
 }
 
@@ -220,6 +240,7 @@ void Backend::fetchCaptionTrack(const VideoCaptionTrack &track) {
                        m_videoCaptionLang = lang;
                        updateActiveCaption(m_player.position());
                        emit playbackChanged();
+                       emit playbackPositionChanged();
                    });
 }
 
@@ -228,7 +249,7 @@ void Backend::updateActiveCaption(qint64 posMs) {
     if (next == m_activeCaptionText)
         return;
     m_activeCaptionText = next;
-    emit playbackChanged();
+    emit playbackPositionChanged();
 }
 
 void Backend::fetchSponsorBlockSegments(const QString &youtubeId) {
@@ -269,7 +290,7 @@ void Backend::checkSponsorSkip(qint64 posMs) {
                 m_videoPlayer.setPosition(seg.endMs);
             updateActiveCaption(seg.endMs);
             setStatus(tr("Skipped %1").arg(seg.category));
-            emit playbackChanged();
+            emit playbackPositionChanged();
             break;
         }
     }
@@ -299,17 +320,6 @@ QVariantList Backend::videoChannels() const {
     return list;
 }
 
-bool Backend::videoChannelSubscribed() const {
-    const QString cid = m_resolvedVideo.channelId.trimmed();
-    if (cid.isEmpty())
-        return false;
-    for (const auto &value : m_doc.value(QStringLiteral("videos")).toObject().value(QStringLiteral("channels")).toArray()) {
-        if (value.toObject().value(QStringLiteral("channelId")).toString().trimmed() == cid)
-            return true;
-    }
-    return false;
-}
-
 void Backend::subscribeCurrentChannel() {
     const QString cid = m_resolvedVideo.channelId.trimmed();
     if (cid.isEmpty())
@@ -321,6 +331,7 @@ void Backend::subscribeCurrentChannel() {
     const qint64 now = QDateTime::currentMSecsSinceEpoch();
     const QString title = m_resolvedVideo.author.trimmed().isEmpty() ? cid : m_resolvedVideo.author.trimmed();
     mutate(upsertVideoChannel(m_doc, cid, title, videoChannelFeedUrl(cid), now));
+    refreshVideoFlags();
     setStatus(tr("Subscribed to %1.").arg(title));
     emit playbackChanged();
     fetchChannelFeedForId(cid, title, false, ++m_channelFeedGen);
@@ -334,6 +345,7 @@ void Backend::unsubscribeChannel(const QString &channelId) {
     m_channelFeeds.remove(cid);
     rebuildChannelFeedList();
     mutate(deleteVideoChannel(m_doc, cid, now));
+    refreshVideoFlags();
     setStatus(tr("Unsubscribed from channel."));
     emit playbackChanged();
 }
@@ -422,6 +434,7 @@ void Backend::subscribeChannelUrl(const QString &raw) {
                                    m_channelFeeds.insert(cid, vids);
                                    rebuildChannelFeedList();
                                    mutate(upsertVideoChannel(m_doc, cid, title, videoChannelFeedUrl(cid), now, now));
+                                   refreshVideoFlags();
                                    setStatus(tr("Subscribed to %1.").arg(title));
                                    emit playbackChanged();
                                });
@@ -431,7 +444,28 @@ void Backend::subscribeChannelUrl(const QString &raw) {
                    });
 }
 
+void Backend::scheduleChannelFeedRebuild() {
+    m_channelFeedRebuildPending = true;
+    if (!m_channelFeedRebuildTimer.isActive())
+        m_channelFeedRebuildTimer.start();
+}
+
+void Backend::flushChannelFeedRebuild() {
+    m_channelFeedRebuildTimer.stop();
+    if (!m_channelFeedRebuildPending)
+        return;
+    m_channelFeedRebuildPending = false;
+    rebuildChannelFeedList();
+    if (m_page == QLatin1String("videos"))
+        rebuild();
+    else
+        emit rowsChanged();
+}
+
 void Backend::refreshChannelFeed() {
+    m_channelFeedRebuildTimer.stop();
+    m_channelFeedRebuildPending = false;
+    m_channelFeedsInFlight = 0;
     const auto channels = m_doc.value(QStringLiteral("videos")).toObject().value(QStringLiteral("channels")).toArray();
     if (channels.isEmpty()) {
         m_channelFeeds.clear();
@@ -460,19 +494,26 @@ void Backend::fetchChannelFeedForId(const QString &channelId, const QString &fal
                                 ? videoChannelFeedUrl(cid)
                                 : base + QStringLiteral("/feeds/videos.xml?channel_id=") +
                                       QString::fromUtf8(QUrl::toPercentEncoding(cid));
+    if (!subscribeOnLoad)
+        ++m_channelFeedsInFlight;
     m_http.request(QStringLiteral("GET"), QUrl(feedUrl), {}, {},
                    QByteArrayLiteral("application/atom+xml, application/xml, text/xml, */*"), 12000, nullptr,
                    [this, cid, fallbackTitle, subscribeOnLoad, gen](int status, const QString &,
                                                                     const QByteArray &payload, const QString &) {
                        if (gen != m_channelFeedGen)
                            return;
+                       if (!subscribeOnLoad)
+                           m_channelFeedsInFlight = qMax(0, m_channelFeedsInFlight - 1);
                        if (status < 200 || status >= 300 || payload.isEmpty()) {
                            if (subscribeOnLoad) {
                                const qint64 now = QDateTime::currentMSecsSinceEpoch();
                                const QString title = fallbackTitle.trimmed().isEmpty() ? cid : fallbackTitle.trimmed();
                                mutate(upsertVideoChannel(m_doc, cid, title, videoChannelFeedUrl(cid), now));
+                               refreshVideoFlags();
                                setStatus(tr("Subscribed to %1.").arg(title));
                                emit playbackChanged();
+                           } else if (m_channelFeedsInFlight == 0 && m_channelFeedRebuildPending) {
+                               flushChannelFeedRebuild();
                            }
                            return;
                        }
@@ -482,16 +523,18 @@ void Backend::fetchChannelFeedForId(const QString &channelId, const QString &fal
                            !parsed.title.isEmpty() ? parsed.title
                                                    : (fallbackTitle.trimmed().isEmpty() ? finalId : fallbackTitle.trimmed());
                        m_channelFeeds.insert(finalId, parsed.videos);
-                       rebuildChannelFeedList();
                        if (subscribeOnLoad) {
+                           rebuildChannelFeedList();
                            const qint64 now = QDateTime::currentMSecsSinceEpoch();
                            mutate(upsertVideoChannel(m_doc, finalId, finalTitle, videoChannelFeedUrl(finalId), now, now));
+                           refreshVideoFlags();
                            setStatus(tr("Subscribed to %1.").arg(finalTitle));
                            emit playbackChanged();
-                       } else if (m_page == QLatin1String("videos")) {
-                           rebuild();
+                       } else if (m_channelFeedsInFlight == 0) {
+                           m_channelFeedRebuildPending = true;
+                           flushChannelFeedRebuild();
                        } else {
-                           emit rowsChanged();
+                           scheduleChannelFeedRebuild();
                        }
                    });
 }
@@ -572,6 +615,7 @@ void Backend::downloadCurrentVideo() {
     QDir().mkpath(QFileInfo(targetPath).absolutePath());
     const QFileInfo existing(targetPath);
     if (existing.exists() && existing.size() > 0) {
+        refreshVideoFlags();
         setStatus(tr("Video already downloaded."));
         emit playbackChanged();
         return;
@@ -626,6 +670,7 @@ void Backend::downloadCurrentVideo() {
                             if (QFile::rename(partPath, targetPath)) {
                                 m_videoDownloading = false;
                                 m_downloadingVideoId.clear();
+                                refreshVideoFlags();
                                 setStatus(tr("Video saved offline."));
                                 emit playbackChanged();
                                 if (m_page == QLatin1String("videos"))
@@ -749,6 +794,7 @@ void Backend::downloadVideoDirectHttp(const QString &youtubeId, const QString &u
                 emit playbackChanged();
                 return;
             }
+            refreshVideoFlags();
             setStatus(tr("Video saved offline."));
             emit playbackChanged();
             if (m_page == QLatin1String("videos"))
@@ -764,6 +810,7 @@ void Backend::deleteDownloadedVideo(const QString &videoId) {
     QFile::remove(path);
     QFile::remove(path + QStringLiteral(".part"));
     QFile::remove(path + QStringLiteral(".part.mp4"));
+    refreshVideoFlags();
     setStatus(tr("Removed offline video."));
     emit playbackChanged();
     if (m_page == QLatin1String("videos"))
@@ -1050,6 +1097,7 @@ void Backend::startVideoPlayback(qint64 resumeMs, bool openVideoPage) {
     m_resumeMs = qMax<qint64>(0, resumeMs);
     m_playSavedAt = 0;
     m_playSavedPos = 0;
+    refreshVideoFlags();
 
     const bool wantPicture = !m_videoAudioOnly && !videoUrl.isEmpty() && (muxed || !audioUrl.isEmpty());
     if (wantPicture) {
@@ -1085,6 +1133,7 @@ void Backend::startVideoPlayback(qint64 resumeMs, bool openVideoPage) {
         m_lastVideoVisible = videoVisible();
         m_lastVideoFloating = videoFloatingActive();
         emit playbackChanged();
+        emit playbackPositionChanged();
         scheduleBar();
         setStatus(tr("Playing."));
         if (openVideoPage)
@@ -1098,6 +1147,7 @@ void Backend::startVideoPlayback(qint64 resumeMs, bool openVideoPage) {
         m_lastVideoVisible = videoVisible();
         m_lastVideoFloating = videoFloatingActive();
         emit playbackChanged();
+        emit playbackPositionChanged();
         setStatus(tr("Nothing to play."));
         return;
     }
@@ -1113,6 +1163,7 @@ void Backend::startVideoPlayback(qint64 resumeMs, bool openVideoPage) {
     m_lastVideoVisible = videoVisible();
     m_lastVideoFloating = videoFloatingActive();
     emit playbackChanged();
+    emit playbackPositionChanged();
     scheduleBar();
     setStatus(tr("Audio only."));
 }
@@ -1215,9 +1266,11 @@ void Backend::closeFloatingVideo() {
     m_videoAudioOnly = false;
     m_videoPoppedOut = false;
     m_nowPlaying.clear();
+    refreshVideoFlags();
     m_lastVideoVisible = videoVisible();
     m_lastVideoFloating = videoFloatingActive();
     emit playbackChanged();
+    emit playbackPositionChanged();
     scheduleBar();
 }
 

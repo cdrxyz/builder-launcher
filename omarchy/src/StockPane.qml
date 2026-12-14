@@ -11,7 +11,8 @@ Flickable {
 
     property string seenSymbol: ""
     property var skinRef: win.skin
-    onSkinRefChanged: chart.requestPaint()
+    onSkinRefChanged: if (visible) chart.requestPaint()
+    onVisibleChanged: if (visible) chart.requestPaint()
 
     function clampedContentY(y) {
         const top = originY
@@ -41,11 +42,16 @@ Flickable {
     Connections {
         target: backend
         function onStockChanged() {
-            chart.requestPaint()
+            if (pane.visible)
+                chart.requestPaint()
             if (backend.stockSymbol !== pane.seenSymbol) {
                 pane.seenSymbol = backend.stockSymbol
                 pane.contentY = 0
             }
+        }
+        function onStockScrubChanged() {
+            if (pane.visible)
+                chart.requestPaint()
         }
     }
 

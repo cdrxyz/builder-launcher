@@ -11,6 +11,7 @@
 #include <QPointer>
 #include <QProcess>
 #include <QSet>
+#include <QTimeZone>
 #include <QTimer>
 #include <QVariantList>
 #include <QVideoSink>
@@ -45,8 +46,8 @@ class Backend : public QObject {
     Q_PROPERTY(bool detailEditor READ detailEditor NOTIFY changed)
     Q_PROPERTY(QString nowPlaying READ nowPlaying NOTIFY playbackChanged)
     Q_PROPERTY(bool playing READ playing NOTIFY playbackChanged)
-    Q_PROPERTY(QString positionLabel READ positionLabel NOTIFY playbackChanged)
-    Q_PROPERTY(double playbackPosition READ playbackPosition NOTIFY playbackChanged)
+    Q_PROPERTY(QString positionLabel READ positionLabel NOTIFY playbackPositionChanged)
+    Q_PROPERTY(double playbackPosition READ playbackPosition NOTIFY playbackPositionChanged)
     Q_PROPERTY(bool playbackSeekable READ playbackSeekable NOTIFY playbackChanged)
     Q_PROPERTY(double playbackRate READ playbackRate NOTIFY playbackChanged)
     Q_PROPERTY(bool videoVisible READ videoVisible NOTIFY playbackChanged)
@@ -57,7 +58,7 @@ class Backend : public QObject {
     Q_PROPERTY(bool videoFloatingActive READ videoFloatingActive NOTIFY playbackChanged)
     Q_PROPERTY(QVariantList videoChapters READ videoChapters NOTIFY playbackChanged)
     Q_PROPERTY(bool captionsEnabled READ captionsEnabled NOTIFY playbackChanged)
-    Q_PROPERTY(QString activeCaptionText READ activeCaptionText NOTIFY playbackChanged)
+    Q_PROPERTY(QString activeCaptionText READ activeCaptionText NOTIFY playbackPositionChanged)
     Q_PROPERTY(QVariantList videoCaptionTracks READ videoCaptionTracks NOTIFY playbackChanged)
     Q_PROPERTY(QString videoCaptionLang READ videoCaptionLang NOTIFY playbackChanged)
     Q_PROPERTY(bool sponsorBlockEnabled READ sponsorBlockEnabled NOTIFY changed)
@@ -110,14 +111,14 @@ class Backend : public QObject {
     Q_PROPERTY(QString showEpisodeOrder READ showEpisodeOrder NOTIFY changed)
     Q_PROPERTY(QVariantList menu READ menu NOTIFY rowsChanged)
     Q_PROPERTY(bool menuOpen READ menuOpen NOTIFY rowsChanged)
-    Q_PROPERTY(QString alert READ alert NOTIFY changed)
-    Q_PROPERTY(QString alertTime READ alertTime NOTIFY changed)
+    Q_PROPERTY(QString alert READ alert NOTIFY alertChanged)
+    Q_PROPERTY(QString alertTime READ alertTime NOTIFY alertChanged)
     Q_PROPERTY(bool includeAi READ includeAi NOTIFY changed)
     Q_PROPERTY(QString weatherPlace READ weatherPlace NOTIFY changed)
     Q_PROPERTY(QString weatherUnits READ weatherUnits NOTIFY changed)
-    Q_PROPERTY(QString uiTheme READ uiTheme NOTIFY changed)
-    Q_PROPERTY(QString uiTone READ uiTone NOTIFY changed)
-    Q_PROPERTY(QString accentHex READ accentHex NOTIFY changed)
+    Q_PROPERTY(QString uiTheme READ uiTheme NOTIFY themeChanged)
+    Q_PROPERTY(QString uiTone READ uiTone NOTIFY themeChanged)
+    Q_PROPERTY(QString accentHex READ accentHex NOTIFY themeChanged)
     Q_PROPERTY(QString clockFace READ clockFace NOTIFY changed)
     Q_PROPERTY(int homeTodoCount READ homeTodoCount NOTIFY changed)
     Q_PROPERTY(QString videoResolverUrl READ videoResolverUrl NOTIFY changed)
@@ -136,15 +137,15 @@ class Backend : public QObject {
     Q_PROPERTY(int taskLeaveMs READ taskLeaveMs CONSTANT)
     Q_PROPERTY(QString stockSymbol READ stockSymbol NOTIFY stockChanged)
     Q_PROPERTY(QString stockName READ stockName NOTIFY stockChanged)
-    Q_PROPERTY(QString stockPrice READ stockPrice NOTIFY stockChanged)
-    Q_PROPERTY(QString stockChange READ stockChange NOTIFY stockChanged)
-    Q_PROPERTY(QString stockTone READ stockTone NOTIFY stockChanged)
+    Q_PROPERTY(QString stockPrice READ stockPrice NOTIFY stockScrubChanged)
+    Q_PROPERTY(QString stockChange READ stockChange NOTIFY stockScrubChanged)
+    Q_PROPERTY(QString stockTone READ stockTone NOTIFY stockScrubChanged)
     Q_PROPERTY(QString stockChartTone READ stockChartTone NOTIFY stockChanged)
-    Q_PROPERTY(QString stockDate READ stockDate NOTIFY stockChanged)
-    Q_PROPERTY(QString stockExtended READ stockExtended NOTIFY stockChanged)
+    Q_PROPERTY(QString stockDate READ stockDate NOTIFY stockScrubChanged)
+    Q_PROPERTY(QString stockExtended READ stockExtended NOTIFY stockScrubChanged)
     Q_PROPERTY(QString stockExtendedTone READ stockExtendedTone NOTIFY stockChanged)
     Q_PROPERTY(QVariantList stockCloses READ stockCloses NOTIFY stockChanged)
-    Q_PROPERTY(int stockScrub READ stockScrub NOTIFY stockChanged)
+    Q_PROPERTY(int stockScrub READ stockScrub NOTIFY stockScrubChanged)
     Q_PROPERTY(QString stockRange READ stockRange NOTIFY stockChanged)
     Q_PROPERTY(QStringList stockRanges READ stockRanges CONSTANT)
     Q_PROPERTY(QVariantList stockStats READ stockStats NOTIFY stockChanged)
@@ -196,10 +197,10 @@ public:
     QString videoCaptionLang() const { return m_videoCaptionLang; }
     bool sponsorBlockEnabled() const;
     QVariantList videoChannels() const;
-    bool videoChannelSubscribed() const;
+    bool videoChannelSubscribed() const { return m_videoChannelSubscribed; }
     QString videoChannelId() const { return m_resolvedVideo.channelId; }
     QVariantList channelFeedVideos() const { return m_channelFeedVideos; }
-    bool videoDownloaded() const;
+    bool videoDownloaded() const { return m_videoDownloaded; }
     bool videoDownloading() const { return m_videoDownloading; }
     QString aiProvider() const;
     QString aiModel() const;
@@ -432,11 +433,15 @@ signals:
     // task list rebuild, and playback ticks then yanked the scroll position.
     void rowsChanged();
     void playbackChanged();
+    void playbackPositionChanged();
+    void themeChanged();
+    void alertChanged();
     void taskSettleChanged();
     void helpRequested();
     void historyChanged();
     void raiseRequested();
     void stockChanged();
+    void stockScrubChanged();
 
 private:
     friend class BuilderLauncherTests;
@@ -556,10 +561,14 @@ private:
     void fetchSponsorBlockSegments(const QString &youtubeId);
     void checkSponsorSkip(qint64 posMs);
     void onVideoPositionTick(qint64 posMs);
+    void refreshVideoFlags();
+    void syncThemeSignals();
     QString localVideoPath(const QString &videoIdOrYoutubeId) const;
     void downloadVideoDirectHttp(const QString &youtubeId, const QString &url, const QString &targetPath, int gen);
     void fetchChannelFeedForId(const QString &channelId, const QString &fallbackTitle, bool subscribeOnLoad, int gen);
     void rebuildChannelFeedList();
+    void scheduleChannelFeedRebuild();
+    void flushChannelFeedRebuild();
     void askHermesDirect(const QString &webUrl, const QString &apiBase, const QString &model, const QString &apiKey,
                          const QJsonArray &turns, bool preferApi,
                          const std::function<void(const QString &, const QString &)> &finishReply);
@@ -571,6 +580,7 @@ private:
     void probeHermesDirectApi(const QString &apiBase, const QString &apiKey, const std::function<void(bool, const QString &)> &done);
     void fetchHermesModelsDirect(const QString &webUrl, const QString &apiBase, const QString &apiKey, int gen);
     void applyHermesStreamEvent(const QVariantMap &ev);
+    void flushHermesStreamNotify();
     void clearHermesLiveState();
     void startHermesPendingPoll(const QString &root, const QString &apiKey, const QString &sessionId);
     void stopHermesPendingPoll();
@@ -590,9 +600,13 @@ private:
     void fetchStockChart();
     void fetchStockFacts();
     void refreshStockView();
+    void refreshStockScrubView();
     void recomputeStockBeta();
     void scheduleBar();
+    void scheduleBarPosition();
     void publishBar();
+    void scheduleQuoteRebuild();
+    void flushQuoteRebuild();
     void toggleTodo(const QString &id);
     void noteSettle();
     void pruneSettling();
@@ -609,7 +623,7 @@ private:
     bool handleBar(const QJsonObject &command);
     void refreshPodcastFeeds();
     void pumpFeeds();
-    void storeFeed(const QString &feedUrl, const QByteArray &xml);
+    void storeFeed(const QString &feedUrl, const QByteArray &xml, bool deferPersist = false);
     void subscribeShow(const QString &feedUrl, const QString &title, const QString &author);
 
     QJsonObject m_doc;
@@ -713,10 +727,18 @@ private:
     QHash<QString, QVector<YouTubeChannelVideo>> m_channelFeeds;
     QVariantList m_channelFeedVideos;
     int m_channelFeedGen = 0;
+    int m_channelFeedsInFlight = 0;
+    QTimer m_channelFeedRebuildTimer;
+    bool m_channelFeedRebuildPending = false;
+    bool m_videoDownloaded = false;
+    bool m_videoChannelSubscribed = false;
     bool m_videoDownloading = false;
     QString m_downloadingVideoId;
     int m_videoDownloadGen = 0;
     quint64 m_videoDownloadHttpId = 0;
+    QString m_lastUiTheme;
+    QString m_lastUiTone;
+    QString m_lastAccentHex;
     QString m_hermesProbeStatus;
     bool m_hermesProbing = false;
     int m_hermesProbeGen = 0;
@@ -735,6 +757,8 @@ private:
     QVariantMap m_hermesPendingClarify;
     bool m_hermesActionBusy = false;
     QTimer m_hermesPollTimer;
+    QTimer m_hermesStreamTimer;
+    bool m_hermesStreamPending = false;
     QString m_lastHermesOpenedUrl;
     QString m_articleAudioStatus;
     QString m_articleAudioError;
@@ -757,6 +781,7 @@ private:
     QLocale m_locale;
     QLocalServer m_barServer;
     QTimer m_barTimer;
+    QTimer m_barPosTimer;
     QByteArray m_lastBarPayload;
     QByteArray m_lastBarStructuralPayload;
     qint64 m_lastBarWriteMs = 0;
@@ -770,7 +795,9 @@ private:
     QStringList m_feedQueue;
     QVariantList m_podcastHits;
     int m_searchGen = 0;
-    bool m_feedBusy = false;
+    int m_feedsInFlight = 0;
+    bool m_feedSavePending = false;
+    bool m_feedRebuildPending = false;
     bool m_showPodcastHits = false;
     // Live Yahoo matches for the $ bar. Shown in place of the watchlist until
     // the query is cleared or one of them is added.
@@ -781,6 +808,8 @@ private:
     int m_quotesGen = 0;
     QStringList m_quoteQueue;
     int m_quotesInFlight = 0;
+    QTimer m_quoteRebuildTimer;
+    bool m_quoteRebuildPending = false;
     qint64 m_resumeMs = 0;
     qint64 m_playSavedAt = 0;
     qint64 m_playSavedPos = 0;
@@ -810,6 +839,14 @@ private:
     QVariantList m_viewCloses;
     QVariantList m_viewStats;
     QVariantList m_viewCagr;
+    QString m_stockLivePrice = QStringLiteral("—");
+    QString m_stockLiveChange;
+    QString m_stockLiveTone = QStringLiteral("up");
+    QString m_stockLiveExtended;
+    QString m_stockCurrency;
+    QTimeZone m_stockTimeZone;
+    bool m_stockHasScrubBase = false;
+    double m_stockScrubBase = 0;
     // Declared last so ~Http() aborts and disconnects in-flight replies before
     // any Backend state they reference is destroyed.
     Http m_http;

@@ -3,9 +3,11 @@ import { formatPosition } from './media.js';
 export const MAX_ARTICLES = 100;
 export const MAX_TEXT = 200_000;
 export const WPM = 160;
-const FNV_OFFSET = 0xcbf29ce484222325n;
-const FNV_PRIME = 0x100000001b3n;
-const FNV_MASK = 0xffffffffffffffffn;
+const fnvEncoder = new TextEncoder();
+const durationCache = new Map();
+const chunksCache = new Map();
+const DURATION_CACHE_MAX = 256;
+const CHUNKS_CACHE_MAX = 64;
 function isPrivateHost(rawHost) {
 	const host = String(rawHost || '').toLowerCase().replace(/\.+$/, '');
 	if (
@@ -48,12 +50,17 @@ function isPrivateHost(rawHost) {
 }
 
 export function fnv1a64(text) {
-	let hash = FNV_OFFSET;
-	for (const b of new TextEncoder().encode(text)) {
-		hash ^= BigInt(b);
-		hash = (hash * FNV_PRIME) & FNV_MASK;
+	const bytes = fnvEncoder.encode(String(text ?? ''));
+	let hi = 0xcbf29ce4;
+	let lo = 0x84222325;
+	for (let i = 0; i < bytes.length; i += 1) {
+		lo = (lo ^ bytes[i]) >>> 0;
+		const prod = lo * 0x1b3;
+		const carry = Math.floor(prod / 0x100000000);
+		hi = (Math.imul(hi, 0x1b3) + ((lo << 8) >>> 0) + carry) >>> 0;
+		lo = prod >>> 0;
 	}
-	return hash.toString(16).padStart(16, '0');
+	return hi.toString(16).padStart(8, '0') + lo.toString(16).padStart(8, '0');
 }
 
 export function publicUrl(raw) {
@@ -122,16 +129,58 @@ export function indexFromInput(raw, count) {
 	return n - 1;
 }
 
+function isWhitespaceCode(c) {
+	if (c <= 32) return c === 32 || c === 9 || c === 10 || c === 13 || c === 12 || c === 11;
+	if (c < 128) return false;
+	return (
+		c === 0x00a0 ||
+		c === 0xfeff ||
+		(c >= 0x2000 && c <= 0x200a) ||
+		c === 0x2028 ||
+		c === 0x2029 ||
+		c === 0x202f ||
+		c === 0x205f ||
+		c === 0x3000 ||
+		c === 0x1680
+	);
+}
+
 export function wordCount(text) {
-	return String(text || '')
-		.split(/\s+/)
-		.filter((word) => /[0-9A-Za-z]/.test(word)).length;
+	const s = String(text || '');
+	const len = s.length;
+	let count = 0;
+	let hasAlnum = false;
+	for (let i = 0; i < len; i += 1) {
+		const c = s.charCodeAt(i);
+		if (isWhitespaceCode(c)) {
+			if (hasAlnum) {
+				count += 1;
+				hasAlnum = false;
+			}
+		} else if (!hasAlnum && ((c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122))) {
+			hasAlnum = true;
+		}
+	}
+	if (hasAlnum) count += 1;
+	return count;
 }
 
 export function durationMs(text) {
-	const words = wordCount(text);
-	if (words <= 0) return 0;
-	return Math.floor((words * 60_000) / WPM);
+	const key = String(text || '');
+	if (!key) return 0;
+	const hit = durationCache.get(key);
+	if (hit !== undefined) {
+		durationCache.delete(key);
+		durationCache.set(key, hit);
+		return hit;
+	}
+	const words = wordCount(key);
+	const ms = words <= 0 ? 0 : Math.floor((words * 60_000) / WPM);
+	if (durationCache.size >= DURATION_CACHE_MAX) {
+		durationCache.delete(durationCache.keys().next().value);
+	}
+	durationCache.set(key, ms);
+	return ms;
 }
 
 export function positionLabel(positionMs, totalMs) {
@@ -178,25 +227,45 @@ export function refreshArticle(prev, fresh, now) {
 }
 
 export function chunks(text) {
-	const spans = sentenceSpans(text);
+	const key = String(text || '');
+	if (!key) return [];
+	const cached = chunksCache.get(key);
+	if (cached !== undefined) {
+		chunksCache.delete(key);
+		chunksCache.set(key, cached);
+		return cached;
+	}
+	const spans = sentenceSpans(key);
 	if (!spans.length) return [];
-	const words = spans.map((span) => Math.max(1, wordCount(text.slice(span.start, span.end))));
+	const words = spans.map((span) => Math.max(1, wordCount(key.slice(span.start, span.end))));
 	const total = words.reduce((sum, n) => sum + n, 0) || 1;
-	const dur = Math.max(1, durationMs(text));
+	const dur = Math.max(1, durationMs(key));
 	let cursor = 0;
-	return spans.map((span, index) => {
+	const out = spans.map((span, index) => {
 		const slice = index === spans.length - 1 ? dur - cursor : Math.floor((dur * words[index]) / total);
 		const chunk = { start: span.start, end: span.end, startMs: cursor, endMs: cursor + slice };
 		cursor += slice;
 		return chunk;
 	});
+	if (chunksCache.size >= CHUNKS_CACHE_MAX) {
+		chunksCache.delete(chunksCache.keys().next().value);
+	}
+	chunksCache.set(key, out);
+	return out;
 }
 
 export function chunkIndexAt(rows, positionMs) {
-	if (!rows.length) return 0;
+	const n = rows.length;
+	if (!n) return 0;
 	const pos = Math.max(0, positionMs || 0);
-	const hit = rows.findIndex((row) => pos < row.endMs);
-	return hit < 0 ? rows.length - 1 : hit;
+	let lo = 0;
+	let hi = n - 1;
+	while (lo < hi) {
+		const mid = (lo + hi) >> 1;
+		if (pos < rows[mid].endMs) hi = mid;
+		else lo = mid + 1;
+	}
+	return pos < rows[lo].endMs ? lo : n - 1;
 }
 
 export function positionMsAtChar(text, charIndex) {
@@ -205,11 +274,18 @@ export function positionMsAtChar(text, charIndex) {
 	const rows = chunks(body);
 	if (!rows.length) return 0;
 	const index = Math.min(Math.max(0, charIndex || 0), body.length);
-	let hit = -1;
-	rows.forEach((row, i) => {
-		if (index >= row.start) hit = i;
-	});
-	const row = rows[hit < 0 ? 0 : hit];
+	let lo = 0;
+	let hi = rows.length - 1;
+	if (index < rows[0].start) {
+		lo = 0;
+	} else {
+		while (lo < hi) {
+			const mid = (lo + hi + 1) >> 1;
+			if (rows[mid].start <= index) lo = mid;
+			else hi = mid - 1;
+		}
+	}
+	const row = rows[lo];
 	if (index <= row.start) return row.startMs;
 	const span = Math.max(1, row.end - row.start);
 	const into = Math.min(Math.max(0, index - row.start), span);
@@ -688,14 +764,16 @@ const PAYWALL_PHRASES = [
 ];
 
 export function looksPaywalled(html, text) {
-	const body = String(text || '').toLowerCase();
-	const page = String(html || '').toLowerCase();
+	const rawText = String(text || '');
 	// A paywall sales pitch can run past 250 words; phrases in the opening
 	// lines are a teaser signal at any length.
-	const opening = body.slice(0, 600);
+	const opening = rawText.slice(0, 600).toLowerCase();
 	if (PAYWALL_PHRASES.some((phrase) => opening.includes(phrase))) return true;
-	if (wordCount(text) >= 250) return false;
-	return PAYWALL_PHRASES.some((phrase) => body.includes(phrase) || page.includes(phrase));
+	if (wordCount(rawText) >= 250) return false;
+	const body = rawText.toLowerCase();
+	if (PAYWALL_PHRASES.some((phrase) => body.includes(phrase))) return true;
+	const page = String(html || '').toLowerCase();
+	return PAYWALL_PHRASES.some((phrase) => page.includes(phrase));
 }
 
 export function stripArchiveChrome(html) {
@@ -735,46 +813,62 @@ function attr(tag, name) {
 
 const NOISE_TAGS = new Set(['script', 'style', 'nav', 'header', 'footer', 'aside', 'form', 'noscript', 'svg', 'iframe', 'button']);
 
+function isLowerAsciiAlnum(c) {
+	return (c >= 97 && c <= 122) || (c >= 48 && c <= 57);
+}
+
+function isTagNameBoundary(c) {
+	return c === 32 || c === 9 || c === 10 || c === 13 || c === 12 || c === 11 || c === 47 || c === 62;
+}
+
 function stripNoiseBlocks(html) {
 	const src = String(html || '');
 	const lower = src.toLowerCase();
-	let out = '';
+	const len = src.length;
+	let parts = null;
+	let copyFrom = 0;
 	let pos = 0;
-	while (pos < src.length) {
+	while (pos < len) {
 		const open = lower.indexOf('<', pos);
-		if (open < 0) {
-			out += src.slice(pos);
-			break;
-		}
-		out += src.slice(pos, open);
-		let nameStart = open + 1;
+		if (open < 0) break;
+		const nameStart = open + 1;
 		let nameEnd = nameStart;
-		while (nameEnd < lower.length && /[a-z0-9]/.test(lower[nameEnd])) nameEnd += 1;
-		const tag = lower.slice(nameStart, nameEnd);
-		const afterName = lower[nameEnd] || '';
-		if (NOISE_TAGS.has(tag) && (!afterName || /[\s/>]/.test(afterName))) {
-			const openEnd = lower.indexOf('>', nameEnd);
-			if (openEnd < 0) break;
-			if (lower[openEnd - 1] === '/') {
-				out += ' ';
-				pos = openEnd + 1;
+		while (nameEnd < len && isLowerAsciiAlnum(lower.charCodeAt(nameEnd))) nameEnd += 1;
+		if (nameEnd > nameStart) {
+			const tag = lower.slice(nameStart, nameEnd);
+			if (NOISE_TAGS.has(tag) && (nameEnd >= len || isTagNameBoundary(lower.charCodeAt(nameEnd)))) {
+				if (!parts) parts = [];
+				if (open > copyFrom) parts.push(src.slice(copyFrom, open));
+				const openEnd = lower.indexOf('>', nameEnd);
+				if (openEnd < 0) {
+					copyFrom = len;
+					break;
+				}
+				if (lower.charCodeAt(openEnd - 1) === 47) {
+					parts.push(' ');
+					pos = openEnd + 1;
+					copyFrom = pos;
+					continue;
+				}
+				const closeMarker = `</${tag}`;
+				const closeIdx = lower.indexOf(closeMarker, openEnd + 1);
+				if (closeIdx < 0) {
+					parts.push(' ');
+					copyFrom = len;
+					break;
+				}
+				const closeEnd = lower.indexOf('>', closeIdx + closeMarker.length);
+				parts.push(' ');
+				pos = closeEnd < 0 ? len : closeEnd + 1;
+				copyFrom = pos;
 				continue;
 			}
-			const closeMarker = `</${tag}`;
-			const closeIdx = lower.indexOf(closeMarker, openEnd + 1);
-			if (closeIdx < 0) {
-				out += ' ';
-				break;
-			}
-			const closeEnd = lower.indexOf('>', closeIdx + closeMarker.length);
-			out += ' ';
-			pos = closeEnd < 0 ? src.length : closeEnd + 1;
-			continue;
 		}
-		out += '<';
 		pos = open + 1;
 	}
-	return out;
+	if (!parts) return src;
+	if (copyFrom < len) parts.push(src.slice(copyFrom));
+	return parts.join('');
 }
 
 function plain(html) {

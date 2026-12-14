@@ -1071,40 +1071,104 @@ double roundJs(double v) {
     return std::floor(v + 0.5);
 }
 
-QJsonObject roundStampMapValue(const QJsonObject &map) {
+QJsonObject roundStampMapValue(const QJsonObject &map, bool *changed) {
+    bool dirty = false;
     QJsonObject out;
     for (auto it = map.begin(); it != map.end(); ++it) {
-        if (it.value().isDouble())
-            out.insert(it.key(), roundJs(it.value().toDouble()));
-        else
-            out.insert(it.key(), it.value());
+        if (it.value().isDouble()) {
+            const double v = it.value().toDouble();
+            if (std::isfinite(v) && std::floor(v) != v) {
+                if (!dirty) {
+                    out = map;
+                    dirty = true;
+                }
+                out.insert(it.key(), roundJs(v));
+            }
+        }
     }
-    return out;
+    if (dirty) {
+        if (changed)
+            *changed = true;
+        return out;
+    }
+    return map;
 }
 
-QJsonValue roundStampsValue(const QJsonValue &value) {
+QJsonValue roundStampsValue(const QJsonValue &value, bool *changed = nullptr) {
     if (value.isArray()) {
+        const auto array = value.toArray();
+        bool dirty = false;
         QJsonArray out;
-        for (const auto &item : value.toArray())
-            out.append(roundStampsValue(item));
-        return out;
+        for (int i = 0; i < array.size(); ++i) {
+            const QJsonValue elem = array.at(i);
+            if (!elem.isObject() && !elem.isArray())
+                continue;
+            bool itemChanged = false;
+            const QJsonValue next = roundStampsValue(elem, &itemChanged);
+            if (itemChanged) {
+                if (!dirty) {
+                    out = array;
+                    dirty = true;
+                }
+                out.replace(i, next);
+            }
+        }
+        if (dirty) {
+            if (changed)
+                *changed = true;
+            return out;
+        }
+        return value;
     }
     if (value.isObject()) {
         const auto object = value.toObject();
+        bool dirty = false;
         QJsonObject out;
         for (auto it = object.begin(); it != object.end(); ++it) {
-            const QString key = it.key();
             const QJsonValue val = it.value();
-            if (isStampKey(key) && val.isDouble())
-                out.insert(key, roundJs(val.toDouble()));
-            else if (isStampKey(key) && val.isObject())
-                out.insert(key, roundStampMapValue(val.toObject()));
-            else if (val.isObject() || val.isArray())
-                out.insert(key, roundStampsValue(val));
-            else
-                out.insert(key, val);
+            if (val.isDouble()) {
+                const double v = val.toDouble();
+                if (!std::isfinite(v) || std::floor(v) == v)
+                    continue;
+                const QString key = it.key();
+                if (isStampKey(key)) {
+                    if (!dirty) {
+                        out = object;
+                        dirty = true;
+                    }
+                    out.insert(key, roundJs(v));
+                }
+            } else if (val.isObject()) {
+                const QString key = it.key();
+                bool subChanged = false;
+                const QJsonValue next = isStampKey(key)
+                                            ? QJsonValue(roundStampMapValue(val.toObject(), &subChanged))
+                                            : roundStampsValue(val, &subChanged);
+                if (subChanged) {
+                    if (!dirty) {
+                        out = object;
+                        dirty = true;
+                    }
+                    out.insert(key, next);
+                }
+            } else if (val.isArray()) {
+                bool subChanged = false;
+                const QJsonValue next = roundStampsValue(val, &subChanged);
+                if (subChanged) {
+                    if (!dirty) {
+                        out = object;
+                        dirty = true;
+                    }
+                    out.insert(it.key(), next);
+                }
+            }
         }
-        return out;
+        if (dirty) {
+            if (changed)
+                *changed = true;
+            return out;
+        }
+        return value;
     }
     return value;
 }
@@ -1376,6 +1440,8 @@ bool sameNumber(double left, double right) {
 } // namespace
 
 bool jsonEqual(const QJsonValue &left, const QJsonValue &right) {
+    if (left == right)
+        return true;
     if (left.isDouble() || right.isDouble()) {
         if (!(left.isDouble() && right.isDouble()))
             return false;
@@ -1399,10 +1465,11 @@ bool jsonEqual(const QJsonValue &left, const QJsonValue &right) {
         if (a.size() != b.size())
             return false;
         for (auto it = a.begin(); it != a.end(); ++it) {
-            if (!b.contains(it.key()) || !jsonEqual(it.value(), b.value(it.key())))
+            const auto bit = b.constFind(it.key());
+            if (bit == b.constEnd() || !jsonEqual(it.value(), bit.value()))
                 return false;
         }
         return true;
     }
-    return left == right;
+    return false;
 }

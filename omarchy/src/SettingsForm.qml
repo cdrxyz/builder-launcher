@@ -394,11 +394,16 @@ Flickable {
             spacing: 6
             property bool dropdownOpen: false
             property string searchQuery: ""
-            property var filteredGroups: backend.filteredHermesModels(searchQuery)
+            property var filteredGroups: []
+            onDropdownOpenChanged: {
+                if (dropdownOpen)
+                    filteredGroups = backend.filteredHermesModels(searchQuery)
+            }
             Connections {
                 target: backend
                 function onChanged() {
-                    hermesModelPicker.filteredGroups = backend.filteredHermesModels(hermesModelPicker.searchQuery)
+                    if (backend.page === "settings" && hermesModelPicker.dropdownOpen)
+                        hermesModelPicker.filteredGroups = backend.filteredHermesModels(hermesModelPicker.searchQuery)
                 }
             }
             RowLayout {

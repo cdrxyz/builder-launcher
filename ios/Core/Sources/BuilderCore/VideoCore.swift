@@ -264,6 +264,19 @@ public enum VideoCore {
     private static let authorBlockRegex = try! NSRegularExpression(pattern: "<author\\b[^>]*>([\\s\\S]*?)</author>", options: .caseInsensitive)
     private static let thumbUrlRegex = try! NSRegularExpression(pattern: "<media:thumbnail\\b[^>]*\\burl\\s*=\\s*(?:\"([^\"]*)\"|'([^']*)')", options: .caseInsensitive)
     private static let stripTagsRegex = try! NSRegularExpression(pattern: "<[^>]+>")
+    private static let xmlTagRegexes: [String: NSRegularExpression] = {
+        let tags = ["yt:channelId", "title", "yt:videoId", "id", "name", "published"]
+        var map: [String: NSRegularExpression] = [:]
+        map.reserveCapacity(tags.count)
+        for tag in tags {
+            let escaped = NSRegularExpression.escapedPattern(for: tag)
+            map[tag] = try! NSRegularExpression(
+                pattern: "<\(escaped)\\b[^>]*>([\\s\\S]*?)</\(escaped)>",
+                options: .caseInsensitive
+            )
+        }
+        return map
+    }()
 
     // MARK: - ID & URL Helpers
 
@@ -1085,16 +1098,23 @@ public enum VideoCore {
     }
 
     private static func xmlTagText(_ xml: String, tag: String) -> String {
-        let escaped = NSRegularExpression.escapedPattern(for: tag)
-        guard let re = try? NSRegularExpression(
-            pattern: "<\(escaped)\\b[^>]*>([\\s\\S]*?)</\(escaped)>",
-            options: .caseInsensitive
-        ),
-            let inner = firstCapture(re, in: xml, group: 1)
-        else {
+        let re: NSRegularExpression
+        if let cached = xmlTagRegexes[tag] {
+            re = cached
+        } else {
+            let escaped = NSRegularExpression.escapedPattern(for: tag)
+            guard let compiled = try? NSRegularExpression(
+                pattern: "<\(escaped)\\b[^>]*>([\\s\\S]*?)</\(escaped)>",
+                options: .caseInsensitive
+            ) else {
+                return ""
+            }
+            re = compiled
+        }
+        guard let inner = firstCapture(re, in: xml, group: 1) else {
             return ""
         }
-        let stripped = replaceRegex(stripTagsRegex, in: inner, with: "")
+        let stripped = inner.contains("<") ? replaceRegex(stripTagsRegex, in: inner, with: "") : inner
         return VideoCaptions.decodeEntities(stripped).trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
@@ -1296,19 +1316,62 @@ public enum VideoCaptions {
 
     public static func activeCaption(in cues: [CaptionCue], atMs posMs: Int64) -> String {
         guard !cues.isEmpty, posMs >= 0 else { return "" }
-        var lines: [String] = []
-        for cue in cues {
-            if cue.startMs > posMs { break }
-            if posMs >= cue.startMs && posMs < cue.endMs {
-                if !lines.contains(cue.text) {
-                    lines.append(cue.text)
+        // Binary search for upper bound: first index where startMs > posMs.
+        var lo = 0
+        var hi = cues.count
+        while lo < hi {
+            let mid = lo + (hi - lo) / 2
+            if cues[mid].startMs <= posMs {
+                lo = mid + 1
+            } else {
+                hi = mid
+            }
+        }
+        guard lo > 0 else { return "" }
+
+        // Scan backward from lo - 1 to collect active overlapping cues.
+        // Stop once we pass a safe lookback window of non-overlapping cues.
+        var firstMatch = -1
+        var extraMatches: [Int] = []
+        var missStreak = 0
+        var idx = lo - 1
+        while idx >= 0 {
+            let cue = cues[idx]
+            if posMs < cue.endMs {
+                if firstMatch == -1 {
+                    firstMatch = idx
+                } else {
+                    if extraMatches.isEmpty {
+                        extraMatches.append(firstMatch)
+                    }
+                    extraMatches.append(idx)
                 }
+                missStreak = 0
+            } else {
+                missStreak += 1
+                if missStreak >= 8 && (posMs - cue.startMs) > 30_000 {
+                    break
+                }
+            }
+            idx -= 1
+        }
+
+        if firstMatch == -1 { return "" }
+        if extraMatches.isEmpty { return cues[firstMatch].text }
+
+        var lines: [String] = []
+        lines.reserveCapacity(extraMatches.count)
+        for matchIdx in extraMatches.reversed() {
+            let text = cues[matchIdx].text
+            if !lines.contains(text) {
+                lines.append(text)
             }
         }
         return lines.joined(separator: "\n")
     }
 
     public static func decodeEntities(_ text: String) -> String {
+        guard text.contains("&") else { return text }
         let ns = text as NSString
         let matches = entityRegex.matches(in: text, range: NSRange(location: 0, length: ns.length))
         guard !matches.isEmpty else { return text }
@@ -1346,11 +1409,18 @@ public enum VideoCaptions {
     }
 
     private static func cleanCueText(_ raw: String) -> String {
-        let ns = raw as NSString
-        var text = tagRegex.stringByReplacingMatches(in: raw, range: NSRange(location: 0, length: ns.length), withTemplate: "")
+        var text: String
+        if raw.contains("<") {
+            let ns = raw as NSString
+            text = tagRegex.stringByReplacingMatches(in: raw, range: NSRange(location: 0, length: ns.length), withTemplate: "")
+        } else {
+            text = raw
+        }
         text = decodeEntities(text)
-        text = text.replacingOccurrences(of: "\r\n", with: "\n")
-        text = text.replacingOccurrences(of: "\r", with: "\n")
+        if text.contains("\r") {
+            text = text.replacingOccurrences(of: "\r\n", with: "\n")
+            text = text.replacingOccurrences(of: "\r", with: "\n")
+        }
         return text
             .split(separator: "\n")
             .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
@@ -1377,23 +1447,63 @@ public enum VideoCaptions {
         return ((hours * 3600 + mins * 60 + secs) * 1000) + millis
     }
 
+    private static func isAsciiWhitespace(_ byte: UInt8) -> Bool {
+        byte == 0x20 || byte == 0x09 || byte == 0x0A || byte == 0x0D || byte == 0x0C || byte == 0x0B
+    }
+
+    private static func asciiLower(_ byte: UInt8) -> UInt8 {
+        (byte >= 0x41 && byte <= 0x5A) ? (byte + 32) : byte
+    }
+
     private static func xmlAttrValue(_ attrs: String, name: String) -> String {
-        let escaped = NSRegularExpression.escapedPattern(for: name)
-        guard let re = try? NSRegularExpression(
-            pattern: "(?:^|\\s)\(escaped)\\s*=\\s*(?:\"([^\"]*)\"|'([^']*)')",
-            options: .caseInsensitive
-        ) else {
-            return ""
-        }
-        let ns = attrs as NSString
-        guard let m = re.firstMatch(in: attrs, range: NSRange(location: 0, length: ns.length)) else {
-            return ""
-        }
-        if m.range(at: 1).location != NSNotFound {
-            return ns.substring(with: m.range(at: 1))
-        }
-        if m.range(at: 2).location != NSNotFound {
-            return ns.substring(with: m.range(at: 2))
+        let utf8 = attrs.utf8
+        let nameUtf8 = name.utf8
+        guard let firstNameByte = nameUtf8.first, utf8.count >= nameUtf8.count + 3 else { return "" }
+        let firstLower = asciiLower(firstNameByte)
+
+        var idx = utf8.startIndex
+        var prevWasSpace = true
+        while idx < utf8.endIndex {
+            let b = utf8[idx]
+            if prevWasSpace && asciiLower(b) == firstLower {
+                var scan = idx
+                var nameIdx = nameUtf8.startIndex
+                var matched = true
+                while nameIdx < nameUtf8.endIndex {
+                    if scan == utf8.endIndex || asciiLower(utf8[scan]) != asciiLower(nameUtf8[nameIdx]) {
+                        matched = false
+                        break
+                    }
+                    utf8.formIndex(after: &scan)
+                    nameUtf8.formIndex(after: &nameIdx)
+                }
+                if matched {
+                    while scan < utf8.endIndex && isAsciiWhitespace(utf8[scan]) {
+                        utf8.formIndex(after: &scan)
+                    }
+                    if scan < utf8.endIndex && utf8[scan] == 0x3D { // '='
+                        utf8.formIndex(after: &scan)
+                        while scan < utf8.endIndex && isAsciiWhitespace(utf8[scan]) {
+                            utf8.formIndex(after: &scan)
+                        }
+                        if scan < utf8.endIndex {
+                            let quote = utf8[scan]
+                            if quote == 0x22 || quote == 0x27 { // '"' or '\''
+                                utf8.formIndex(after: &scan)
+                                let valStart = scan
+                                while scan < utf8.endIndex && utf8[scan] != quote {
+                                    utf8.formIndex(after: &scan)
+                                }
+                                if scan < utf8.endIndex {
+                                    return String(decoding: utf8[valStart..<scan], as: UTF8.self)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            prevWasSpace = isAsciiWhitespace(b)
+            utf8.formIndex(after: &idx)
         }
         return ""
     }

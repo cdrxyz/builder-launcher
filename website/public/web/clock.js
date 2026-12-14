@@ -210,15 +210,25 @@ export function formatAlarmDays(days) {
 	return sorted.map((d) => DAY_SHORT[d]).join(', ');
 }
 
+const validZoneCache = new Map();
+const zoneTimeFmtCache = new Map();
+const zoneDateFmtCache = new Map();
+
 export function isValidZoneId(zoneId) {
 	const id = String(zoneId || '').trim();
 	if (!id) return false;
+	const cached = validZoneCache.get(id);
+	if (cached !== undefined) return cached;
+	let ok = false;
 	try {
 		new Intl.DateTimeFormat('en-US', { timeZone: id });
-		return true;
+		ok = true;
 	} catch {
-		return false;
+		ok = false;
 	}
+	if (validZoneCache.size >= 128) validZoneCache.clear();
+	validZoneCache.set(id, ok);
+	return ok;
 }
 
 export function resolveZoneInput(raw) {
@@ -239,12 +249,18 @@ export function resolveZoneInput(raw) {
 
 export function formatZoneTime(zoneId, now = Date.now()) {
 	try {
-		return new Intl.DateTimeFormat('en-GB', {
-			timeZone: zoneId,
-			hour: '2-digit',
-			minute: '2-digit',
-			hour12: false,
-		}).format(new Date(now));
+		let fmt = zoneTimeFmtCache.get(zoneId);
+		if (!fmt) {
+			fmt = new Intl.DateTimeFormat('en-GB', {
+				timeZone: zoneId,
+				hour: '2-digit',
+				minute: '2-digit',
+				hour12: false,
+			});
+			if (zoneTimeFmtCache.size >= 64) zoneTimeFmtCache.clear();
+			zoneTimeFmtCache.set(zoneId, fmt);
+		}
+		return fmt.format(now);
 	} catch {
 		return '--:--';
 	}
@@ -252,12 +268,18 @@ export function formatZoneTime(zoneId, now = Date.now()) {
 
 export function formatZoneDate(zoneId, now = Date.now()) {
 	try {
-		return new Intl.DateTimeFormat('en-US', {
-			timeZone: zoneId,
-			weekday: 'short',
-			month: 'short',
-			day: 'numeric',
-		}).format(new Date(now));
+		let fmt = zoneDateFmtCache.get(zoneId);
+		if (!fmt) {
+			fmt = new Intl.DateTimeFormat('en-US', {
+				timeZone: zoneId,
+				weekday: 'short',
+				month: 'short',
+				day: 'numeric',
+			});
+			if (zoneDateFmtCache.size >= 64) zoneDateFmtCache.clear();
+			zoneDateFmtCache.set(zoneId, fmt);
+		}
+		return fmt.format(now);
 	} catch {
 		return '';
 	}

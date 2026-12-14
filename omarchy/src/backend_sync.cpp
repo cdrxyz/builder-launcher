@@ -50,7 +50,7 @@ QString failure(const QByteArray &body, int status, const QString &transport) {
 
 // The server copy wins a subscribedAt tie and drops a local feed check.
 // Put that stamp back onto the merged show when the desk has one.
-void copyLocalShowChecks(QJsonObject &merged, const QJsonObject &local) {
+bool copyLocalShowChecks(QJsonObject &merged, const QJsonObject &local) {
     QHash<QString, QJsonValue> checks;
     const auto localShows = local.value(QStringLiteral("podcasts")).toObject().value(QStringLiteral("shows")).toArray();
     for (const auto &value : localShows) {
@@ -63,7 +63,7 @@ void copyLocalShowChecks(QJsonObject &merged, const QJsonObject &local) {
             checks.insert(feed, stamp);
     }
     if (checks.isEmpty())
-        return;
+        return false;
     auto pods = merged.value(QStringLiteral("podcasts")).toObject();
     QJsonArray shows;
     bool applied = false;
@@ -77,9 +77,10 @@ void copyLocalShowChecks(QJsonObject &merged, const QJsonObject &local) {
         shows.append(show);
     }
     if (!applied)
-        return;
+        return false;
     pods.insert(QStringLiteral("shows"), shows);
     merged.insert(QStringLiteral("podcasts"), pods);
+    return true;
 }
 
 } // namespace
@@ -246,6 +247,10 @@ void Backend::joinWaitlist(const QString &email) {
 void Backend::signOut() {
     ++m_authGen;
     cancelQuoteRefresh();
+    m_feedQueue.clear();
+    m_feedsInFlight = 0;
+    m_feedSavePending = false;
+    m_feedRebuildPending = false;
     m_sendIsPush = false;
     m_noteSaveTimer.stop();
     m_vaultPending = false;
@@ -1179,8 +1184,13 @@ void Backend::applyRemote(const QJsonObject &remote, bool existed, bool quiet) {
     auto merged = mergeDocs(local, remote);
     // lastCheckedAt is not a synced edit. Judge the vault first, then put the
     // desk's feed check back so a matching quiet pull does not repaint.
-    const bool upload = m_dirty || slimDiffers(merged, remote);
-    copyLocalShowChecks(merged, local);
+    QJsonObject slimMerged;
+    bool upload = m_dirty;
+    if (!upload) {
+        slimMerged = slimDoc(merged);
+        upload = !jsonEqual(slimMerged, slimDoc(remote));
+    }
+    const bool checksApplied = copyLocalShowChecks(merged, local);
     if (upload) {
         if (!signedIn()) {
             emit changed();
@@ -1199,12 +1209,15 @@ void Backend::applyRemote(const QJsonObject &remote, bool existed, bool quiet) {
     }
     // A background pull that already matches the desk should not repaint the
     // list, replace the status line, or drop the stored revision.
-    if (quiet && !slimDiffers(merged, local)) {
-        const bool failed = m_quietFailed;
-        noteSyncSuccess();
-        if (failed)
-            emit changed();
-        return;
+    if (quiet) {
+        const QJsonObject &slimAfter = checksApplied ? slimDoc(merged) : slimMerged;
+        if (jsonEqual(slimAfter, slimDoc(local))) {
+            const bool failed = m_quietFailed;
+            noteSyncSuccess();
+            if (failed)
+                emit changed();
+            return;
+        }
     }
     // Signed out there is nothing to upload. Leave the local vault, the
     // revision, and the status line alone. A push still in flight captured
@@ -1962,7 +1975,7 @@ void Backend::seekToMs(qint64 ms) {
     if (m_splitVideo)
         m_videoPlayer.setPosition(target);
     checkpointPlayback(true, false);
-    emit playbackChanged();
+    emit playbackPositionChanged();
 }
 
 void Backend::seekPlayback(double fraction) {
@@ -2042,6 +2055,7 @@ void Backend::playUrl(const QString &url, const QString &title, const QString &s
     m_playSavedAt = 0;
     m_playSavedPos = 0;
     m_videoHasPicture = hasVideo;
+    refreshVideoFlags();
     m_lastVideoVisible = videoVisible();
     m_lastVideoFloating = videoFloatingActive();
     m_player.setVideoSink(hasVideo ? m_activeVideoSink : nullptr);
@@ -2052,6 +2066,7 @@ void Backend::playUrl(const QString &url, const QString &title, const QString &s
     m_player.play();
     m_nowPlaying = title + QStringLiteral(" — ") + show;
     emit playbackChanged();
+    emit playbackPositionChanged();
     scheduleBar();
     setStatus(tr("Playing."));
 }
@@ -2181,6 +2196,7 @@ void Backend::showNextAlert() {
     m_alertTime = next.time;
     m_alertIsTimer = next.isTimer;
     startAlarmSound();
+    emit alertChanged();
     emit changed();
     emit raiseRequested();
 }
@@ -2375,6 +2391,7 @@ void Backend::tickTimers() {
             m_alertTime = QStringLiteral("0:00");
             m_alertIsTimer = true;
             startAlarmSound();
+            emit alertChanged();
             emit changed();
             emit raiseRequested();
         } else {
@@ -2398,6 +2415,7 @@ void Backend::dismissAlert() {
     m_alertId.clear();
     m_alertIsTimer = false;
     stopAlarmSound();
+    emit alertChanged();
     if (!isTimer)
         mutate(acknowledgeAlarm(m_doc, id, QDateTime::currentMSecsSinceEpoch()));
     else
@@ -2416,6 +2434,7 @@ void Backend::snoozeAlert() {
     m_alertId.clear();
     m_alertIsTimer = false;
     stopAlarmSound();
+    emit alertChanged();
     if (isTimer)
         startTimer(8 * 60, title);
     else
@@ -2449,6 +2468,7 @@ void Backend::checkAlarms() {
             m_alertTime = timeText;
             m_alertIsTimer = false;
             startAlarmSound();
+            emit alertChanged();
             // The desk may be hidden for the bar. The alarm screen lives on the window.
             emit raiseRequested();
         } else {
@@ -2469,7 +2489,7 @@ void Backend::checkAlarms() {
         rebuild();
         scheduleSync({});
         emit changed();
-    } else if (m_page == QLatin1String("clock")) {
+    } else if (m_page == QLatin1String("clock") && minuteChanged) {
         rebuild();
     } else if (m_page == QLatin1String("home") && minuteChanged) {
         emit changed();

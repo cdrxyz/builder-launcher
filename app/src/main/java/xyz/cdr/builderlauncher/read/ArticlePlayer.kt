@@ -49,9 +49,21 @@ class ArticlePlayer(context: Context) : ArticleControls {
     private var lastSavedAtElapsedMs = 0L
     private val tick = object : Runnable {
         override fun run() {
+            val exo = player ?: return
             publish(save = false)
-            if (player != null) main.postDelayed(this, Podcasts.POSITION_PUBLISH_MS)
+            if (player === exo && runCatching { exo.isPlaying }.getOrDefault(false)) {
+                main.postDelayed(this, Podcasts.POSITION_PUBLISH_MS)
+            }
         }
+    }
+
+    private fun scheduleTick() {
+        main.removeCallbacks(tick)
+        main.postDelayed(tick, Podcasts.POSITION_PUBLISH_MS)
+    }
+
+    private fun stopTick() {
+        main.removeCallbacks(tick)
     }
 
     internal fun currentExoPlayer(): ExoPlayer? = player
@@ -147,6 +159,7 @@ class ArticlePlayer(context: Context) : ArticleControls {
         if (current.articleId == article.id && exo != null) {
             exo.playWhenReady = true
             _state.value = current.copy(playing = true, speed = Podcasts.snapSpeed(speed))
+            scheduleTick()
             return
         }
         arm(article, startMs, speed, playing = true)
@@ -158,6 +171,7 @@ class ArticlePlayer(context: Context) : ArticleControls {
         exo.playWhenReady = true
         runCatching { exo.play() }
         _state.value = _state.value.copy(playing = true)
+        scheduleTick()
     }
 
     fun seekSession(positionMs: Long) {
@@ -178,6 +192,7 @@ class ArticlePlayer(context: Context) : ArticleControls {
     }
 
     override fun pause() {
+        stopTick()
         player?.playWhenReady = false
         runCatching { player?.pause() }
         val current = _state.value
@@ -269,6 +284,7 @@ class ArticlePlayer(context: Context) : ArticleControls {
                     publish(save = false)
                 }
                 if (playbackState == Player.STATE_ENDED) {
+                    stopTick()
                     val id = _state.value.articleId ?: return
                     _state.value = _state.value.copy(positionMs = textDuration, playing = false)
                     onCheckpoint?.invoke(id, textDuration)
@@ -277,12 +293,14 @@ class ArticlePlayer(context: Context) : ArticleControls {
 
             override fun onIsPlayingChanged(isPlaying: Boolean) {
                 if (player !== created) return
+                if (isPlaying) scheduleTick() else stopTick()
                 publish(save = !isPlaying)
                 _state.value = _state.value.copy(playing = isPlaying)
             }
 
             override fun onPlayerError(error: PlaybackException) {
                 if (player === created) {
+                    stopTick()
                     _state.value = _state.value.copy(playing = false)
                     val reason = error.message?.lineSequence()?.firstOrNull()?.take(80)?.ifBlank { null }
                         ?: "Could not play audio."

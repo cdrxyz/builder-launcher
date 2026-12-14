@@ -77,26 +77,39 @@ object Podcasts {
         videoCount: Int = 0,
     ): List<PodcastHomeRow> {
         val showById = shows.associateBy { it.feedUrl }
+        val episodesById = episodes.associateBy { it.id }
         val currentId = currentEpisodeId?.takeIf { it.isNotBlank() }
         val continueRows = progress.values
             .filter { inRecent(it) && it.episodeId != currentId }
             .sortedByDescending { recentAt(it) }
             .mapNotNull { p ->
-                val episode = episodes.find { it.id == p.episodeId } ?: return@mapNotNull null
+                val episode = episodesById[p.episodeId] ?: return@mapNotNull null
                 val show = showById[episode.showId] ?: return@mapNotNull null
                 PodcastHomeRow.Continue(episode, show, p)
             }
             .take(CONTINUE)
-        val skipIds = continueRows.map { it.episode.id }.toSet() + setOfNotNull(currentId)
-        val fresh = episodes
-            .sortedByDescending { it.pubDate }
-            .mapNotNull { episode ->
-                if (episode.id in skipIds) return@mapNotNull null
-                if (finished(progress[episode.id]) || skipped(progress[episode.id])) return@mapNotNull null
-                val show = showById[episode.showId] ?: return@mapNotNull null
-                PodcastHomeRow.Fresh(episode, show)
+        val skipIds = HashSet<String>(continueRows.size + 1)
+        for (row in continueRows) skipIds.add(row.episode.id)
+        if (currentId != null) skipIds.add(currentId)
+        val fresh = ArrayList<PodcastHomeRow.Fresh>(NEW + 1)
+        var minFreshDate = Long.MIN_VALUE
+        for (episode in episodes) {
+            if (fresh.size == NEW && episode.pubDate <= minFreshDate) continue
+            if (episode.id in skipIds) continue
+            val p = progress[episode.id]
+            if (finished(p) || skipped(p)) continue
+            val show = showById[episode.showId] ?: continue
+            val row = PodcastHomeRow.Fresh(episode, show)
+            var pos = fresh.size
+            while (pos > 0 && fresh[pos - 1].episode.pubDate < episode.pubDate) {
+                pos--
             }
-            .take(NEW)
+            if (pos < NEW) {
+                fresh.add(pos, row)
+                if (fresh.size > NEW) fresh.removeAt(NEW)
+                if (fresh.size == NEW) minFreshDate = fresh[NEW - 1].episode.pubDate
+            }
+        }
         val subs = shows.filter { it.feedUrl != Reads.SAVED_FEED && it.feedUrl != Videos.SAVED_FEED }.sortedBy { it.title.lowercase() }
             .map { PodcastHomeRow.Subscription(it) }
             .toMutableList()
@@ -290,13 +303,19 @@ object Podcasts {
             SPEED_STEPS.lastIndex.toLong(),
         )
 
+    private val EPISODE_DATE_FMT = ThreadLocal.withInitial {
+        HashMap<java.util.Locale, java.text.SimpleDateFormat>()
+    }
+
     fun formatEpisodeDate(
         pubDate: Long,
         locale: java.util.Locale = java.util.Locale.US,
         timeZone: java.util.TimeZone = java.util.TimeZone.getDefault(),
     ): String {
         if (pubDate <= 0L) return ""
-        val fmt = java.text.SimpleDateFormat("d MMM yyyy", locale)
+        val fmt = EPISODE_DATE_FMT.get()!!.getOrPut(locale) {
+            java.text.SimpleDateFormat("d MMM yyyy", locale)
+        }
         fmt.timeZone = timeZone
         return fmt.format(java.util.Date(pubDate))
     }
@@ -351,11 +370,12 @@ object Podcasts {
         progress: Map<String, EpisodeProgress>,
     ): List<PodcastEpisode> {
         val showById = shows.associateBy { it.feedUrl.lowercase() }
+        val episodesById = episodes.associateBy { it.id }
         return progress.values
             .filter { inRecent(it) }
             .sortedByDescending { recentAt(it) }
             .mapNotNull { row ->
-                val episode = episodes.find { it.id == row.episodeId } ?: return@mapNotNull null
+                val episode = episodesById[row.episodeId] ?: return@mapNotNull null
                 if (showById[episode.showId.lowercase()] == null) return@mapNotNull null
                 episode
             }
@@ -534,25 +554,131 @@ object Podcasts {
 
     fun plainNotes(raw: String): String {
         if (raw.isBlank()) return ""
-        var t = raw.replace("\r\n", "\n")
-        t = BR.replace(t, "\n")
-        t = BLOCK_END.replace(t, "\n\n")
-        t = TAG.replace(t, "")
-        t = t.replace("&nbsp;", " ", ignoreCase = true)
-            .replace("&amp;", "&")
-            .replace("&lt;", "<")
-            .replace("&gt;", ">")
-            .replace("&quot;", "\"")
-            .replace("&#39;", "'")
-            .replace("&apos;", "'")
-        t = ENTITY.replace(t) { m ->
-            val num = m.groupValues[1].toIntOrNull() ?: return@replace m.value
-            if (num in 1..0x10FFFF) String(Character.toChars(num)) else m.value
+        val len = raw.length
+        val out = StringBuilder(len)
+        var pendingSpace = false
+        var pendingNewlines = 0
+        var started = false
+
+        fun emitNewline() {
+            pendingSpace = false
+            if (started && pendingNewlines < 2) pendingNewlines++
         }
-        t = t.replace(Regex("[ \\t]+"), " ")
-        t = t.replace(Regex(" *\\n *"), "\n")
-        t = t.replace(Regex("\\n{3,}"), "\n\n")
-        return t.trim()
+
+        fun emitChar(c: Char) {
+            when (c) {
+                '\n' -> emitNewline()
+                ' ', '\t' -> if (started && pendingNewlines == 0) pendingSpace = true
+                else -> {
+                    if (pendingNewlines > 0) {
+                        repeat(pendingNewlines) { out.append('\n') }
+                        pendingNewlines = 0
+                        pendingSpace = false
+                    } else if (pendingSpace) {
+                        out.append(' ')
+                        pendingSpace = false
+                    }
+                    started = true
+                    out.append(c)
+                }
+            }
+        }
+
+        var i = 0
+        while (i < len) {
+            val c = raw[i]
+            if (c == '\r') {
+                if (i + 1 < len && raw[i + 1] == '\n') {
+                    emitNewline()
+                    i += 2
+                    continue
+                }
+                emitChar(c)
+                i++
+                continue
+            }
+            if (c == '<') {
+                val gt = raw.indexOf('>', i + 1)
+                if (gt > i) {
+                    var p = i + 1
+                    val closing = p < gt && raw[p] == '/'
+                    if (closing) p++
+                    val nameStart = p
+                    while (p < gt && raw[p].isLetterOrDigit()) p++
+                    val tagLen = p - nameStart
+                    if (!closing && tagLen == 2 && raw.regionMatches(nameStart, "br", 0, 2, ignoreCase = true)) {
+                        emitNewline()
+                    } else if (closing && isNoteBlockTag(raw, nameStart, tagLen)) {
+                        emitNewline()
+                        emitNewline()
+                    }
+                    i = gt + 1
+                    continue
+                }
+            }
+            if (c == '&') {
+                val semi = findNoteEntityEnd(raw, i, len)
+                if (semi > i) {
+                    val decoded = decodeNoteEntity(raw, i + 1, semi)
+                    if (decoded != null) {
+                        for (dc in decoded) emitChar(dc)
+                        i = semi + 1
+                        continue
+                    }
+                }
+            }
+            emitChar(c)
+            i++
+        }
+        return out.toString().trim()
+    }
+
+    private fun isNoteBlockTag(s: String, start: Int, len: Int): Boolean = when (len) {
+        1 -> s[start] == 'p' || s[start] == 'P'
+        2 -> s.regionMatches(start, "li", 0, 2, ignoreCase = true) ||
+            s.regionMatches(start, "tr", 0, 2, ignoreCase = true) ||
+            ((s[start] == 'h' || s[start] == 'H') && s[start + 1] in '1'..'6')
+        3 -> s.regionMatches(start, "div", 0, 3, ignoreCase = true)
+        10 -> s.regionMatches(start, "blockquote", 0, 10, ignoreCase = true)
+        else -> false
+    }
+
+    private fun findNoteEntityEnd(s: String, ampIdx: Int, len: Int): Int {
+        val max = minOf(len, ampIdx + 12)
+        var j = ampIdx + 1
+        while (j < max) {
+            val ch = s[j]
+            if (ch == ';') return j
+            if (ch == '&' || ch == '<' || ch.isWhitespace()) return -1
+            j++
+        }
+        return -1
+    }
+
+    private fun decodeNoteEntity(s: String, start: Int, end: Int): String? {
+        val n = end - start
+        if (n <= 0) return null
+        if (s[start] == '#') {
+            if (n < 2) return null
+            var acc = 0
+            for (k in start + 1 until end) {
+                val ch = s[k]
+                if (ch !in '0'..'9') return null
+                acc = acc * 10 + (ch - '0')
+                if (acc > 0x10FFFF) return null
+            }
+            if (acc !in 1..0x10FFFF) return null
+            return if (acc <= 0xFFFF) acc.toChar().toString() else String(Character.toChars(acc))
+        }
+        return when {
+            n == 4 && s.regionMatches(start, "nbsp", 0, 4, ignoreCase = true) -> " "
+            n == 3 && s.regionMatches(start, "amp", 0, 3) -> "&"
+            n == 2 && s.regionMatches(start, "lt", 0, 2) -> "<"
+            n == 2 && s.regionMatches(start, "gt", 0, 2) -> ">"
+            n == 4 && s.regionMatches(start, "quot", 0, 4) -> "\""
+            n == 4 && s.regionMatches(start, "apos", 0, 4) -> "'"
+            else -> null
+        }
     }
 
     fun parseTimestamp(raw: String): Long? {
@@ -624,10 +750,6 @@ object Podcasts {
         return kotlin.math.round(t * (count - 1)).toInt().coerceIn(0, count - 1)
     }
 
-    private val BR = Regex("(?i)<br\\s*/?>")
-    private val BLOCK_END = Regex("(?i)</(p|div|h[1-6]|li|tr|blockquote)>")
-    private val TAG = Regex("<[^>]+>")
-    private val ENTITY = Regex("&#(\\d+);")
     private val CLOCK = Regex("(?<!\\d)(?:\\d{1,2}:)?\\d{1,2}:\\d{2}(?!\\d)")
 }
 

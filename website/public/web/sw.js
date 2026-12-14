@@ -1,4 +1,4 @@
-const CACHE = 'builder-launcher-web-v85';
+const CACHE = 'builder-launcher-web-v86';
 const SHELL = [
 	'./',
 	'./index.html',
@@ -37,6 +37,16 @@ const SHELL = [
 	'./icon-192.png',
 	'./icon-512.png',
 ];
+const SHELL_BASE = self.location?.href || `${self.location.origin}/`;
+const SHELL_PATHS = new Set(
+	SHELL.map((entry) => {
+		try {
+			return new URL(entry, SHELL_BASE).pathname;
+		} catch {
+			return entry;
+		}
+	}),
+);
 
 self.addEventListener('install', (event) => {
 	event.waitUntil(caches.open(CACHE).then((cache) => cache.addAll(SHELL)).then(() => self.skipWaiting()));
@@ -110,6 +120,15 @@ self.addEventListener('fetch', (event) => {
 						.then((hit) => hit || caches.match('./index.html'))
 						.then((hit) => hit || offlineFallbackResponse()),
 				),
+		);
+		return;
+	}
+	if (SHELL_PATHS.has(url.pathname)) {
+		event.respondWith(
+			caches.match(req).then((hit) => {
+				if (hit) return hit;
+				return revalidateCache(req).then((res) => res || offlineFallbackResponse());
+			}),
 		);
 		return;
 	}

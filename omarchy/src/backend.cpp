@@ -47,8 +47,11 @@ QVariantMap withQuote(QVariantMap entry, const Quote &quote, const QLocale &loca
 
 bool writePrivate(const QString &path, const QByteArray &bytes) {
     QSaveFile file(path);
-    if (!file.open(QIODevice::WriteOnly))
-        return false;
+    if (!file.open(QIODevice::WriteOnly)) {
+        QDir().mkpath(QFileInfo(path).absolutePath());
+        if (!file.open(QIODevice::WriteOnly))
+            return false;
+    }
     file.setPermissions(QFileDevice::ReadOwner | QFileDevice::WriteOwner);
     if (file.write(bytes) != bytes.size())
         return false;
@@ -144,6 +147,18 @@ Backend::Backend(QObject *parent)
     m_barTimer.setSingleShot(true);
     m_barTimer.setInterval(400);
     connect(&m_barTimer, &QTimer::timeout, this, &Backend::publishBar);
+    m_barPosTimer.setSingleShot(true);
+    m_barPosTimer.setInterval(5000);
+    connect(&m_barPosTimer, &QTimer::timeout, this, &Backend::publishBar);
+    m_hermesStreamTimer.setSingleShot(true);
+    m_hermesStreamTimer.setInterval(33);
+    connect(&m_hermesStreamTimer, &QTimer::timeout, this, &Backend::flushHermesStreamNotify);
+    m_quoteRebuildTimer.setSingleShot(true);
+    m_quoteRebuildTimer.setInterval(50);
+    connect(&m_quoteRebuildTimer, &QTimer::timeout, this, &Backend::flushQuoteRebuild);
+    m_channelFeedRebuildTimer.setSingleShot(true);
+    m_channelFeedRebuildTimer.setInterval(50);
+    connect(&m_channelFeedRebuildTimer, &QTimer::timeout, this, &Backend::flushChannelFeedRebuild);
     m_settleTimer.setSingleShot(true);
     connect(&m_settleTimer, &QTimer::timeout, this, &Backend::advanceSettling);
     // Same pause as the phone before a ticker search replaces the watchlist.
@@ -169,15 +184,17 @@ Backend::Backend(QObject *parent)
             checkpointPlayback(true, false);
         scheduleBar();
         emit playbackChanged();
+        emit playbackPositionChanged();
     });
     connect(&m_player, &QMediaPlayer::positionChanged, this, [this](qint64 pos) {
         onVideoPositionTick(pos);
         checkpointPlayback(false, false);
-        scheduleBar();
-        emit playbackChanged();
+        scheduleBarPosition();
+        emit playbackPositionChanged();
     });
     connect(&m_player, &QMediaPlayer::durationChanged, this, [this] {
         emit playbackChanged();
+        emit playbackPositionChanged();
     });
     connect(&m_player, &QMediaPlayer::mediaStatusChanged, this, [this](QMediaPlayer::MediaStatus status) {
         if (m_resumeMs > 0 && (status == QMediaPlayer::LoadedMedia || status == QMediaPlayer::BufferedMedia)) {
@@ -280,8 +297,10 @@ void Backend::refreshLocale() {
     if (m_page == QLatin1String("stock")) {
         refreshStockView();
         emit stockChanged();
+        emit stockScrubChanged();
     }
     emit playbackChanged();
+    emit playbackPositionChanged();
     publishBar();
 }
 
@@ -308,6 +327,11 @@ void Backend::loadDemo() {
     m_sendIsPush = false;
     m_backgroundSync.stop();
     m_barTimer.stop();
+    m_barPosTimer.stop();
+    m_hermesStreamTimer.stop();
+    m_hermesStreamPending = false;
+    m_channelFeedRebuildTimer.stop();
+    m_channelFeedRebuildPending = false;
     m_noteSaveTimer.stop();
     m_vaultPending = false;
     m_noteUndoId.clear();
@@ -397,8 +421,26 @@ void Backend::saveSession() {
 }
 
 void Backend::scheduleBar() {
+    m_barPosTimer.stop();
     if (!m_barTimer.isActive())
         m_barTimer.start();
+}
+
+void Backend::scheduleBarPosition() {
+    if (!m_barTimer.isActive() && !m_barPosTimer.isActive())
+        m_barPosTimer.start();
+}
+
+void Backend::syncThemeSignals() {
+    const QString theme = uiTheme();
+    const QString tone = uiTone();
+    const QString accent = accentHex();
+    if (theme == m_lastUiTheme && tone == m_lastUiTone && accent == m_lastAccentHex)
+        return;
+    m_lastUiTheme = theme;
+    m_lastUiTone = tone;
+    m_lastAccentHex = accent;
+    emit themeChanged();
 }
 
 QString Backend::taskPhase(const QString &id) const {
@@ -415,6 +457,8 @@ void Backend::noteSettle() {
 }
 
 void Backend::pruneSettling() {
+    if (m_settling.isEmpty())
+        return;
     QSet<QString> doneIds;
     for (const auto &item : doneTodos(m_doc))
         doneIds.insert(item.value(QStringLiteral("id")).toString());
@@ -635,6 +679,7 @@ void Backend::publishBar() {
     if (structuralPayload == m_lastBarStructuralPayload && fileExists && (now - m_lastBarWriteMs) < 5000)
         return;
     if (writePrivate(path, payload)) {
+        m_barPosTimer.stop();
         m_lastBarPayload = payload;
         m_lastBarStructuralPayload = structuralPayload;
         m_lastBarWriteMs = now;
@@ -908,7 +953,7 @@ QString Backend::videoResolverUrl() const {
 }
 
 int Backend::openTaskCount() const {
-    return openTodos(m_doc).size();
+    return countOpenTodos(m_doc);
 }
 
 QString Backend::homeWeather() const {
@@ -988,7 +1033,10 @@ QString Backend::placeLabel(qint64 positionMs, qint64 durationMs) const {
 
 QString Backend::articlePlace(const QJsonObject &article) const {
     const QString id = article.value(QStringLiteral("id")).toString();
-    return placeLabel(articlePositionMs(m_doc, id), speechDurationMs(article.value(QStringLiteral("text")).toString()));
+    const qint64 pos = articlePositionMs(m_doc, id);
+    if (pos <= 0)
+        return {};
+    return placeLabel(pos, speechDurationMs(article.value(QStringLiteral("text")).toString()));
 }
 
 QString Backend::episodePlace(const QJsonObject &episode) const {
@@ -1516,12 +1564,12 @@ int Backend::reorderCount() const {
         // index. A drag there would move a different task.
         if (!m_settling.isEmpty())
             return 0;
-        return openTodos(m_doc).size();
+        return countOpenTodos(m_doc);
     }
     if (m_page == QLatin1String("notes")) {
         if (!m_removing.isEmpty())
             return 0;
-        return notesOf(m_doc).size();
+        return countNotes(m_doc);
     }
     if (m_page == QLatin1String("stocks")) {
         if (m_showStockHits)
@@ -1591,16 +1639,18 @@ void Backend::rebuild() {
         const auto open = displayOpenTodos(m_doc, m_settling);
         if (m_homePane == 1) {
             const qint64 now = QDateTime::currentMSecsSinceEpoch();
-            add(row(QStringLiteral("graph"), habitDayLabel(m_doc, now), tr("today"), {}, QStringLiteral("label")));
+            const QSet<QString> doneMarks = doneHabitMarkKeys(m_doc);
+            add(row(QStringLiteral("graph"), habitDayLabel(m_doc, now, doneMarks), tr("today"), {}, QStringLiteral("label")));
             const auto habits = m_doc.value(QStringLiteral("habits")).toArray();
             int shown = 0;
             for (const auto &value : habits) {
                 if (shown++ >= 3)
                     break;
                 const auto habit = value.toObject();
+                const QString hid = habit.value(QStringLiteral("id")).toString();
                 const qint64 slot = openHabitSlot(habit, now);
-                const bool done = habitDone(m_doc, habit.value(QStringLiteral("id")).toString(), slot);
-                add(row(habit.value(QStringLiteral("id")).toString(), habit.value(QStringLiteral("name")).toString(),
+                const bool done = !doneMarks.isEmpty() && doneMarks.contains(habitMarkKey(hid, slot));
+                add(row(hid, habit.value(QStringLiteral("name")).toString(),
                         habitSchedule(habit), done ? tr("done") : tr("check"), QStringLiteral("habit")));
             }
             add(row(QStringLiteral("habits"), tr("All habits"), tr("%n habits", "", habits.size()), {},
@@ -1615,9 +1665,11 @@ void Backend::rebuild() {
                         QStringLiteral("todo")));
             }
         }
-        if (m_homePane != 1 && open.size() > homeTodoCount())
-            add(row(QStringLiteral("tasks"), tr("All tasks"), tr("%n open tasks", "", openTodos(m_doc).size()), {},
+        if (m_homePane != 1 && open.size() > homeTodoCount()) {
+            const int openCount = m_settling.isEmpty() ? static_cast<int>(open.size()) : countOpenTodos(m_doc);
+            add(row(QStringLiteral("tasks"), tr("All tasks"), tr("%n open tasks", "", openCount), {},
                     QStringLiteral("link")));
+        }
         if (!weatherPlace().isEmpty()) {
             const auto current = m_forecast.value(QStringLiteral("current")).toObject();
             QString trailing;
@@ -1649,7 +1701,8 @@ void Backend::rebuild() {
                     QStringLiteral("done")));
     } else if (m_page == QLatin1String("habits")) {
         const qint64 now = QDateTime::currentMSecsSinceEpoch();
-        m_habitGraph = habitHistory14(m_doc, now, m_locale);
+        const QSet<QString> doneMarks = doneHabitMarkKeys(m_doc);
+        m_habitGraph = habitHistory14(m_doc, now, m_locale, doneMarks);
         const auto settings = m_doc.value(QStringLiteral("settings")).toObject();
         const bool reminders = !settings.contains(QStringLiteral("habitReminders")) || settings.value(QStringLiteral("habitReminders")).toBool();
         const QString sound = settings.value(QStringLiteral("habitSound")).toString(QStringLiteral("PULSE")).toUpper();
@@ -1659,12 +1712,13 @@ void Backend::rebuild() {
         for (const auto &tone : tones)
             add(row(QStringLiteral("habit-sound-") + tone, tone.toLower(), tone == sound ? tr("selected") : QString(), {},
                     QStringLiteral("habit-sound")));
-        add(row(QStringLiteral("graph"), habitDayLabel(m_doc, now), tr("today"), {}, QStringLiteral("label")));
+        add(row(QStringLiteral("graph"), habitDayLabel(m_doc, now, doneMarks), tr("today"), {}, QStringLiteral("label")));
         for (const auto &value : m_doc.value(QStringLiteral("habits")).toArray()) {
             const auto habit = value.toObject();
+            const QString hid = habit.value(QStringLiteral("id")).toString();
             const qint64 slot = openHabitSlot(habit, now);
-            const bool done = habitDone(m_doc, habit.value(QStringLiteral("id")).toString(), slot);
-            add(row(habit.value(QStringLiteral("id")).toString(), habit.value(QStringLiteral("name")).toString(),
+            const bool done = !doneMarks.isEmpty() && doneMarks.contains(habitMarkKey(hid, slot));
+            add(row(hid, habit.value(QStringLiteral("name")).toString(),
                     habitSchedule(habit), done ? tr("done") : tr("check"), QStringLiteral("habit")));
         }
     } else if (m_page == QLatin1String("notes")) {
@@ -1818,8 +1872,18 @@ void Backend::rebuild() {
         }
     } else if (m_page == QLatin1String("show")) {
         const bool oldestFirst = showEpisodeOrder() == QLatin1String("OLDEST");
+        const auto pods = m_doc.value(QStringLiteral("podcasts")).toObject();
+        const auto progressArr = pods.value(QStringLiteral("progress")).toArray();
+        QHash<QString, QJsonObject> progressMap;
+        progressMap.reserve(progressArr.size());
+        for (const auto &value : progressArr) {
+            const auto pRow = value.toObject();
+            const QString eid = pRow.value(QStringLiteral("episodeId")).toString();
+            if (!eid.isEmpty() && !progressMap.contains(eid))
+                progressMap.insert(eid, pRow);
+        }
         QVector<QJsonObject> episodes;
-        for (const auto &value : m_doc.value(QStringLiteral("podcasts")).toObject().value(QStringLiteral("episodes")).toArray()) {
+        for (const auto &value : pods.value(QStringLiteral("episodes")).toArray()) {
             const auto episode = value.toObject();
             const QString showId = episode.value(QStringLiteral("showId")).toString(episode.value(QStringLiteral("feedUrl")).toString());
             if (showId.compare(m_detailId, Qt::CaseInsensitive) != 0)
@@ -1832,14 +1896,35 @@ void Backend::rebuild() {
             return oldestFirst ? da < db : da > db;
         });
         for (const auto &episode : episodes) {
-            add(row(episode.value(QStringLiteral("id")).toString(), episode.value(QStringLiteral("title")).toString(),
-                    episode.value(QStringLiteral("description")).toString(), episodePlace(episode), QStringLiteral("episode")));
+            const QString eid = episode.value(QStringLiteral("id")).toString();
+            QString trailing;
+            const auto pit = progressMap.constFind(eid);
+            if (pit != progressMap.constEnd()) {
+                const auto &pRow = pit.value();
+                const qint64 duration = qint64(pRow.value(QStringLiteral("durationMs")).toDouble(episode.value(QStringLiteral("durationMs")).toDouble()));
+                trailing = placeLabel(qint64(pRow.value(QStringLiteral("positionMs")).toDouble()), duration);
+            }
+            add(row(eid, episode.value(QStringLiteral("title")).toString(),
+                    episode.value(QStringLiteral("description")).toString(), trailing, QStringLiteral("episode")));
         }
     } else if (m_page == QLatin1String("articles")) {
-        for (const auto &value : m_doc.value(QStringLiteral("reads")).toObject().value(QStringLiteral("articles")).toArray()) {
+        const auto reads = m_doc.value(QStringLiteral("reads")).toObject();
+        const auto progressArr = reads.value(QStringLiteral("progress")).toArray();
+        QHash<QString, qint64> posMap;
+        posMap.reserve(progressArr.size());
+        for (const auto &value : progressArr) {
+            const auto pRow = value.toObject();
+            const QString aid = pRow.value(QStringLiteral("articleId")).toString();
+            if (!aid.isEmpty() && !posMap.contains(aid))
+                posMap.insert(aid, qMax<qint64>(0, qint64(pRow.value(QStringLiteral("positionMs")).toDouble())));
+        }
+        for (const auto &value : reads.value(QStringLiteral("articles")).toArray()) {
             const auto article = value.toObject();
-            add(row(article.value(QStringLiteral("id")).toString(), article.value(QStringLiteral("title")).toString(),
-                    article.value(QStringLiteral("publication")).toString(), articlePlace(article), QStringLiteral("article")));
+            const QString aid = article.value(QStringLiteral("id")).toString();
+            const qint64 pos = posMap.value(aid, 0);
+            const QString trailing = pos > 0 ? placeLabel(pos, speechDurationMs(article.value(QStringLiteral("text")).toString())) : QString();
+            add(row(aid, article.value(QStringLiteral("title")).toString(),
+                    article.value(QStringLiteral("publication")).toString(), trailing, QStringLiteral("article")));
         }
     } else if (m_page == QLatin1String("article")) {
         const auto article = findById(m_doc.value(QStringLiteral("reads")).toObject().value(QStringLiteral("articles")).toArray(), m_detailId);
@@ -1848,13 +1933,52 @@ void Backend::rebuild() {
         m_rows = m_videoHits;
     } else if (m_page == QLatin1String("videos")) {
         const auto videosBag = m_doc.value(QStringLiteral("videos")).toObject();
+        const auto progressArr = videosBag.value(QStringLiteral("progress")).toArray();
+        QHash<QString, QJsonObject> progressMap;
+        progressMap.reserve(progressArr.size());
+        for (const auto &value : progressArr) {
+            const auto pRow = value.toObject();
+            const QString pvid = pRow.value(QStringLiteral("videoId")).toString();
+            if (!pvid.isEmpty() && !progressMap.contains(pvid))
+                progressMap.insert(pvid, pRow);
+        }
+        QSet<QString> offlineYtIds;
+        const QDir videosDir(deskDataDir() + QStringLiteral("/videos"));
+        if (videosDir.exists()) {
+            const auto files = videosDir.entryInfoList(QStringList{QStringLiteral("*.mp4")}, QDir::Files);
+            offlineYtIds.reserve(files.size());
+            for (const auto &fi : files) {
+                if (fi.size() > 0)
+                    offlineYtIds.insert(fi.completeBaseName());
+            }
+        }
+        const QString offlineTag = tr("Offline");
         for (const auto &value : videosBag.value(QStringLiteral("videos")).toArray()) {
             const auto video = value.toObject();
             const QString vid = video.value(QStringLiteral("id")).toString();
-            QString trailing = videoPlace(video);
-            const QString offlinePath = localVideoPath(vid);
-            if (!offlinePath.isEmpty() && QFileInfo(offlinePath).exists() && QFileInfo(offlinePath).size() > 0)
-                trailing = trailing.isEmpty() ? tr("Offline") : trailing + QStringLiteral(" · ") + tr("Offline");
+            const qint64 savedDuration = qint64(video.value(QStringLiteral("durationMs")).toDouble());
+            QString trailing;
+            const auto pit = progressMap.constFind(vid);
+            if (pit != progressMap.constEnd()) {
+                const auto &pRow = pit.value();
+                const qint64 duration = qint64(pRow.value(QStringLiteral("durationMs")).toDouble(double(savedDuration)));
+                const qint64 pos = qint64(pRow.value(QStringLiteral("positionMs")).toDouble());
+                if (pos > 0 && duration > 0)
+                    trailing = placeLabel(pos, duration);
+            }
+            if (trailing.isEmpty() && savedDuration > 0)
+                trailing = clockText(savedDuration);
+            if (!offlineYtIds.isEmpty()) {
+                QString yt;
+                if (vid.size() == 12 && vid.startsWith(QLatin1Char('v')))
+                    yt = youtubeIdOf(vid.mid(1));
+                if (yt.isEmpty())
+                    yt = youtubeIdOf(video.value(QStringLiteral("url")).toString());
+                if (yt.isEmpty())
+                    yt = youtubeIdOf(vid);
+                if (!yt.isEmpty() && offlineYtIds.contains(yt))
+                    trailing = trailing.isEmpty() ? offlineTag : trailing + QStringLiteral(" · ") + offlineTag;
+            }
             add(row(vid, video.value(QStringLiteral("title")).toString(),
                     video.value(QStringLiteral("author")).toString(), trailing, QStringLiteral("video")));
         }
@@ -1905,6 +2029,7 @@ void Backend::rebuild() {
     else if (m_selected < 0)
         m_selected = 0;
     visit();
+    syncThemeSignals();
     emit rowsChanged();
     emit changed();
     const bool nextVideoVisible = videoVisible();

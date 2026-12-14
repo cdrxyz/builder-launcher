@@ -848,7 +848,7 @@ test('a saved catalog opens podcast screens without waiting on RSS', async () =>
 	assert.equal(FEED_CACHE_CONTROL, 'public, max-age=900');
 	const js = await readFile(new URL('../public/web/app.js', import.meta.url), 'utf8');
 	const podsUi = await readFile(new URL('../public/web/podcasts-ui.js', import.meta.url), 'utf8');
-	assert.match(js, /const cat = await loadCatalog\(\);\s*state\.doc = restoreCatalog\(state\.doc, cat\);/);
+	assert.match(js, /loadCatalog\(\)[\s\S]*?state\.doc = restoreCatalog\(state\.doc, cat\);/);
 	assert.match(js, /function readCheckpoint\(force\)/);
 	assert.match(js, /function paintReadPos\(\)/);
 	assert.match(js, /fetchOneShow\(open\)/);
@@ -1039,7 +1039,7 @@ test('command dock keeps extra bottom space on iPhone standalone PWA', async () 
 		css,
 		/@media \(display-mode: standalone\) \{\s*\.command-dock \{\s*padding-bottom:\s*max\(3\.5rem, calc\(2\.25rem \+ env\(safe-area-inset-bottom, 0px\)\)\)/s,
 	);
-	assert.match(sw, /builder-launcher-web-v85/);
+	assert.match(sw, /builder-launcher-web-v86/);
 	assert.doesNotMatch(sw, /\/api\/articles\/live/);
 	assert.doesNotMatch(sw, /liveStreams/);
 });
@@ -2382,9 +2382,24 @@ test('sw.js SHELL covers every index.html asset, revalidates cached assets in ba
 	const onFetch = listeners.get('fetch');
 	assert.equal(typeof onFetch, 'function');
 
-	// Seed a cached asset and verify stale-while-revalidate returns cached immediately + refreshes in background
-	const assetUrl = 'https://builder.cdr.xyz/app.js';
-	cacheStore.set(assetUrl, new Response('stale:app.js', { status: 200 }));
+	// Seed a versioned SHELL asset and verify cache-first serves immediately with zero background fetches
+	const shellAssetUrl = 'https://builder.cdr.xyz/app.js';
+	cacheStore.set(shellAssetUrl, new Response('cached:app.js', { status: 200 }));
+	let shellPromise = null;
+	const shellWaits = [];
+	onFetch({
+		request: { method: 'GET', url: shellAssetUrl, mode: 'cors' },
+		respondWith(p) { shellPromise = p; },
+		waitUntil(p) { shellWaits.push(p); },
+	});
+	const shellServed = await shellPromise;
+	assert.equal(await shellServed.text(), 'cached:app.js');
+	await Promise.all(shellWaits);
+	assert.equal(fetchCalls.includes(shellAssetUrl), false, 'versioned SHELL asset is cache-first without background fetch');
+
+	// Seed a non-SHELL cached asset and verify stale-while-revalidate returns cached immediately + refreshes in background
+	const assetUrl = 'https://builder.cdr.xyz/extra-asset.js';
+	cacheStore.set(assetUrl, new Response('stale:extra-asset.js', { status: 200 }));
 	let responsePromise = null;
 	const waitPromises = [];
 	onFetch({
@@ -2393,9 +2408,9 @@ test('sw.js SHELL covers every index.html asset, revalidates cached assets in ba
 		waitUntil(p) { waitPromises.push(p); },
 	});
 	const served = await responsePromise;
-	assert.equal(await served.text(), 'stale:app.js');
+	assert.equal(await served.text(), 'stale:extra-asset.js');
 	await Promise.all(waitPromises);
-	assert.ok(fetchCalls.includes(assetUrl), 'background revalidation fetched asset');
+	assert.ok(fetchCalls.includes(assetUrl), 'background revalidation fetched non-SHELL asset');
 	assert.ok(putCalls.includes(assetUrl), 'background revalidation updated cache');
 	assert.equal(await cacheStore.get(assetUrl).text(), `fresh:${assetUrl}`);
 

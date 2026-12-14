@@ -158,6 +158,14 @@ object Videos {
     private val authorBlockPattern = Regex("""<author\b[^>]*>([\s\S]*?)</author>""", RegexOption.IGNORE_CASE)
     private val linkHrefPattern = Regex("""<link\b[^>]*\bhref\s*=\s*(?:"([^"]*)"|'([^']*)')""", RegexOption.IGNORE_CASE)
     private val thumbUrlPattern = Regex("""<media:thumbnail\b[^>]*\burl\s*=\s*(?:"([^"]*)"|'([^']*)')""", RegexOption.IGNORE_CASE)
+    private val xmlTagPatterns = mapOf(
+        "yt:channelId" to Regex("""<yt:channelId\b[^>]*>([\s\S]*?)</yt:channelId>""", RegexOption.IGNORE_CASE),
+        "title" to Regex("""<title\b[^>]*>([\s\S]*?)</title>""", RegexOption.IGNORE_CASE),
+        "yt:videoId" to Regex("""<yt:videoId\b[^>]*>([\s\S]*?)</yt:videoId>""", RegexOption.IGNORE_CASE),
+        "id" to Regex("""<id\b[^>]*>([\s\S]*?)</id>""", RegexOption.IGNORE_CASE),
+        "name" to Regex("""<name\b[^>]*>([\s\S]*?)</name>""", RegexOption.IGNORE_CASE),
+        "published" to Regex("""<published\b[^>]*>([\s\S]*?)</published>""", RegexOption.IGNORE_CASE),
+    )
     private val json = Json { ignoreUnknownKeys = true }
 
     fun youtubeId(raw: String): String {
@@ -276,7 +284,8 @@ object Videos {
     }
 
     private fun xmlTagText(xml: String, tag: String): String {
-        val re = Regex("""<${Regex.escape(tag)}\b[^>]*>([\s\S]*?)</${Regex.escape(tag)}>""", RegexOption.IGNORE_CASE)
+        val re = xmlTagPatterns[tag]
+            ?: Regex("""<${Regex.escape(tag)}\b[^>]*>([\s\S]*?)</${Regex.escape(tag)}>""", RegexOption.IGNORE_CASE)
         val raw = re.find(xml)?.groupValues?.get(1) ?: return ""
         return decodeXmlEntities(raw.replace(xmlTag, "")).trim()
     }

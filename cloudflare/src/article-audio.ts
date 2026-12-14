@@ -1,4 +1,4 @@
-import { currentUser, rateLimit } from './auth.ts';
+import { currentUser, rateLimit, rateLimits } from './auth.ts';
 import { jsonError, readBoundedBytes, readBoundedJson, readBoundedText } from './safe.ts';
 import { SpeechHttpError, scrubSecrets, xaiSpeechBytes } from './ai.ts';
 import { XAI_OAUTH, parseRefresh, voiceId } from '../../website/public/web/ai.js';
@@ -95,20 +95,33 @@ async function refreshSpeechOauth(env: SpeechEnv, refresh: string): Promise<stri
 	return '';
 }
 
-async function readSpeechOauth(vault?: R2Bucket): Promise<{ accessToken: string; refreshToken: string; expiresAtEpochMs: number } | null> {
+type SpeechOauthRecord = { accessToken: string; refreshToken: string; expiresAtEpochMs: number };
+const OAUTH_CACHE_TTL_MS = 60_000;
+const oauthCache = new WeakMap<R2Bucket, { value: SpeechOauthRecord | null; expiresAt: number }>();
+
+async function readSpeechOauth(vault?: R2Bucket): Promise<SpeechOauthRecord | null> {
 	if (!vault) return null;
+	const now = Date.now();
+	const cached = oauthCache.get(vault);
+	if (cached && cached.expiresAt > now) return cached.value;
 	const obj = await vault.get(OAUTH_KEY);
-	if (!obj) return null;
-	try {
-		return JSON.parse(await obj.text());
-	} catch {
-		return null;
+	let value: SpeechOauthRecord | null = null;
+	if (obj) {
+		try {
+			value = JSON.parse(await obj.text());
+		} catch {
+			value = null;
+		}
 	}
+	oauthCache.set(vault, { value, expiresAt: now + OAUTH_CACHE_TTL_MS });
+	return value;
 }
 
-async function writeSpeechOauth(vault: R2Bucket | undefined, tokens: { accessToken: string; refreshToken: string; expiresAtEpochMs: number }) {
+async function writeSpeechOauth(vault: R2Bucket | undefined, tokens: SpeechOauthRecord) {
 	if (!vault) return;
+	oauthCache.delete(vault);
 	await vault.put(OAUTH_KEY, JSON.stringify(tokens), { httpMetadata: { contentType: 'application/json' } });
+	oauthCache.set(vault, { value: tokens, expiresAt: Date.now() + OAUTH_CACHE_TTL_MS });
 }
 
 export function speechObjectKey(userId: string, articleId: string, voice: string, hash: string, index: number): string {
@@ -128,15 +141,17 @@ export async function handleArticleAudio(request: Request, url: URL, env: AudioE
 	if (request.method === 'POST') {
 		const type = request.headers.get('content-type') || '';
 		if (type.includes('audio/') || type.includes('octet-stream')) {
-			const limited =
-				(await rateLimit(env.DB, `speech-store:${user.id}`, 60, 60 * 60)) ||
-				(await rateLimit(env.DB, `speech-store-day:${user.id}`, 150, 24 * 60 * 60));
+			const limited = await rateLimits(env.DB, [
+				{ key: `speech-store:${user.id}`, max: 60, windowSec: 60 * 60 },
+				{ key: `speech-store-day:${user.id}`, max: 150, windowSec: 24 * 60 * 60 },
+			]);
 			if (limited) return limited;
 			return storeAudio(request, url, env.VAULT, user.id);
 		}
-		const limited =
-			(await rateLimit(env.DB, `speech-gen:${user.id}`, 20, 60 * 60)) ||
-			(await rateLimit(env.DB, `speech-gen-day:${user.id}`, 60, 24 * 60 * 60));
+		const limited = await rateLimits(env.DB, [
+			{ key: `speech-gen:${user.id}`, max: 20, windowSec: 60 * 60 },
+			{ key: `speech-gen-day:${user.id}`, max: 60, windowSec: 24 * 60 * 60 },
+		]);
 		if (limited) return limited;
 		return putAudio(request, env, user.id);
 	}
@@ -335,16 +350,18 @@ async function putAudio(request: Request, env: AudioEnv, userId: string): Promis
 	if (!text || text.length > MAX_TEXT) return jsonError('Nothing to speak');
 	const vault = env.VAULT;
 	if (!vault) return jsonError('Audio storage is not configured', 503);
-	const hasAnyCred =
+	const hasStaticCred =
 		Boolean(String(env.XAI_API_KEY || '').trim()) ||
 		Boolean(String(env.XAI_REFRESH_TOKEN || '').trim()) ||
-		Boolean(supplied) ||
-		Boolean(await readSpeechOauth(vault));
-	if (!hasAnyCred) return jsonError('Speech is not configured', 503);
+		Boolean(supplied);
 	const pieces = storedPieces(text);
 	const hash = speechHash(text);
+	const [oauthToken, ready] = await Promise.all([
+		hasStaticCred ? Promise.resolve(null) : readSpeechOauth(vault),
+		pieces.length ? readyIndexes(vault, userId, articleId, voice, hash) : Promise.resolve(new Set<number>()),
+	]);
+	if (!hasStaticCred && !oauthToken) return jsonError('Speech is not configured', 503);
 	if (!pieces.length) return Response.json({ ready: true, total: 0, hash, voice }, { headers: { 'cache-control': 'no-store' } });
-	const ready = await readyIndexes(vault, userId, articleId, voice, hash);
 	let index = Number(body.index);
 	if (!Number.isInteger(index) || index < 0 || index >= pieces.length) {
 		index = 0;

@@ -8,6 +8,7 @@ import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import java.io.File
+import java.util.concurrent.Executors
 
 @Serializable
 data class HabitSnapshot(
@@ -28,6 +29,9 @@ class HabitStore internal constructor(
     )
 
     private val json = Json { ignoreUnknownKeys = true; prettyPrint = true }
+    private val writer = Executors.newSingleThreadExecutor { runnable ->
+        Thread(runnable, "habits-store").apply { isDaemon = true }
+    }
     private val _state = MutableStateFlow(load())
     val state: StateFlow<HabitSnapshot> = _state.asStateFlow()
 
@@ -92,14 +96,26 @@ class HabitStore internal constructor(
                 marks = marks.filterNot { it.habitId in gone },
                 deletedIds = drop,
             ),
+            forceAll = true,
         )
     }
 
-    private fun persist(next: HabitSnapshot) {
+    private fun persist(next: HabitSnapshot, forceAll: Boolean = false) {
+        val prev = _state.value
+        val writeHabits = forceAll || prev.habits != next.habits
+        val writeMarks = forceAll || prev.marks != next.marks
+        val writeDeleted = forceAll || prev.deletedIds != next.deletedIds
         _state.value = next
-        AtomicFileWrite.writeText(file, json.encodeToString(next.habits))
-        AtomicFileWrite.writeText(marksFile, json.encodeToString(next.marks))
-        AtomicFileWrite.writeText(deletedFile, json.encodeToString(next.deletedIds))
+        if (!writeHabits && !writeMarks && !writeDeleted) return
+        val task = {
+            runCatching {
+                if (writeHabits) AtomicFileWrite.writeText(file, json.encodeToString(next.habits))
+                if (writeMarks) AtomicFileWrite.writeText(marksFile, json.encodeToString(next.marks))
+                if (writeDeleted) AtomicFileWrite.writeText(deletedFile, json.encodeToString(next.deletedIds))
+            }
+            Unit
+        }
+        if (AtomicFileWrite.isMainThread()) writer.execute(task) else writer.submit(task).get()
     }
 
     private fun load(): HabitSnapshot {

@@ -161,11 +161,11 @@ struct RootView: View {
         case .videoDetail(let id):
             VideoDetailView(store: store, media: media, videoId: id)
         case .reads:
-            ReadsListView(store: store, media: media)
+            ReadsListView(store: store)
         case .articleDetail(let id):
             ArticleDetailView(store: store, media: media, articleId: id)
         case .podcasts:
-            PodcastsIndexView(store: store, media: media)
+            PodcastsIndexView(store: store)
         case .podcastShow(let feedUrl):
             PodcastShowView(store: store, media: media, feedUrl: feedUrl)
         case .chat:

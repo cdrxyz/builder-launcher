@@ -50,7 +50,7 @@ class UsageReader(private val context: Context) {
         return when (period) {
             UsagePeriod.W1 -> {
                 val (prevStart, prevEnd) = previousWeekRange(nowMs, zone)
-                val previous = readBucket(usm, prevStart, prevEnd, labels)
+                val previous = readBucket(usm, prevStart, prevEnd, labels, pickupsOverride = 0)
                 Usage.build(
                     rawDays = buckets(usm, nowMs, Usage.DAYS, zone, labels),
                     overrides = overrides,
@@ -82,23 +82,29 @@ class UsageReader(private val context: Context) {
         val end = nowMs.coerceAtLeast(start)
         val overrides = store.overrides()
         val currentHour = Instant.ofEpochMilli(end).atZone(zone).hour
-        val dots = hourlyDots(usm, start, end, currentHour, overrides)
-        return Usage.todayOf(readBucket(usm, start, end, HashMap()), overrides, granted = true, hourlyDots = dots)
+        val (dots, todayPickups) = hourlyDotsAndPickups(usm, start, end, currentHour, overrides)
+        return Usage.todayOf(
+            readBucket(usm, start, end, HashMap(), pickupsOverride = todayPickups),
+            overrides,
+            granted = true,
+            hourlyDots = dots,
+        )
     }
 
-    private fun hourlyDots(
+    private fun hourlyDotsAndPickups(
         usm: UsageStatsManager,
         dayStart: Long,
         nowMs: Long,
         currentHour: Int,
         overrides: Map<String, UsageKind>,
-    ): List<ActivityDot> {
-        val events = runCatching { usm.queryEvents(dayStart, nowMs) }.getOrNull() ?: return emptyList()
+    ): Pair<List<ActivityDot>, Int> {
+        val events = runCatching { usm.queryEvents(dayStart, nowMs) }.getOrNull() ?: return emptyList<ActivityDot>() to 0
         val productive = LongArray(Usage.HOURS_IN_DAY)
         val distracting = LongArray(Usage.HOURS_IN_DAY)
         val event = UsageEvents.Event()
         var activePkg: String? = null
         var activeStart = dayStart
+        var pickups = 0
         fun recordSpan(pkg: String, fromMs: Long, toMs: Long) {
             if (toMs <= fromMs || Usage.isNoise(pkg)) return
             val kind = Usage.kindOf(pkg, overrides)
@@ -116,8 +122,12 @@ class UsageReader(private val context: Context) {
         }
         while (events.hasNextEvent()) {
             events.getNextEvent(event)
-            val pkg = event.packageName ?: continue
             val ts = event.timeStamp
+            if (event.eventType == UsageEvents.Event.SCREEN_INTERACTIVE) {
+                pickups++
+                continue
+            }
+            val pkg = event.packageName ?: continue
             when (event.eventType) {
                 UsageEvents.Event.ACTIVITY_RESUMED -> {
                     activePkg?.let { recordSpan(it, activeStart, ts) }
@@ -135,7 +145,7 @@ class UsageReader(private val context: Context) {
             }
         }
         activePkg?.let { recordSpan(it, activeStart, nowMs) }
-        return Usage.hourlyDotsFromTotals(currentHour, productive, distracting)
+        return Usage.hourlyDotsFromTotals(currentHour, productive, distracting) to pickups
     }
 
     private fun buckets(
@@ -145,9 +155,37 @@ class UsageReader(private val context: Context) {
         zone: ZoneId,
         labels: MutableMap<String, String>,
     ): List<UsageRawDay> {
-        return dayRanges(nowMs, count, zone).map { (start, end) ->
-            if (start > nowMs) UsageRawDay(start, emptyList()) else readBucket(usm, start, end, labels)
+        val ranges = dayRanges(nowMs, count, zone)
+        val pickupCounts = pickupsByDay(usm, ranges, nowMs)
+        return ranges.mapIndexed { idx, (start, end) ->
+            if (start > nowMs) {
+                UsageRawDay(start, emptyList())
+            } else {
+                readBucket(usm, start, end, labels, pickupsOverride = pickupCounts[idx])
+            }
         }
+    }
+
+    private fun pickupsByDay(
+        usm: UsageStatsManager,
+        ranges: List<Pair<Long, Long>>,
+        nowMs: Long,
+    ): IntArray {
+        val counts = IntArray(ranges.size)
+        if (ranges.isEmpty()) return counts
+        val rangeStart = ranges.first().first
+        val rangeEnd = ranges.last().second.coerceAtMost(nowMs)
+        if (rangeEnd < rangeStart) return counts
+        val events = runCatching { usm.queryEvents(rangeStart, rangeEnd) }.getOrNull() ?: return counts
+        val event = UsageEvents.Event()
+        while (events.hasNextEvent()) {
+            events.getNextEvent(event)
+            if (event.eventType != UsageEvents.Event.SCREEN_INTERACTIVE) continue
+            val ts = event.timeStamp
+            val dayIdx = findRangeIndex(ranges, ts)
+            if (dayIdx >= 0) counts[dayIdx]++
+        }
+        return counts
     }
 
     private fun readBucket(
@@ -155,6 +193,7 @@ class UsageReader(private val context: Context) {
         start: Long,
         end: Long,
         labels: MutableMap<String, String>,
+        pickupsOverride: Int,
     ): UsageRawDay {
         if (end < start) return UsageRawDay(start, emptyList())
         val stats = runCatching { usm.queryAndAggregateUsageStats(start, end) }.getOrDefault(emptyMap())
@@ -164,18 +203,7 @@ class UsageReader(private val context: Context) {
             if (ms < Usage.MIN_MS) return@mapNotNull null
             UsageRawApp(packageName = pkg, label = labelOf(pkg, labels), millis = ms)
         }
-        return UsageRawDay(startMs = start, apps = apps, pickups = pickups(usm, start, end))
-    }
-
-    private fun pickups(usm: UsageStatsManager, start: Long, end: Long): Int {
-        val events = runCatching { usm.queryEvents(start, end) }.getOrNull() ?: return 0
-        val event = UsageEvents.Event()
-        var n = 0
-        while (events.hasNextEvent()) {
-            events.getNextEvent(event)
-            if (event.eventType == UsageEvents.Event.SCREEN_INTERACTIVE) n++
-        }
-        return n
+        return UsageRawDay(startMs = start, apps = apps, pickups = pickupsOverride)
     }
 
     private fun labelOf(packageName: String, cache: MutableMap<String, String>): String {
@@ -217,6 +245,21 @@ class UsageReader(private val context: Context) {
             val prevWeekStart = currentWeekStartDate.minusDays(Usage.DAYS.toLong()).atStartOfDay(zone).toInstant().toEpochMilli()
             val prevWeekEnd = currentWeekStartDate.atStartOfDay(zone).toInstant().toEpochMilli() - 1
             return prevWeekStart to prevWeekEnd
+        }
+
+        internal fun findRangeIndex(ranges: List<Pair<Long, Long>>, ts: Long): Int {
+            var lo = 0
+            var hi = ranges.size - 1
+            while (lo <= hi) {
+                val mid = (lo + hi) ushr 1
+                val (start, end) = ranges[mid]
+                when {
+                    ts < start -> hi = mid - 1
+                    ts > end -> lo = mid + 1
+                    else -> return mid
+                }
+            }
+            return -1
         }
     }
 }

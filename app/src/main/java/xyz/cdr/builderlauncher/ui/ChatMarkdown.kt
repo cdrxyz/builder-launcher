@@ -10,6 +10,7 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.AnnotatedString
@@ -164,23 +165,55 @@ fun annotatedInline(
     return builder.toAnnotatedString()
 }
 
+private sealed class RenderedMdBlock {
+    data class Heading(val level: Int, val text: AnnotatedString) : RenderedMdBlock()
+    data class Paragraph(val text: AnnotatedString) : RenderedMdBlock()
+    data class ListBlock(val ordered: Boolean, val items: List<AnnotatedString>) : RenderedMdBlock()
+    data class Code(val text: String) : RenderedMdBlock()
+    data class Table(val headers: List<AnnotatedString>, val rows: List<List<AnnotatedString>>) : RenderedMdBlock()
+    data class Quote(val text: AnnotatedString) : RenderedMdBlock()
+    data object Rule : RenderedMdBlock()
+}
+
 @Composable
 fun MarkdownDocument(source: String, modifier: Modifier = Modifier) {
-    val shown = AiTools.chatDisplay(source)
     val accent = Accent
     val paper = Paper
+    val blocks = remember(source, accent, paper) {
+        val shown = AiTools.chatDisplay(source)
+        parseMarkdown(shown).map { block ->
+            when (block) {
+                is MdBlock.Heading -> RenderedMdBlock.Heading(block.level, annotatedInline(block.text, accent, paper))
+                is MdBlock.Paragraph -> RenderedMdBlock.Paragraph(annotatedInline(block.text, accent, paper))
+                is MdBlock.ListBlock -> RenderedMdBlock.ListBlock(
+                    ordered = block.ordered,
+                    items = block.items.map { annotatedInline(it, accent, paper) },
+                )
+                is MdBlock.Code -> RenderedMdBlock.Code(block.text)
+                is MdBlock.Table -> {
+                    val cols = block.headers.size.coerceAtLeast(1)
+                    RenderedMdBlock.Table(
+                        headers = block.headers.take(cols).map { annotatedInline(it, accent, paper) },
+                        rows = block.rows.map { row -> row.padTo(cols).map { annotatedInline(it, accent, paper) } },
+                    )
+                }
+                is MdBlock.Quote -> RenderedMdBlock.Quote(annotatedInline(block.text, accent, paper))
+                MdBlock.Rule -> RenderedMdBlock.Rule
+            }
+        }
+    }
     Column(modifier = modifier.fillMaxWidth()) {
-        parseMarkdown(shown).forEachIndexed { index, block ->
+        blocks.forEachIndexed { index, block ->
             if (index > 0) Spacer(Modifier.height(8.dp))
             when (block) {
-                is MdBlock.Heading -> {
+                is RenderedMdBlock.Heading -> {
                     val size = when (block.level) {
                         1 -> 22.sp
                         2 -> 18.sp
                         else -> 16.sp
                     }
                     Text(
-                        annotatedInline(block.text, accent, paper),
+                        block.text,
                         color = Paper,
                         style = MaterialTheme.typography.bodyLarge.copy(
                             fontWeight = FontWeight.Medium,
@@ -189,14 +222,14 @@ fun MarkdownDocument(source: String, modifier: Modifier = Modifier) {
                         ),
                     )
                 }
-                is MdBlock.Paragraph -> {
+                is RenderedMdBlock.Paragraph -> {
                     Text(
-                        annotatedInline(block.text, accent, paper),
+                        block.text,
                         color = Paper,
                         style = MaterialTheme.typography.bodyLarge,
                     )
                 }
-                is MdBlock.ListBlock -> {
+                is RenderedMdBlock.ListBlock -> {
                     Column(modifier = Modifier.fillMaxWidth()) {
                         block.items.forEachIndexed { n, item ->
                             val mark = if (block.ordered) "${n + 1}." else "•"
@@ -208,7 +241,7 @@ fun MarkdownDocument(source: String, modifier: Modifier = Modifier) {
                                     modifier = Modifier.padding(end = 10.dp),
                                 )
                                 Text(
-                                    annotatedInline(item, accent, paper),
+                                    item,
                                     color = Paper,
                                     style = MaterialTheme.typography.bodyLarge,
                                     modifier = Modifier.weight(1f),
@@ -217,7 +250,7 @@ fun MarkdownDocument(source: String, modifier: Modifier = Modifier) {
                         }
                     }
                 }
-                is MdBlock.Code -> {
+                is RenderedMdBlock.Code -> {
                     Text(
                         block.text.ifBlank { " " },
                         color = Dim,
@@ -225,39 +258,38 @@ fun MarkdownDocument(source: String, modifier: Modifier = Modifier) {
                         modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp),
                     )
                 }
-                is MdBlock.Table -> MarkdownTable(block, accent, paper)
-                is MdBlock.Quote -> {
+                is RenderedMdBlock.Table -> MarkdownTable(block)
+                is RenderedMdBlock.Quote -> {
                     Text(
-                        annotatedInline(block.text, accent, paper),
+                        block.text,
                         color = Dim,
                         style = MaterialTheme.typography.bodyLarge.copy(fontStyle = FontStyle.Italic),
                     )
                 }
-                MdBlock.Rule -> HorizontalDivider(color = Line)
+                RenderedMdBlock.Rule -> HorizontalDivider(color = Line)
             }
         }
     }
 }
 
 @Composable
-private fun MarkdownTable(table: MdBlock.Table, accent: Color, paper: Color) {
-    val cols = table.headers.size.coerceAtLeast(1)
+private fun MarkdownTable(table: RenderedMdBlock.Table) {
     Column(modifier = Modifier.fillMaxWidth()) {
-        TableRow(table.headers, cols, accent, paper, header = true)
+        TableRow(table.headers, header = true)
         HorizontalDivider(color = Line)
         table.rows.forEach { row ->
-            TableRow(row.padTo(cols), cols, accent, paper, header = false)
+            TableRow(row, header = false)
             HorizontalDivider(color = Line)
         }
     }
 }
 
 @Composable
-private fun TableRow(cells: List<String>, cols: Int, accent: Color, paper: Color, header: Boolean) {
+private fun TableRow(cells: List<AnnotatedString>, header: Boolean) {
     Row(modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
-        cells.take(cols).forEach { cell ->
+        cells.forEach { cell ->
             Text(
-                annotatedInline(cell, accent, paper),
+                cell,
                 color = Paper,
                 style = MaterialTheme.typography.bodyMedium.copy(
                     fontWeight = if (header) FontWeight.Medium else FontWeight.Normal,

@@ -22,6 +22,10 @@ export function buildReadScreen({
 	const bag = readsOf(doc);
 	if (busy) wrap.append(empty('Reading…'));
 	if (!bag.articles.length && !busy) wrap.append(empty('Paste a URL.'));
+	const progressById = new Map();
+	for (const row of bag.progress) {
+		if (row?.articleId && !progressById.has(row.articleId)) progressById.set(row.articleId, row);
+	}
 	bag.articles.forEach((article, index) => {
 		const row = document.createElement('div');
 		row.className = 'row';
@@ -44,7 +48,7 @@ export function buildReadScreen({
 		copy.append(openBtn, renderAudioState(article));
 		const meta = document.createElement('span');
 		meta.className = 'meta';
-		const saved = progressFor(bag.progress, article.id)?.positionMs || 0;
+		const saved = progressById.get(article.id)?.positionMs || 0;
 		meta.textContent = positionLabel(saved, readDurationMs(article.text));
 		const side = document.createElement('span');
 		side.className = 'article-side';

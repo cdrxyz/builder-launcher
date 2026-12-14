@@ -11,7 +11,9 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
@@ -263,22 +265,57 @@ class PodcastsRepository internal constructor(
     }
 
     suspend fun importHits(hits: List<PodcastHit>): Int {
-        var added = 0
-        for (hit in hits) {
-            if (_shows.value.size >= Podcasts.MAX_SHOWS) break
-            if (show(hit.feedUrl) != null) continue
-            if (subscribe(hit.feedUrl, hit.title, hit.author, hit.artworkUrl) != null) added++
+        val toAdd = snapshotLock.withLock {
+            val existing = _shows.value.mapTo(HashSet(_shows.value.size)) { it.feedUrl.lowercase() }
+            val remaining = (Podcasts.MAX_SHOWS - _shows.value.size).coerceAtLeast(0)
+            if (remaining == 0) return@withLock emptyList()
+            val now = System.currentTimeMillis()
+            val added = ArrayList<PodcastShow>()
+            val deletedNext = _deletedShowAt.value.toMutableMap()
+            for (hit in hits) {
+                if (added.size >= remaining) break
+                val url = hit.feedUrl.trim()
+                if (!Podcasts.looksLikeFeedUrl(url)) continue
+                val key = url.lowercase()
+                if (!existing.add(key)) continue
+                added += PodcastShow(
+                    feedUrl = url,
+                    title = hit.title.ifBlank { url },
+                    author = hit.author,
+                    artworkUrl = hit.artworkUrl,
+                    subscribedAt = now,
+                )
+                deletedNext.remove(key)
+            }
+            if (added.isNotEmpty()) {
+                _shows.value = _shows.value + added
+                _deletedShowAt.value = deletedNext
+            }
+            added
         }
-        return added
+        if (toAdd.isEmpty()) return 0
+        persist()
+        val semaphore = Semaphore(6)
+        coroutineScope {
+            toAdd.map { show ->
+                async {
+                    semaphore.withPermit { refreshShow(show.feedUrl) }
+                }
+            }.awaitAll()
+        }
+        return toAdd.size
     }
 
     suspend fun refreshAll() {
         val urls = _shows.value.map { it.feedUrl }
         if (urls.isEmpty()) return
-        urls.chunked(4).forEach { batch ->
-            coroutineScope {
-                batch.map { url -> async { refreshShow(url) } }.awaitAll()
-            }
+        val semaphore = Semaphore(6)
+        coroutineScope {
+            urls.map { url ->
+                async {
+                    semaphore.withPermit { refreshShow(url) }
+                }
+            }.awaitAll()
         }
     }
 
@@ -437,12 +474,33 @@ class PodcastsRepository internal constructor(
                     body.byteStream().use { input ->
                         val buf = ByteArray(64 * 1024)
                         var received = 0L
+                        var lastEpisodesRef = _episodes.value
+                        var lastPct = -1
+                        var lastEmitNs = 0L
+                        var lastEmittedBytes = -1L
+                        val minIntervalNs = 150_000_000L
                         while (true) {
-                            if (abandonDownload(episode.id)) return@use false
+                            if (Podcasts.skipped(_progress.value[episode.id])) return@use false
+                            val currentEpisodes = _episodes.value
+                            if (currentEpisodes !== lastEpisodesRef) {
+                                lastEpisodesRef = currentEpisodes
+                                if (currentEpisodes.none { it.id == episode.id }) return@use false
+                            }
                             val n = input.read(buf)
                             if (n < 0) break
                             out.write(buf, 0, n)
                             received += n
+                            val pct = if (total > 0L) Podcasts.downloadPercent(received, total) else -1
+                            val nowNs = System.nanoTime()
+                            val pctChanged = pct >= 0 && pct != lastPct
+                            if (pctChanged || nowNs - lastEmitNs >= minIntervalNs) {
+                                setTransfer(episode.id, received, total)
+                                lastPct = pct
+                                lastEmitNs = nowNs
+                                lastEmittedBytes = received
+                            }
+                        }
+                        if (received != lastEmittedBytes) {
                             setTransfer(episode.id, received, total)
                         }
                     }
@@ -651,8 +709,9 @@ class PodcastsRepository internal constructor(
             json.decodeFromString<PodcastStore>(file.readText())
         }.getOrDefault(PodcastStore())
         if (stored.episodes.isNotEmpty()) legacyEmbedded.set(true)
+        val showFeeds = stored.shows.mapTo(HashSet(stored.shows.size)) { it.feedUrl.lowercase() }
         val fromFiles = readCatalogs().filter { episode ->
-            stored.shows.any { it.feedUrl.equals(episode.showId, ignoreCase = true) }
+            episode.showId.lowercase() in showFeeds
         }
         val covered = fromFiles.map { it.showId.lowercase() }.toSet()
         val episodes = if (fromFiles.isEmpty()) {

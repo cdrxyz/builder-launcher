@@ -306,31 +306,38 @@ function slimWatch(list) {
  * fractional fields (prices, coordinates, speed) keep their exact bytes.
  */
 function roundStampMap(map) {
-	let changed = false;
-	const out = {};
-	for (const key of Object.keys(map)) {
+	let out = null;
+	const keys = Object.keys(map);
+	for (let i = 0; i < keys.length; i++) {
+		const key = keys[i];
 		const val = map[key];
 		const next = isFractional(val) ? Math.round(val) : val;
-		if (next !== val) changed = true;
-		out[key] = next;
+		if (next !== val) {
+			if (!out) out = { ...map };
+			out[key] = next;
+		}
 	}
-	return changed ? out : map;
+	return out || map;
 }
 
 export function roundStamps(value) {
 	if (!value || typeof value !== 'object') return value;
 	if (Array.isArray(value)) {
-		let changed = false;
-		const out = value.map((row) => {
+		let out = null;
+		for (let i = 0; i < value.length; i++) {
+			const row = value[i];
 			const next = roundStamps(row);
-			if (next !== row) changed = true;
-			return next;
-		});
-		return changed ? out : value;
+			if (next !== row) {
+				if (!out) out = value.slice();
+				out[i] = next;
+			}
+		}
+		return out || value;
 	}
-	let changed = false;
-	const out = {};
-	for (const key of Object.keys(value)) {
+	let out = null;
+	const keys = Object.keys(value);
+	for (let i = 0; i < keys.length; i++) {
+		const key = keys[i];
 		const val = value[key];
 		let next = val;
 		if (isStampKey(key) && isFractional(val)) {
@@ -340,10 +347,12 @@ export function roundStamps(value) {
 		} else if (val && typeof val === 'object') {
 			next = roundStamps(val);
 		}
-		if (next !== val) changed = true;
-		out[key] = next;
+		if (next !== val) {
+			if (!out) out = { ...value };
+			out[key] = next;
+		}
 	}
-	return changed ? out : value;
+	return out || value;
 }
 
 function isStampKey(key) {

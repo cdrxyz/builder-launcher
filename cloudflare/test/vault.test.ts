@@ -58,11 +58,11 @@ function putReq(token: string, document: Record<string, unknown>) {
 
 /** Models real workerd R2: unquoted `etag`, quoted `httpEtag`, and TypeError on quoted conditional ETags. */
 function fakeR2(opts: {
-	initial?: Record<string, { body: string; etag: string }>;
+	initial?: Record<string, { body: string; etag: string; customMetadata?: Record<string, string> }>;
 	omitRawEtag?: boolean;
-	beforePut?: (key: string, store: Map<string, { body: string; etag: string }>) => void;
+	beforePut?: (key: string, store: Map<string, { body: string; etag: string; customMetadata?: Record<string, string> }>) => void;
 } = {}) {
-	const store = new Map<string, { body: string; etag: string }>(Object.entries(opts.initial ?? {}));
+	const store = new Map<string, { body: string; etag: string; customMetadata?: Record<string, string> }>(Object.entries(opts.initial ?? {}));
 	const onlyIfCalls: Array<OnlyIf | undefined> = [];
 	let seq = 100;
 	const vault = {
@@ -71,11 +71,11 @@ function fakeR2(opts: {
 			if (!row) return null;
 			const httpEtag = `"${row.etag}"`;
 			if (opts.omitRawEtag) {
-				return { httpEtag, async text() { return row.body; } };
+				return { httpEtag, customMetadata: row.customMetadata, async text() { return row.body; } };
 			}
-			return { etag: row.etag, httpEtag, async text() { return row.body; } };
+			return { etag: row.etag, httpEtag, customMetadata: row.customMetadata, async text() { return row.body; } };
 		},
-		async put(k: string, body: string, putOpts?: { onlyIf?: OnlyIf }) {
+		async put(k: string, body: string | Uint8Array, putOpts?: { onlyIf?: OnlyIf; customMetadata?: Record<string, string> }) {
 			onlyIfCalls.push(putOpts?.onlyIf);
 			assertUnquotedConditionalEtag(putOpts?.onlyIf?.etagMatches);
 			assertUnquotedConditionalEtag(putOpts?.onlyIf?.etagDoesNotMatch);
@@ -91,7 +91,8 @@ function fakeR2(opts: {
 				return null;
 			}
 			const nextEtag = `e${++seq}`;
-			store.set(k, { body, etag: nextEtag });
+			const textBody = typeof body === 'string' ? body : new TextDecoder().decode(body);
+			store.set(k, { body: textBody, etag: nextEtag, customMetadata: putOpts?.customMetadata });
 			return { etag: nextEtag, httpEtag: `"${nextEtag}"` };
 		},
 	} as unknown as R2Bucket;

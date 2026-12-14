@@ -17,6 +17,9 @@ struct BuilderLauncherApp: App {
                         }
                     } else if phase == .inactive || phase == .background {
                         store.flushPendingSave()
+                        if phase == .background {
+                            store.flushPendingSync()
+                        }
                     }
                 }
         }

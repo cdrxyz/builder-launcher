@@ -478,51 +478,59 @@ struct TimersView: View {
             }
             .builderCard()
 
-            TimelineView(.periodic(from: .now, by: 1)) { context in
-                VStack(spacing: 10) {
-                    if store.timers.isEmpty {
-                        Text("No active timers. Notifications fire even if the app is backgrounded.")
-                            .font(theme.font(14))
-                            .foregroundStyle(theme.muted)
-                            .padding(.top, 4)
-                    } else {
-                        ForEach(store.timers) { timer in
-                            let rem = timer.currentRemaining(at: context.date)
-                            HStack(spacing: 12) {
-                                VStack(alignment: .leading, spacing: 3) {
-                                    Text(timer.label)
-                                        .font(theme.font(15, weight: .semibold))
-                                        .foregroundStyle(theme.fg)
-                                    Text(rem == 0 ? "Done" : TimeFormatters.seconds(rem))
-                                        .font(theme.mono(24, weight: .bold))
-                                        .foregroundStyle(rem == 0 ? theme.up : theme.accent)
-                                }
-                                Spacer()
-                                Button {
-                                    store.toggleTimer(id: timer.id)
-                                } label: {
-                                    Image(systemName: timer.isRunning ? "pause.fill" : "play.fill")
-                                        .foregroundStyle(theme.fg)
-                                        .padding(8)
-                                }
-                                Button {
-                                    store.resetTimer(id: timer.id)
-                                } label: {
-                                    Image(systemName: "arrow.counterclockwise")
-                                        .foregroundStyle(theme.muted)
-                                        .padding(8)
-                                }
-                                Button {
-                                    store.deleteTimer(id: timer.id)
-                                } label: {
-                                    Image(systemName: "trash")
-                                        .foregroundStyle(theme.danger)
-                                        .padding(8)
-                                }
-                            }
-                            .builderCard()
+            if store.timers.contains(where: { $0.isRunning }) {
+                TimelineView(.periodic(from: .now, by: 1)) { context in
+                    timerList(at: context.date)
+                }
+            } else {
+                timerList(at: Date())
+            }
+        }
+    }
+
+    private func timerList(at date: Date) -> some View {
+        VStack(spacing: 10) {
+            if store.timers.isEmpty {
+                Text("No active timers. Notifications fire even if the app is backgrounded.")
+                    .font(theme.font(14))
+                    .foregroundStyle(theme.muted)
+                    .padding(.top, 4)
+            } else {
+                ForEach(store.timers) { timer in
+                    let rem = timer.currentRemaining(at: date)
+                    HStack(spacing: 12) {
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text(timer.label)
+                                .font(theme.font(15, weight: .semibold))
+                                .foregroundStyle(theme.fg)
+                            Text(rem == 0 ? "Done" : TimeFormatters.seconds(rem))
+                                .font(theme.mono(24, weight: .bold))
+                                .foregroundStyle(rem == 0 ? theme.up : theme.accent)
+                        }
+                        Spacer()
+                        Button {
+                            store.toggleTimer(id: timer.id)
+                        } label: {
+                            Image(systemName: timer.isRunning ? "pause.fill" : "play.fill")
+                                .foregroundStyle(theme.fg)
+                                .padding(8)
+                        }
+                        Button {
+                            store.resetTimer(id: timer.id)
+                        } label: {
+                            Image(systemName: "arrow.counterclockwise")
+                                .foregroundStyle(theme.muted)
+                                .padding(8)
+                        }
+                        Button {
+                            store.deleteTimer(id: timer.id)
+                        } label: {
+                            Image(systemName: "trash")
+                                .foregroundStyle(theme.danger)
+                                .padding(8)
                         }
                     }
+                    .builderCard()
                 }
             }
         }

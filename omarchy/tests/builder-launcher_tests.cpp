@@ -2448,12 +2448,17 @@ void BuilderLauncherTests::videoResolveMuxedAndAudioFallback() {
     backend.m_api = server.url();
     backend.m_token = QStringLiteral("tok");
 
-    // Verify playback properties use dedicated playbackChanged() signal rather than changed().
+    // Verify playback properties use dedicated playbackChanged() / playbackPositionChanged() signals rather than changed().
     const QMetaObject *mo = backend.metaObject();
-    for (const char *prop : {"nowPlaying", "playing", "positionLabel", "videoVisible"}) {
+    for (const char *prop : {"nowPlaying", "playing", "videoVisible"}) {
         const int idx = mo->indexOfProperty(prop);
         QVERIFY(idx >= 0);
         QCOMPARE(QString::fromLatin1(mo->property(idx).notifySignal().name()), QStringLiteral("playbackChanged"));
+    }
+    for (const char *prop : {"positionLabel", "playbackPosition", "activeCaptionText"}) {
+        const int idx = mo->indexOfProperty(prop);
+        QVERIFY(idx >= 0);
+        QCOMPARE(QString::fromLatin1(mo->property(idx).notifySignal().name()), QStringLiteral("playbackPositionChanged"));
     }
 
     backend.setVideoSink(nullptr);

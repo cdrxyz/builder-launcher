@@ -19,6 +19,7 @@ export function attachNoteDrag(row, id, { getNotes, onMove, setSuppressOpen }) {
 	let startX = 0;
 	let dragging = false;
 	let origin = 0;
+	let dragCount = 0;
 	let lastTo = 0;
 	let rowH = 0;
 	const clear = () => window.clearTimeout(timer);
@@ -34,7 +35,9 @@ export function attachNoteDrag(row, id, { getNotes, onMove, setSuppressOpen }) {
 		pointerId = event.pointerId;
 		startY = event.clientY;
 		startX = event.clientX;
-		origin = getNotes().findIndex((item) => item.id === id);
+		const list = getNotes();
+		origin = list.findIndex((item) => item.id === id);
+		dragCount = list.length;
 		lastTo = origin;
 		dragging = false;
 		clear();
@@ -68,9 +71,8 @@ export function attachNoteDrag(row, id, { getNotes, onMove, setSuppressOpen }) {
 			}
 			event.preventDefault();
 			row.style.transform = `translateY(${dy}px)`;
-			const count = getNotes().length;
 			const shift = rowH > 1 ? Math.round(dy / rowH) : 0;
-			lastTo = Math.max(0, Math.min(count - 1, origin + shift));
+			lastTo = Math.max(0, Math.min(dragCount - 1, origin + shift));
 		},
 		{ passive: false },
 	);

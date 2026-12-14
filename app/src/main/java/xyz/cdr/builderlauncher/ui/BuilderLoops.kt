@@ -59,16 +59,16 @@ internal fun BuilderLoops(
                     backup.localWrites()
                         .debounce(BackupFrequency.WRITE_DEBOUNCE_MS)
                         .collect {
-                            val applied = withContext(Dispatchers.IO) {
+                            val outcome = withContext(Dispatchers.IO) {
                                 backup.markLocalChange()
                                 backup.tickAuto()
                             }
-                            if (applied) backup.hydrateMedia()
+                            if (outcome == BackupService.SyncOutcome.PULLED_MEDIA) backup.hydrateMedia()
                         }
                 }
                 while (true) {
-                    val applied = withContext(Dispatchers.IO) { backup.tickAuto() }
-                    if (applied) backup.hydrateMedia()
+                    val outcome = withContext(Dispatchers.IO) { backup.tickAuto() }
+                    if (outcome == BackupService.SyncOutcome.PULLED_MEDIA) backup.hydrateMedia()
                     delay(BackupFrequency.PULL_INTERVAL_MS)
                 }
             } else {

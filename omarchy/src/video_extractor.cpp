@@ -163,61 +163,211 @@ QString publicReason(const QString &raw) {
     return text;
 }
 
-QString decodeXmlEntities(const QString &text) {
-    static const QRegularExpression entityRe(
-        QStringLiteral("&(#x[0-9a-fA-F]+|#\\d+|amp|lt|gt|quot|apos);"));
+inline bool isXmlWordChar(QChar ch) {
+    const ushort u = ch.unicode();
+    return (u >= '0' && u <= '9') || (u >= 'A' && u <= 'Z') || (u >= 'a' && u <= 'z') || u == '_';
+}
+
+QString decodeXmlEntities(QStringView text) {
+    if (!text.contains(QLatin1Char('&')))
+        return text.toString();
     QString out;
     out.reserve(text.size());
-    int last = 0;
-    auto it = entityRe.globalMatch(text);
-    while (it.hasNext()) {
-        const auto m = it.next();
-        out += text.mid(last, m.capturedStart() - last);
-        const QString ent = m.captured(1);
-        if (ent == QLatin1String("amp"))
-            out += QLatin1Char('&');
-        else if (ent == QLatin1String("lt"))
-            out += QLatin1Char('<');
-        else if (ent == QLatin1String("gt"))
-            out += QLatin1Char('>');
-        else if (ent == QLatin1String("quot"))
-            out += QLatin1Char('"');
-        else if (ent == QLatin1String("apos"))
-            out += QLatin1Char('\'');
-        else if (ent.startsWith(QLatin1String("#x"), Qt::CaseInsensitive)) {
-            bool ok = false;
-            const uint cp = ent.mid(2).toUInt(&ok, 16);
-            if (ok && cp > 0 && cp <= 0x10ffff)
-                out += QString::fromUcs4(reinterpret_cast<const char32_t *>(&cp), 1);
-            else
-                out += m.captured(0);
-        } else if (ent.startsWith(QLatin1Char('#'))) {
-            bool ok = false;
-            const uint cp = ent.mid(1).toUInt(&ok, 10);
-            if (ok && cp > 0 && cp <= 0x10ffff)
-                out += QString::fromUcs4(reinterpret_cast<const char32_t *>(&cp), 1);
-            else
-                out += m.captured(0);
-        } else {
-            out += m.captured(0);
+    qsizetype pos = 0;
+    const qsizetype n = text.size();
+    while (pos < n) {
+        const qsizetype amp = text.indexOf(QLatin1Char('&'), pos);
+        if (amp < 0) {
+            out.append(text.mid(pos));
+            break;
         }
-        last = m.capturedEnd();
+        out.append(text.mid(pos, amp - pos));
+        const qsizetype semi = text.indexOf(QLatin1Char(';'), amp + 1);
+        if (semi > amp + 1 && semi - amp <= 12) {
+            const QStringView ent = text.mid(amp + 1, semi - amp - 1);
+            bool matched = true;
+            if (ent == QLatin1String("amp")) {
+                out.append(QLatin1Char('&'));
+            } else if (ent == QLatin1String("lt")) {
+                out.append(QLatin1Char('<'));
+            } else if (ent == QLatin1String("gt")) {
+                out.append(QLatin1Char('>'));
+            } else if (ent == QLatin1String("quot")) {
+                out.append(QLatin1Char('"'));
+            } else if (ent == QLatin1String("apos")) {
+                out.append(QLatin1Char('\''));
+            } else if (ent.size() >= 3 && ent.at(0) == QLatin1Char('#') &&
+                       (ent.at(1) == QLatin1Char('x') || ent.at(1) == QLatin1Char('X'))) {
+                uint cp = 0;
+                bool valid = true;
+                for (qsizetype i = 2; i < ent.size(); ++i) {
+                    const ushort u = ent.at(i).unicode();
+                    uint digit = 0;
+                    if (u >= '0' && u <= '9')
+                        digit = u - '0';
+                    else if (u >= 'a' && u <= 'f')
+                        digit = 10 + (u - 'a');
+                    else if (u >= 'A' && u <= 'F')
+                        digit = 10 + (u - 'A');
+                    else {
+                        valid = false;
+                        break;
+                    }
+                    cp = (cp << 4) | digit;
+                    if (cp > 0x10ffff) {
+                        valid = false;
+                        break;
+                    }
+                }
+                if (valid && cp > 0 && cp <= 0x10ffff)
+                    out.append(QString::fromUcs4(reinterpret_cast<const char32_t *>(&cp), 1));
+                else
+                    matched = false;
+            } else if (ent.size() >= 2 && ent.at(0) == QLatin1Char('#')) {
+                uint cp = 0;
+                bool valid = true;
+                for (qsizetype i = 1; i < ent.size(); ++i) {
+                    const ushort u = ent.at(i).unicode();
+                    if (u < '0' || u > '9') {
+                        valid = false;
+                        break;
+                    }
+                    cp = cp * 10 + (u - '0');
+                    if (cp > 0x10ffff) {
+                        valid = false;
+                        break;
+                    }
+                }
+                if (valid && cp > 0 && cp <= 0x10ffff)
+                    out.append(QString::fromUcs4(reinterpret_cast<const char32_t *>(&cp), 1));
+                else
+                    matched = false;
+            } else {
+                matched = false;
+            }
+            if (matched) {
+                pos = semi + 1;
+                continue;
+            }
+        }
+        out.append(QLatin1Char('&'));
+        pos = amp + 1;
     }
-    out += text.mid(last);
     return out;
 }
 
-QString xmlTagText(const QString &xml, const QString &tag) {
-    const QRegularExpression re(
-        QStringLiteral("<%1\\b[^>]*>([\\s\\S]*?)</%1>").arg(QRegularExpression::escape(tag)),
-        QRegularExpression::CaseInsensitiveOption);
-    const auto m = re.match(xml);
-    if (!m.hasMatch())
+QString stripXmlTags(QStringView raw) {
+    QString out;
+    out.reserve(raw.size());
+    qsizetype pos = 0;
+    const qsizetype n = raw.size();
+    while (pos < n) {
+        const qsizetype lt = raw.indexOf(QLatin1Char('<'), pos);
+        if (lt < 0) {
+            out.append(raw.mid(pos));
+            break;
+        }
+        out.append(raw.mid(pos, lt - pos));
+        const qsizetype gt = raw.indexOf(QLatin1Char('>'), lt + 1);
+        if (gt > lt + 1) {
+            pos = gt + 1;
+        } else {
+            out.append(QLatin1Char('<'));
+            pos = lt + 1;
+        }
+    }
+    return out;
+}
+
+QStringView xmlTagInner(QStringView xml, QLatin1String openTag, QLatin1String closeTag) {
+    qsizetype pos = 0;
+    const qsizetype n = xml.size();
+    while (pos < n) {
+        const qsizetype start = xml.indexOf(openTag, pos, Qt::CaseInsensitive);
+        if (start < 0)
+            return {};
+        const qsizetype afterName = start + openTag.size();
+        if (afterName < n && isXmlWordChar(xml.at(afterName))) {
+            pos = afterName;
+            continue;
+        }
+        const qsizetype gt = xml.indexOf(QLatin1Char('>'), afterName);
+        if (gt < 0)
+            return {};
+        const qsizetype close = xml.indexOf(closeTag, gt + 1, Qt::CaseInsensitive);
+        if (close < 0)
+            return {};
+        return xml.mid(gt + 1, close - (gt + 1));
+    }
+    return {};
+}
+
+QString xmlTagText(QStringView xml, QLatin1String openTag, QLatin1String closeTag) {
+    QStringView inner = xmlTagInner(xml, openTag, closeTag);
+    if (inner.isEmpty())
         return {};
-    static const QRegularExpression stripTag(QStringLiteral("<[^>]+>"));
-    QString inner = m.captured(1);
-    inner.remove(stripTag);
-    return decodeXmlEntities(inner).trimmed();
+    QString stripped;
+    if (inner.contains(QLatin1Char('<'))) {
+        stripped = stripXmlTags(inner);
+        inner = stripped;
+    }
+    if (inner.contains(QLatin1Char('&')))
+        return decodeXmlEntities(inner).trimmed();
+    return inner.trimmed().toString();
+}
+
+QStringView xmlTagAttr(QStringView xml, QLatin1String openTag, QLatin1String attrName) {
+    qsizetype pos = 0;
+    const qsizetype n = xml.size();
+    while (pos < n) {
+        const qsizetype start = xml.indexOf(openTag, pos, Qt::CaseInsensitive);
+        if (start < 0)
+            return {};
+        const qsizetype afterName = start + openTag.size();
+        if (afterName < n && isXmlWordChar(xml.at(afterName))) {
+            pos = afterName;
+            continue;
+        }
+        const qsizetype gt = xml.indexOf(QLatin1Char('>'), afterName);
+        if (gt < 0)
+            return {};
+        const QStringView attrs = xml.mid(afterName, gt - afterName);
+        qsizetype apos = 0;
+        const qsizetype an = attrs.size();
+        while (apos < an) {
+            const qsizetype idx = attrs.indexOf(attrName, apos, Qt::CaseInsensitive);
+            if (idx < 0)
+                break;
+            if (idx > 0 && isXmlWordChar(attrs.at(idx - 1))) {
+                apos = idx + 1;
+                continue;
+            }
+            qsizetype cur = idx + attrName.size();
+            while (cur < an && attrs.at(cur).isSpace())
+                ++cur;
+            if (cur >= an || attrs.at(cur) != QLatin1Char('=')) {
+                apos = idx + 1;
+                continue;
+            }
+            ++cur;
+            while (cur < an && attrs.at(cur).isSpace())
+                ++cur;
+            if (cur >= an)
+                break;
+            const QChar quote = attrs.at(cur);
+            if (quote != QLatin1Char('"') && quote != QLatin1Char('\'')) {
+                apos = idx + 1;
+                continue;
+            }
+            const qsizetype valStart = cur + 1;
+            const qsizetype valEnd = attrs.indexOf(quote, valStart);
+            if (valEnd >= 0)
+                return attrs.mid(valStart, valEnd - valStart);
+            break;
+        }
+        pos = gt + 1;
+    }
+    return {};
 }
 
 int captionExtRank(const QString &ext) {
@@ -1004,58 +1154,79 @@ bool looksLikeYouTubeChannelUrl(const QString &raw) {
 YouTubeChannelFeed parseYouTubeChannelFeed(const QByteArray &xmlBytes) {
     YouTubeChannelFeed feed;
     const QString raw = QString::fromUtf8(xmlBytes);
-    if (raw.trimmed().isEmpty())
+    const QStringView rawView(raw);
+    if (rawView.trimmed().isEmpty())
         return feed;
 
-    static const QRegularExpression entryStartRe(QStringLiteral("<entry\\b"), QRegularExpression::CaseInsensitiveOption);
-    const auto firstEntry = entryStartRe.match(raw);
-    const QString header = firstEntry.hasMatch() ? raw.left(firstEntry.capturedStart()) : raw;
-    feed.channelId = xmlTagText(header, QStringLiteral("yt:channelId"));
-    feed.title = xmlTagText(header, QStringLiteral("title"));
-
-    static const QRegularExpression entryRe(QStringLiteral("<entry\\b[^>]*>([\\s\\S]*?)</entry>"),
-                                            QRegularExpression::CaseInsensitiveOption);
-    static const QRegularExpression linkHrefRe(
-        QStringLiteral("<link\\b[^>]*\\bhref\\s*=\\s*(?:\"([^\"]*)\"|'([^']*)')"),
-        QRegularExpression::CaseInsensitiveOption);
-    static const QRegularExpression authorRe(QStringLiteral("<author\\b[^>]*>([\\s\\S]*?)</author>"),
-                                             QRegularExpression::CaseInsensitiveOption);
-    static const QRegularExpression thumbRe(
-        QStringLiteral("<media:thumbnail\\b[^>]*\\burl\\s*=\\s*(?:\"([^\"]*)\"|'([^']*)')"),
-        QRegularExpression::CaseInsensitiveOption);
+    qsizetype firstEntryPos = -1;
+    {
+        qsizetype p = 0;
+        const qsizetype n = rawView.size();
+        while (p < n) {
+            const qsizetype idx = rawView.indexOf(QLatin1String("<entry"), p, Qt::CaseInsensitive);
+            if (idx < 0)
+                break;
+            const qsizetype after = idx + 6;
+            if (after >= n || !isXmlWordChar(rawView.at(after))) {
+                firstEntryPos = idx;
+                break;
+            }
+            p = after;
+        }
+    }
+    const QStringView header = firstEntryPos >= 0 ? rawView.left(firstEntryPos) : rawView;
+    feed.channelId = xmlTagText(header, QLatin1String("<yt:channelId"), QLatin1String("</yt:channelId>"));
+    feed.title = xmlTagText(header, QLatin1String("<title"), QLatin1String("</title>"));
 
     QSet<QString> seen;
-    auto it = entryRe.globalMatch(raw);
-    while (it.hasNext()) {
-        const QString chunk = it.next().captured(1);
+    qsizetype pos = firstEntryPos >= 0 ? firstEntryPos : rawView.size();
+    const qsizetype n = rawView.size();
+    while (pos < n) {
+        const qsizetype start = rawView.indexOf(QLatin1String("<entry"), pos, Qt::CaseInsensitive);
+        if (start < 0)
+            break;
+        const qsizetype afterName = start + 6;
+        if (afterName < n && isXmlWordChar(rawView.at(afterName))) {
+            pos = afterName;
+            continue;
+        }
+        const qsizetype gt = rawView.indexOf(QLatin1Char('>'), afterName);
+        if (gt < 0)
+            break;
+        const qsizetype close = rawView.indexOf(QLatin1String("</entry>"), gt + 1, Qt::CaseInsensitive);
+        if (close < 0)
+            break;
+        const QStringView chunk = rawView.mid(gt + 1, close - (gt + 1));
+        pos = close + 8;
+
         if (feed.channelId.isEmpty())
-            feed.channelId = xmlTagText(chunk, QStringLiteral("yt:channelId"));
-        QString id = youtubeIdOf(xmlTagText(chunk, QStringLiteral("yt:videoId")));
+            feed.channelId = xmlTagText(chunk, QLatin1String("<yt:channelId"), QLatin1String("</yt:channelId>"));
+        QString id = youtubeIdOf(xmlTagText(chunk, QLatin1String("<yt:videoId"), QLatin1String("</yt:videoId>")));
         if (id.isEmpty()) {
-            const auto lm = linkHrefRe.match(chunk);
-            if (lm.hasMatch()) {
-                const QString href = decodeXmlEntities(!lm.captured(1).isNull() ? lm.captured(1) : lm.captured(2));
-                id = youtubeIdOf(href);
-            }
+            const QStringView hrefRaw = xmlTagAttr(chunk, QLatin1String("<link"), QLatin1String("href"));
+            if (!hrefRaw.isEmpty())
+                id = youtubeIdOf(decodeXmlEntities(hrefRaw));
         }
         if (id.isEmpty()) {
-            const QString entryId = xmlTagText(chunk, QStringLiteral("id"));
+            const QString entryId = xmlTagText(chunk, QLatin1String("<id"), QLatin1String("</id>"));
             if (entryId.startsWith(QLatin1String("yt:video:")))
                 id = youtubeIdOf(entryId.mid(9));
         }
         if (id.isEmpty() || seen.contains(id))
             continue;
-        const QString videoTitle = xmlTagText(chunk, QStringLiteral("title"));
+        const QString videoTitle = xmlTagText(chunk, QLatin1String("<title"), QLatin1String("</title>"));
         if (videoTitle.isEmpty())
             continue;
         seen.insert(id);
 
-        const auto am = authorRe.match(chunk);
-        QString author = am.hasMatch() ? xmlTagText(am.captured(1), QStringLiteral("name")) : QString();
+        const QStringView authorInner = xmlTagInner(chunk, QLatin1String("<author"), QLatin1String("</author>"));
+        QString author = !authorInner.isEmpty()
+                             ? xmlTagText(authorInner, QLatin1String("<name"), QLatin1String("</name>"))
+                             : QString();
         if (author.isEmpty())
             author = feed.title;
 
-        const QString pubRaw = xmlTagText(chunk, QStringLiteral("published"));
+        const QString pubRaw = xmlTagText(chunk, QLatin1String("<published"), QLatin1String("</published>"));
         qint64 publishedAt = 0;
         if (!pubRaw.isEmpty()) {
             const QDateTime dt = QDateTime::fromString(pubRaw, Qt::ISODate);
@@ -1063,10 +1234,10 @@ YouTubeChannelFeed parseYouTubeChannelFeed(const QByteArray &xmlBytes) {
                 publishedAt = qMax<qint64>(0, dt.toMSecsSinceEpoch());
         }
 
-        const auto tm = thumbRe.match(chunk);
+        const QStringView thumbRaw = xmlTagAttr(chunk, QLatin1String("<media:thumbnail"), QLatin1String("url"));
         QString thumb;
-        if (tm.hasMatch())
-            thumb = decodeXmlEntities(!tm.captured(1).isNull() ? tm.captured(1) : tm.captured(2)).trimmed();
+        if (!thumbRaw.isEmpty())
+            thumb = decodeXmlEntities(thumbRaw).trimmed();
         if (thumb.isEmpty())
             thumb = QStringLiteral("https://i.ytimg.com/vi/%1/hqdefault.jpg").arg(id);
 
