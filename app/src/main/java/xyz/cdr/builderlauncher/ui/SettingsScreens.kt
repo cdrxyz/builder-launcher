@@ -1057,6 +1057,7 @@ internal fun BackupSettingsPage(
     var accountPassword by remember { mutableStateOf("") }
     var signupCode by remember { mutableStateOf("") }
     var recoveryKeyShown by remember { mutableStateOf("") }
+    var showRecoveryReminder by remember { mutableStateOf(false) }
     var showRecoveryForm by remember { mutableStateOf(false) }
     var recoveryKeyInput by remember { mutableStateOf("") }
     var recoveryNewPassword by remember { mutableStateOf("") }
@@ -1109,12 +1110,51 @@ internal fun BackupSettingsPage(
                     isE2ee ->
                         "Private vault is end-to-end encrypted. Enter your password to unlock on this phone."
                     else ->
-                        "Enter your password to upgrade this account to end-to-end vault encryption."
+                        "Update your other devices first, then enter your password to enable end-to-end vault encryption."
                 },
                 color = Dim,
                 style = MaterialTheme.typography.bodyMedium,
                 modifier = Modifier.padding(bottom = 8.dp),
             )
+            if (showRecoveryReminder && recoveryKeyShown.isBlank() && !settings.accountHasRecoveryKey) {
+                Text(
+                    "Your private vault is now end-to-end encrypted. Save a recovery key — forgotten passwords cannot be reset without it.",
+                    color = Accent,
+                    style = MaterialTheme.typography.bodyMedium,
+                    modifier = Modifier.padding(vertical = 4.dp),
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                    Text(
+                        "Generate recovery key",
+                        color = if (backupBusy) Dim else Paper,
+                        modifier = Modifier
+                            .clickable(enabled = !backupBusy) {
+                                backupBusy = true
+                                scope.launch {
+                                    runCatching { withContext(Dispatchers.IO) { backup.generateRecoveryKey() } }.fold(
+                                        onSuccess = { key ->
+                                            showRecoveryReminder = false
+                                            recoveryKeyShown = key
+                                            backupMsg = "Recovery key created. Save it somewhere safe."
+                                        },
+                                        onFailure = {
+                                            backupMsg = it.message ?: "Could not create recovery key"
+                                        },
+                                    )
+                                    backupBusy = false
+                                }
+                            }
+                            .padding(vertical = 6.dp),
+                    )
+                    Text(
+                        "Later",
+                        color = Dim,
+                        modifier = Modifier
+                            .clickable { showRecoveryReminder = false }
+                            .padding(vertical = 6.dp),
+                    )
+                }
+            }
             if (recoveryKeyShown.isNotBlank()) {
                 Text(
                     "Save this recovery key now (shown once):",
@@ -1158,6 +1198,7 @@ internal fun BackupSettingsPage(
                             scope.launch {
                                 runCatching { withContext(Dispatchers.IO) { backup.generateRecoveryKey() } }.fold(
                                     onSuccess = { key ->
+                                        showRecoveryReminder = false
                                         recoveryKeyShown = key
                                         backupMsg = "Recovery key created. Save it somewhere safe."
                                     },
@@ -1185,13 +1226,20 @@ internal fun BackupSettingsPage(
                         .clickable(enabled = !backupBusy) {
                             backupBusy = true
                             scope.launch {
+                                val wasLegacy = !isE2ee
                                 backupMsg = runCatching {
                                     withContext(Dispatchers.IO) {
                                         val msg = backup.unlockOrUpgrade(unlockPassword)
                                         val merged = backup.mergeAccount()
                                         "$msg. $merged"
                                     }
-                                }.getOrElse { it.message ?: "Unlock failed" }
+                                }.fold(
+                                    onSuccess = {
+                                        if (wasLegacy) showRecoveryReminder = true
+                                        it
+                                    },
+                                    onFailure = { it.message ?: "Unlock failed" },
+                                )
                                 unlockPassword = ""
                                 backupBusy = false
                             }
@@ -1207,6 +1255,7 @@ internal fun BackupSettingsPage(
                         backupBusy = true
                         scope.launch {
                             recoveryKeyShown = ""
+                            showRecoveryReminder = false
                             backupMsg = runCatching { withContext(Dispatchers.IO) { backup.logout() } }
                                 .getOrElse { it.message ?: "Sign out failed" }
                             backupBusy = false
@@ -1257,6 +1306,7 @@ internal fun BackupSettingsPage(
                                 }.fold(
                                     onSuccess = {
                                         AccountAutofill.commit(ctx)
+                                        showRecoveryReminder = true
                                         it
                                     },
                                     onFailure = {

@@ -334,10 +334,34 @@ Flickable {
                 ? qsTr("Private vault is end-to-end encrypted.")
                 : (backend.authVersion >= 2
                     ? qsTr("Private vault is locked. Enter your password above and click Unlock vault.")
-                    : qsTr("Enter your password above and click Enable E2EE to encrypt your private vault."))
+                    : qsTr("Update your other devices first, then enter your password above and click Enable E2EE to encrypt your private vault."))
             color: win.skin.muted
             wrapMode: Text.WordWrap
             Layout.fillWidth: true
+        }
+        ColumnLayout {
+            visible: backend.recoveryReminder && backend.recoveryKeyBanner.length === 0 && !backend.hasRecoveryKey
+            Layout.fillWidth: true
+            spacing: 4
+            Label {
+                text: qsTr("Your private vault is now end-to-end encrypted. Save a recovery key — forgotten passwords cannot be reset without it.")
+                color: win.skin.accent
+                wrapMode: Text.WordWrap
+                Layout.fillWidth: true
+            }
+            Flow {
+                Layout.fillWidth: true
+                spacing: 8
+                Button {
+                    text: qsTr("Generate recovery key")
+                    enabled: !backend.syncing
+                    onClicked: backend.generateRecoveryKey()
+                }
+                Button {
+                    text: qsTr("Later")
+                    onClicked: backend.dismissRecoveryReminder()
+                }
+            }
         }
         ColumnLayout {
             visible: backend.recoveryKeyBanner.length > 0

@@ -120,6 +120,38 @@ struct SettingsView: View {
                 .font(theme.font(14))
                 .foregroundStyle(theme.fg)
 
+                if store.showRecoveryReminder && store.recoveryKeyBanner.isEmpty && !session.hasRecoveryKey {
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text("Your private vault is now end-to-end encrypted. Save a recovery key — forgotten passwords cannot be reset without it.")
+                            .font(theme.font(12, weight: .medium))
+                            .foregroundStyle(theme.accent)
+                        HStack(spacing: 12) {
+                            Button("Generate Recovery Key") {
+                                authBusy = true
+                                authError = ""
+                                Task {
+                                    do {
+                                        try await store.generateRecoveryKey()
+                                    } catch {
+                                        authError = error.localizedDescription
+                                    }
+                                    authBusy = false
+                                }
+                            }
+                            .font(theme.font(12, weight: .semibold))
+                            .foregroundStyle(theme.accent)
+                            .disabled(authBusy)
+                            Button("Later") {
+                                store.showRecoveryReminder = false
+                            }
+                            .font(theme.font(12))
+                            .foregroundStyle(theme.muted)
+                        }
+                    }
+                    .padding(10)
+                    .background(theme.surfaceAlt, in: RoundedRectangle(cornerRadius: 8))
+                }
+
                 if !store.recoveryKeyBanner.isEmpty {
                     VStack(alignment: .leading, spacing: 6) {
                         Text("Save this recovery key now (shown once):")
@@ -166,7 +198,7 @@ struct SettingsView: View {
                 } else {
                     Text(session.authVersion >= 2
                         ? "Private vault is end-to-end encrypted. Enter your password to unlock."
-                        : "Enter your password to enable end-to-end private vault encryption.")
+                        : "Update your other devices first, then enter your password to enable end-to-end private vault encryption.")
                         .font(theme.font(12))
                         .foregroundStyle(theme.muted)
                     secureField("Password", text: $unlockPassword)

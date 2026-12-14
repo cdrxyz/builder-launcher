@@ -65,6 +65,7 @@ final class AppStore: ObservableObject {
     @Published var shareStatusMessage: String = ""
     @Published var isSharingBusy: Bool = false
     @Published var recoveryKeyBanner: String = ""
+    @Published var showRecoveryReminder: Bool = false
     private var vaultRevision: Int = 0
 
     private var dirtyShareIds: Set<String> = []
@@ -657,29 +658,15 @@ final class AppStore: ObservableObject {
             next = sess
             next.vaultKey = vaultKey.base64EncodedString()
         } else {
-            var legacy = try await api.login(email: email, password: password, base: base)
-            let salt = try VaultCrypto.randomSaltHex()
-            let vaultKey = try VaultCrypto.randomVaultKey()
-            let derived = try VaultCrypto.derivePasswordKeys(password: password, saltHex: salt)
-            let wrapped = try VaultCrypto.wrapVaultKey(vaultKey, wrappingKey: derived.kek)
-            let hasRecovery = try await api.upgradeAccount(
-                currentPassword: password,
-                authKey: derived.authKeyHex,
-                kdfSalt: salt,
-                kdfIterations: VaultCrypto.kdfIterations,
-                wrappedVaultKey: wrapped,
-                tokenOverride: legacy.token,
-                baseOverride: base
-            )
-            legacy.authVersion = 2
-            legacy.vaultKey = vaultKey.base64EncodedString()
-            legacy.hasRecoveryKey = hasRecovery
-            next = legacy
+            // Staged rollout: keep existing v1 accounts on v1 during login so un-updated
+            // native clients aren't locked out. Users opt in via "Enable E2EE" once ready.
+            next = try await api.login(email: email, password: password, base: base)
         }
         session = next
         api.session = next
         KeychainStore.saveSession(next)
         recoveryKeyBanner = ""
+        showRecoveryReminder = false
 
         // Pull remote vault first so a fresh empty install adopts remote settings cleanly.
         let localWasEmpty = !isDirty && isDocEffectivelyEmpty(doc)
@@ -726,6 +713,7 @@ final class AppStore: ObservableObject {
         api.session = next
         vaultRevision = 0
         recoveryKeyBanner = ""
+        showRecoveryReminder = next.authVersion >= 2 && !next.hasRecoveryKey
         KeychainStore.saveSession(next)
         await syncNow(quiet: false)
     }
@@ -761,6 +749,7 @@ final class AppStore: ObservableObject {
             current.authVersion = 2
             current.vaultKey = vaultKey.base64EncodedString()
             current.hasRecoveryKey = hasRecovery
+            showRecoveryReminder = !hasRecovery
         }
         session = current
         api.session = current
@@ -785,6 +774,7 @@ final class AppStore: ObservableObject {
         session = current
         api.session = current
         KeychainStore.saveSession(current)
+        showRecoveryReminder = false
         recoveryKeyBanner = bundle.recoveryKey
         showBanner("Recovery key created. Save it somewhere safe.")
     }
@@ -826,6 +816,7 @@ final class AppStore: ObservableObject {
         api.session = nil
         vaultRevision = 0
         recoveryKeyBanner = ""
+        showRecoveryReminder = false
         KeychainStore.clearSession()
         activeTaskListId = ""
         pendingInvites = []

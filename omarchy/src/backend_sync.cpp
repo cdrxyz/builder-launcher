@@ -180,7 +180,7 @@ void Backend::apiBytes(const QString &method, const QString &path, const QJsonOb
                    });
 }
 
-void Backend::afterAuth(const QJsonObject &body, const QString &vaultKeyB64) {
+void Backend::afterAuth(const QJsonObject &body, const QString &vaultKeyB64, bool remindRecovery) {
     ++m_authGen;
     m_sendIsPush = false;
     m_email = body.value(QStringLiteral("email")).toString();
@@ -190,6 +190,7 @@ void Backend::afterAuth(const QJsonObject &body, const QString &vaultKeyB64) {
     m_hasRecoveryKey = body.value(QStringLiteral("hasRecoveryKey")).toBool(false);
     m_vaultKey = m_authVersion >= 2 ? vaultKeyB64 : QString();
     m_recoveryKeyBanner.clear();
+    m_recoveryReminder = remindRecovery && m_authVersion >= 2 && !m_hasRecoveryKey;
     saveSession();
     emit changed();
     armBackgroundSync();
@@ -261,49 +262,18 @@ void Backend::signIn(const QString &email, const QString &password) {
                     });
                 return;
             }
-            // Legacy v1 login followed by automatic upgrade to zero-knowledge v2.
+            // Staged rollout: keep existing v1 accounts on v1 during login so un-updated
+            // native clients aren't locked out. Users opt in via "Enable E2EE" once ready.
             QJsonObject loginBody{{QStringLiteral("email"), cleanEmail}, {QStringLiteral("password"), password}};
             m_http.request(
                 QStringLiteral("POST"), QUrl(m_api + QStringLiteral("/api/auth/login")),
                 QJsonDocument(loginBody).toJson(QJsonDocument::Compact), {},
-                [this, password](int s2, const QByteArray &b2, const QString &t2) {
+                [this](int s2, const QByteArray &b2, const QString &t2) {
                     if (s2 < 200 || s2 >= 300) {
                         setStatus(failure(b2, s2, t2));
                         return;
                     }
-                    const auto legacySession = objectOf(b2);
-                    const QString tok = legacySession.value(QStringLiteral("token")).toString();
-                    QString err;
-                    const QString salt = randomVaultSaltHex(&err);
-                    const QByteArray vk = randomVaultKey(&err);
-                    const auto derived = derivePasswordKeys(password, salt, kVaultKdfIterations, &err);
-                    const QString wrapped = derived.ok ? wrapVaultKey(vk, derived.kek, {}, &err) : QString();
-                    if (!derived.ok || wrapped.isEmpty() || tok.isEmpty()) {
-                        afterAuth(legacySession);
-                        return;
-                    }
-                    QJsonObject upgBody{
-                        {QStringLiteral("currentPassword"), password},
-                        {QStringLiteral("authKey"), derived.authKeyHex},
-                        {QStringLiteral("kdfSalt"), salt},
-                        {QStringLiteral("kdfIterations"), kVaultKdfIterations},
-                        {QStringLiteral("wrappedVaultKey"), wrapped},
-                    };
-                    const QString vkB64 = QString::fromLatin1(vk.toBase64());
-                    m_http.request(
-                        QStringLiteral("POST"), QUrl(m_api + QStringLiteral("/api/auth/upgrade")),
-                        QJsonDocument(upgBody).toJson(QJsonDocument::Compact), tok,
-                        [this, legacySession, vkB64](int s3, const QByteArray &b3, const QString &) {
-                            if (s3 >= 200 && s3 < 300) {
-                                auto merged = legacySession;
-                                const auto upg = objectOf(b3);
-                                merged.insert(QStringLiteral("authVersion"), upg.value(QStringLiteral("authVersion")).toInt(2));
-                                merged.insert(QStringLiteral("hasRecoveryKey"), upg.value(QStringLiteral("hasRecoveryKey")).toBool(false));
-                                afterAuth(merged, vkB64);
-                            } else {
-                                afterAuth(legacySession);
-                            }
-                        });
+                    afterAuth(objectOf(b2));
                 });
         });
 }
@@ -344,7 +314,7 @@ void Backend::signUp(const QString &email, const QString &password, const QStrin
                            setStatus(failure(bytes, status, transport));
                            return;
                        }
-                       afterAuth(objectOf(bytes), vkB64);
+                       afterAuth(objectOf(bytes), vkB64, true);
                    });
 }
 
@@ -413,6 +383,7 @@ void Backend::unlockOrUpgrade(const QString &password) {
                     m_authVersion = upg.value(QStringLiteral("authVersion")).toInt(2);
                     m_vaultKey = vkB64;
                     m_hasRecoveryKey = upg.value(QStringLiteral("hasRecoveryKey")).toBool(false);
+                    m_recoveryReminder = !m_hasRecoveryKey;
                     saveSession();
                     setStatus(tr("Vault unlocked."));
                     emit changed();
@@ -446,6 +417,7 @@ void Backend::generateRecoveryKey() {
                 return;
             }
             m_hasRecoveryKey = true;
+            m_recoveryReminder = false;
             m_recoveryKeyBanner = keyText;
             saveSession();
             setStatus(tr("Recovery key created. Save it somewhere safe."));
@@ -455,6 +427,11 @@ void Backend::generateRecoveryKey() {
 
 void Backend::dismissRecoveryKeyBanner() {
     m_recoveryKeyBanner.clear();
+    emit changed();
+}
+
+void Backend::dismissRecoveryReminder() {
+    m_recoveryReminder = false;
     emit changed();
 }
 
@@ -558,6 +535,7 @@ void Backend::signOut() {
     m_vaultKey.clear();
     m_hasRecoveryKey = false;
     m_recoveryKeyBanner.clear();
+    m_recoveryReminder = false;
     saveSession();
     m_backgroundSync.stop();
     clearSharesState();

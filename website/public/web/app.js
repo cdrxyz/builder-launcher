@@ -343,6 +343,7 @@ const state = {
 	shareStatus: '',
 	shareBusy: false,
 	recoveryKeyBanner: '',
+	recoveryReminder: false,
 	shares: loadSharesCache(),
 	homePane: 0,
 	status: '',
@@ -412,6 +413,7 @@ if ('serviceWorker' in navigator) {
 		state.updateReady = true;
 		noteStatus('Update ready. Reload to use the latest version.');
 		mountUpdateBanner();
+	mountRecoveryBanner();
 	};
 	navigator.serviceWorker.addEventListener('controllerchange', () => {
 		if (!hadController) return;
@@ -1506,6 +1508,7 @@ function render() {
 	else app.append(header(), statusLine(), main(), commandDock());
 	mountOfflineBanner();
 	mountUpdateBanner();
+	mountRecoveryBanner();
 	syncFloatingVideo();
 	const next = app.querySelector('main');
 	if (next) next.scrollTop = restore;
@@ -1588,6 +1591,45 @@ function mountUpdateBanner() {
 	const bar = app.querySelector('header.app-bar');
 	if (offline) offline.after(banner);
 	else if (bar) bar.after(banner);
+	else app.prepend(banner);
+}
+
+function mountRecoveryBanner() {
+	if (!app) return;
+	const existing = app.querySelector('#recovery-reminder-banner');
+	const visible = Boolean(
+		state.recoveryReminder &&
+		!state.recoveryKeyBanner &&
+		!state.account?.hasRecoveryKey &&
+		state.tab !== 'settings',
+	);
+	if (!visible) {
+		existing?.remove();
+		return;
+	}
+	if (existing) return;
+	const banner = document.createElement('div');
+	banner.id = 'recovery-reminder-banner';
+	banner.className = 'offline-banner update-banner';
+	banner.setAttribute('role', 'status');
+	const text = document.createElement('span');
+	text.className = 'offline-banner-text';
+	text.textContent = 'Private vault is E2EE. Save a recovery key — passwords cannot be reset without it.';
+	const tools = document.createElement('span');
+	tools.className = 'update-banner-actions';
+	const openBtn = button('Save key', () => {
+		go('settings');
+		generateAccountRecoveryKey();
+	}, 'ghost offline-retry');
+	const dismissBtn = button('×', () => {
+		state.recoveryReminder = false;
+		banner.remove();
+	}, 'ghost');
+	dismissBtn.setAttribute('aria-label', 'Dismiss recovery key notice');
+	tools.append(openBtn, dismissBtn);
+	banner.append(text, tools);
+	const prev = app.querySelector('#update-banner') || app.querySelector('#offline-banner') || app.querySelector('header.app-bar');
+	if (prev) prev.after(banner);
 	else app.prepend(banner);
 }
 
@@ -3201,6 +3243,7 @@ function accountCard() {
 		account: state.account,
 		signedIn: signedIn(),
 		recoveryKeyBanner: state.recoveryKeyBanner,
+		showRecoveryReminder: Boolean(state.recoveryReminder && !state.recoveryKeyBanner && !state.account?.hasRecoveryKey),
 		onPromptAccountPassword: promptAccountPassword,
 		onPull: () => pull(),
 		onSignOut: () => signOut(),
@@ -3210,6 +3253,10 @@ function accountCard() {
 		onGenerateRecoveryKey: generateAccountRecoveryKey,
 		onDismissRecoveryKey: () => {
 			state.recoveryKeyBanner = '';
+			render();
+		},
+		onDismissRecoveryReminder: () => {
+			state.recoveryReminder = false;
 			render();
 		},
 		onRecoverAccount: recoverAccountWithKey,
@@ -3705,25 +3752,10 @@ async function submitAccount(form, mode) {
 				const vaultKey = await unwrapVaultKey(res.wrappedVaultKey, kek);
 				vaultKeyB64 = bytesToBase64(vaultKey);
 			} else {
+				// Staged rollout: keep existing v1 accounts on v1 during login so un-updated
+				// native clients aren't locked out. Users can opt into E2EE in Settings once ready.
 				res = await apiJson('/api/auth/login', { method: 'POST', body: { email, password } });
-				// Auto-upgrade legacy v1 account to zero-knowledge v2 on sign-in.
-				const kdfSalt = randomSaltHex();
-				const vaultKey = randomVaultKey();
-				const { authKey, kek } = await derivePasswordKeys(password, kdfSalt, VAULT_KDF_ITERATIONS);
-				const wrappedVaultKey = await wrapVaultKey(vaultKey, kek);
-				const upgraded = await apiJson('/api/auth/upgrade', {
-					method: 'POST',
-					token: res.token,
-					body: {
-						currentPassword: password,
-						authKey,
-						kdfSalt,
-						kdfIterations: VAULT_KDF_ITERATIONS,
-						wrappedVaultKey,
-					},
-				});
-				res = { ...res, ...upgraded };
-				vaultKeyB64 = bytesToBase64(vaultKey);
+				vaultKeyB64 = '';
 			}
 		}
 		await storeAccountCredential(email, password);
@@ -3731,6 +3763,7 @@ async function submitAccount(form, mode) {
 		state.account = accountRecord({ ...res, vaultKey: vaultKeyB64 });
 		state.cookieAuthed = true;
 		state.recoveryKeyBanner = '';
+		state.recoveryReminder = mode === 'signup' && Number(state.account.authVersion || 1) >= 2 && !state.account.hasRecoveryKey;
 		saveAccount(state.account);
 		saveLocalOwner(res.email);
 		suppressFormRestore = true;
@@ -3785,6 +3818,7 @@ async function unlockOrUpgradeAccount(form) {
 				hasRecoveryKey: Boolean(upgraded.hasRecoveryKey),
 				vaultKey: bytesToBase64(vaultKey),
 			});
+			state.recoveryReminder = !state.account.hasRecoveryKey;
 		}
 		saveAccount(state.account);
 		await pull();
@@ -3815,6 +3849,7 @@ async function generateAccountRecoveryKey() {
 		});
 		state.account = accountRecord({ ...state.account, hasRecoveryKey: true });
 		saveAccount(state.account);
+		state.recoveryReminder = false;
 		state.recoveryKeyBanner = bundle.recoveryKey;
 		state.status = 'Recovery key created. Save it somewhere safe.';
 	} catch (err) {
@@ -3894,6 +3929,7 @@ async function signOut() {
 	state.account = accountRecord({});
 	state.cookieAuthed = false;
 	state.recoveryKeyBanner = '';
+	state.recoveryReminder = false;
 	state.shares = emptySharesState();
 	state.activeTaskListId = PRIORITIES_LIST_ID;
 	state.taskListSettingsId = null;

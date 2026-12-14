@@ -239,6 +239,7 @@ export function buildAccountCard({
 	account,
 	signedIn = false,
 	recoveryKeyBanner = '',
+	showRecoveryReminder = false,
 	onPromptAccountPassword,
 	onPull,
 	onSignOut,
@@ -247,6 +248,7 @@ export function buildAccountCard({
 	onUnlockOrUpgrade,
 	onGenerateRecoveryKey,
 	onDismissRecoveryKey,
+	onDismissRecoveryReminder,
 	onRecoverAccount,
 }) {
 	const form = document.createElement('form');
@@ -273,9 +275,24 @@ export function buildAccountCard({
 		} else if (isE2ee && !hasVaultKey) {
 			e2eeHint.textContent = 'Private vault is end-to-end encrypted on another device. Enter your password below and click unlock vault.';
 		} else {
-			e2eeHint.textContent = 'Enter your password below and click enable E2EE to encrypt your private vault at rest.';
+			e2eeHint.textContent = 'Update your other devices first, then enter your password below and click enable E2EE to encrypt your private vault at rest.';
 		}
 		form.append(e2eeHint);
+	}
+	if (showRecoveryReminder && !recoveryKeyBanner) {
+		const notice = document.createElement('div');
+		notice.className = 'settings';
+		const msg = document.createElement('p');
+		msg.className = 'hint';
+		msg.textContent = 'Your private vault is now end-to-end encrypted. Save a recovery key — forgotten passwords cannot be reset without it.';
+		const row = document.createElement('div');
+		row.className = 'actions';
+		row.append(
+			button('generate recovery key', () => onGenerateRecoveryKey?.(), 'primary'),
+			button('later', () => onDismissRecoveryReminder?.(), 'ghost'),
+		);
+		notice.append(msg, row);
+		form.append(notice);
 	}
 	if (recoveryKeyBanner) {
 		const box = document.createElement('div');

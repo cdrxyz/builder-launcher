@@ -179,27 +179,10 @@ class BackupService(
             val vaultKey = VaultCrypto.unwrapVaultKey(session.wrappedVaultKey, derived.kek)
             vaultKeyB64 = VaultCrypto.bytesToBase64(vaultKey)
         } else {
-            val legacy = account.login(email, password)
-            val kdfSalt = VaultCrypto.randomSaltHex()
-            val vaultKey = VaultCrypto.randomVaultKey()
-            val derived = VaultCrypto.derivePasswordKeys(password, kdfSalt, VaultCrypto.KDF_ITERATIONS)
-            val wrappedVaultKey = VaultCrypto.wrapVaultKey(vaultKey, derived.kek)
-            val upgraded = account.upgradeAccount(
-                token = legacy.token,
-                currentPassword = password,
-                authKey = derived.authKey,
-                kdfSalt = kdfSalt,
-                kdfIterations = VaultCrypto.KDF_ITERATIONS,
-                wrappedVaultKey = wrappedVaultKey,
-            )
-            session = legacy.copy(
-                authVersion = upgraded.authVersion,
-                kdfSalt = upgraded.kdfSalt,
-                kdfIterations = upgraded.kdfIterations,
-                wrappedVaultKey = upgraded.wrappedVaultKey,
-                hasRecoveryKey = upgraded.hasRecoveryKey,
-            )
-            vaultKeyB64 = VaultCrypto.bytesToBase64(vaultKey)
+            // Staged rollout: keep existing v1 accounts on v1 during login so un-updated
+            // native clients aren't locked out. Users opt in via "Enable E2EE" once ready.
+            session = account.login(email, password)
+            vaultKeyB64 = ""
         }
         saveSession(session, vaultKeyB64 = vaultKeyB64, clearError = true)
         resetSyncState()
@@ -243,7 +226,7 @@ class BackupService(
                 lastSyncErrorAtEpochMs = 0L,
             )
         }
-        return "Vault unlocked"
+        return if (me.authVersion >= 2) "Vault unlocked" else "Private vault encrypted"
     }
 
     fun generateRecoveryKey(): String {
