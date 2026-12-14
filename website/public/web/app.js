@@ -436,7 +436,9 @@ document.addEventListener('visibilitychange', () => {
 });
 
 setAccountRefresher(refreshAccount);
-boot();
+queueMicrotask(() => {
+	boot();
+});
 
 function updateHomeTicker() {
 	const mark = app.querySelector('.ticker-mark');
