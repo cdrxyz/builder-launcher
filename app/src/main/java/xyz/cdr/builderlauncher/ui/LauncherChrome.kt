@@ -246,6 +246,7 @@ fun MinimalHomeHeader(
     onOpenTicker: () -> Unit = {},
     onOpenPodcasts: () -> Unit = {},
     onOpenHub: () -> Unit = {},
+    compact: Boolean = false,
 ) {
     Column(Modifier.fillMaxWidth()) {
         Row(
@@ -301,20 +302,20 @@ fun MinimalHomeHeader(
                 )
             }
         }
-        Spacer(Modifier.height(14.dp))
+        Spacer(Modifier.height(if (compact) 6.dp else 14.dp))
         Text(
             minimalPeekDate(date),
             color = Paper,
             style = MaterialTheme.typography.headlineLarge.copy(
-                fontSize = 28.sp,
-                lineHeight = 33.sp,
+                fontSize = if (compact) 22.sp else 28.sp,
+                lineHeight = if (compact) 26.sp else 33.sp,
                 fontWeight = FontWeight.Normal,
                 letterSpacing = (-0.5).sp,
             ),
             modifier = Modifier.clickable(onClick = onOpenClock),
         )
         if (!weather.isNullOrBlank()) {
-            Spacer(Modifier.height(8.dp))
+            Spacer(Modifier.height(if (compact) 4.dp else 8.dp))
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 modifier = Modifier
@@ -333,7 +334,7 @@ fun MinimalHomeHeader(
                 )
             }
         }
-        Spacer(Modifier.height(16.dp))
+        Spacer(Modifier.height(if (compact) 8.dp else 16.dp))
         MinimalActivityDots(
             dots = Usage.activityDots(hour24, productiveShare, hourlyDots),
             modifier = Modifier
@@ -341,7 +342,7 @@ fun MinimalHomeHeader(
                 .padding(vertical = 4.dp),
         )
         if (!event.isNullOrBlank()) {
-            Spacer(Modifier.height(14.dp))
+            Spacer(Modifier.height(if (compact) 8.dp else 14.dp))
             MinimalCard(
                 modifier = Modifier
                     .semantics { contentDescription = event }
@@ -388,12 +389,22 @@ fun HomeChrome(
 ) {
     val (hour, minute) = parseHomeClock(time)
     val chrome = LocalTokens.current.chrome
-    Column(
+    BoxWithConstraints(
         modifier = Modifier
             .fillMaxSize()
             .background(Ink)
             .padding(horizontal = 20.dp, vertical = 12.dp),
     ) {
+        val heightDp = maxHeight.value.toInt()
+        val widthDp = maxWidth.value.toInt()
+        val compactHeight = HomeLayout.isCompactHeight(heightDp)
+        val narrowWidth = HomeLayout.isNarrowWidth(widthDp)
+        val overlayMenus = commandsOpen || slashOpen
+        val filteringApps = apps.isNotEmpty()
+        val hideHeader = HomeLayout.hideHeader(heightDp, overlayMenus, filteringApps)
+        val sectionGap = HomeLayout.sectionGapDp(heightDp).dp
+        Column(modifier = Modifier.fillMaxSize()) {
+        if (!hideHeader) {
         if (chrome == ThemeChrome.PLAIN) {
             MinimalHomeHeader(
                 time = time,
@@ -406,8 +417,12 @@ fun HomeChrome(
                 tickerChange = tickerChange,
                 tickerUp = tickerUp,
                 podcastMark = podcastMark,
+                compact = compactHeight,
             )
         } else {
+            val faceSize = HomeLayout.analogFaceDp(heightDp).dp
+            val flankWidth = HomeLayout.clockFlankWidthDp(widthDp).dp
+            val timeGap = HomeLayout.clockTimeGapDp(heightDp).dp
             Box(Modifier.fillMaxWidth()) {
                 Row(
                     Modifier.fillMaxWidth(),
@@ -437,8 +452,10 @@ fun HomeChrome(
                             minute = minute,
                             todosToday = todosToday,
                             productiveShare = productiveShare,
+                            faceSize = faceSize,
+                            flankWidth = flankWidth,
                         )
-                        Spacer(Modifier.height(16.dp))
+                        Spacer(Modifier.height(timeGap))
                         Text(time, color = Paper, style = MaterialTheme.typography.bodyMedium)
                         Text(date, color = Dim, style = MaterialTheme.typography.bodyMedium)
                     } else {
@@ -449,6 +466,8 @@ fun HomeChrome(
                             minute = minute,
                             todosToday = todosToday,
                             productiveShare = productiveShare,
+                            faceSize = faceSize,
+                            flankWidth = flankWidth,
                         )
                         Text(date, color = Dim, style = MaterialTheme.typography.bodyMedium)
                     }
@@ -458,12 +477,11 @@ fun HomeChrome(
                 }
             }
         }
-        val overlayMenus = commandsOpen || slashOpen
-        val filteringApps = apps.isNotEmpty()
+        }
         if (!overlayMenus) {
             if (!filteringApps) {
             if (chrome == ThemeChrome.TUI) {
-                Spacer(Modifier.height(8.dp))
+                Spacer(Modifier.height(sectionGap))
                 todos.take(HomeTodos.PREVIEW).forEach { text ->
                     Text(text, color = Paper, modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp))
                 }
@@ -473,9 +491,9 @@ fun HomeChrome(
                     color = Dim,
                     caretColor = Dim,
                 )
-                Spacer(Modifier.height(8.dp))
+                Spacer(Modifier.height(sectionGap))
             } else if (chrome == ThemeChrome.PLAIN) {
-                Spacer(Modifier.height(8.dp))
+                Spacer(Modifier.height(sectionGap))
                 val preview = todos.take(HomeTodos.PREVIEW)
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     if (preview.isNotEmpty()) {
@@ -610,7 +628,7 @@ fun HomeChrome(
                 }
             }
         }
-        Spacer(Modifier.height(8.dp))
+        Spacer(Modifier.height(sectionGap))
         CommandRow(
             input,
             commandsOpen = commandsOpen,
@@ -618,6 +636,7 @@ fun HomeChrome(
             prompt = prompt,
             modifier = if (overlayMenus) Modifier.weight(1f) else Modifier,
         )
+        }
     }
 }
 
@@ -2956,6 +2975,8 @@ fun ClockFaceRow(
     onOpenClock: () -> Unit = {},
     onOpenTodos: () -> Unit = {},
     onOpenUsage: () -> Unit = {},
+    faceSize: Dp = 72.dp,
+    flankWidth: Dp = 56.dp,
     modifier: Modifier = Modifier,
 ) {
     Row(
@@ -2967,10 +2988,17 @@ fun ClockFaceRow(
             value = todosToday.toString(),
             description = HomeTodos.completedLabel(todosToday) + " today",
             onClick = onOpenTodos,
+            width = flankWidth,
         )
         Box(Modifier.clickable(onClick = onOpenClock)) {
             if (analog) {
-                AnalogClock(hour = hour, minute = minute, second = second, modifier = Modifier.padding(top = 8.dp))
+                AnalogClock(
+                    hour = hour,
+                    minute = minute,
+                    second = second,
+                    faceSize = faceSize,
+                    modifier = Modifier.padding(top = 8.dp),
+                )
             } else {
                 Text(time, style = MaterialTheme.typography.headlineLarge, color = Paper)
             }
@@ -2980,6 +3008,7 @@ fun ClockFaceRow(
             description = productiveShare?.let { "$it percent productive" }.orEmpty(),
             onClick = onOpenUsage,
             visible = productiveShare != null,
+            width = flankWidth,
         )
     }
 }
@@ -2990,10 +3019,11 @@ fun ClockFlank(
     description: String,
     onClick: () -> Unit,
     visible: Boolean = true,
+    width: Dp = 56.dp,
 ) {
     Box(
         modifier = Modifier
-            .width(56.dp)
+            .width(width)
             .then(
                 if (visible) {
                     Modifier

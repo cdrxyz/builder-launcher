@@ -261,6 +261,8 @@ internal fun ClockHeader(
     episodeLoaded: Boolean = false,
     onOpenPodcasts: () -> Unit = {},
     onTogglePlayback: () -> Unit = {},
+    compactHeight: Boolean = false,
+    narrowWidth: Boolean = false,
 ) {
     val now = remember { mutableStateOf(System.currentTimeMillis()) }
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -324,6 +326,7 @@ internal fun ClockHeader(
                 }
             },
             onOpenHub = onOpenHub,
+            compact = compactHeight,
         )
         return
     }
@@ -382,10 +385,14 @@ internal fun ClockHeader(
                 )
             }
         }
+        val centerPad = if (narrowWidth) 44.dp else 56.dp
+        val faceSize = if (compactHeight) 52.dp else 72.dp
+        val flankWidth = if (narrowWidth) 40.dp else 56.dp
+        val timeGap = if (compactHeight) 6.dp else 16.dp
         Column(
             Modifier
                 .align(Alignment.TopCenter)
-                .padding(horizontal = 56.dp)
+                .padding(horizontal = centerPad)
                 .clipToBounds(),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
@@ -404,13 +411,15 @@ internal fun ClockHeader(
                     onOpenClock = onOpenClock,
                     onOpenTodos = onOpenTodos,
                     onOpenUsage = onOpenUsage,
+                    faceSize = faceSize,
+                    flankWidth = flankWidth,
                 )
                 Column(
                     Modifier.clickable { onOpenClock() },
                     horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
                     if (analogFace) {
-                        Spacer(Modifier.height(16.dp))
+                        Spacer(Modifier.height(timeGap))
                         Text(time, color = Paper, style = MaterialTheme.typography.bodyMedium)
                     }
                     Text(date, color = Dim, style = MaterialTheme.typography.bodyMedium)
@@ -635,6 +644,11 @@ internal fun CommandBar(
     onSlash: (SlashCommand) -> Unit,
     onHub: () -> Unit,
     onLeft: (() -> Unit)? = null,
+    onEscape: (() -> Unit)? = null,
+    hasResults: Boolean = false,
+    onResultUp: (() -> Unit)? = null,
+    onResultDown: (() -> Unit)? = null,
+    onResultSubmit: (() -> Boolean)? = null,
     showSubmit: Boolean = false,
     modifier: Modifier = Modifier,
     actionMenuOpen: Boolean? = null,
@@ -820,6 +834,8 @@ internal fun CommandBar(
                     onGo = {
                         if (slashMode && slashMatches.isNotEmpty()) {
                             pickSlash(slashSelected)
+                        } else if (onResultSubmit?.invoke() == true) {
+                            Unit
                         } else {
                             onSubmit()
                         }
@@ -830,96 +846,107 @@ internal fun CommandBar(
                     .then(if (wrapAllowed) Modifier.heightIn(max = 160.dp) else Modifier)
                     .focusRequester(focus)
                     .onPreviewKeyEvent { event ->
-                        if (event.nativeKeyEvent.action != KeyEvent.ACTION_DOWN) return@onPreviewKeyEvent false
-                        val code = event.nativeKeyEvent.keyCode
-                        val ch = event.nativeKeyEvent.unicodeChar.toChar()
-                        if (slashMode) {
-                            when (code) {
-                                KeyEvent.KEYCODE_DPAD_UP -> {
-                                    if (slashMatches.isNotEmpty()) {
-                                        slashSelected = (slashSelected - 1).mod(slashMatches.size)
-                                    }
-                                    true
+                        val native = event.nativeKeyEvent
+                        if (native.action != KeyEvent.ACTION_DOWN) return@onPreviewKeyEvent false
+                        val code = native.keyCode
+                        val ch = native.unicodeChar.toChar()
+                        if (CommandBarKeys.shouldIgnoreRepeat(code, native.repeatCount)) {
+                            return@onPreviewKeyEvent true
+                        }
+                        when (
+                            CommandBarKeys.resolve(
+                                keyCode = code,
+                                unicodeChar = ch,
+                                repeatCount = native.repeatCount,
+                                isShiftPressed = native.isShiftPressed,
+                                isCtrlPressed = native.isCtrlPressed,
+                                value = value,
+                                prompt = prompt,
+                                slashMode = slashMode,
+                                menuOpen = menuOpen,
+                                wrapAllowed = wrapAllowed,
+                                hasLeft = onLeft != null,
+                                hasResults = hasResults,
+                            )
+                        ) {
+                            CommandBarKeyAction.SLASH_UP -> {
+                                if (slashMatches.isNotEmpty()) {
+                                    slashSelected = (slashSelected - 1).mod(slashMatches.size)
                                 }
-                                KeyEvent.KEYCODE_DPAD_DOWN -> {
-                                    if (slashMatches.isNotEmpty()) {
-                                        slashSelected = (slashSelected + 1).mod(slashMatches.size)
-                                    }
-                                    true
-                                }
-                                KeyEvent.KEYCODE_ENTER, KeyEvent.KEYCODE_NUMPAD_ENTER -> {
-                                    if (slashMatches.isNotEmpty()) pickSlash(slashSelected) else onSubmit()
-                                    true
-                                }
-                                KeyEvent.KEYCODE_DEL, KeyEvent.KEYCODE_FORWARD_DEL -> {
-                                    if (value.isEmpty()) {
-                                        onClearMode()
-                                        true
-                                    } else {
-                                        false
-                                    }
-                                }
-                                else -> false
+                                true
                             }
-                        } else if (menuOpen) {
-                            when (code) {
-                                KeyEvent.KEYCODE_DPAD_UP -> {
-                                    selected = (selected - 1).mod(PrefixCommands.all.size)
-                                    true
+                            CommandBarKeyAction.SLASH_DOWN -> {
+                                if (slashMatches.isNotEmpty()) {
+                                    slashSelected = (slashSelected + 1).mod(slashMatches.size)
                                 }
-                                KeyEvent.KEYCODE_DPAD_DOWN -> {
-                                    selected = (selected + 1).mod(PrefixCommands.all.size)
+                                true
+                            }
+                            CommandBarKeyAction.SLASH_PICK -> {
+                                if (slashMatches.isNotEmpty()) pickSlash(slashSelected) else onSubmit()
+                                true
+                            }
+                            CommandBarKeyAction.SLASH_CLEAR -> {
+                                onClearMode()
+                                true
+                            }
+                            CommandBarKeyAction.MENU_UP -> {
+                                selected = (selected - 1).mod(PrefixCommands.all.size)
+                                true
+                            }
+                            CommandBarKeyAction.MENU_DOWN -> {
+                                selected = (selected + 1).mod(PrefixCommands.all.size)
+                                true
+                            }
+                            CommandBarKeyAction.MENU_PICK -> {
+                                pick(selected)
+                                true
+                            }
+                            CommandBarKeyAction.MENU_CLOSE -> {
+                                setMenuOpen(false)
+                                true
+                            }
+                            CommandBarKeyAction.RESULT_UP -> {
+                                onResultUp?.invoke()
+                                onResultUp != null
+                            }
+                            CommandBarKeyAction.RESULT_DOWN -> {
+                                onResultDown?.invoke()
+                                onResultDown != null
+                            }
+                            CommandBarKeyAction.SUBMIT -> {
+                                if (onResultSubmit?.invoke() != true) onSubmit()
+                                true
+                            }
+                            CommandBarKeyAction.OPEN_HUB -> {
+                                onHub()
+                                true
+                            }
+                            CommandBarKeyAction.OPEN_LEFT -> {
+                                onLeft?.invoke()
+                                onLeft != null
+                            }
+                            CommandBarKeyAction.OPEN_ACTION_MENU -> {
+                                setMenuOpen(true)
+                                selected = 0
+                                true
+                            }
+                            CommandBarKeyAction.CLEAR_MODE -> {
+                                onClearMode()
+                                true
+                            }
+                            CommandBarKeyAction.ESCAPE -> {
+                                if (onEscape != null) {
+                                    onEscape()
                                     true
-                                }
-                                KeyEvent.KEYCODE_ENTER, KeyEvent.KEYCODE_NUMPAD_ENTER -> {
-                                    pick(selected)
+                                } else if (value.isNotEmpty() || PrefixCommands.isModePrompt(prompt)) {
+                                    onClearMode()
+                                    if (value.isNotEmpty()) onValue("")
                                     true
-                                }
-                                KeyEvent.KEYCODE_ESCAPE, KeyEvent.KEYCODE_BACK -> {
-                                    setMenuOpen(false)
-                                    true
-                                }
-                                else -> {
-                                    setMenuOpen(false)
-                                    true
+                                } else {
+                                    false
                                 }
                             }
-                        } else {
-                            when (code) {
-                                KeyEvent.KEYCODE_ENTER, KeyEvent.KEYCODE_NUMPAD_ENTER -> {
-                                    onSubmit()
-                                    true
-                                }
-                                KeyEvent.KEYCODE_DPAD_RIGHT -> {
-                                    onHub()
-                                    true
-                                }
-                                KeyEvent.KEYCODE_DPAD_LEFT -> {
-                                    if (onLeft != null) {
-                                        onLeft()
-                                        true
-                                    } else {
-                                        false
-                                    }
-                                }
-                                KeyEvent.KEYCODE_DEL, KeyEvent.KEYCODE_FORWARD_DEL -> {
-                                    if (value.isEmpty() && PrefixCommands.isModePrompt(prompt)) {
-                                        onClearMode()
-                                        true
-                                    } else {
-                                        false
-                                    }
-                                }
-                                else -> {
-                                    if (value.isEmpty() && ch == '>') {
-                                        setMenuOpen(true)
-                                        selected = 0
-                                        true
-                                    } else {
-                                        false
-                                    }
-                                }
-                            }
+                            CommandBarKeyAction.NONE -> false
                         }
                     },
             )

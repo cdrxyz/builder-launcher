@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.MaterialTheme
@@ -26,6 +27,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
@@ -109,18 +111,29 @@ internal fun ColumnScope.StocksListScreen(
     var dragTo by remember { mutableStateOf<Int?>(null) }
     var dragY by remember { mutableFloatStateOf(0f) }
     var rowHeight by remember { mutableFloatStateOf(0f) }
+    var selectedHit by remember { mutableIntStateOf(-1) }
+    val listState = rememberLazyListState()
+    LaunchedEffect(searching, stockHits.size, input) {
+        selectedHit = -1
+    }
+    LaunchedEffect(selectedHit, searching) {
+        if (searching && selectedHit in stockHits.indices) {
+            listState.animateScrollToItem(selectedHit)
+        }
+    }
     val tokens = LocalTokens.current
     val gapDp = if (tokens.chrome == ThemeChrome.IOS || tokens.chrome == ThemeChrome.PLAIN) 0.dp else tokens.listGap
     val gap = with(LocalDensity.current) { gapDp.toPx() }
     val liveWatch = rememberUpdatedState(watch)
-    LazyColumn(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(gapDp)) {
+    LazyColumn(state = listState, modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(gapDp)) {
         if (searching) {
             if (stockHits.isEmpty()) {
                 item {
                     Text(if (stockBusy) "Searching tickers…" else "No ticker matches", color = Dim)
                 }
             }
-            items(stockHits, key = { "h" + it.symbol }) { hit ->
+            itemsIndexed(stockHits, key = { _, it -> "h" + it.symbol }) { hitIdx, hit ->
+                val isSelected = hitIdx == selectedHit
                 Row(
                     Modifier
                         .fillMaxWidth()
@@ -129,7 +142,10 @@ internal fun ColumnScope.StocksListScreen(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Column(Modifier.weight(1f)) {
-                        Text(hit.symbol, color = Paper)
+                        Text(
+                            if (isSelected) "▸ ${hit.symbol}" else hit.symbol,
+                            color = if (isSelected) Accent else Paper,
+                        )
                         Text(hit.name, color = Dim, style = MaterialTheme.typography.bodyMedium)
                     }
                     if (hit.exchange.isNotBlank()) {
@@ -244,6 +260,26 @@ internal fun ColumnScope.StocksListScreen(
         onSubmit = onSubmit,
         onSlash = onSlash,
         onHub = onHub,
+        hasResults = searching && stockHits.isNotEmpty(),
+        onResultUp = {
+            if (searching && stockHits.isNotEmpty()) {
+                selectedHit = if (selectedHit < 0) stockHits.lastIndex else (selectedHit - 1).mod(stockHits.size)
+            }
+        },
+        onResultDown = {
+            if (searching && stockHits.isNotEmpty()) {
+                selectedHit = if (selectedHit < 0) 0 else (selectedHit + 1).mod(stockHits.size)
+            }
+        },
+        onResultSubmit = {
+            val hit = if (searching) stockHits.getOrNull(selectedHit) else null
+            if (hit != null) {
+                onAddTicker(hit.symbol)
+                true
+            } else {
+                false
+            }
+        },
     )
 }
 

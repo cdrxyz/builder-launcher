@@ -7,9 +7,10 @@ description: Type at the bottom of home. Tap > for the prefix menu. Hardware key
 
 The prompt is always at the bottom. On a slab phone the software keyboard stays open under the bar. On hardware keys it stays out of the way.
 
-- Type, then **Enter** / Go.
-- **D-pad right** opens the [hub](../hub/). **D-pad left** opens [podcasts](../podcasts/).
-- Tap the prompt glyph (`>`) to open the prefix menu. The glyph is a large tap target so it does not steal taps into the field. On home, that menu and the `/` slash list hide todos and pinned apps so the list can use the space. Typing in default `>` mode to filter apps also hides todos so more matches fit. Both lists scroll when they do not fit. Math-shaped input (`2+2`, `12*`, `sqrt(9)`, `5000*.05`) stays calculator on home, including while you are still typing the number. A keyboard space after a period is removed in `>` mode so decimals stay as typed. ALL-CAPS tickers (`AAPL`) and symbols with an exchange or class (`OBE.TO`, `BRK.B`, `BTC-USD`) switch to `$` when no app matches. Otherwise, three more unmatched characters switch the bar to `-` task mode with the same text. An equation that already switched returns to the calculator.
+- Type, then **Enter** / Go. Use **Shift + Enter** for a newline in multi-line modes (`-` todos, `?` AI).
+- When the bar is empty, **D-pad right** opens the [hub](../hub/) and **D-pad left** opens [podcasts](../podcasts/). While typing, arrows and Cursor Assistant move the text cursor.
+- Use **D-pad up/down** + **Enter** to pick from filtered apps, contacts, stock hits, podcast hits, or `/` and `>` menus. Press **Tab** or **Ctrl + K** (or type `>`) when empty to open the prefix menu, and **Esc** to clear or go back.
+- Tap the prompt glyph (`>`) to open the prefix menu. The glyph is a large tap target so it does not steal taps into the field. On home, that menu and the `/` slash list hide todos and pinned apps so the list can use the space (and on compact square screens they also hide the clock header). Typing in default `>` mode to filter apps also hides todos so more matches fit. Both lists scroll when they do not fit. Math-shaped input (`2+2`, `12*`, `sqrt(9)`, `5000*.05`) stays calculator on home, including while you are still typing the number. A keyboard space after a period is removed in `>` mode so decimals stay as typed. ALL-CAPS tickers (`AAPL`) and symbols with an exchange or class (`OBE.TO`, `BRK.B`, `BTC-USD`) switch to `$` when no app matches. Otherwise, three more unmatched characters switch the bar to `-` task mode with the same text. An equation that already switched returns to the calculator.
 
 The **glyph holds the prefix**. The field stays empty so `$` mode is the prompt, not text in the box.
 
