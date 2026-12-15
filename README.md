@@ -13,6 +13,13 @@ The home screen is a command bar, not an icon grid. Works on ordinary slab phone
 AI stays optional and private: point `?` at your own Hermes instance (direct LAN/Tailscale connections from Android, iOS, and Omarchy), or sign in to xAI / OpenAI / Anthropic (API key still works as a fallback). Tokens never leave the device except as a Bearer token to the provider you chose.
 
 <p align="center">
+  <img src="docs/screenshots/titan-home.png" alt="Builder Launcher on Unihertz Titan 2 Elite: analog clock, weather, NVDA ticker, tasks, pinned apps, and command bar above physical QWERTY keys" width="240" />
+  <img src="docs/screenshots/titan-home-plain.png" alt="Builder Launcher Minimal OS (plain) theme on Unihertz Titan 2 Elite" width="240" />
+  <img src="docs/screenshots/titan-home-apps.png" alt="Type-to-search app filtering on Unihertz Titan 2 Elite with compact header hiding" width="240" />
+  <img src="docs/screenshots/titan-slash.png" alt="Slash command menu on Unihertz Titan 2 Elite" width="240" />
+</p>
+
+<p align="center">
   <img src="docs/screenshots/home.png" alt="Home: analog clock, next calendar event, weather on the left, headphones mark, command bar" width="240" />
   <img src="docs/screenshots/home-timer.png" alt="Home with a running timer in place of the clock" width="240" />
   <img src="docs/screenshots/home-ticker.png" alt="Home with weather on the left and watchlist ticker on the right" width="240" />
@@ -149,7 +156,7 @@ Settings → **… backup >**. Preferred: a builder.cdr.xyz account (email + pas
 
 ## Keyboard phones
 
-Keyboard mode: `auto` (default), `hardware`, or `software`. Auto treats a hardware QWERTY as present — Titan 2 Elite and most BlackBerry-style Androids. On a slab phone the software keyboard stays open under the command bar. On hardware-keyboard phones it stays out of the way.
+Built for hardware-keyboard phones such as the **Unihertz Titan 2 Elite** (1080×1200 square display), Titan 2/Pocket/Slim, Minimal Phone, Clicks keyboards, and sliders. Keyboard mode (`auto`, `hardware`, `software`) hides the software keyboard automatically when an exposed hardware QWERTY is present, tightens the home layout for square displays, hides the clock header while filtering apps or browsing `/` and `>` menus, and supports full keyboard navigation (`Tab` / `Ctrl+K` for prefixes, `↑`/`↓` + `Enter` for search matches and Hub, `Shift+Enter` for newlines, `Esc` to clear/back, and Cursor Assistant / Scroll Assistant without hijacking text editing). See [Keyboard](https://cdrxyz.github.io/builder-launcher/configure/keyboard/).
 
 ## Releases and CI
 

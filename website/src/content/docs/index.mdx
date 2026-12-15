@@ -18,11 +18,20 @@ hero:
 
 import { Card, CardGrid } from '@astrojs/starlight/components';
 
+import titanHome from '../../assets/screenshots/titan-home.png';
+import titanPlain from '../../assets/screenshots/titan-home-plain.png';
+import titanApps from '../../assets/screenshots/titan-home-apps.png';
 import home from '../../assets/screenshots/home.png';
 import hub from '../../assets/screenshots/hub.png';
 import settings from '../../assets/screenshots/settings.png';
 import stocks from '../../assets/screenshots/stocks.png';
 import detail from '../../assets/screenshots/stock-detail.png';
+
+<div class="shot-row">
+	<img src={titanHome.src} class="device-shot" alt="Builder Launcher on Unihertz Titan 2 Elite: clock, weather, ticker, tasks, pinned apps, and command bar above physical QWERTY keys" width="240" />
+	<img src={titanPlain.src} class="device-shot" alt="Builder Launcher Minimal OS (plain) theme on Unihertz Titan 2 Elite" width="240" />
+	<img src={titanApps.src} class="device-shot" alt="Type-to-search app filtering on Unihertz Titan 2 Elite" width="240" />
+</div>
 
 <div class="shot-row">
 	<img src={home.src} alt="Home: clock, weather, todos, command bar" width="240" />

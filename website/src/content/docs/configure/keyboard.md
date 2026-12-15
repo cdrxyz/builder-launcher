@@ -3,6 +3,15 @@ title: Keyboard
 description: Auto, hardware, or software. Shortcuts and layout for Unihertz Titan 2 Elite and other keyboard phones.
 ---
 
+<div class="shot-row">
+
+![Builder Launcher home on Unihertz Titan 2 Elite](../../../assets/screenshots/titan-home.png)
+![Minimal OS theme on Unihertz Titan 2 Elite](../../../assets/screenshots/titan-home-plain.png)
+![Type-to-search app filtering on Unihertz Titan 2 Elite](../../../assets/screenshots/titan-home-apps.png)
+![Slash command menu on Unihertz Titan 2 Elite](../../../assets/screenshots/titan-slash.png)
+
+</div>
+
 Keyboard mode in settings: `auto` (default), `hardware`, or `software`.
 
 | Mode | Behavior |
