@@ -227,6 +227,7 @@ internal fun HomeAppRow(
     icons: Boolean,
     drawable: Drawable? = null,
     bitmap: ImageBitmap? = null,
+    selected: Boolean = false,
     onClick: () -> Unit,
     onLongClick: () -> Unit,
 ) {
@@ -248,7 +249,10 @@ internal fun HomeAppRow(
                     .size(28.dp),
             )
         }
-        Text(app.label, color = Paper)
+        Text(
+            if (selected) "▸ ${app.label}" else app.label,
+            color = if (selected) Accent else Paper,
+        )
     }
 }
 

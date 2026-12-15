@@ -9,6 +9,7 @@ import android.Manifest
 import android.content.ActivityNotFoundException
 import android.net.Uri
 import android.provider.Settings
+import android.view.KeyEvent
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -27,6 +28,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
@@ -48,15 +50,19 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.autofill.AutofillNode
 import androidx.compose.ui.autofill.AutofillType
+import androidx.compose.ui.focus.FocusDirection
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalAutofill
 import androidx.compose.ui.platform.LocalAutofillTree
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -277,7 +283,7 @@ internal fun SettingsPage(
             }
             Text(
                 if (hardware) {
-                    "Hardware keyboard detected — command bar sits at the bottom, above the keys."
+                    "Hardware keyboard detected — command bar sits above the keys. On Unihertz Titan, turn off stock A–Z home shortcuts in system settings so typing goes straight to the bar."
                 } else {
                     "Slab mode — software keyboard stays open under the command bar."
                 },
@@ -535,7 +541,7 @@ internal fun SettingsPage(
                 Spacer(Modifier.height(6.dp))
                 Text(
                     if (hardware) {
-                        "Hardware keyboard detected — command bar sits at the bottom, above the keys."
+                        "Hardware keyboard detected — command bar sits above the keys. On Unihertz Titan, turn off stock A–Z home shortcuts in system settings so typing goes straight to the bar."
                     } else {
                         "Slab mode — software keyboard stays open under the command bar."
                     },
@@ -1974,6 +1980,7 @@ internal fun LabeledField(
     focusRequester: FocusRequester? = null,
     onChange: (String) -> Unit,
 ) {
+    val focusManager = LocalFocusManager.current
     Text(label, color = Dim, style = MaterialTheme.typography.labelSmall, modifier = Modifier.padding(top = 10.dp))
     BasicTextField(
         value = value,
@@ -1985,6 +1992,10 @@ internal fun LabeledField(
             capitalization = KeyboardCapitalization.None,
             autoCorrectEnabled = false,
             keyboardType = keyboardType,
+            imeAction = ImeAction.Next,
+        ),
+        keyboardActions = KeyboardActions(
+            onNext = { focusManager.moveFocus(FocusDirection.Down) },
         ),
         visualTransformation = if (password) PasswordVisualTransformation() else VisualTransformation.None,
         decorationBox = { inner ->
@@ -1994,6 +2005,16 @@ internal fun LabeledField(
         modifier = Modifier
             .fillMaxWidth()
             .then(if (focusRequester != null) Modifier.focusRequester(focusRequester) else Modifier)
+            .onPreviewKeyEvent { event ->
+                val native = event.nativeKeyEvent
+                if (native.action != KeyEvent.ACTION_DOWN) return@onPreviewKeyEvent false
+                if (native.keyCode == KeyEvent.KEYCODE_TAB) {
+                    focusManager.moveFocus(if (native.isShiftPressed) FocusDirection.Up else FocusDirection.Down)
+                    true
+                } else {
+                    false
+                }
+            }
             .accountAutofill(autofillTypes, onChange)
             .inputChrome()
             .padding(vertical = 6.dp),
@@ -2033,6 +2054,10 @@ internal fun WeatherLocationField(
     onQuery: (String) -> Unit,
     onPick: (WeatherPlace) -> Unit,
 ) {
+    var selected by remember { mutableIntStateOf(-1) }
+    LaunchedEffect(query, suggestions.size) {
+        selected = -1
+    }
     Text("Weather location", color = Dim, style = MaterialTheme.typography.labelSmall, modifier = Modifier.padding(top = 10.dp))
     BasicTextField(
         value = query,
@@ -2040,12 +2065,45 @@ internal fun WeatherLocationField(
         singleLine = true,
         cursorBrush = SolidColor(Accent),
         textStyle = MaterialTheme.typography.bodyMedium.copy(color = Paper),
+        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+        keyboardActions = KeyboardActions(
+            onDone = {
+                val pick = suggestions.getOrNull(selected.coerceAtLeast(0))
+                if (pick != null) onPick(pick)
+            },
+        ),
         decorationBox = { inner ->
             if (query.isEmpty()) Text("New York", color = Dim, style = MaterialTheme.typography.bodyMedium)
             inner()
         },
         modifier = Modifier
             .fillMaxWidth()
+            .onPreviewKeyEvent { event ->
+                val native = event.nativeKeyEvent
+                if (native.action != KeyEvent.ACTION_DOWN) return@onPreviewKeyEvent false
+                if (suggestions.isEmpty()) return@onPreviewKeyEvent false
+                when (native.keyCode) {
+                    KeyEvent.KEYCODE_DPAD_DOWN -> {
+                        selected = if (selected < 0) 0 else (selected + 1).mod(suggestions.size)
+                        true
+                    }
+                    KeyEvent.KEYCODE_DPAD_UP -> {
+                        selected = if (selected < 0) suggestions.lastIndex else (selected - 1).mod(suggestions.size)
+                        true
+                    }
+                    KeyEvent.KEYCODE_ENTER, KeyEvent.KEYCODE_NUMPAD_ENTER -> {
+                        if (native.repeatCount > 0) return@onPreviewKeyEvent true
+                        val pick = suggestions.getOrNull(selected.coerceAtLeast(0))
+                        if (pick != null) {
+                            onPick(pick)
+                            true
+                        } else {
+                            false
+                        }
+                    }
+                    else -> false
+                }
+            }
             .inputChrome()
             .padding(vertical = 6.dp),
     )
@@ -2060,10 +2118,11 @@ internal fun WeatherLocationField(
         style = MaterialTheme.typography.bodyMedium,
         modifier = Modifier.padding(top = 6.dp),
     )
-    suggestions.forEach { place ->
+    suggestions.forEachIndexed { idx, place ->
+        val isSelected = idx == selected
         Text(
-            place.label,
-            color = Paper,
+            if (isSelected) "▸ ${place.label}" else place.label,
+            color = if (isSelected) Accent else Paper,
             style = MaterialTheme.typography.bodyMedium,
             modifier = Modifier
                 .fillMaxWidth()

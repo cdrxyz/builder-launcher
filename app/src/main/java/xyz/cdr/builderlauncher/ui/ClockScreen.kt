@@ -1,10 +1,12 @@
 package xyz.cdr.builderlauncher.ui
 
 import android.content.Context
+import android.view.KeyEvent
 import android.widget.Toast
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.focusable
 import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
@@ -38,8 +40,11 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
@@ -447,6 +452,10 @@ fun ClockAlertScreen(
     onSnooze: () -> Unit = {},
 ) {
     val ctx = LocalContext.current
+    val alertFocus = remember { FocusRequester() }
+    LaunchedEffect(alert) {
+        runCatching { alertFocus.requestFocus() }
+    }
     DisposableEffect(alert, sound) {
         if (!sound.silent) ClockSoundPlayer.startAlert(ctx, sound)
         onDispose { }
@@ -458,6 +467,30 @@ fun ClockAlertScreen(
         modifier
             .fillMaxSize()
             .background(Ink)
+            .focusRequester(alertFocus)
+            .focusable()
+            .onPreviewKeyEvent { event ->
+                if (event.nativeKeyEvent.action != KeyEvent.ACTION_DOWN) return@onPreviewKeyEvent false
+                when (ClockAlertKeys.resolve(alert.kind, event.nativeKeyEvent.keyCode, event.nativeKeyEvent.repeatCount)) {
+                    ClockAlertKeyAction.STOP -> {
+                        onStop()
+                        true
+                    }
+                    ClockAlertKeyAction.RUN_AGAIN -> {
+                        onRunAgain()
+                        true
+                    }
+                    ClockAlertKeyAction.DISMISS -> {
+                        onDismiss()
+                        true
+                    }
+                    ClockAlertKeyAction.SNOOZE -> {
+                        onSnooze()
+                        true
+                    }
+                    ClockAlertKeyAction.NONE -> false
+                }
+            }
             .clickable(
                 indication = null,
                 interactionSource = remember { MutableInteractionSource() },

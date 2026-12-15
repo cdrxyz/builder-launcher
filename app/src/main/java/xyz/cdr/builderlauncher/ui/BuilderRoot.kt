@@ -5,6 +5,7 @@ package xyz.cdr.builderlauncher.ui
 import android.app.Activity
 import android.content.ClipData
 import android.content.ClipboardManager
+import android.view.KeyEvent
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
@@ -36,6 +37,8 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.input.key.onKeyEvent
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
@@ -341,10 +344,10 @@ fun BuilderRoot(
         }
     }
 
-    BackHandler {
+    fun handleBack() {
         if (page == Page.VideoPlayer && videoFullscreen) {
             videoFullscreen = false
-            return@BackHandler
+            return
         }
         when (
             BackPress.result(
@@ -410,10 +413,14 @@ fun BuilderRoot(
             }
         }
     }
-    val hardware = remember(settings.keyboardMode, ctx.resources.configuration.keyboard) {
+
+    BackHandler { handleBack() }
+    val config = LocalConfiguration.current
+    val hardware = remember(settings.keyboardMode, config.keyboard, config.hardKeyboardHidden) {
         KeyboardPresence.usesHardwareKeys(
             settings.keyboardMode,
-            ctx.resources.configuration.keyboard,
+            config.keyboard,
+            config.hardKeyboardHidden,
         )
     }
     val window = (ctx as? Activity)?.window
@@ -1150,6 +1157,7 @@ fun BuilderRoot(
             onSubmit = { runCommand() },
             onSlash = { pickSlash(it) },
             onHub = { openHub() },
+            onEscape = { handleBack() },
         )
     }
 
@@ -1300,6 +1308,7 @@ fun BuilderRoot(
                         },
                         toggleTodoAnimated = { toggleTodoAnimated(it) },
                         clearBar = { clearBar() },
+                        onEscape = { handleBack() },
                     )
                 HomePageContent(homeArgs())
                         }
@@ -1307,9 +1316,15 @@ fun BuilderRoot(
                             hub = hub,
                             replyKey = replyKey,
                             replyText = replyText,
+                            hardware = hardware,
+                            grabFocus = onStrip && index == pagerState.currentPage,
                             onBack = { page = Page.Home },
                             onStartReply = {
                                 replyKey = it
+                                replyText = ""
+                            },
+                            onCancelReply = {
+                                replyKey = null
                                 replyText = ""
                             },
                             onReplyText = { replyText = it },
@@ -1408,6 +1423,7 @@ fun BuilderRoot(
             )
             Page.NoteEditor -> NoteEditorScreen(
                 noteDraft = noteDraft,
+                hardware = hardware,
                 onDraftChange = { noteDraft = it },
                 onSaveAndClose = { saveAndCloseNote() },
                 onCopy = { copyText("note", noteDraft) },
@@ -1810,7 +1826,22 @@ fun BuilderRoot(
         return
     }
 
-    Box(Modifier.fillMaxSize()) {
+    Box(
+        Modifier
+            .fillMaxSize()
+            .onKeyEvent { event ->
+                val native = event.nativeKeyEvent
+                if (native.action != KeyEvent.ACTION_DOWN || native.repeatCount > 0) {
+                    return@onKeyEvent false
+                }
+                if (native.keyCode == KeyEvent.KEYCODE_ESCAPE) {
+                    handleBack()
+                    true
+                } else {
+                    false
+                }
+            },
+    ) {
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -1820,7 +1851,22 @@ fun BuilderRoot(
             .imePadding()
             .padding(horizontal = 20.dp, vertical = 12.dp),
     ) {
-        Box(Modifier.fillMaxSize()) {
+        Box(
+        Modifier
+            .fillMaxSize()
+            .onKeyEvent { event ->
+                val native = event.nativeKeyEvent
+                if (native.action != KeyEvent.ACTION_DOWN || native.repeatCount > 0) {
+                    return@onKeyEvent false
+                }
+                if (native.keyCode == KeyEvent.KEYCODE_ESCAPE) {
+                    handleBack()
+                    true
+                } else {
+                    false
+                }
+            },
+    ) {
             HorizontalPager(
                 state = pagerState,
                 modifier = Modifier.fillMaxSize().clipToBounds(),

@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.MaterialTheme
@@ -26,6 +27,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -238,14 +240,25 @@ internal fun ColumnScope.PodcastsIndexScreen(
         onOpenEpisode = { nowEpisode?.let { onOpenEpisode(it.id) } },
         onToggleEpisode = onTogglePodcast,
     )
-    LazyColumn(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+    var selectedHit by remember { mutableIntStateOf(-1) }
+    val listState = rememberLazyListState()
+    LaunchedEffect(searching, podcastHits.size, input) {
+        selectedHit = -1
+    }
+    LaunchedEffect(selectedHit, searching) {
+        if (searching && selectedHit in podcastHits.indices) {
+            listState.animateScrollToItem(selectedHit)
+        }
+    }
+    LazyColumn(state = listState, modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         if (searching) {
             if (podcastHits.isEmpty()) {
                 item {
                     Text(if (podcastBusy) "Searching shows…" else "No show matches", color = Dim)
                 }
             }
-            items(podcastHits, key = { "h" + it.feedUrl }) { hit ->
+            itemsIndexed(podcastHits, key = { _, it -> "h" + it.feedUrl }) { hitIdx, hit ->
+                val isSelected = hitIdx == selectedHit
                 Row(
                     Modifier
                         .fillMaxWidth()
@@ -255,7 +268,10 @@ internal fun ColumnScope.PodcastsIndexScreen(
                 ) {
                     PodcastSearchArt(hit.artworkUrl)
                     Column(Modifier.weight(1f)) {
-                        Text(hit.title, color = Paper)
+                        Text(
+                            if (isSelected) "▸ ${hit.title}" else hit.title,
+                            color = if (isSelected) Accent else Paper,
+                        )
                         Text(
                             hit.author.ifBlank { hit.feedUrl },
                             color = Dim,
@@ -426,6 +442,26 @@ internal fun ColumnScope.PodcastsIndexScreen(
         onSubmit = onSubmit,
         onSlash = onSlash,
         onHub = onHub,
+        hasResults = searching && podcastHits.isNotEmpty(),
+        onResultUp = {
+            if (searching && podcastHits.isNotEmpty()) {
+                selectedHit = if (selectedHit < 0) podcastHits.lastIndex else (selectedHit - 1).mod(podcastHits.size)
+            }
+        },
+        onResultDown = {
+            if (searching && podcastHits.isNotEmpty()) {
+                selectedHit = if (selectedHit < 0) 0 else (selectedHit + 1).mod(podcastHits.size)
+            }
+        },
+        onResultSubmit = {
+            val hit = if (searching) podcastHits.getOrNull(selectedHit) else null
+            if (hit != null) {
+                onSubscribeHit(hit)
+                true
+            } else {
+                false
+            }
+        },
     )
 }
 

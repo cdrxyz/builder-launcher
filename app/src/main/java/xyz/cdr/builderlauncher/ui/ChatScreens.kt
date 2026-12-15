@@ -8,6 +8,7 @@ package xyz.cdr.builderlauncher.ui
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import android.view.KeyEvent
 import android.widget.Toast
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -30,6 +31,8 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -41,10 +44,12 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -518,12 +523,21 @@ internal fun HermesActivityBlock(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     modifier = Modifier.fillMaxWidth(),
                 ) {
+                    val sendReply = {
+                        val text = replyText.trim()
+                        if (!busyAction && text.isNotBlank()) {
+                            replyText = ""
+                            onRespondClarify(text)
+                        }
+                    }
                     BasicTextField(
                         value = replyText,
                         onValueChange = { replyText = it },
                         singleLine = true,
                         cursorBrush = SolidColor(Accent),
                         textStyle = MaterialTheme.typography.bodyMedium.copy(color = Paper),
+                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
+                        keyboardActions = KeyboardActions(onSend = { sendReply() }),
                         decorationBox = { inner ->
                             if (replyText.isEmpty()) {
                                 Text("Reply to Hermes…", color = Dim, style = MaterialTheme.typography.bodyMedium)
@@ -532,7 +546,20 @@ internal fun HermesActivityBlock(
                         },
                         modifier = Modifier
                             .weight(1f)
-                            .padding(vertical = 4.dp),
+                            .padding(vertical = 4.dp)
+                            .onPreviewKeyEvent { event ->
+                                if (event.nativeKeyEvent.action != KeyEvent.ACTION_DOWN) return@onPreviewKeyEvent false
+                                val code = event.nativeKeyEvent.keyCode
+                                if (CommandBarKeys.shouldIgnoreRepeat(code, event.nativeKeyEvent.repeatCount)) {
+                                    return@onPreviewKeyEvent true
+                                }
+                                if (CommandBarKeys.isEnter(code)) {
+                                    sendReply()
+                                    true
+                                } else {
+                                    false
+                                }
+                            },
                     )
                     Text(
                         "reply",
@@ -540,9 +567,7 @@ internal fun HermesActivityBlock(
                         style = MaterialTheme.typography.bodyMedium,
                         modifier = Modifier
                             .clickable(enabled = !busyAction && replyText.isNotBlank()) {
-                                val text = replyText.trim()
-                                replyText = ""
-                                onRespondClarify(text)
+                                sendReply()
                             }
                             .padding(vertical = 4.dp),
                     )

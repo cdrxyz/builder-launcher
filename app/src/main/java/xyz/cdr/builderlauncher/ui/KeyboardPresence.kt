@@ -5,11 +5,17 @@ import android.view.WindowManager
 import xyz.cdr.builderlauncher.data.KeyboardMode
 
 object KeyboardPresence {
-    fun usesHardwareKeys(mode: KeyboardMode, configurationKeyboard: Int): Boolean =
+    fun usesHardwareKeys(
+        mode: KeyboardMode,
+        configurationKeyboard: Int,
+        hardKeyboardHidden: Int = Configuration.HARDKEYBOARDHIDDEN_UNDEFINED,
+    ): Boolean =
         when (mode) {
             KeyboardMode.HARDWARE -> true
             KeyboardMode.SOFTWARE -> false
-            KeyboardMode.AUTO -> configurationKeyboard == Configuration.KEYBOARD_QWERTY
+            KeyboardMode.AUTO ->
+                configurationKeyboard == Configuration.KEYBOARD_QWERTY &&
+                    hardKeyboardHidden != Configuration.HARDKEYBOARDHIDDEN_YES
         }
 
     fun softInputMode(hardware: Boolean): Int {

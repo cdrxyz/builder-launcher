@@ -14,22 +14,48 @@ class KeyboardPresenceTest {
         assertTrue(
             KeyboardPresence.usesHardwareKeys(KeyboardMode.AUTO, Configuration.KEYBOARD_QWERTY),
         )
+        assertTrue(
+            KeyboardPresence.usesHardwareKeys(
+                KeyboardMode.AUTO,
+                Configuration.KEYBOARD_QWERTY,
+                Configuration.HARDKEYBOARDHIDDEN_NO,
+            ),
+        )
         assertFalse(
             KeyboardPresence.usesHardwareKeys(KeyboardMode.AUTO, Configuration.KEYBOARD_NOKEYS),
         )
     }
 
     @Test
+    fun autoFallsBackToSoftwareWhenHardKeyboardHidden() {
+        assertFalse(
+            KeyboardPresence.usesHardwareKeys(
+                KeyboardMode.AUTO,
+                Configuration.KEYBOARD_QWERTY,
+                Configuration.HARDKEYBOARDHIDDEN_YES,
+            ),
+        )
+    }
+
+    @Test
     fun softwareAlwaysUsesIme() {
         assertFalse(
-            KeyboardPresence.usesHardwareKeys(KeyboardMode.SOFTWARE, Configuration.KEYBOARD_QWERTY),
+            KeyboardPresence.usesHardwareKeys(
+                KeyboardMode.SOFTWARE,
+                Configuration.KEYBOARD_QWERTY,
+                Configuration.HARDKEYBOARDHIDDEN_NO,
+            ),
         )
     }
 
     @Test
     fun hardwareAlwaysHidesIme() {
         assertTrue(
-            KeyboardPresence.usesHardwareKeys(KeyboardMode.HARDWARE, Configuration.KEYBOARD_NOKEYS),
+            KeyboardPresence.usesHardwareKeys(
+                KeyboardMode.HARDWARE,
+                Configuration.KEYBOARD_NOKEYS,
+                Configuration.HARDKEYBOARDHIDDEN_YES,
+            ),
         )
     }
 

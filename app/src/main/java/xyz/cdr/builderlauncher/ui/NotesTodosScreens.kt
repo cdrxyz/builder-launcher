@@ -1,5 +1,6 @@
 package xyz.cdr.builderlauncher.ui
 
+import android.view.KeyEvent
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -32,9 +33,11 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.ImeAction
@@ -317,12 +320,17 @@ internal fun ColumnScope.NotesListScreen(
 @Composable
 internal fun ColumnScope.NoteEditorScreen(
     noteDraft: String,
+    hardware: Boolean = false,
     onDraftChange: (String) -> Unit,
     onSaveAndClose: () -> Unit,
     onCopy: () -> Unit,
 ) {
     val focus = remember { FocusRequester() }
-    LaunchedEffect(Unit) { focus.requestFocus() }
+    val keyboard = LocalSoftwareKeyboardController.current
+    LaunchedEffect(hardware) {
+        focus.requestFocus()
+        if (hardware) keyboard?.hide() else keyboard?.show()
+    }
     Row(
         Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.SpaceBetween,
@@ -360,7 +368,23 @@ internal fun ColumnScope.NoteEditorScreen(
         modifier = Modifier
             .weight(1f)
             .fillMaxWidth()
-            .focusRequester(focus),
+            .focusRequester(focus)
+            .onPreviewKeyEvent { event ->
+                if (event.nativeKeyEvent.action != KeyEvent.ACTION_DOWN) return@onPreviewKeyEvent false
+                val native = event.nativeKeyEvent
+                if (native.repeatCount > 0) return@onPreviewKeyEvent false
+                when {
+                    native.keyCode == KeyEvent.KEYCODE_ESCAPE -> {
+                        onSaveAndClose()
+                        true
+                    }
+                    native.isCtrlPressed && native.keyCode == KeyEvent.KEYCODE_S -> {
+                        onSaveAndClose()
+                        true
+                    }
+                    else -> false
+                }
+            },
     )
 }
 
