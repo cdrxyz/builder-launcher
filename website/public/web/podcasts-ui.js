@@ -308,6 +308,7 @@ export function buildShowScreen({
 	onOpenEpisode,
 }) {
 	const wrap = document.createElement('div');
+	wrap.className = 'show-screen';
 	const bag = podcastsOf(doc);
 	const show = bag.shows.find((item) => feedKey(item.feedUrl) === feedKey(showId));
 	if (!show) {

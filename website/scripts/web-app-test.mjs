@@ -1039,7 +1039,7 @@ test('command dock keeps extra bottom space on iPhone standalone PWA', async () 
 		css,
 		/@media \(display-mode: standalone\) \{\s*\.command-dock \{\s*padding-bottom:\s*max\(3\.5rem, calc\(2\.25rem \+ env\(safe-area-inset-bottom, 0px\)\)\)/s,
 	);
-	assert.match(sw, /builder-launcher-web-v86/);
+	assert.match(sw, /builder-launcher-web-v87/);
 	assert.doesNotMatch(sw, /\/api\/articles\/live/);
 	assert.doesNotMatch(sw, /liveStreams/);
 });
@@ -1075,6 +1075,8 @@ test('list rows stack title over subtitle so long show names cannot crush the ti
 	assert.doesNotMatch(domUi, /join\(' · '\)/);
 	assert.match(css, /\.row \.copy \{[^}]*min-width:\s*0/s);
 	assert.match(css, /\.row \.copy \.body \{[^}]*-webkit-line-clamp:\s*3/s);
+	assert.match(css, /\.show-screen \.row \.copy \.body \{[^}]*-webkit-line-clamp:\s*unset/s);
+	assert.match(podsUi, /export function buildShowScreen\([\s\S]*?wrap\.className = 'show-screen';/);
 	assert.match(css, /\.row \.body \{[^}]*word-break:\s*normal/s);
 	assert.doesNotMatch(css, /word-break:\s*break-word/);
 });
