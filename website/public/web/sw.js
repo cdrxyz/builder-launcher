@@ -1,4 +1,4 @@
-const CACHE = 'builder-launcher-web-v77';
+const CACHE = 'builder-launcher-web-v80';
 const SHELL = [
 	'./',
 	'./index.html',
@@ -16,6 +16,7 @@ const SHELL = [
 	'./video-controller.js',
 	'./s3.js',
 	'./crypto.js',
+	'./vault-crypto.js',
 	'./items.js',
 	'./shares.js',
 	'./markdown.js',

@@ -1,6 +1,24 @@
 import BuilderCore
 import SwiftUI
 import UIKit
+import UniformTypeIdentifiers
+
+private struct BackupJsonDocument: FileDocument {
+    static var readableContentTypes: [UTType] { [.json] }
+    var data: Data
+
+    init(data: Data = Data()) {
+        self.data = data
+    }
+
+    init(configuration: ReadConfiguration) throws {
+        data = configuration.file.regularFileContents ?? Data()
+    }
+
+    func fileWrapper(configuration: WriteConfiguration) throws -> FileWrapper {
+        FileWrapper(regularFileWithContents: data)
+    }
+}
 
 struct SettingsView: View {
     @ObservedObject var store: AppStore
@@ -14,6 +32,15 @@ struct SettingsView: View {
     @State private var isSignUpMode = false
     @State private var authBusy = false
     @State private var authError = ""
+    @State private var unlockPassword = ""
+    @State private var pendingUpgrade: AppStore.PendingE2eeUpgrade? = nil
+    @State private var upgradeBackupSaved = false
+    @State private var upgradeRecoveryCopied = false
+    @State private var upgradeBackupDoc = BackupJsonDocument()
+    @State private var showingUpgradeBackupExporter = false
+    @State private var showRecoveryForm = false
+    @State private var recoveryKeyInput = ""
+    @State private var recoveryNewPassword = ""
 
     // AI / Hermes
     @State private var provider = "HERMES"
@@ -52,6 +79,20 @@ struct SettingsView: View {
             .padding(.bottom, 32)
         }
         .onAppear(perform: loadFields)
+        .fileExporter(
+            isPresented: $showingUpgradeBackupExporter,
+            document: upgradeBackupDoc,
+            contentType: .json,
+            defaultFilename: "builder-launcher-backup.json"
+        ) { result in
+            switch result {
+            case .success:
+                upgradeBackupSaved = true
+                store.showBanner("Backup JSON saved")
+            case .failure(let error):
+                authError = error.localizedDescription
+            }
+        }
     }
 
     // MARK: - Account & Sync
@@ -63,7 +104,7 @@ struct SettingsView: View {
             if let session = store.session, session.isSignedIn {
                 HStack {
                     VStack(alignment: .leading, spacing: 3) {
-                        Text(session.email)
+                        Text("\(session.email)\(session.authVersion >= 2 ? (session.isVaultUnlocked ? " · E2EE" : " · locked") : "")")
                             .font(theme.font(15, weight: .semibold))
                             .foregroundStyle(theme.fg)
                         Text(session.apiBase)
@@ -115,6 +156,203 @@ struct SettingsView: View {
                 .tint(theme.accent)
                 .font(theme.font(14))
                 .foregroundStyle(theme.fg)
+
+                if store.showRecoveryReminder && store.recoveryKeyBanner.isEmpty && !session.hasRecoveryKey {
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text("Your private vault is now end-to-end encrypted. Save a recovery key — forgotten passwords cannot be reset without it.")
+                            .font(theme.font(12, weight: .medium))
+                            .foregroundStyle(theme.accent)
+                        HStack(spacing: 12) {
+                            Button("Generate Recovery Key") {
+                                authBusy = true
+                                authError = ""
+                                Task {
+                                    do {
+                                        try await store.generateRecoveryKey()
+                                    } catch {
+                                        authError = error.localizedDescription
+                                    }
+                                    authBusy = false
+                                }
+                            }
+                            .font(theme.font(12, weight: .semibold))
+                            .foregroundStyle(theme.accent)
+                            .disabled(authBusy)
+                            Button("Later") {
+                                store.showRecoveryReminder = false
+                            }
+                            .font(theme.font(12))
+                            .foregroundStyle(theme.muted)
+                        }
+                    }
+                    .padding(10)
+                    .background(theme.surfaceAlt, in: RoundedRectangle(cornerRadius: 8))
+                }
+
+                if !store.recoveryKeyBanner.isEmpty {
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text("Save this recovery key now (shown once):")
+                            .font(theme.font(12, weight: .semibold))
+                            .foregroundStyle(theme.accent)
+                        Text(store.recoveryKeyBanner)
+                            .font(theme.mono(12))
+                            .foregroundStyle(theme.fg)
+                            .textSelection(.enabled)
+                        HStack(spacing: 12) {
+                            Button("Copy Key") {
+                                UIPasteboard.general.string = store.recoveryKeyBanner
+                                store.showBanner("Recovery key copied")
+                            }
+                            .font(theme.font(12, weight: .semibold))
+                            .foregroundStyle(theme.accent)
+                            Button("Done") {
+                                store.recoveryKeyBanner = ""
+                            }
+                            .font(theme.font(12))
+                            .foregroundStyle(theme.muted)
+                        }
+                    }
+                    .padding(10)
+                    .background(theme.surfaceAlt, in: RoundedRectangle(cornerRadius: 8))
+                }
+
+                if session.authVersion >= 2 && session.isVaultUnlocked {
+                    Button(session.hasRecoveryKey ? "Rotate Recovery Key" : "Generate Recovery Key") {
+                        authBusy = true
+                        authError = ""
+                        Task {
+                            do {
+                                try await store.generateRecoveryKey()
+                            } catch {
+                                authError = error.localizedDescription
+                            }
+                            authBusy = false
+                        }
+                    }
+                    .font(theme.font(13, weight: .medium))
+                    .foregroundStyle(theme.accent)
+                    .disabled(authBusy)
+                } else if session.authVersion >= 2 {
+                    Text("Private vault is end-to-end encrypted. Enter your password to unlock.")
+                        .font(theme.font(12))
+                        .foregroundStyle(theme.muted)
+                    secureField("Password", text: $unlockPassword)
+                    Button("Unlock Vault") {
+                        authBusy = true
+                        authError = ""
+                        Task {
+                            do {
+                                try await store.unlockOrUpgradeVault(password: unlockPassword)
+                                unlockPassword = ""
+                            } catch {
+                                authError = error.localizedDescription
+                            }
+                            authBusy = false
+                        }
+                    }
+                    .font(theme.font(13, weight: .semibold))
+                    .foregroundStyle(theme.accent)
+                    .disabled(authBusy)
+                } else {
+                    Text("Update your other devices first, then enable end-to-end private vault encryption.")
+                        .font(theme.font(12))
+                        .foregroundStyle(theme.muted)
+
+                    if let upg = pendingUpgrade {
+                        VStack(alignment: .leading, spacing: 8) {
+                            Text("Complete both steps below before enabling end-to-end vault encryption:")
+                                .font(theme.font(12, weight: .semibold))
+                                .foregroundStyle(theme.accent)
+
+                            Text("\(upgradeBackupSaved ? "[x]" : "[ ]") 1. Save a backup JSON copy of your vault")
+                                .font(theme.font(12))
+                                .foregroundStyle(theme.fg)
+                            Button(upgradeBackupSaved ? "Save Backup JSON Again" : "Save Backup JSON") {
+                                authError = ""
+                                do {
+                                    upgradeBackupDoc = BackupJsonDocument(data: try store.exportBackupJsonData())
+                                    showingUpgradeBackupExporter = true
+                                } catch {
+                                    authError = error.localizedDescription
+                                }
+                            }
+                            .font(theme.font(13, weight: .semibold))
+                            .foregroundStyle(theme.accent)
+                            .disabled(authBusy)
+
+                            Text("\(upgradeRecoveryCopied ? "[x]" : "[ ]") 2. Copy and save your recovery key (passwords cannot be reset without it)")
+                                .font(theme.font(12))
+                                .foregroundStyle(theme.fg)
+                            Text(upg.recoveryKey)
+                                .font(theme.mono(12))
+                                .foregroundStyle(theme.fg)
+                                .textSelection(.enabled)
+                            Button(upgradeRecoveryCopied ? "Copy Recovery Key Again" : "Copy Recovery Key") {
+                                UIPasteboard.general.string = upg.recoveryKey
+                                upgradeRecoveryCopied = true
+                                store.showBanner("Recovery key copied")
+                            }
+                            .font(theme.font(13, weight: .semibold))
+                            .foregroundStyle(theme.accent)
+                            .disabled(authBusy)
+
+                            secureField("Password", text: $unlockPassword)
+
+                            HStack(spacing: 14) {
+                                Button("Confirm & Enable E2EE") {
+                                    authBusy = true
+                                    authError = ""
+                                    Task {
+                                        do {
+                                            try await store.completeE2eeUpgrade(password: unlockPassword, pending: upg)
+                                            pendingUpgrade = nil
+                                            upgradeBackupSaved = false
+                                            upgradeRecoveryCopied = false
+                                            unlockPassword = ""
+                                        } catch {
+                                            authError = error.localizedDescription
+                                        }
+                                        authBusy = false
+                                    }
+                                }
+                                .font(theme.font(13, weight: .semibold))
+                                .foregroundStyle(upgradeBackupSaved && upgradeRecoveryCopied ? theme.accent : theme.muted)
+                                .disabled(authBusy || !upgradeBackupSaved || !upgradeRecoveryCopied)
+
+                                Button("Cancel") {
+                                    pendingUpgrade = nil
+                                    upgradeBackupSaved = false
+                                    upgradeRecoveryCopied = false
+                                    unlockPassword = ""
+                                }
+                                .font(theme.font(13))
+                                .foregroundStyle(theme.muted)
+                                .disabled(authBusy)
+                            }
+                        }
+                        .padding(10)
+                        .background(theme.surfaceAlt, in: RoundedRectangle(cornerRadius: 8))
+                    } else {
+                        Button("Enable E2EE") {
+                            authError = ""
+                            do {
+                                pendingUpgrade = try store.prepareE2eeUpgrade()
+                                upgradeBackupSaved = false
+                                upgradeRecoveryCopied = false
+                            } catch {
+                                authError = error.localizedDescription
+                            }
+                        }
+                        .font(theme.font(13, weight: .semibold))
+                        .foregroundStyle(theme.accent)
+                        .disabled(authBusy)
+                    }
+                }
+                if !authError.isEmpty {
+                    Text(authError)
+                        .font(theme.font(12))
+                        .foregroundStyle(theme.danger)
+                }
             } else {
                 Picker("Auth", selection: $isSignUpMode) {
                     Text("Sign In").tag(false)
@@ -151,6 +389,40 @@ struct SettingsView: View {
                     .background(theme.accent, in: RoundedRectangle(cornerRadius: 10))
                 }
                 .disabled(authBusy)
+
+                Button(showRecoveryForm ? "Hide Recovery" : "Recover with Recovery Key") {
+                    showRecoveryForm.toggle()
+                }
+                .font(theme.font(12))
+                .foregroundStyle(theme.muted)
+
+                if showRecoveryForm {
+                    field("Recovery key", text: $recoveryKeyInput)
+                    secureField("New password", text: $recoveryNewPassword)
+                    Button("Recover Account") {
+                        authBusy = true
+                        authError = ""
+                        Task {
+                            do {
+                                try await store.recoverAccountWithKey(
+                                    email: email,
+                                    recoveryKey: recoveryKeyInput,
+                                    newPassword: recoveryNewPassword,
+                                    base: serverBase
+                                )
+                                recoveryKeyInput = ""
+                                recoveryNewPassword = ""
+                                showRecoveryForm = false
+                            } catch {
+                                authError = error.localizedDescription
+                            }
+                            authBusy = false
+                        }
+                    }
+                    .font(theme.font(13, weight: .semibold))
+                    .foregroundStyle(theme.accent)
+                    .disabled(authBusy)
+                }
             }
         }
         .builderCard()

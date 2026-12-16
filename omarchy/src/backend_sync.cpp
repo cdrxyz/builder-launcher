@@ -180,12 +180,17 @@ void Backend::apiBytes(const QString &method, const QString &path, const QJsonOb
                    });
 }
 
-void Backend::afterAuth(const QJsonObject &body) {
+void Backend::afterAuth(const QJsonObject &body, const QString &vaultKeyB64, bool remindRecovery) {
     ++m_authGen;
     m_sendIsPush = false;
     m_email = body.value(QStringLiteral("email")).toString();
     m_token = body.value(QStringLiteral("token")).toString();
     m_refresh = body.value(QStringLiteral("refreshToken")).toString();
+    m_authVersion = body.value(QStringLiteral("authVersion")).toInt(1);
+    m_hasRecoveryKey = body.value(QStringLiteral("hasRecoveryKey")).toBool(false);
+    m_vaultKey = m_authVersion >= 2 ? vaultKeyB64 : QString();
+    m_recoveryKeyBanner.clear();
+    m_recoveryReminder = remindRecovery && m_authVersion >= 2 && !m_hasRecoveryKey;
     saveSession();
     emit changed();
     armBackgroundSync();
@@ -193,19 +198,84 @@ void Backend::afterAuth(const QJsonObject &body) {
 }
 
 void Backend::signIn(const QString &email, const QString &password) {
-    QJsonObject body{{QStringLiteral("email"), email.trimmed()}, {QStringLiteral("password"), password}};
+    const QString cleanEmail = email.trimmed();
+    if (password.isEmpty()) {
+        setStatus(tr("Enter a password (8–128 characters)."));
+        return;
+    }
     setStatus(tr("Signing in…"));
-    // Keep the current session until the new one arrives. A failed login must
-    // not sign the desk out, and the login call itself must not send the old token.
-    m_http.request(QStringLiteral("POST"), QUrl(m_api + QStringLiteral("/api/auth/login")),
-                   QJsonDocument(body).toJson(QJsonDocument::Compact), {},
-                   [this](int status, const QByteArray &bytes, const QString &transport) {
-                       if (status < 200 || status >= 300) {
-                           setStatus(failure(bytes, status, transport));
-                           return;
-                       }
-                       afterAuth(objectOf(bytes));
-                   });
+    QJsonObject paramsBody{{QStringLiteral("email"), cleanEmail}};
+    m_http.request(
+        QStringLiteral("POST"), QUrl(m_api + QStringLiteral("/api/auth/params")),
+        QJsonDocument(paramsBody).toJson(QJsonDocument::Compact), {},
+        [this, cleanEmail, password](int status, const QByteArray &bytes, const QString &transport) {
+            if (status < 200 || status >= 300) {
+                // Fallback to direct legacy login if an older server does not expose /api/auth/params.
+                if (status == 404) {
+                    QJsonObject body{{QStringLiteral("email"), cleanEmail}, {QStringLiteral("password"), password}};
+                    m_http.request(
+                        QStringLiteral("POST"), QUrl(m_api + QStringLiteral("/api/auth/login")),
+                        QJsonDocument(body).toJson(QJsonDocument::Compact), {},
+                        [this](int s2, const QByteArray &b2, const QString &t2) {
+                            if (s2 < 200 || s2 >= 300) {
+                                setStatus(failure(b2, s2, t2));
+                                return;
+                            }
+                            afterAuth(objectOf(b2));
+                        });
+                    return;
+                }
+                setStatus(failure(bytes, status, transport));
+                return;
+            }
+            const auto params = objectOf(bytes);
+            const int authVer = params.value(QStringLiteral("authVersion")).toInt(1);
+            if (authVer >= 2) {
+                QString err;
+                const auto derived = derivePasswordKeys(
+                    password, params.value(QStringLiteral("kdfSalt")).toString(),
+                    params.value(QStringLiteral("kdfIterations")).toInt(kVaultKdfIterations), &err);
+                if (!derived.ok) {
+                    setStatus(err);
+                    return;
+                }
+                QJsonObject loginBody{{QStringLiteral("email"), cleanEmail},
+                                      {QStringLiteral("authKey"), derived.authKeyHex}};
+                const QByteArray kek = derived.kek;
+                m_http.request(
+                    QStringLiteral("POST"), QUrl(m_api + QStringLiteral("/api/auth/login")),
+                    QJsonDocument(loginBody).toJson(QJsonDocument::Compact), {},
+                    [this, kek](int s2, const QByteArray &b2, const QString &t2) {
+                        if (s2 < 200 || s2 >= 300) {
+                            setStatus(failure(b2, s2, t2));
+                            return;
+                        }
+                        const auto session = objectOf(b2);
+                        QString unwrapErr;
+                        const QByteArray vk = unwrapVaultKey(
+                            session.value(QStringLiteral("wrappedVaultKey")).toString(), kek, &unwrapErr);
+                        if (vk.size() != kVaultKeyLen) {
+                            setStatus(unwrapErr.isEmpty() ? tr("Wrong password or recovery key.") : unwrapErr);
+                            return;
+                        }
+                        afterAuth(session, QString::fromLatin1(vk.toBase64()));
+                    });
+                return;
+            }
+            // Staged rollout: keep existing v1 accounts on v1 during login so un-updated
+            // native clients aren't locked out. Users opt in via "Enable E2EE" once ready.
+            QJsonObject loginBody{{QStringLiteral("email"), cleanEmail}, {QStringLiteral("password"), password}};
+            m_http.request(
+                QStringLiteral("POST"), QUrl(m_api + QStringLiteral("/api/auth/login")),
+                QJsonDocument(loginBody).toJson(QJsonDocument::Compact), {},
+                [this](int s2, const QByteArray &b2, const QString &t2) {
+                    if (s2 < 200 || s2 >= 300) {
+                        setStatus(failure(b2, s2, t2));
+                        return;
+                    }
+                    afterAuth(objectOf(b2));
+                });
+        });
 }
 
 void Backend::signUp(const QString &email, const QString &password, const QString &code) {
@@ -213,19 +283,323 @@ void Backend::signUp(const QString &email, const QString &password, const QStrin
         joinWaitlist(email);
         return;
     }
-    QJsonObject body{{QStringLiteral("email"), email.trimmed()},
-                     {QStringLiteral("password"), password},
-                     {QStringLiteral("code"), code.trimmed()}};
+    if (password.isEmpty()) {
+        setStatus(tr("Enter a password (8–128 characters)."));
+        return;
+    }
+    QString err;
+    const QString kdfSalt = randomVaultSaltHex(&err);
+    const QByteArray vk = randomVaultKey(&err);
+    const auto derived = derivePasswordKeys(password, kdfSalt, kVaultKdfIterations, &err);
+    const QString wrapped = derived.ok ? wrapVaultKey(vk, derived.kek, {}, &err) : QString();
+    if (!derived.ok || wrapped.isEmpty()) {
+        setStatus(err);
+        return;
+    }
+    QJsonObject body{
+        {QStringLiteral("email"), email.trimmed()},
+        {QStringLiteral("code"), code.trimmed()},
+        {QStringLiteral("authVersion"), 2},
+        {QStringLiteral("authKey"), derived.authKeyHex},
+        {QStringLiteral("kdfSalt"), kdfSalt},
+        {QStringLiteral("kdfIterations"), kVaultKdfIterations},
+        {QStringLiteral("wrappedVaultKey"), wrapped},
+    };
+    const QString vkB64 = QString::fromLatin1(vk.toBase64());
     setStatus(tr("Creating the account…"));
     m_http.request(QStringLiteral("POST"), QUrl(m_api + QStringLiteral("/api/auth/signup")),
                    QJsonDocument(body).toJson(QJsonDocument::Compact), {},
-                   [this](int status, const QByteArray &bytes, const QString &transport) {
+                   [this, vkB64](int status, const QByteArray &bytes, const QString &transport) {
                        if (status < 200 || status >= 300) {
                            setStatus(failure(bytes, status, transport));
                            return;
                        }
-                       afterAuth(objectOf(bytes));
+                       afterAuth(objectOf(bytes), vkB64, true);
                    });
+}
+
+void Backend::beginE2eeUpgrade() {
+    if (!signedIn() || m_authVersion >= 2)
+        return;
+    QString err;
+    const QByteArray vk = randomVaultKey(&err);
+    const auto bundle = vk.size() == kVaultKeyLen ? generateRecoveryBundle(vk, {}, {}, &err) : RecoveryBundle{};
+    if (!bundle.ok) {
+        setStatus(err.isEmpty() ? tr("Encryption failed.") : err);
+        return;
+    }
+    m_upgradeVaultKey = vk;
+    m_upgradeRecoveryKey = bundle.recoveryKey;
+    m_upgradeRecoveryAuthKey = bundle.recoveryAuthKeyHex;
+    m_upgradeRecoveryWrappedKey = bundle.recoveryWrappedKey;
+    m_upgradeBackupSaved = false;
+    m_upgradeRecoveryCopied = false;
+    m_upgradeInProgress = true;
+    emit changed();
+}
+
+void Backend::saveUpgradeBackup() {
+    if (!m_upgradeInProgress)
+        return;
+    QString dir = QStandardPaths::writableLocation(QStandardPaths::DownloadLocation);
+    if (dir.isEmpty())
+        dir = QDir::homePath();
+    const QString suggested = dir + QStringLiteral("/builder-launcher-backup-") +
+                              QDate::currentDate().toString(Qt::ISODate) + QStringLiteral(".json");
+    QFileDialog dialog;
+    dialog.setAcceptMode(QFileDialog::AcceptSave);
+    dialog.setWindowTitle(tr("Export backup"));
+    dialog.setNameFilter(tr("JSON files (*.json)"));
+    dialog.selectFile(suggested);
+    if (!dialog.windowHandle())
+        dialog.winId();
+    if (QWindow *window = dialog.windowHandle())
+        window->setTransientParent(QGuiApplication::focusWindow());
+    if (dialog.exec() != QDialog::Accepted)
+        return;
+    const QStringList files = dialog.selectedFiles();
+    if (!files.isEmpty() && exportBackupToPath(files.first())) {
+        m_upgradeBackupSaved = true;
+        emit changed();
+    }
+}
+
+void Backend::copyUpgradeRecoveryKey() {
+    if (!m_upgradeInProgress || m_upgradeRecoveryKey.isEmpty())
+        return;
+    if (auto *clip = QGuiApplication::clipboard()) {
+        clip->setText(m_upgradeRecoveryKey);
+        m_upgradeRecoveryCopied = true;
+        setStatus(tr("Recovery key copied. Store it somewhere safe."));
+        emit changed();
+    }
+}
+
+void Backend::cancelE2eeUpgrade() {
+    m_upgradeInProgress = false;
+    m_upgradeVaultKey.clear();
+    m_upgradeRecoveryKey.clear();
+    m_upgradeRecoveryAuthKey.clear();
+    m_upgradeRecoveryWrappedKey.clear();
+    m_upgradeBackupSaved = false;
+    m_upgradeRecoveryCopied = false;
+    emit changed();
+}
+
+void Backend::confirmE2eeUpgrade(const QString &password) {
+    if (!signedIn() || !m_upgradeInProgress)
+        return;
+    if (!m_upgradeBackupSaved) {
+        setStatus(tr("Save a backup JSON first before enabling E2EE."));
+        return;
+    }
+    if (!m_upgradeRecoveryCopied) {
+        setStatus(tr("Copy your recovery key first before enabling E2EE."));
+        return;
+    }
+    if (password.size() < 8 || password.size() > 128) {
+        setStatus(tr("Enter a password (8–128 characters)."));
+        return;
+    }
+    QString err;
+    const QString kdfSalt = randomVaultSaltHex(&err);
+    const auto derived = derivePasswordKeys(password, kdfSalt, kVaultKdfIterations, &err);
+    const QString wrapped = derived.ok ? wrapVaultKey(m_upgradeVaultKey, derived.kek, {}, &err) : QString();
+    if (!derived.ok || wrapped.isEmpty()) {
+        setStatus(err);
+        return;
+    }
+    QJsonObject body{
+        {QStringLiteral("currentPassword"), password},
+        {QStringLiteral("authKey"), derived.authKeyHex},
+        {QStringLiteral("kdfSalt"), kdfSalt},
+        {QStringLiteral("kdfIterations"), kVaultKdfIterations},
+        {QStringLiteral("wrappedVaultKey"), wrapped},
+        {QStringLiteral("recoveryAuthKey"), m_upgradeRecoveryAuthKey},
+        {QStringLiteral("recoveryWrappedKey"), m_upgradeRecoveryWrappedKey},
+    };
+    const QString vkB64 = QString::fromLatin1(m_upgradeVaultKey.toBase64());
+    setStatus(tr("Enabling end-to-end encryption…"));
+    api(QStringLiteral("POST"), QStringLiteral("/api/auth/upgrade"), body, true,
+        [this, vkB64](QJsonObject upg, QString upgErr) {
+            if (!upgErr.isEmpty()) {
+                setStatus(upgErr);
+                return;
+            }
+            m_authVersion = upg.value(QStringLiteral("authVersion")).toInt(2);
+            m_vaultKey = vkB64;
+            m_hasRecoveryKey = upg.value(QStringLiteral("hasRecoveryKey")).toBool(true);
+            m_recoveryReminder = false;
+            cancelE2eeUpgrade();
+            saveSession();
+            setStatus(tr("Private vault encrypted."));
+            emit changed();
+            pull();
+        });
+}
+
+void Backend::unlockOrUpgrade(const QString &password) {
+    if (!signedIn())
+        return;
+    if (m_authVersion < 2) {
+        beginE2eeUpgrade();
+        return;
+    }
+    if (password.size() < 8 || password.size() > 128) {
+        setStatus(tr("Enter a password (8–128 characters)."));
+        return;
+    }
+    setStatus(tr("Unlocking encrypted vault…"));
+    api(QStringLiteral("GET"), QStringLiteral("/api/auth/me"), {}, true,
+        [this, password](QJsonObject me, QString error) {
+            if (!error.isEmpty()) {
+                setStatus(error);
+                return;
+            }
+            const int ver = me.value(QStringLiteral("authVersion")).toInt(1);
+            if (ver >= 2) {
+                QString err;
+                const auto derived = derivePasswordKeys(
+                    password, me.value(QStringLiteral("kdfSalt")).toString(),
+                    me.value(QStringLiteral("kdfIterations")).toInt(kVaultKdfIterations), &err);
+                if (!derived.ok) {
+                    setStatus(err);
+                    return;
+                }
+                const QByteArray vk = unwrapVaultKey(
+                    me.value(QStringLiteral("wrappedVaultKey")).toString(), derived.kek, &err);
+                if (vk.size() != kVaultKeyLen) {
+                    setStatus(err.isEmpty() ? tr("Wrong password or recovery key.") : err);
+                    return;
+                }
+                m_authVersion = 2;
+                m_vaultKey = QString::fromLatin1(vk.toBase64());
+                m_hasRecoveryKey = me.value(QStringLiteral("hasRecoveryKey")).toBool(false);
+                saveSession();
+                setStatus(tr("Vault unlocked."));
+                emit changed();
+                pull();
+                return;
+            }
+            beginE2eeUpgrade();
+        });
+}
+
+void Backend::generateRecoveryKey() {
+    if (!signedIn() || m_vaultKey.isEmpty()) {
+        setStatus(tr("Unlock your encrypted vault first."));
+        return;
+    }
+    const QByteArray vk = QByteArray::fromBase64(m_vaultKey.toLatin1());
+    QString err;
+    const auto bundle = generateRecoveryBundle(vk, {}, {}, &err);
+    if (!bundle.ok) {
+        setStatus(err);
+        return;
+    }
+    setStatus(tr("Generating recovery key…"));
+    QJsonObject body{
+        {QStringLiteral("recoveryAuthKey"), bundle.recoveryAuthKeyHex},
+        {QStringLiteral("recoveryWrappedKey"), bundle.recoveryWrappedKey},
+    };
+    const QString keyText = bundle.recoveryKey;
+    api(QStringLiteral("POST"), QStringLiteral("/api/auth/recovery-key"), body, true,
+        [this, keyText](QJsonObject, QString error) {
+            if (!error.isEmpty()) {
+                setStatus(error);
+                return;
+            }
+            m_hasRecoveryKey = true;
+            m_recoveryReminder = false;
+            m_recoveryKeyBanner = keyText;
+            saveSession();
+            setStatus(tr("Recovery key created. Save it somewhere safe."));
+            emit changed();
+        });
+}
+
+void Backend::dismissRecoveryKeyBanner() {
+    m_recoveryKeyBanner.clear();
+    emit changed();
+}
+
+void Backend::dismissRecoveryReminder() {
+    m_recoveryReminder = false;
+    emit changed();
+}
+
+void Backend::copyRecoveryKeyBanner() {
+    if (m_recoveryKeyBanner.isEmpty())
+        return;
+    if (auto *clip = QGuiApplication::clipboard())
+        clip->setText(m_recoveryKeyBanner);
+}
+
+void Backend::recoverAccount(const QString &email, const QString &recoveryKey, const QString &newPassword) {
+    const QString cleanEmail = email.trimmed();
+    if (cleanEmail.isEmpty() || recoveryKey.trimmed().isEmpty()) {
+        setStatus(tr("Enter your email and recovery key."));
+        return;
+    }
+    if (newPassword.size() < 8 || newPassword.size() > 128) {
+        setStatus(tr("Enter a password (8–128 characters)."));
+        return;
+    }
+    QString err;
+    const auto rec = deriveRecoveryKeys(recoveryKey, &err);
+    if (!rec.ok) {
+        setStatus(err);
+        return;
+    }
+    setStatus(tr("Recovering encrypted account…"));
+    QJsonObject paramsBody{
+        {QStringLiteral("email"), cleanEmail},
+        {QStringLiteral("recoveryAuthKey"), rec.recoveryAuthKeyHex},
+    };
+    m_http.request(
+        QStringLiteral("POST"), QUrl(m_api + QStringLiteral("/api/auth/recover/params")),
+        QJsonDocument(paramsBody).toJson(QJsonDocument::Compact), {},
+        [this, cleanEmail, rec, newPassword](int status, const QByteArray &bytes, const QString &transport) {
+            if (status < 200 || status >= 300) {
+                setStatus(failure(bytes, status, transport));
+                return;
+            }
+            const auto params = objectOf(bytes);
+            QString unwrapErr;
+            const QByteArray vk = unwrapVaultKey(
+                params.value(QStringLiteral("recoveryWrappedKey")).toString(), rec.recoveryKek, &unwrapErr);
+            if (vk.size() != kVaultKeyLen) {
+                setStatus(unwrapErr.isEmpty() ? tr("Wrong password or recovery key.") : unwrapErr);
+                return;
+            }
+            QString kdfErr;
+            const QString salt = randomVaultSaltHex(&kdfErr);
+            const auto derived = derivePasswordKeys(newPassword, salt, kVaultKdfIterations, &kdfErr);
+            const QString wrapped = derived.ok ? wrapVaultKey(vk, derived.kek, {}, &kdfErr) : QString();
+            if (!derived.ok || wrapped.isEmpty()) {
+                setStatus(kdfErr);
+                return;
+            }
+            QJsonObject body{
+                {QStringLiteral("email"), cleanEmail},
+                {QStringLiteral("recoveryAuthKey"), rec.recoveryAuthKeyHex},
+                {QStringLiteral("authKey"), derived.authKeyHex},
+                {QStringLiteral("kdfSalt"), salt},
+                {QStringLiteral("kdfIterations"), kVaultKdfIterations},
+                {QStringLiteral("wrappedVaultKey"), wrapped},
+            };
+            const QString vkB64 = QString::fromLatin1(vk.toBase64());
+            m_http.request(
+                QStringLiteral("POST"), QUrl(m_api + QStringLiteral("/api/auth/recover")),
+                QJsonDocument(body).toJson(QJsonDocument::Compact), {},
+                [this, vkB64](int s2, const QByteArray &b2, const QString &t2) {
+                    if (s2 < 200 || s2 >= 300) {
+                        setStatus(failure(b2, s2, t2));
+                        return;
+                    }
+                    afterAuth(objectOf(b2), vkB64);
+                });
+        });
 }
 
 void Backend::joinWaitlist(const QString &email) {
@@ -250,6 +624,18 @@ void Backend::signOut() {
     m_token.clear();
     m_refresh.clear();
     m_email.clear();
+    m_authVersion = 1;
+    m_vaultKey.clear();
+    m_hasRecoveryKey = false;
+    m_recoveryKeyBanner.clear();
+    m_recoveryReminder = false;
+    m_upgradeInProgress = false;
+    m_upgradeVaultKey.clear();
+    m_upgradeRecoveryKey.clear();
+    m_upgradeRecoveryAuthKey.clear();
+    m_upgradeRecoveryWrappedKey.clear();
+    m_upgradeBackupSaved = false;
+    m_upgradeRecoveryCopied = false;
     saveSession();
     m_backgroundSync.stop();
     clearSharesState();
@@ -1029,6 +1415,40 @@ void Backend::noteSyncFailure(bool quiet, const QString &error) {
 
 void Backend::noteSyncSuccess() { m_quietFailed = false; }
 
+bool Backend::decodeRemoteVaultEnvelope(const QJsonObject &body, QJsonObject *outDoc, bool *outExisted,
+                                        QString *outError) const {
+    if (body.value(QStringLiteral("encrypted")).toBool(false)) {
+        if (m_vaultKey.isEmpty()) {
+            if (outError)
+                *outError = tr("Vault is end-to-end encrypted. Enter your password in Settings to unlock.");
+            return false;
+        }
+        const QString ct = body.value(QStringLiteral("ciphertext")).toString();
+        if (ct.isEmpty()) {
+            *outDoc = {};
+            *outExisted = false;
+            return true;
+        }
+        const QByteArray vk = QByteArray::fromBase64(m_vaultKey.toLatin1());
+        const QByteArray plain = decryptVaultText(ct, vk, outError);
+        if (plain.isEmpty() && outError && !outError->isEmpty())
+            return false;
+        const auto parsed = QJsonDocument::fromJson(plain);
+        if (!parsed.isObject()) {
+            if (outError)
+                *outError = tr("Could not decrypt vault. Unlock with your password.");
+            return false;
+        }
+        *outDoc = parsed.object();
+        *outExisted = true;
+        return true;
+    }
+    const auto docVal = body.value(QStringLiteral("document"));
+    *outExisted = !docVal.isNull() && docVal.isObject();
+    *outDoc = *outExisted ? docVal.toObject() : QJsonObject{};
+    return true;
+}
+
 void Backend::pull(bool quiet) {
     flushNoteSave();
     if (m_token.isEmpty() || m_token == QLatin1String("demo")) {
@@ -1058,14 +1478,133 @@ void Backend::pull(bool quiet) {
             noteSyncFailure(quiet, error);
             return;
         }
-        const bool existed = !body.value(QStringLiteral("document")).isNull() && body.value(QStringLiteral("document")).isObject();
-        applyRemote(body.value(QStringLiteral("document")).toObject(), existed, quiet);
+        m_revision = body.value(QStringLiteral("revision")).toInt();
+        const bool isEncrypted = body.value(QStringLiteral("encrypted")).toBool(false);
+        QJsonObject remoteDoc;
+        bool existed = false;
+        QString decErr;
+        if (!decodeRemoteVaultEnvelope(body, &remoteDoc, &existed, &decErr)) {
+            m_sendIsPush = false;
+            noteSyncFailure(quiet, decErr);
+            return;
+        }
+        const bool forceEncryptUpgrade = !isEncrypted && !m_vaultKey.isEmpty();
+        applyRemote(remoteDoc, existed, quiet, forceEncryptUpgrade);
         syncShares();
         // applyRemote may have started a push, which is now the newest send.
         if (send == m_sendId)
             m_sendIsPush = false;
     },
     60000);
+}
+
+void Backend::pushEncryptedAttempt(const QJsonObject &working, const QJsonObject &local, int expectedRev, int attempt,
+                                   int generation, bool quiet, int auth, int send) {
+    QJsonObject outgoing = slimDoc(working);
+    if (!m_includeAi) {
+        auto settings = outgoing.value(QStringLiteral("settings")).toObject();
+        if (!settings.isEmpty()) {
+            settings.remove(QStringLiteral("apiKey"));
+            settings.remove(QStringLiteral("oauthAccess"));
+            settings.remove(QStringLiteral("oauthRefresh"));
+            settings.remove(QStringLiteral("oauthAccount"));
+            settings.remove(QStringLiteral("oauthExpiresAtEpochMs"));
+            outgoing.insert(QStringLiteral("settings"), settings);
+        }
+    }
+    const QByteArray vk = QByteArray::fromBase64(m_vaultKey.toLatin1());
+    QString encErr;
+    const QString ct = encryptVaultText(QJsonDocument(outgoing).toJson(QJsonDocument::Compact), vk, {}, &encErr);
+    if (ct.isEmpty()) {
+        m_syncing = false;
+        m_quietSync = false;
+        m_sendIsPush = false;
+        noteSyncFailure(quiet, encErr);
+        return;
+    }
+    QJsonObject body{
+        {QStringLiteral("ciphertext"), ct},
+        {QStringLiteral("format"), QStringLiteral("BLV1")},
+        {QStringLiteral("expectedRevision"), expectedRev},
+    };
+    const QByteArray payload = QJsonDocument(body).toJson(QJsonDocument::Compact);
+    m_http.request(
+        QStringLiteral("PUT"), QUrl(m_api + QStringLiteral("/api/vault")), payload, m_token,
+        [this, outgoing, working, local, expectedRev, attempt, generation, quiet, auth, send](
+            int status, const QByteArray &bytes, const QString &transport) {
+            if (send != m_sendId)
+                return;
+            if (status == 401 && !m_refresh.isEmpty()) {
+                refreshAuth([this, working, local, expectedRev, attempt, generation, quiet, auth, send](const QString &refreshError) {
+                    if (send != m_sendId || auth != m_authGen)
+                        return;
+                    if (!refreshError.isEmpty()) {
+                        m_syncing = false;
+                        m_quietSync = false;
+                        m_sendIsPush = false;
+                        noteSyncFailure(quiet, refreshError);
+                        return;
+                    }
+                    pushEncryptedAttempt(working, local, expectedRev, attempt, generation, quiet, auth, send);
+                });
+                return;
+            }
+            if (auth != m_authGen) {
+                m_syncing = false;
+                m_quietSync = false;
+                m_sendIsPush = false;
+                emit changed();
+                return;
+            }
+            const auto resp = objectOf(bytes);
+            if (status == 409 && resp.value(QStringLiteral("conflict")).toBool(false) && attempt < 2) {
+                const int nextRev = resp.value(QStringLiteral("revision")).toInt();
+                m_revision = nextRev;
+                QJsonObject conflictDoc;
+                bool existed = false;
+                QString decErr;
+                if (!decodeRemoteVaultEnvelope(resp, &conflictDoc, &existed, &decErr)) {
+                    m_syncing = false;
+                    m_quietSync = false;
+                    m_sendIsPush = false;
+                    noteSyncFailure(quiet, decErr);
+                    return;
+                }
+                const auto merged = existed ? mergeDocs(working, conflictDoc) : working;
+                pushEncryptedAttempt(merged, local, nextRev, attempt + 1, generation, quiet, auth, send);
+                return;
+            }
+            m_syncing = false;
+            m_quietSync = false;
+            m_sendIsPush = false;
+            if (status < 200 || status >= 300) {
+                noteSyncFailure(quiet, failure(bytes, status, transport));
+                return;
+            }
+            noteSyncSuccess();
+            m_revision = resp.value(QStringLiteral("revision")).toInt(expectedRev + 1);
+            if (generation != m_editGen) {
+                const auto currentLocal = m_doc;
+                m_doc = restoreLocalMedia(mergeDocs(m_doc, outgoing), currentLocal);
+                copyLocalShowChecks(m_doc, currentLocal);
+                m_dirty = true;
+                saveVault();
+                rebuild();
+                if (!m_syncTimer.isActive())
+                    scheduleSync({});
+                return;
+            }
+            m_doc = restoreLocalMedia(outgoing, local);
+            copyLocalShowChecks(m_doc, local);
+            m_dirty = false;
+            saveVault();
+            if (!quiet)
+                setStatus(tr("Synced."));
+            rebuild();
+            syncShares();
+            hydrate();
+        },
+        60000);
 }
 
 void Backend::push(bool quiet) {
@@ -1084,6 +1623,10 @@ void Backend::push(bool quiet) {
     if (!quiet)
         emit changed();
     const auto local = m_doc;
+    if (!m_vaultKey.isEmpty()) {
+        pushEncryptedAttempt(local, local, m_revision, 0, generation, quiet, auth, send);
+        return;
+    }
     QJsonObject outgoing = slimDoc(m_doc);
     if (!m_includeAi) {
         auto settings = outgoing.value(QStringLiteral("settings")).toObject();
@@ -1143,11 +1686,11 @@ void Backend::push(bool quiet) {
         60000);
 }
 
-void Backend::applyRemote(const QJsonObject &remote, bool existed, bool quiet) {
+void Backend::applyRemote(const QJsonObject &remote, bool existed, bool quiet, bool forceUpload) {
     if (!existed) {
         const bool failed = m_quietFailed;
         noteSyncSuccess();
-        if (m_dirty && signedIn())
+        if ((m_dirty || forceUpload) && signedIn())
             push(quiet);
         else if (!quiet)
             setStatus(tr("Signed in. Nothing in the account yet."));
@@ -1159,7 +1702,7 @@ void Backend::applyRemote(const QJsonObject &remote, bool existed, bool quiet) {
     auto merged = mergeDocs(local, remote);
     // lastCheckedAt is not a synced edit. Judge the vault first, then put the
     // desk's feed check back so a matching quiet pull does not repaint.
-    const bool upload = m_dirty || slimDiffers(merged, remote);
+    const bool upload = m_dirty || forceUpload || slimDiffers(merged, remote);
     copyLocalShowChecks(merged, local);
     if (upload) {
         if (!signedIn()) {

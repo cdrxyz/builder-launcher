@@ -353,6 +353,9 @@ void Backend::loadLocal() {
     m_email = session.value(QStringLiteral("email")).toString();
     m_token = session.value(QStringLiteral("token")).toString();
     m_refresh = session.value(QStringLiteral("refreshToken")).toString();
+    m_authVersion = session.value(QStringLiteral("authVersion")).toInt(1);
+    m_vaultKey = session.value(QStringLiteral("vaultKey")).toString();
+    m_hasRecoveryKey = session.value(QStringLiteral("hasRecoveryKey")).toBool(false);
     m_includeAi = session.value(QStringLiteral("includeAi")).toBool();
     m_autoSyncMode = normalizeAutoSyncMode(session.value(QStringLiteral("autoSyncMode")).toString());
     m_backgroundSync.setInterval(m_autoSyncMode == QLatin1String("30s") ? 30000 : int(BACKGROUND_SYNC_MS));
@@ -394,6 +397,9 @@ void Backend::saveSession() {
     payload.insert(QStringLiteral("email"), m_email);
     payload.insert(QStringLiteral("token"), m_token);
     payload.insert(QStringLiteral("refreshToken"), m_refresh);
+    payload.insert(QStringLiteral("authVersion"), m_authVersion);
+    payload.insert(QStringLiteral("vaultKey"), m_vaultKey);
+    payload.insert(QStringLiteral("hasRecoveryKey"), m_hasRecoveryKey);
     payload.insert(QStringLiteral("includeAi"), m_includeAi);
     payload.insert(QStringLiteral("autoSyncMode"), m_autoSyncMode);
     payload.insert(QStringLiteral("articleVoice"), articleVoice());

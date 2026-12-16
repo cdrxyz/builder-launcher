@@ -1,4 +1,18 @@
 import { decrypt, encrypt, decodeUtf8, encodeUtf8 } from './crypto.js';
+import {
+	VAULT_KDF_ITERATIONS,
+	base64ToBytes,
+	bytesToBase64,
+	decryptVaultJson,
+	derivePasswordKeys,
+	deriveRecoveryKeys,
+	encryptVaultJson,
+	generateRecoveryBundle,
+	randomSaltHex,
+	randomVaultKey,
+	unwrapVaultKey,
+	wrapVaultKey,
+} from './vault-crypto.js';
 import { ready, s3Get, s3Put } from './s3.js';
 import {
 	accountRecord,
@@ -328,6 +342,9 @@ const state = {
 	movingTodoId: null,
 	shareStatus: '',
 	shareBusy: false,
+	recoveryKeyBanner: '',
+	recoveryReminder: false,
+	e2eeUpgrade: null,
 	shares: loadSharesCache(),
 	homePane: 0,
 	status: '',
@@ -397,6 +414,7 @@ if ('serviceWorker' in navigator) {
 		state.updateReady = true;
 		noteStatus('Update ready. Reload to use the latest version.');
 		mountUpdateBanner();
+	mountRecoveryBanner();
 	};
 	navigator.serviceWorker.addEventListener('controllerchange', () => {
 		if (!hadController) return;
@@ -469,7 +487,12 @@ async function boot() {
 			const me = await apiJson('/api/auth/me', { token: state.account?.token });
 			if (shouldWipeLocalSnapshot(loadLocalOwner(), me.email)) clearLocalSnapshot();
 			state.cookieAuthed = true;
-			state.account = accountRecord({ ...state.account, email: me.email });
+			state.account = accountRecord({
+				...state.account,
+				email: me.email,
+				authVersion: me.authVersion || state.account?.authVersion || 1,
+				hasRecoveryKey: Boolean(me.hasRecoveryKey),
+			});
 			saveAccount(state.account);
 			saveLocalOwner(me.email);
 		} catch (err) {
@@ -625,9 +648,12 @@ async function refreshAccount() {
 				allowRefresh: false,
 			});
 			state.account = accountRecord({
+				...state.account,
 				email: res.email || state.account.email,
 				token: res.token,
 				refreshToken: res.refreshToken || refreshToken,
+				authVersion: res.authVersion || state.account.authVersion || 1,
+				hasRecoveryKey: res.hasRecoveryKey !== undefined ? Boolean(res.hasRecoveryKey) : Boolean(state.account.hasRecoveryKey),
 			});
 			state.cookieAuthed = true;
 			saveAccount(state.account);
@@ -1047,6 +1073,19 @@ async function pull(opts = {}) {
 	return run;
 }
 
+async function decodeRemoteVault(remote) {
+	if (!remote) return null;
+	if (remote.encrypted) {
+		const keyB64 = state.account?.vaultKey || '';
+		if (!keyB64) {
+			throw new Error('Vault is end-to-end encrypted. Enter your password in Account Settings to unlock.');
+		}
+		if (!remote.ciphertext) return null;
+		return decryptVaultJson(remote.ciphertext, base64ToBytes(keyB64));
+	}
+	return remote.document || null;
+}
+
 async function pullAccount(opts = {}) {
 	if (syncInFlight) {
 		queueFollowUpSync('pull', opts);
@@ -1059,16 +1098,18 @@ async function pullAccount(opts = {}) {
 		try {
 			const remote = await apiJson('/api/vault', { token: state.account?.token || '', timeout: VAULT_TIMEOUT_MS });
 			state.revision = remote.revision || 0;
-			if (!remote.document && remote.revision > 0) {
+			const remoteDoc = await decodeRemoteVault(remote);
+			if (!remoteDoc && remote.revision > 0) {
 				throw new Error('Could not read the account snapshot. Nothing was uploaded.');
 			}
 			if (state.account?.email) saveLocalOwner(state.account.email);
 			const cat = await loadCatalog();
-			state.doc = restoreCatalog(keepFreshArticles(joinDocs(state.doc, remote.document), state.doc, startedAt), cat);
+			state.doc = restoreCatalog(keepFreshArticles(joinDocs(state.doc, remoteDoc), state.doc, startedAt), cat);
 			const saved = saveSnapshot(state.doc);
 			armHabitReminders();
 			const gen = editGen;
-			const needsPush = state.dirty || !remote.document;
+			const needsEncryptUpgrade = !remote.encrypted && Boolean(state.account?.vaultKey);
+			const needsPush = state.dirty || !remoteDoc || needsEncryptUpgrade;
 			if (needsPush) {
 				state.dirty = true;
 				const pushed = await pushAccount({
@@ -1166,15 +1207,50 @@ async function pushAccount(opts = {}) {
 			if (!opts.quiet) setStatus('Syncing…');
 		}
 		try {
-			const remote = await apiJson('/api/vault', {
-				method: 'PUT',
-				token: state.account?.token || '',
-				body: { document: outgoingDoc(next) },
-				timeout: VAULT_TIMEOUT_MS,
-			});
-			clearSyncBackoff();
-			applyPushed(next, remote.document || next, startedAt, gen);
-			state.revision = remote.revision || state.revision;
+			const vaultKeyB64 = state.account?.vaultKey || '';
+			if (vaultKeyB64) {
+				const vaultKey = base64ToBytes(vaultKeyB64);
+				let workingDoc = next;
+				let expectedRev = Number(state.revision || 0);
+				let uploaded = null;
+				for (let attempt = 0; attempt < 3; attempt++) {
+					const candidate = slimDoc(outgoingDoc(workingDoc));
+					const ciphertext = await encryptVaultJson(candidate, vaultKey);
+					try {
+						uploaded = await apiJson('/api/vault', {
+							method: 'PUT',
+							token: state.account?.token || '',
+							body: { ciphertext, format: 'BLV1', expectedRevision: expectedRev },
+							timeout: VAULT_TIMEOUT_MS,
+						});
+						workingDoc = candidate;
+						break;
+					} catch (err) {
+						if (err?.status === 409 && err?.data?.conflict && attempt < 2) {
+							expectedRev = Number(err.data.revision || 0);
+							state.revision = expectedRev;
+							const conflictDoc = await decodeRemoteVault(err.data);
+							if (conflictDoc) workingDoc = joinDocs(workingDoc, conflictDoc);
+							continue;
+						}
+						throw err;
+					}
+				}
+				if (!uploaded) throw new Error('Vault changed during sync. Retry to merge.');
+				clearSyncBackoff();
+				applyPushed(next, workingDoc, startedAt, gen);
+				state.revision = uploaded.revision || expectedRev;
+			} else {
+				const remote = await apiJson('/api/vault', {
+					method: 'PUT',
+					token: state.account?.token || '',
+					body: { document: outgoingDoc(next) },
+					timeout: VAULT_TIMEOUT_MS,
+				});
+				clearSyncBackoff();
+				applyPushed(next, remote.document || next, startedAt, gen);
+				state.revision = remote.revision || state.revision;
+			}
 			if (state.account?.email) saveLocalOwner(state.account.email);
 			await syncShares().catch(() => {});
 			state.lastSyncError = '';
@@ -1433,6 +1509,7 @@ function render() {
 	else app.append(header(), statusLine(), main(), commandDock());
 	mountOfflineBanner();
 	mountUpdateBanner();
+	mountRecoveryBanner();
 	syncFloatingVideo();
 	const next = app.querySelector('main');
 	if (next) next.scrollTop = restore;
@@ -1515,6 +1592,45 @@ function mountUpdateBanner() {
 	const bar = app.querySelector('header.app-bar');
 	if (offline) offline.after(banner);
 	else if (bar) bar.after(banner);
+	else app.prepend(banner);
+}
+
+function mountRecoveryBanner() {
+	if (!app) return;
+	const existing = app.querySelector('#recovery-reminder-banner');
+	const visible = Boolean(
+		state.recoveryReminder &&
+		!state.recoveryKeyBanner &&
+		!state.account?.hasRecoveryKey &&
+		state.tab !== 'settings',
+	);
+	if (!visible) {
+		existing?.remove();
+		return;
+	}
+	if (existing) return;
+	const banner = document.createElement('div');
+	banner.id = 'recovery-reminder-banner';
+	banner.className = 'offline-banner update-banner';
+	banner.setAttribute('role', 'status');
+	const text = document.createElement('span');
+	text.className = 'offline-banner-text';
+	text.textContent = 'Private vault is E2EE. Save a recovery key — passwords cannot be reset without it.';
+	const tools = document.createElement('span');
+	tools.className = 'update-banner-actions';
+	const openBtn = button('Save key', () => {
+		go('settings');
+		generateAccountRecoveryKey();
+	}, 'ghost offline-retry');
+	const dismissBtn = button('×', () => {
+		state.recoveryReminder = false;
+		banner.remove();
+	}, 'ghost');
+	dismissBtn.setAttribute('aria-label', 'Dismiss recovery key notice');
+	tools.append(openBtn, dismissBtn);
+	banner.append(text, tools);
+	const prev = app.querySelector('#update-banner') || app.querySelector('#offline-banner') || app.querySelector('header.app-bar');
+	if (prev) prev.after(banner);
 	else app.prepend(banner);
 }
 
@@ -3127,11 +3243,33 @@ function accountCard() {
 	return buildAccountCard({
 		account: state.account,
 		signedIn: signedIn(),
+		recoveryKeyBanner: state.recoveryKeyBanner,
+		showRecoveryReminder: Boolean(state.recoveryReminder && !state.recoveryKeyBanner && !state.account?.hasRecoveryKey),
+		e2eeUpgrade: state.e2eeUpgrade,
 		onPromptAccountPassword: promptAccountPassword,
 		onPull: () => pull(),
 		onSignOut: () => signOut(),
 		onSubmitAccount: submitAccount,
 		onJoinWaitlist: joinWaitlist,
+		onUnlockOrUpgrade: unlockOrUpgradeAccount,
+		onStartE2eeUpgrade: startE2eeUpgrade,
+		onSaveUpgradeBackup: saveUpgradeBackupJson,
+		onCopyUpgradeRecoveryKey: copyUpgradeRecoveryKey,
+		onConfirmE2eeUpgrade: confirmE2eeUpgrade,
+		onCancelE2eeUpgrade: () => {
+			state.e2eeUpgrade = null;
+			render();
+		},
+		onGenerateRecoveryKey: generateAccountRecoveryKey,
+		onDismissRecoveryKey: () => {
+			state.recoveryKeyBanner = '';
+			render();
+		},
+		onDismissRecoveryReminder: () => {
+			state.recoveryReminder = false;
+			render();
+		},
+		onRecoverAccount: recoverAccountWithKey,
 	});
 }
 
@@ -3588,21 +3726,289 @@ async function submitAccount(form, mode) {
 	const email = String(data.get('email') || '').trim();
 	const password = String(data.get('password') || '');
 	const prevOwner = loadLocalOwner() || state.account?.email || '';
+	if (password.length < 8 || password.length > 128) {
+		setStatus('Password must be 8–128 characters.');
+		return;
+	}
 	state.busy = true;
-	setStatus(mode === 'signup' ? 'Creating account…' : 'Signing in…');
+	setStatus(mode === 'signup' ? 'Creating encrypted account…' : 'Signing in…');
 	try {
-		const path = mode === 'signup' ? '/api/auth/signup' : '/api/auth/login';
-		const code = String(data.get('code') || '');
-		const body = mode === 'signup' ? { email, password, code } : { email, password };
-		const res = await apiJson(path, { method: 'POST', body });
+		let res;
+		let vaultKeyB64 = '';
+		if (mode === 'signup') {
+			const code = String(data.get('code') || '');
+			const kdfSalt = randomSaltHex();
+			const vaultKey = randomVaultKey();
+			const { authKey, kek } = await derivePasswordKeys(password, kdfSalt, VAULT_KDF_ITERATIONS);
+			const wrappedVaultKey = await wrapVaultKey(vaultKey, kek);
+			res = await apiJson('/api/auth/signup', {
+				method: 'POST',
+				body: {
+					email,
+					code,
+					authVersion: 2,
+					authKey,
+					kdfSalt,
+					kdfIterations: VAULT_KDF_ITERATIONS,
+					wrappedVaultKey,
+				},
+			});
+			vaultKeyB64 = bytesToBase64(vaultKey);
+		} else {
+			const params = await apiJson('/api/auth/params', { method: 'POST', body: { email } });
+			if (Number(params.authVersion || 1) >= 2) {
+				const { authKey, kek } = await derivePasswordKeys(password, params.kdfSalt, params.kdfIterations);
+				res = await apiJson('/api/auth/login', { method: 'POST', body: { email, authKey } });
+				const vaultKey = await unwrapVaultKey(res.wrappedVaultKey, kek);
+				vaultKeyB64 = bytesToBase64(vaultKey);
+			} else {
+				// Staged rollout: keep existing v1 accounts on v1 during login so un-updated
+				// native clients aren't locked out. Users can opt into E2EE in Settings once ready.
+				res = await apiJson('/api/auth/login', { method: 'POST', body: { email, password } });
+				vaultKeyB64 = '';
+			}
+		}
 		await storeAccountCredential(email, password);
 		if (shouldWipeLocalSnapshot(prevOwner, res.email)) clearLocalSnapshot();
-		state.account = accountRecord(res);
+		state.account = accountRecord({ ...res, vaultKey: vaultKeyB64 });
 		state.cookieAuthed = true;
+		state.recoveryKeyBanner = '';
+		state.recoveryReminder = mode === 'signup' && Number(state.account.authVersion || 1) >= 2 && !state.account.hasRecoveryKey;
 		saveAccount(state.account);
 		saveLocalOwner(res.email);
 		suppressFormRestore = true;
 		state.status = `Signed in as ${res.email}`;
+		await pull();
+	} catch (err) {
+		state.status = err.message || String(err);
+		state.busy = false;
+		render();
+	}
+}
+
+async function startE2eeUpgrade() {
+	if (!signedIn()) return;
+	try {
+		const vaultKey = randomVaultKey();
+		const bundle = await generateRecoveryBundle(vaultKey);
+		state.e2eeUpgrade = {
+			vaultKey,
+			recoveryKey: bundle.recoveryKey,
+			recoveryAuthKey: bundle.recoveryAuthKey,
+			recoveryWrappedKey: bundle.recoveryWrappedKey,
+			backupSaved: false,
+			recoveryCopied: false,
+		};
+		render();
+	} catch (err) {
+		setStatus(err.message || String(err));
+	}
+}
+
+function saveUpgradeBackupJson() {
+	if (!state.e2eeUpgrade) return;
+	exportBackupJson();
+	state.e2eeUpgrade = { ...state.e2eeUpgrade, backupSaved: true };
+	render();
+}
+
+async function copyUpgradeRecoveryKey() {
+	const upg = state.e2eeUpgrade;
+	if (!upg?.recoveryKey) return;
+	let copied = false;
+	try {
+		if (navigator.clipboard?.writeText) {
+			await navigator.clipboard.writeText(upg.recoveryKey);
+			copied = true;
+		}
+	} catch {
+		copied = false;
+	}
+	if (!copied && typeof document !== 'undefined') {
+		try {
+			const ta = document.createElement('textarea');
+			ta.value = upg.recoveryKey;
+			ta.style.position = 'fixed';
+			ta.style.opacity = '0';
+			document.body.append(ta);
+			ta.select();
+			copied = document.execCommand('copy');
+			ta.remove();
+		} catch {
+			copied = false;
+		}
+	}
+	if (!copied) {
+		setStatus('Could not access clipboard. Select and copy the recovery key manually, then try again.');
+		return;
+	}
+	state.e2eeUpgrade = { ...upg, recoveryCopied: true };
+	setStatus('Recovery key copied. Store it somewhere safe.');
+}
+
+async function confirmE2eeUpgrade(form) {
+	const upg = state.e2eeUpgrade;
+	if (!upg) return;
+	if (!upg.backupSaved) {
+		setStatus('Save a backup JSON first before enabling E2EE.');
+		return;
+	}
+	if (!upg.recoveryCopied) {
+		setStatus('Copy your recovery key first before enabling E2EE.');
+		return;
+	}
+	const data = new FormData(form);
+	const password = String(data.get('password') || '');
+	if (password.length < 8 || password.length > 128) {
+		setStatus('Enter your account password (8–128 characters).');
+		return;
+	}
+	state.busy = true;
+	setStatus('Enabling end-to-end encryption…');
+	try {
+		const kdfSalt = randomSaltHex();
+		const { authKey, kek } = await derivePasswordKeys(password, kdfSalt, VAULT_KDF_ITERATIONS);
+		const wrappedVaultKey = await wrapVaultKey(upg.vaultKey, kek);
+		const upgraded = await apiJson('/api/auth/upgrade', {
+			method: 'POST',
+			token: state.account?.token,
+			body: {
+				currentPassword: password,
+				authKey,
+				kdfSalt,
+				kdfIterations: VAULT_KDF_ITERATIONS,
+				wrappedVaultKey,
+				recoveryAuthKey: upg.recoveryAuthKey,
+				recoveryWrappedKey: upg.recoveryWrappedKey,
+			},
+		});
+		state.account = accountRecord({
+			...state.account,
+			authVersion: Number(upgraded.authVersion || 2),
+			hasRecoveryKey: Boolean(upgraded.hasRecoveryKey),
+			vaultKey: bytesToBase64(upg.vaultKey),
+		});
+		state.e2eeUpgrade = null;
+		state.recoveryReminder = false;
+		saveAccount(state.account);
+		await pull();
+	} catch (err) {
+		state.status = err.message || String(err);
+		state.busy = false;
+		render();
+	}
+}
+
+async function unlockOrUpgradeAccount(form) {
+	const data = new FormData(form);
+	const password = String(data.get('password') || '');
+	if (password.length < 8 || password.length > 128) {
+		setStatus('Enter your account password (8–128 characters).');
+		return;
+	}
+	state.busy = true;
+	setStatus('Unlocking encrypted vault…');
+	try {
+		const me = await apiJson('/api/auth/me', { token: state.account?.token });
+		if (Number(me.authVersion || 1) >= 2) {
+			const { kek } = await derivePasswordKeys(password, me.kdfSalt, me.kdfIterations);
+			const vaultKey = await unwrapVaultKey(me.wrappedVaultKey, kek);
+			state.account = accountRecord({
+				...state.account,
+				authVersion: 2,
+				hasRecoveryKey: Boolean(me.hasRecoveryKey),
+				vaultKey: bytesToBase64(vaultKey),
+			});
+			saveAccount(state.account);
+			await pull();
+		} else {
+			state.busy = false;
+			await startE2eeUpgrade();
+		}
+	} catch (err) {
+		state.status = err.message || String(err);
+		state.busy = false;
+		render();
+	}
+}
+
+async function generateAccountRecoveryKey() {
+	if (!state.account?.vaultKey) {
+		setStatus('Unlock your encrypted vault first.');
+		return;
+	}
+	state.busy = true;
+	setStatus('Generating recovery key…');
+	try {
+		const vaultKey = base64ToBytes(state.account.vaultKey);
+		const bundle = await generateRecoveryBundle(vaultKey);
+		await apiJson('/api/auth/recovery-key', {
+			method: 'POST',
+			token: state.account?.token,
+			body: {
+				recoveryAuthKey: bundle.recoveryAuthKey,
+				recoveryWrappedKey: bundle.recoveryWrappedKey,
+			},
+		});
+		state.account = accountRecord({ ...state.account, hasRecoveryKey: true });
+		saveAccount(state.account);
+		state.recoveryReminder = false;
+		state.recoveryKeyBanner = bundle.recoveryKey;
+		state.status = 'Recovery key created. Save it somewhere safe.';
+	} catch (err) {
+		state.status = err.message || String(err);
+	}
+	state.busy = false;
+	render();
+}
+
+async function recoverAccountWithKey(form) {
+	if (!confirmOverwriteLocal()) return;
+	const data = new FormData(form);
+	const email = String(data.get('email') || '').trim();
+	const recoveryKey = String(data.get('recoveryKey') || '').trim();
+	const newPassword = String(data.get('newPassword') || '');
+	if (!email || !recoveryKey) {
+		setStatus('Enter your email and recovery key.');
+		return;
+	}
+	if (newPassword.length < 8 || newPassword.length > 128) {
+		setStatus('New password must be 8–128 characters.');
+		return;
+	}
+	const prevOwner = loadLocalOwner() || state.account?.email || '';
+	state.busy = true;
+	setStatus('Recovering encrypted account…');
+	try {
+		const { recoveryAuthKey, recoveryKek } = await deriveRecoveryKeys(recoveryKey);
+		const params = await apiJson('/api/auth/recover/params', {
+			method: 'POST',
+			body: { email, recoveryAuthKey },
+		});
+		const vaultKey = await unwrapVaultKey(params.recoveryWrappedKey, recoveryKek);
+		const kdfSalt = randomSaltHex();
+		const { authKey, kek } = await derivePasswordKeys(newPassword, kdfSalt, VAULT_KDF_ITERATIONS);
+		const wrappedVaultKey = await wrapVaultKey(vaultKey, kek);
+		const res = await apiJson('/api/auth/recover', {
+			method: 'POST',
+			body: {
+				email,
+				recoveryAuthKey,
+				authKey,
+				kdfSalt,
+				kdfIterations: VAULT_KDF_ITERATIONS,
+				wrappedVaultKey,
+			},
+		});
+		await storeAccountCredential(email, newPassword);
+		if (shouldWipeLocalSnapshot(prevOwner, res.email)) clearLocalSnapshot();
+		state.account = accountRecord({ ...res, vaultKey: bytesToBase64(vaultKey) });
+		state.cookieAuthed = true;
+		state.recoveryKeyBanner = '';
+		saveAccount(state.account);
+		saveLocalOwner(res.email);
+		suppressFormRestore = true;
+		state.status = `Recovered ${res.email}`;
 		await pull();
 	} catch (err) {
 		state.status = err.message || String(err);
@@ -3625,6 +4031,9 @@ async function signOut() {
 	localStorage.removeItem(ACCOUNT_KEY);
 	state.account = accountRecord({});
 	state.cookieAuthed = false;
+	state.recoveryKeyBanner = '';
+	state.recoveryReminder = false;
+	state.e2eeUpgrade = null;
 	state.shares = emptySharesState();
 	state.activeTaskListId = PRIORITIES_LIST_ID;
 	state.taskListSettingsId = null;

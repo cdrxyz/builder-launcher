@@ -2,6 +2,12 @@ CREATE TABLE IF NOT EXISTS users (
   id TEXT PRIMARY KEY,
   email TEXT NOT NULL UNIQUE,
   password_hash TEXT NOT NULL,
+  auth_version INTEGER NOT NULL DEFAULT 1,
+  kdf_salt TEXT NOT NULL DEFAULT '',
+  kdf_iterations INTEGER NOT NULL DEFAULT 0,
+  wrapped_vault_key TEXT NOT NULL DEFAULT '',
+  recovery_auth_hash TEXT NOT NULL DEFAULT '',
+  recovery_wrapped_key TEXT NOT NULL DEFAULT '',
   created_at TEXT NOT NULL DEFAULT (datetime('now'))
 );
 
@@ -17,6 +23,7 @@ CREATE TABLE IF NOT EXISTS vaults (
   user_id TEXT PRIMARY KEY,
   revision INTEGER NOT NULL DEFAULT 1,
   document TEXT NOT NULL,
+  encrypted INTEGER NOT NULL DEFAULT 0,
   updated_at TEXT NOT NULL DEFAULT (datetime('now')),
   FOREIGN KEY (user_id) REFERENCES users(id)
 );

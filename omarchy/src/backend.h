@@ -148,6 +148,16 @@ class Backend : public QObject {
     Q_PROPERTY(QVariantMap shareSettingsTarget READ shareSettingsTarget NOTIFY changed)
     Q_PROPERTY(QString shareStatus READ shareStatus NOTIFY changed)
     Q_PROPERTY(bool shareBusy READ shareBusy NOTIFY changed)
+    Q_PROPERTY(int authVersion READ authVersion NOTIFY changed)
+    Q_PROPERTY(bool vaultUnlocked READ vaultUnlocked NOTIFY changed)
+    Q_PROPERTY(bool hasRecoveryKey READ hasRecoveryKey NOTIFY changed)
+    Q_PROPERTY(QString recoveryKeyBanner READ recoveryKeyBanner NOTIFY changed)
+    Q_PROPERTY(bool recoveryReminder READ recoveryReminder NOTIFY changed)
+    Q_PROPERTY(bool upgradeInProgress READ upgradeInProgress NOTIFY changed)
+    Q_PROPERTY(QString upgradeRecoveryKey READ upgradeRecoveryKey NOTIFY changed)
+    Q_PROPERTY(bool upgradeBackupSaved READ upgradeBackupSaved NOTIFY changed)
+    Q_PROPERTY(bool upgradeRecoveryCopied READ upgradeRecoveryCopied NOTIFY changed)
+    Q_PROPERTY(bool upgradeCanConfirm READ upgradeCanConfirm NOTIFY changed)
 
 public:
     explicit Backend(QObject *parent = nullptr);
@@ -160,6 +170,16 @@ public:
     QString title() const;
     bool signedIn() const { return !m_token.isEmpty() && m_token != QLatin1String("demo"); }
     QString email() const { return m_email; }
+    int authVersion() const { return m_authVersion; }
+    bool vaultUnlocked() const { return !m_vaultKey.isEmpty(); }
+    bool hasRecoveryKey() const { return m_hasRecoveryKey; }
+    QString recoveryKeyBanner() const { return m_recoveryKeyBanner; }
+    bool recoveryReminder() const { return m_recoveryReminder; }
+    bool upgradeInProgress() const { return m_upgradeInProgress; }
+    QString upgradeRecoveryKey() const { return m_upgradeRecoveryKey; }
+    bool upgradeBackupSaved() const { return m_upgradeBackupSaved; }
+    bool upgradeRecoveryCopied() const { return m_upgradeRecoveryCopied; }
+    bool upgradeCanConfirm() const { return m_upgradeInProgress && m_upgradeBackupSaved && m_upgradeRecoveryCopied; }
     bool syncing() const { return m_syncing || m_s3Syncing; }
     QString syncLabel() const;
     QString autoSyncMode() const { return m_autoSyncMode; }
@@ -329,6 +349,17 @@ public:
     Q_INVOKABLE void push();
     Q_INVOKABLE void signIn(const QString &email, const QString &password);
     Q_INVOKABLE void signUp(const QString &email, const QString &password, const QString &code);
+    Q_INVOKABLE void unlockOrUpgrade(const QString &password);
+    Q_INVOKABLE void beginE2eeUpgrade();
+    Q_INVOKABLE void saveUpgradeBackup();
+    Q_INVOKABLE void copyUpgradeRecoveryKey();
+    Q_INVOKABLE void confirmE2eeUpgrade(const QString &password);
+    Q_INVOKABLE void cancelE2eeUpgrade();
+    Q_INVOKABLE void generateRecoveryKey();
+    Q_INVOKABLE void dismissRecoveryKeyBanner();
+    Q_INVOKABLE void dismissRecoveryReminder();
+    Q_INVOKABLE void copyRecoveryKeyBanner();
+    Q_INVOKABLE void recoverAccount(const QString &email, const QString &recoveryKey, const QString &newPassword);
     Q_INVOKABLE void joinWaitlist(const QString &email);
     Q_INVOKABLE void signOut();
     Q_INVOKABLE void setIncludeAi(bool on);
@@ -506,10 +537,13 @@ private:
     void apiBytes(const QString &method, const QString &path, const QJsonObject &body, const QByteArray &accept,
                   bool refresh, const std::function<void(QByteArray, QString)> &done, int timeoutMs = 30000);
     void refreshAuth(std::function<void(const QString &)> done);
-    void afterAuth(const QJsonObject &body);
+    void afterAuth(const QJsonObject &body, const QString &vaultKeyB64 = {}, bool remindRecovery = false);
     void pull(bool quiet);
     void push(bool quiet);
-    void applyRemote(const QJsonObject &remote, bool existed, bool quiet);
+    void pushEncryptedAttempt(const QJsonObject &working, const QJsonObject &local, int expectedRev, int attempt,
+                              int generation, bool quiet, int auth, int send);
+    bool decodeRemoteVaultEnvelope(const QJsonObject &body, QJsonObject *outDoc, bool *outExisted, QString *outError) const;
+    void applyRemote(const QJsonObject &remote, bool existed, bool quiet, bool forceUpload = false);
     void noteSyncFailure(bool quiet, const QString &error);
     void noteSyncSuccess();
     QString selectedId() const;
@@ -619,6 +653,18 @@ private:
     QString m_email;
     QString m_token;
     QString m_refresh;
+    int m_authVersion = 1;
+    QString m_vaultKey;
+    bool m_hasRecoveryKey = false;
+    QString m_recoveryKeyBanner;
+    bool m_recoveryReminder = false;
+    bool m_upgradeInProgress = false;
+    QByteArray m_upgradeVaultKey;
+    QString m_upgradeRecoveryKey;
+    QString m_upgradeRecoveryAuthKey;
+    QString m_upgradeRecoveryWrappedKey;
+    bool m_upgradeBackupSaved = false;
+    bool m_upgradeRecoveryCopied = false;
     QString m_detailId;
     QString m_detail;
     QString m_nowPlaying;

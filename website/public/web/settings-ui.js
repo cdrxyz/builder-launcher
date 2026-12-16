@@ -238,11 +238,24 @@ export function buildBackupCard({ onExportBackup, onImportFile }) {
 export function buildAccountCard({
 	account,
 	signedIn = false,
+	recoveryKeyBanner = '',
+	showRecoveryReminder = false,
+	e2eeUpgrade = null,
 	onPromptAccountPassword,
 	onPull,
 	onSignOut,
 	onSubmitAccount,
 	onJoinWaitlist,
+	onUnlockOrUpgrade,
+	onStartE2eeUpgrade,
+	onSaveUpgradeBackup,
+	onCopyUpgradeRecoveryKey,
+	onConfirmE2eeUpgrade,
+	onCancelE2eeUpgrade,
+	onGenerateRecoveryKey,
+	onDismissRecoveryKey,
+	onDismissRecoveryReminder,
+	onRecoverAccount,
 }) {
 	const form = document.createElement('form');
 	form.className = 'settings';
@@ -252,8 +265,61 @@ export function buildAccountCard({
 	form.autocomplete = 'on';
 	const heading = document.createElement('p');
 	heading.className = 'hint';
-	heading.textContent = signedIn ? `Signed in as ${account.email}` : 'Builder account (recommended)';
+	const isE2ee = Number(account?.authVersion || 1) >= 2;
+	const hasVaultKey = Boolean(account?.vaultKey);
+	heading.textContent = signedIn
+		? `Signed in as ${account.email}${isE2ee ? (hasVaultKey ? ' · E2EE' : ' · locked') : ''}`
+		: 'Builder account (recommended)';
 	form.append(heading);
+	if (signedIn) {
+		const e2eeHint = document.createElement('p');
+		e2eeHint.className = 'hint';
+		if (isE2ee && hasVaultKey) {
+			e2eeHint.textContent = account?.hasRecoveryKey
+				? 'Private vault is end-to-end encrypted. Recovery key is set.'
+				: 'Private vault is end-to-end encrypted. Generate a recovery key in case you forget your password.';
+		} else if (isE2ee && !hasVaultKey) {
+			e2eeHint.textContent = 'Private vault is end-to-end encrypted on another device. Enter your password below and click unlock vault.';
+		} else {
+			e2eeHint.textContent = 'Update your other devices first, then enter your password below and click enable E2EE to encrypt your private vault at rest.';
+		}
+		form.append(e2eeHint);
+	}
+	if (showRecoveryReminder && !recoveryKeyBanner) {
+		const notice = document.createElement('div');
+		notice.className = 'settings';
+		const msg = document.createElement('p');
+		msg.className = 'hint';
+		msg.textContent = 'Your private vault is now end-to-end encrypted. Save a recovery key — forgotten passwords cannot be reset without it.';
+		const row = document.createElement('div');
+		row.className = 'actions';
+		row.append(
+			button('generate recovery key', () => onGenerateRecoveryKey?.(), 'primary'),
+			button('later', () => onDismissRecoveryReminder?.(), 'ghost'),
+		);
+		notice.append(msg, row);
+		form.append(notice);
+	}
+	if (recoveryKeyBanner) {
+		const box = document.createElement('div');
+		box.className = 'settings';
+		const label = document.createElement('p');
+		label.className = 'hint';
+		label.textContent = 'Save this recovery key now (it will not be shown again):';
+		const codeEl = document.createElement('code');
+		codeEl.textContent = recoveryKeyBanner;
+		codeEl.style.display = 'block';
+		codeEl.style.wordBreak = 'break-all';
+		codeEl.style.margin = '6px 0';
+		const row = document.createElement('div');
+		row.className = 'actions';
+		row.append(
+			button('copy key', () => navigator.clipboard?.writeText?.(recoveryKeyBanner), 'primary'),
+			button('done', () => onDismissRecoveryKey?.(), 'ghost'),
+		);
+		box.append(label, codeEl, row);
+		form.append(box);
+	}
 	// The sign-in form stays reachable even while a session looks live: a
 	// saved email is not proof the token works, and hiding these fields is
 	// how a dead session blocked its own replacement.
@@ -270,6 +336,50 @@ export function buildAccountCard({
 			button('sync now', () => onPull?.(), 'primary'),
 			button('sign out', () => onSignOut?.(), 'ghost'),
 		);
+		if (isE2ee && hasVaultKey) {
+			actions.append(
+				button(account?.hasRecoveryKey ? 'rotate recovery key' : 'generate recovery key', () => onGenerateRecoveryKey?.(), 'ghost'),
+			);
+		} else if (isE2ee) {
+			actions.append(
+				button('unlock vault', () => onUnlockOrUpgrade?.(form), 'ghost'),
+			);
+		} else if (!e2eeUpgrade) {
+			actions.append(
+				button('enable E2EE', () => onStartE2eeUpgrade?.(), 'ghost'),
+			);
+		}
+	}
+	if (signedIn && !isE2ee && e2eeUpgrade) {
+		const gateBox = document.createElement('div');
+		gateBox.className = 'settings';
+		const title = document.createElement('p');
+		title.className = 'hint';
+		title.textContent = 'Complete both steps below, enter your password above, then confirm to enable end-to-end vault encryption:';
+		const step1 = document.createElement('p');
+		step1.className = 'hint';
+		step1.textContent = `${e2eeUpgrade.backupSaved ? '[x]' : '[ ]'} 1. Save a backup JSON copy of your vault`;
+		const step1Row = document.createElement('div');
+		step1Row.className = 'actions';
+		step1Row.append(button(e2eeUpgrade.backupSaved ? 'save backup json again' : 'save backup json', () => onSaveUpgradeBackup?.(), e2eeUpgrade.backupSaved ? 'ghost' : 'primary'));
+		const step2 = document.createElement('p');
+		step2.className = 'hint';
+		step2.textContent = `${e2eeUpgrade.recoveryCopied ? '[x]' : '[ ]'} 2. Copy and save your recovery key (passwords cannot be reset without it)`;
+		const keyCode = document.createElement('code');
+		keyCode.textContent = e2eeUpgrade.recoveryKey;
+		keyCode.style.display = 'block';
+		keyCode.style.wordBreak = 'break-all';
+		keyCode.style.margin = '6px 0';
+		const step2Row = document.createElement('div');
+		step2Row.className = 'actions';
+		step2Row.append(button(e2eeUpgrade.recoveryCopied ? 'copy recovery key again' : 'copy recovery key', () => onCopyUpgradeRecoveryKey?.(), e2eeUpgrade.recoveryCopied ? 'ghost' : 'primary'));
+		const confirmRow = document.createElement('div');
+		confirmRow.className = 'actions';
+		const confirmBtn = button('confirm & enable E2EE', () => onConfirmE2eeUpgrade?.(form), 'primary');
+		confirmBtn.disabled = !(e2eeUpgrade.backupSaved && e2eeUpgrade.recoveryCopied);
+		confirmRow.append(confirmBtn, button('cancel', () => onCancelE2eeUpgrade?.(), 'ghost'));
+		gateBox.append(title, step1, step1Row, step2, keyCode, step2Row, confirmRow);
+		form.append(gateBox);
 	}
 	{
 		const gate = document.createElement('button');
@@ -306,6 +416,23 @@ export function buildAccountCard({
 		actions.append(signIn, gate);
 	}
 	form.append(actions);
+	if (onRecoverAccount) {
+		const details = document.createElement('details');
+		details.style.marginTop = '10px';
+		const summary = document.createElement('summary');
+		summary.className = 'hint';
+		summary.textContent = 'Forgot password? Recover with recovery key';
+		details.append(summary);
+		const recKeyField = field('Recovery key', 'recoveryKey', '', 'XXXX-XXXX-…', 'text');
+		const recNewPassField = field('New password', 'newPassword', '', '8+ characters', 'password');
+		const recActions = document.createElement('div');
+		recActions.className = 'actions';
+		recActions.append(
+			button('recover account', () => onRecoverAccount?.(form), 'ghost'),
+		);
+		details.append(recKeyField, recNewPassField, recActions);
+		form.append(details);
+	}
 	return form;
 }
 

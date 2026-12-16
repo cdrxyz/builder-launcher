@@ -1,0 +1,19 @@
+{
+  "password": "correct horse battery staple",
+  "kdfSalt": "000102030405060708090a0b0c0d0e0f",
+  "kdfIterations": 1000,
+  "masterKeyHex": "a69b179e3add3c1e0aaf227a0eb3aa2aa8645ab86fecf6ca00c17512697c719e",
+  "authKeyHex": "ac5df2f8fa13ac23f0415b91e5d4b092bcb01efdc12d2ff21358672fa6852d47",
+  "kekHex": "3e66ca75b56a8ec6dbc858ba2f8481e9775dfa6ba9c448a75047797597ae6e7c",
+  "vaultKeyHex": "101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f",
+  "wrapIvHex": "a0a1a2a3a4a5a6a7a8a9aaab",
+  "wrappedVaultKey": "QkxXMaChoqOkpaanqKmqq5ejdIPz7To77noKVjp/3mzclP3veo0A1DdhBS7RWCouaE2UDJDe90iogIHQJQ+XTg==",
+  "vaultIvHex": "b0b1b2b3b4b5b6b7b8b9babb",
+  "plaintext": "{\"items\":[{\"id\":\"t1\",\"text\":\"buy milk\"}]}",
+  "ciphertext": "QkxWMbCxsrO0tba3uLm6u1EFkz8YUj3S1EZH4CONfvlUjIGEZBZY4ENsjsB1FdJoGnB86xLQdyc0TiBmO+PdEFk8e/HxumkMxg==",
+  "recoveryBytesHex": "0102030405060708090a0b0c0d0e0f1011121314",
+  "recoveryIvHex": "c0c1c2c3c4c5c6c7c8c9cacb",
+  "recoveryKey": "AEBA-GBAF-AYDQ-QCIK-BMGA-2DQP-CAIR-EEYU",
+  "recoveryAuthKeyHex": "9ce602eb29ff93bdbd9ec7da6e6c24d4404fa3c4c8e3ce53db7bd2eca6be1bc7",
+  "recoveryWrappedKey": "QkxXMcDBwsPExcbHyMnKy+yzSjnJ59ZbNbVgys7rp//q6WPJLvK1xVSOH3lCpOImThsTJUJaVe/k+k8IZh+8nw=="
+}

@@ -36,6 +36,9 @@ test('account login fields prompt the password manager', async () => {
 		email: 'a@b.co',
 		token: 'access',
 		refreshToken: 'refresh',
+		authVersion: 1,
+		vaultKey: '',
+		hasRecoveryKey: false,
 	});
 	assert.equal(accountRecord({}).refreshToken, '');
 	const email = { setAttribute() {}, id: '' };

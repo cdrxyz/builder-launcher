@@ -150,17 +150,165 @@ class BackupService(
     }
 
     fun signup(email: String, password: String, code: String): String {
-        val session = account.signup(email, password, code)
-        saveSession(session, clearError = true)
+        require(password.length in 8..128) { "Password must be 8–128 characters" }
+        val kdfSalt = VaultCrypto.randomSaltHex()
+        val vaultKey = VaultCrypto.randomVaultKey()
+        val derived = VaultCrypto.derivePasswordKeys(password, kdfSalt, VaultCrypto.KDF_ITERATIONS)
+        val wrappedVaultKey = VaultCrypto.wrapVaultKey(vaultKey, derived.kek)
+        val session = account.signupV2(
+            email = email,
+            code = code,
+            authKey = derived.authKey,
+            kdfSalt = kdfSalt,
+            kdfIterations = VaultCrypto.KDF_ITERATIONS,
+            wrappedVaultKey = wrappedVaultKey,
+        )
+        saveSession(session, vaultKeyB64 = VaultCrypto.bytesToBase64(vaultKey), clearError = true)
         resetSyncState()
         return "Created ${session.email}"
     }
 
     fun login(email: String, password: String): String {
-        val session = account.login(email, password)
-        saveSession(session, clearError = true)
+        require(password.length in 8..128) { "Password must be 8–128 characters" }
+        val params = account.authParams(email)
+        val session: AccountSession
+        val vaultKeyB64: String
+        if (params.authVersion >= 2) {
+            val derived = VaultCrypto.derivePasswordKeys(password, params.kdfSalt, params.kdfIterations)
+            session = account.loginV2(email, derived.authKey)
+            val vaultKey = VaultCrypto.unwrapVaultKey(session.wrappedVaultKey, derived.kek)
+            vaultKeyB64 = VaultCrypto.bytesToBase64(vaultKey)
+        } else {
+            // Staged rollout: keep existing v1 accounts on v1 during login so un-updated
+            // native clients aren't locked out. Users opt in via "Enable E2EE" once ready.
+            session = account.login(email, password)
+            vaultKeyB64 = ""
+        }
+        saveSession(session, vaultKeyB64 = vaultKeyB64, clearError = true)
         resetSyncState()
         return "Signed in as ${session.email}"
+    }
+
+    data class PendingE2eeUpgrade(
+        val vaultKey: ByteArray,
+        val recoveryKey: String,
+        val recoveryAuthKey: String,
+        val recoveryWrappedKey: String,
+    )
+
+    fun prepareE2eeUpgrade(): PendingE2eeUpgrade {
+        val vaultKey = VaultCrypto.randomVaultKey()
+        val bundle = VaultCrypto.generateRecoveryBundle(vaultKey)
+        return PendingE2eeUpgrade(
+            vaultKey = vaultKey,
+            recoveryKey = bundle.recoveryKey,
+            recoveryAuthKey = bundle.recoveryAuthKey,
+            recoveryWrappedKey = bundle.recoveryWrappedKey,
+        )
+    }
+
+    fun exportBackupJsonText(): String = encode(document())
+
+    fun completeE2eeUpgrade(password: String, pending: PendingE2eeUpgrade): String {
+        require(password.length in 8..128) { "Password must be 8–128 characters" }
+        val kdfSalt = VaultCrypto.randomSaltHex()
+        val derived = VaultCrypto.derivePasswordKeys(password, kdfSalt, VaultCrypto.KDF_ITERATIONS)
+        val wrappedVaultKey = VaultCrypto.wrapVaultKey(pending.vaultKey, derived.kek)
+        val upgraded = withAccount { token ->
+            account.upgradeAccount(
+                token = token,
+                currentPassword = password,
+                authKey = derived.authKey,
+                kdfSalt = kdfSalt,
+                kdfIterations = VaultCrypto.KDF_ITERATIONS,
+                wrappedVaultKey = wrappedVaultKey,
+                recoveryAuthKey = pending.recoveryAuthKey,
+                recoveryWrappedKey = pending.recoveryWrappedKey,
+            )
+        }
+        settings.update {
+            it.copy(
+                accountAuthVersion = 2,
+                accountVaultKey = VaultCrypto.bytesToBase64(pending.vaultKey),
+                accountHasRecoveryKey = upgraded.hasRecoveryKey,
+                lastSyncError = "",
+                lastSyncErrorAtEpochMs = 0L,
+            )
+        }
+        return "Private vault encrypted"
+    }
+
+    fun unlockOrUpgrade(password: String): String {
+        require(password.length in 8..128) { "Password must be 8–128 characters" }
+        val me = withAccount { account.me(it) }
+        val vaultKeyB64: String
+        val hasRecovery: Boolean
+        if (me.authVersion >= 2) {
+            val derived = VaultCrypto.derivePasswordKeys(password, me.kdfSalt, me.kdfIterations)
+            val vaultKey = VaultCrypto.unwrapVaultKey(me.wrappedVaultKey, derived.kek)
+            vaultKeyB64 = VaultCrypto.bytesToBase64(vaultKey)
+            hasRecovery = me.hasRecoveryKey
+        } else {
+            val kdfSalt = VaultCrypto.randomSaltHex()
+            val vaultKey = VaultCrypto.randomVaultKey()
+            val derived = VaultCrypto.derivePasswordKeys(password, kdfSalt, VaultCrypto.KDF_ITERATIONS)
+            val wrappedVaultKey = VaultCrypto.wrapVaultKey(vaultKey, derived.kek)
+            val upgraded = withAccount { token ->
+                account.upgradeAccount(
+                    token = token,
+                    currentPassword = password,
+                    authKey = derived.authKey,
+                    kdfSalt = kdfSalt,
+                    kdfIterations = VaultCrypto.KDF_ITERATIONS,
+                    wrappedVaultKey = wrappedVaultKey,
+                )
+            }
+            vaultKeyB64 = VaultCrypto.bytesToBase64(vaultKey)
+            hasRecovery = upgraded.hasRecoveryKey
+        }
+        settings.update {
+            it.copy(
+                accountAuthVersion = 2,
+                accountVaultKey = vaultKeyB64,
+                accountHasRecoveryKey = hasRecovery,
+                lastSyncError = "",
+                lastSyncErrorAtEpochMs = 0L,
+            )
+        }
+        return if (me.authVersion >= 2) "Vault unlocked" else "Private vault encrypted"
+    }
+
+    fun generateRecoveryKey(): String {
+        val keyB64 = settings.settings.value.accountVaultKey
+        if (keyB64.isBlank()) error("Unlock your encrypted vault first.")
+        val vaultKey = VaultCrypto.base64ToBytes(keyB64)
+        val bundle = VaultCrypto.generateRecoveryBundle(vaultKey)
+        withAccount { token ->
+            account.saveRecoveryKey(token, bundle.recoveryAuthKey, bundle.recoveryWrappedKey)
+        }
+        settings.update { it.copy(accountHasRecoveryKey = true) }
+        return bundle.recoveryKey
+    }
+
+    fun recoverWithKey(email: String, recoveryKey: String, newPassword: String): String {
+        require(newPassword.length in 8..128) { "New password must be 8–128 characters" }
+        val derivedRec = VaultCrypto.deriveRecoveryKeys(recoveryKey)
+        val params = account.recoveryParams(email, derivedRec.recoveryAuthKey)
+        val vaultKey = VaultCrypto.unwrapVaultKey(params.recoveryWrappedKey, derivedRec.recoveryKek)
+        val kdfSalt = VaultCrypto.randomSaltHex()
+        val derivedPass = VaultCrypto.derivePasswordKeys(newPassword, kdfSalt, VaultCrypto.KDF_ITERATIONS)
+        val wrappedVaultKey = VaultCrypto.wrapVaultKey(vaultKey, derivedPass.kek)
+        val session = account.recoverAccount(
+            email = email,
+            recoveryAuthKey = derivedRec.recoveryAuthKey,
+            authKey = derivedPass.authKey,
+            kdfSalt = kdfSalt,
+            kdfIterations = VaultCrypto.KDF_ITERATIONS,
+            wrappedVaultKey = wrappedVaultKey,
+        )
+        saveSession(session, vaultKeyB64 = VaultCrypto.bytesToBase64(vaultKey), clearError = true)
+        resetSyncState()
+        return "Recovered ${session.email}"
     }
 
     fun logout(): String {
@@ -171,6 +319,9 @@ class BackupService(
                 accountEmail = "",
                 accountToken = "",
                 accountRefresh = "",
+                accountAuthVersion = 1,
+                accountVaultKey = "",
+                accountHasRecoveryKey = false,
                 lastSyncError = "",
                 lastSyncErrorAtEpochMs = 0L,
             )
@@ -186,12 +337,19 @@ class BackupService(
         dirty = false
     }
 
-    private fun saveSession(session: AccountSession, clearError: Boolean = false) {
+    private fun saveSession(
+        session: AccountSession,
+        vaultKeyB64: String? = null,
+        clearError: Boolean = false,
+    ) {
         settings.update {
             it.copy(
                 accountEmail = session.email.ifBlank { it.accountEmail },
-                accountToken = session.token,
+                accountToken = session.token.ifBlank { it.accountToken },
                 accountRefresh = session.refreshToken.ifBlank { it.accountRefresh },
+                accountAuthVersion = if (session.authVersion > 0) session.authVersion else it.accountAuthVersion,
+                accountVaultKey = vaultKeyB64 ?: it.accountVaultKey,
+                accountHasRecoveryKey = session.hasRecoveryKey || (vaultKeyB64 == null && it.accountHasRecoveryKey),
                 lastSyncError = if (clearError) "" else it.lastSyncError,
                 lastSyncErrorAtEpochMs = if (clearError) 0L else it.lastSyncErrorAtEpochMs,
             )
@@ -230,15 +388,54 @@ class BackupService(
         }
     }
 
+    private fun decodeEnvelope(env: VaultEnvelope): BackupDocument? {
+        if (env.encrypted) {
+            val keyB64 = settings.settings.value.accountVaultKey
+            if (keyB64.isBlank()) {
+                error("Vault is end-to-end encrypted. Enter your password in Backup settings to unlock.")
+            }
+            val ct = env.ciphertext ?: return null
+            val plain = VaultCrypto.decryptVaultText(ct, VaultCrypto.base64ToBytes(keyB64))
+            return decode(plain)
+        }
+        return env.document
+    }
+
+    private fun pushVaultDocument(initialDoc: BackupDocument, initialRevision: Int): BackupDocument {
+        val keyB64 = settings.settings.value.accountVaultKey
+        if (keyB64.isBlank()) {
+            val returned = withAccount { account.putVault(it, initialDoc) }
+            return returned.document ?: initialDoc
+        }
+        val vaultKey = VaultCrypto.base64ToBytes(keyB64)
+        var working = initialDoc
+        var expectedRev = initialRevision
+        for (attempt in 0 until 3) {
+            val slim = working.slimForAccount()
+            val ct = VaultCrypto.encryptVaultText(compactJson.encodeToString(slim), vaultKey)
+            val resp = withAccount { account.putEncryptedVault(it, ct, expectedRev) }
+            if (resp.conflict) {
+                expectedRev = resp.revision
+                val conflictDoc = decodeEnvelope(resp)
+                if (conflictDoc != null) {
+                    working = BackupMerge.join(working, conflictDoc)
+                }
+                continue
+            }
+            return slim
+        }
+        error("Vault changed during sync. Retry to merge.")
+    }
+
     private fun syncUp(nowMs: Long): String {
         val remote = withAccount { account.getVault(it) }
-        if (remote.revision > 0 && remote.document == null) {
+        val remoteDoc = decodeEnvelope(remote)
+        if (remote.revision > 0 && remoteDoc == null) {
             error("Could not read the account snapshot. Nothing was uploaded.")
         }
         val local = document(nowMs = System.currentTimeMillis())
-        val merged = BackupMerge.join(local, remote.document).copy(exportedAt = maxOf(nowMs, local.exportedAt))
-        val returned = withAccount { account.putVault(it, merged) }
-        val serverDoc = returned.document ?: merged
+        val merged = BackupMerge.join(local, remoteDoc).copy(exportedAt = maxOf(nowMs, local.exportedAt))
+        val serverDoc = pushVaultDocument(merged, remote.revision)
         apply(BackupMerge.join(document(nowMs = System.currentTimeMillis()), serverDoc))
         settings.markBackup(System.currentTimeMillis())
         syncSharesBestEffort()
@@ -253,10 +450,11 @@ class BackupService(
 
     private fun syncDown(): String {
         val remote = withAccount { account.getVault(it) }
-        if (remote.revision > 0 && remote.document == null) {
+        val remoteDoc = decodeEnvelope(remote)
+        if (remote.revision > 0 && remoteDoc == null) {
             error("Could not read the account snapshot. Nothing was uploaded.")
         }
-        val remoteDoc = remote.document ?: return "No cloud snapshot yet. Sync now to upload this phone."
+        if (remoteDoc == null) return "No cloud snapshot yet. Sync now to upload this phone."
         apply(remoteDoc)
         settings.markBackup(System.currentTimeMillis())
         syncSharesBestEffort()
@@ -426,10 +624,18 @@ class BackupService(
     }
 
     private fun pullAccount(nowMs: Long): Boolean {
+        var remoteRevision = 0
+        var needsEncryptUpgrade = false
         val changed = pullFrom(
             nowMs = nowMs,
-            fetchRemote = { withAccount { account.getVault(it) }.document },
-            pushRemote = { doc -> withAccount { account.putVault(it, doc) }.document },
+            fetchRemote = {
+                val env = withAccount { account.getVault(it) }
+                remoteRevision = env.revision
+                needsEncryptUpgrade = !env.encrypted && settings.settings.value.accountVaultKey.isNotBlank()
+                decodeEnvelope(env)
+            },
+            pushRemote = { doc -> pushVaultDocument(doc, remoteRevision) },
+            forcePush = { needsEncryptUpgrade },
         )
         syncSharesBestEffort()
         return changed
@@ -518,23 +724,33 @@ class BackupService(
         nowMs: Long,
         fetchRemote: () -> BackupDocument?,
         pushRemote: (BackupDocument) -> BackupDocument?,
+        forcePush: () -> Boolean = { false },
     ): Boolean {
         val s = settings.settings.value
-        val remote = fetchRemote() ?: return false
+        val remote = fetchRemote()
+        if (remote == null) {
+            if (forcePush()) {
+                val local = document(nowMs)
+                pushRemote(local)
+                settings.markBackup(nowMs)
+                rememberSynced()
+            }
+            return false
+        }
         val local = document(nowMs)
         val localKey = stampOf(local)
         val remoteKey = stampOf(remote)
         val merged = BackupMerge.join(local, remote)
         val mergedKey = stampOf(merged)
         val outcome = BackupAuto.pullOutcome(localKey, remoteKey, mergedKey)
-        if (outcome == BackupAuto.Outcome.MATCHED) {
+        if (outcome == BackupAuto.Outcome.MATCHED && !forcePush()) {
             if (remote.exportedAt > s.lastBackupAtEpochMs) settings.markBackup(remote.exportedAt)
             rememberSynced()
             return false
         }
         val stamped = merged.copy(exportedAt = maxOf(nowMs, remote.exportedAt, local.exportedAt))
-        if (outcome == BackupAuto.Outcome.PUSH_LOCAL) {
-            // Local changes that never rode a push (dirty flag lost, process restart).
+        if (outcome == BackupAuto.Outcome.PUSH_LOCAL || (outcome == BackupAuto.Outcome.MATCHED && forcePush())) {
+            // Local changes that never rode a push (dirty flag lost, process restart) or initial E2EE upgrade.
             val serverDoc = pushRemote(stamped)
             if (serverDoc != null && stampOf(serverDoc) != stampOf(stamped)) {
                 apply(BackupMerge.join(document(nowMs = System.currentTimeMillis()), serverDoc))
@@ -547,7 +763,7 @@ class BackupService(
             return false
         }
         apply(stamped)
-        if (mergedKey != remoteKey) {
+        if (mergedKey != remoteKey || forcePush()) {
             val serverDoc = pushRemote(stamped)
             if (serverDoc != null && stampOf(serverDoc) != stampOf(stamped)) {
                 apply(BackupMerge.join(document(nowMs = System.currentTimeMillis()), serverDoc))

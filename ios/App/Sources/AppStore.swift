@@ -64,6 +64,9 @@ final class AppStore: ObservableObject {
     @Published var sharedResources: [SharedResourceItem] = []
     @Published var shareStatusMessage: String = ""
     @Published var isSharingBusy: Bool = false
+    @Published var recoveryKeyBanner: String = ""
+    @Published var showRecoveryReminder: Bool = false
+    private var vaultRevision: Int = 0
 
     private var dirtyShareIds: Set<String> = []
     private var pendingShareDeletes: [String: Set<String>] = [:]
@@ -501,13 +504,26 @@ final class AppStore: ObservableObject {
         }
     }
 
+    private func decodeVaultResponse(_ res: VaultResponse) throws -> JsonValue? {
+        if res.encrypted {
+            guard let keyB64 = session?.vaultKey, !keyB64.isEmpty, let keyData = Data(base64Encoded: keyB64) else {
+                throw ApiError.message("Vault is end-to-end encrypted. Enter your password in Settings to unlock.")
+            }
+            guard let ct = res.ciphertext, !ct.isEmpty else { return nil }
+            let plain = try VaultCrypto.decryptVaultText(ct, vaultKey: keyData)
+            return try JsonValue.parse(Data(plain.utf8))
+        }
+        return res.document
+    }
+
     func pullVault(quiet: Bool = false) async {
         guard session?.isSignedIn == true, !isOffline, !isSyncing else { return }
         isSyncing = true
         defer { isSyncing = false }
         do {
             let res = try await api.getVault()
-            if let remote = res.document {
+            vaultRevision = res.revision
+            if let remote = try decodeVaultResponse(res) {
                 let merged = VaultMerge.joinDocs(local: doc, remote: remote)
                 if !jsonEqual(merged, doc) {
                     doc = merged
@@ -551,13 +567,54 @@ final class AppStore: ObservableObject {
             let startGen = editGeneration
             do {
                 let includeAi = session?.includeAi ?? false
-                var payload = VaultMerge.slimDoc(doc)
-                if !includeAi {
-                    payload = VaultMerge.stripAiCredentials(payload)
+                var working = doc
+                let finalRev: Int
+                if let keyB64 = session?.vaultKey, !keyB64.isEmpty, let keyData = Data(base64Encoded: keyB64) {
+                    var expectedRev = vaultRevision
+                    var savedRev: Int? = nil
+                    for attempt in 0..<3 {
+                        var candidate = VaultMerge.slimDoc(working)
+                        if !includeAi {
+                            candidate = VaultMerge.stripAiCredentials(candidate)
+                        }
+                        let plainData = try candidate.encodeData()
+                        guard let plainText = String(data: plainData, encoding: .utf8) else {
+                            throw ApiError.message("Could not encode vault.")
+                        }
+                        let ct = try VaultCrypto.encryptVaultText(plainText, vaultKey: keyData)
+                        let res = try await api.putEncryptedVault(ciphertext: ct, expectedRevision: expectedRev)
+                        if res.conflict && attempt < 2 {
+                            expectedRev = res.revision
+                            vaultRevision = expectedRev
+                            if let conflictDoc = try decodeVaultResponse(res) {
+                                working = VaultMerge.joinDocs(local: working, remote: conflictDoc)
+                            }
+                            continue
+                        }
+                        if res.conflict {
+                            throw ApiError.message("Vault changed during sync. Retry to merge.")
+                        }
+                        working = candidate
+                        savedRev = res.revision
+                        break
+                    }
+                    guard let rev = savedRev else {
+                        throw ApiError.message("Vault changed during sync. Retry to merge.")
+                    }
+                    finalRev = rev
+                    vaultRevision = rev
+                    doc = VaultMerge.joinDocs(local: doc, remote: working)
+                } else {
+                    var payload = VaultMerge.slimDoc(doc)
+                    if !includeAi {
+                        payload = VaultMerge.stripAiCredentials(payload)
+                    }
+                    let res = try await api.putVault(payload)
+                    let merged = VaultMerge.joinDocs(local: doc, remote: res.document ?? payload)
+                    doc = merged
+                    finalRev = res.revision
+                    vaultRevision = res.revision
                 }
-                let res = try await api.putVault(payload)
-                let merged = VaultMerge.joinDocs(local: doc, remote: res.document)
-                doc = merged
                 let mutatedInFlight = editGeneration != startGen
                 if !mutatedInFlight {
                     isDirty = false
@@ -569,7 +626,7 @@ final class AppStore: ObservableObject {
                 lastSyncedAt = Date()
                 await syncShares()
                 if showSuccessBanner {
-                    showBanner("Vault synced (rev \(res.revision))")
+                    showBanner("Vault synced (rev \(finalRev))")
                     showSuccessBanner = false
                 }
                 if !pendingResync || isOffline || session?.isSignedIn != true {
@@ -585,41 +642,237 @@ final class AppStore: ObservableObject {
     }
 
     func signIn(email: String, password: String, base: String) async throws {
-        let next = try await api.login(email: email, password: password, base: base)
+        guard password.count >= 8 && password.count <= 128 else {
+            throw ApiError.message("Password must be 8–128 characters.")
+        }
+        let params = try await api.authParams(email: email, base: base)
+        var next: AccountSession
+        if params.authVersion >= 2 {
+            let derived = try VaultCrypto.derivePasswordKeys(
+                password: password,
+                saltHex: params.kdfSalt,
+                iterations: params.kdfIterations
+            )
+            let (sess, wrapped) = try await api.loginV2(email: email, authKey: derived.authKeyHex, base: base)
+            let vaultKey = try VaultCrypto.unwrapVaultKey(wrapped, wrappingKey: derived.kek)
+            next = sess
+            next.vaultKey = vaultKey.base64EncodedString()
+        } else {
+            // Staged rollout: keep existing v1 accounts on v1 during login so un-updated
+            // native clients aren't locked out. Users opt in via "Enable E2EE" once ready.
+            next = try await api.login(email: email, password: password, base: base)
+        }
         session = next
         api.session = next
         KeychainStore.saveSession(next)
+        recoveryKeyBanner = ""
+        showRecoveryReminder = false
 
         // Pull remote vault first so a fresh empty install adopts remote settings cleanly.
         let localWasEmpty = !isDirty && isDocEffectivelyEmpty(doc)
-        if let pulled = try? await api.getVault(), let remote = pulled.document {
-            if localWasEmpty {
-                doc = remote
-                isDirty = false
-                saveLocalVault()
-                lastSyncedAt = Date()
-                showBanner("Signed in & synced (rev \(pulled.revision))")
-                return
-            } else {
-                doc = VaultMerge.joinDocs(local: doc, remote: remote)
-                saveLocalVault()
+        if let pulled = try? await api.getVault() {
+            vaultRevision = pulled.revision
+            if let remote = try? decodeVaultResponse(pulled) {
+                let needsEncryptUpgrade = !pulled.encrypted && next.isVaultUnlocked
+                if localWasEmpty && !needsEncryptUpgrade {
+                    doc = remote
+                    isDirty = false
+                    saveLocalVault()
+                    lastSyncedAt = Date()
+                    await syncShares()
+                    showBanner("Signed in & synced (rev \(pulled.revision))")
+                    return
+                } else {
+                    doc = VaultMerge.joinDocs(local: doc, remote: remote)
+                    saveLocalVault()
+                }
             }
         }
         await syncNow(quiet: false)
     }
 
     func signUp(email: String, password: String, code: String, base: String) async throws {
-        let next = try await api.signup(email: email, password: password, code: code, base: base)
+        guard password.count >= 8 && password.count <= 128 else {
+            throw ApiError.message("Password must be 8–128 characters.")
+        }
+        let salt = try VaultCrypto.randomSaltHex()
+        let vaultKey = try VaultCrypto.randomVaultKey()
+        let derived = try VaultCrypto.derivePasswordKeys(password: password, saltHex: salt)
+        let wrapped = try VaultCrypto.wrapVaultKey(vaultKey, wrappingKey: derived.kek)
+        var next = try await api.signupV2(
+            email: email,
+            code: code,
+            authKey: derived.authKeyHex,
+            kdfSalt: salt,
+            kdfIterations: VaultCrypto.kdfIterations,
+            wrappedVaultKey: wrapped,
+            base: base
+        )
+        next.vaultKey = vaultKey.base64EncodedString()
         session = next
         api.session = next
+        vaultRevision = 0
+        recoveryKeyBanner = ""
+        showRecoveryReminder = next.authVersion >= 2 && !next.hasRecoveryKey
         KeychainStore.saveSession(next)
         await syncNow(quiet: false)
+    }
+
+    struct PendingE2eeUpgrade: Sendable {
+        let vaultKey: Data
+        let recoveryKey: String
+        let recoveryAuthKeyHex: String
+        let recoveryWrappedKey: String
+    }
+
+    func exportBackupJsonData() throws -> Data {
+        flushPendingSave()
+        let includeAi = session?.includeAi ?? false
+        var exported = doc
+        if !includeAi {
+            exported = VaultMerge.stripAiCredentials(exported)
+        }
+        return try exported.encodeData(prettyPrinted: true)
+    }
+
+    func prepareE2eeUpgrade() throws -> PendingE2eeUpgrade {
+        let vaultKey = try VaultCrypto.randomVaultKey()
+        let bundle = try VaultCrypto.generateRecoveryBundle(vaultKey: vaultKey)
+        return PendingE2eeUpgrade(
+            vaultKey: vaultKey,
+            recoveryKey: bundle.recoveryKey,
+            recoveryAuthKeyHex: bundle.recoveryAuthKeyHex,
+            recoveryWrappedKey: bundle.recoveryWrappedKey
+        )
+    }
+
+    func completeE2eeUpgrade(password: String, pending: PendingE2eeUpgrade) async throws {
+        guard var current = session, current.isSignedIn else { return }
+        guard password.count >= 8 && password.count <= 128 else {
+            throw ApiError.message("Password must be 8–128 characters.")
+        }
+        let salt = try VaultCrypto.randomSaltHex()
+        let derived = try VaultCrypto.derivePasswordKeys(password: password, saltHex: salt)
+        let wrapped = try VaultCrypto.wrapVaultKey(pending.vaultKey, wrappingKey: derived.kek)
+        let hasRecovery = try await api.upgradeAccount(
+            currentPassword: password,
+            authKey: derived.authKeyHex,
+            kdfSalt: salt,
+            kdfIterations: VaultCrypto.kdfIterations,
+            wrappedVaultKey: wrapped,
+            recoveryAuthKey: pending.recoveryAuthKeyHex,
+            recoveryWrappedKey: pending.recoveryWrappedKey
+        )
+        current.authVersion = 2
+        current.vaultKey = pending.vaultKey.base64EncodedString()
+        current.hasRecoveryKey = hasRecovery
+        session = current
+        api.session = current
+        showRecoveryReminder = false
+        KeychainStore.saveSession(current)
+        await pullVault(quiet: false)
+        await syncNow(quiet: true)
+    }
+
+    func unlockOrUpgradeVault(password: String) async throws {
+        guard var current = session, current.isSignedIn else { return }
+        guard password.count >= 8 && password.count <= 128 else {
+            throw ApiError.message("Password must be 8–128 characters.")
+        }
+        let me = try await api.me()
+        if me.authVersion >= 2 {
+            let derived = try VaultCrypto.derivePasswordKeys(
+                password: password,
+                saltHex: me.kdfSalt,
+                iterations: me.kdfIterations
+            )
+            let vaultKey = try VaultCrypto.unwrapVaultKey(me.wrappedVaultKey, wrappingKey: derived.kek)
+            current.authVersion = 2
+            current.vaultKey = vaultKey.base64EncodedString()
+            current.hasRecoveryKey = me.hasRecoveryKey
+        } else {
+            let salt = try VaultCrypto.randomSaltHex()
+            let vaultKey = try VaultCrypto.randomVaultKey()
+            let derived = try VaultCrypto.derivePasswordKeys(password: password, saltHex: salt)
+            let wrapped = try VaultCrypto.wrapVaultKey(vaultKey, wrappingKey: derived.kek)
+            let hasRecovery = try await api.upgradeAccount(
+                currentPassword: password,
+                authKey: derived.authKeyHex,
+                kdfSalt: salt,
+                kdfIterations: VaultCrypto.kdfIterations,
+                wrappedVaultKey: wrapped
+            )
+            current.authVersion = 2
+            current.vaultKey = vaultKey.base64EncodedString()
+            current.hasRecoveryKey = hasRecovery
+            showRecoveryReminder = !hasRecovery
+        }
+        session = current
+        api.session = current
+        KeychainStore.saveSession(current)
+        await pullVault(quiet: false)
+        await syncNow(quiet: true)
+    }
+
+    func generateRecoveryKey() async throws {
+        guard var current = session,
+              let keyData = Data(base64Encoded: current.vaultKey),
+              !keyData.isEmpty
+        else {
+            throw ApiError.message("Unlock your encrypted vault first.")
+        }
+        let bundle = try VaultCrypto.generateRecoveryBundle(vaultKey: keyData)
+        try await api.saveRecoveryKey(
+            recoveryAuthKey: bundle.recoveryAuthKeyHex,
+            recoveryWrappedKey: bundle.recoveryWrappedKey
+        )
+        current.hasRecoveryKey = true
+        session = current
+        api.session = current
+        KeychainStore.saveSession(current)
+        showRecoveryReminder = false
+        recoveryKeyBanner = bundle.recoveryKey
+        showBanner("Recovery key created. Save it somewhere safe.")
+    }
+
+    func recoverAccountWithKey(email: String, recoveryKey: String, newPassword: String, base: String) async throws {
+        guard newPassword.count >= 8 && newPassword.count <= 128 else {
+            throw ApiError.message("New password must be 8–128 characters.")
+        }
+        let derivedRec = try VaultCrypto.deriveRecoveryKeys(recoveryKey: recoveryKey)
+        let wrappedRec = try await api.recoveryParams(
+            email: email,
+            recoveryAuthKey: derivedRec.recoveryAuthKeyHex,
+            base: base
+        )
+        let vaultKey = try VaultCrypto.unwrapVaultKey(wrappedRec, wrappingKey: derivedRec.recoveryKek)
+        let salt = try VaultCrypto.randomSaltHex()
+        let derivedPass = try VaultCrypto.derivePasswordKeys(password: newPassword, saltHex: salt)
+        let wrapped = try VaultCrypto.wrapVaultKey(vaultKey, wrappingKey: derivedPass.kek)
+        var next = try await api.recoverAccount(
+            email: email,
+            recoveryAuthKey: derivedRec.recoveryAuthKeyHex,
+            authKey: derivedPass.authKeyHex,
+            kdfSalt: salt,
+            kdfIterations: VaultCrypto.kdfIterations,
+            wrappedVaultKey: wrapped,
+            base: base
+        )
+        next.vaultKey = vaultKey.base64EncodedString()
+        session = next
+        api.session = next
+        recoveryKeyBanner = ""
+        KeychainStore.saveSession(next)
+        await pullVault(quiet: false)
     }
 
     func signOut() async {
         await api.logout()
         session = nil
         api.session = nil
+        vaultRevision = 0
+        recoveryKeyBanner = ""
+        showRecoveryReminder = false
         KeychainStore.clearSession()
         activeTaskListId = ""
         pendingInvites = []
