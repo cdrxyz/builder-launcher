@@ -1103,8 +1103,9 @@ ApplicationWindow {
                                         color: win.skin.fg
                                         font.family: win.skin.fontFamily
                                         font.strikeout: taskRow.phase === "hold" || taskRow.phase === "leave"
-                                        wrapMode: modelData.kind === "message" ? Text.Wrap : Text.NoWrap
-                                        elide: modelData.kind === "message" ? Text.ElideNone : Text.ElideRight
+                                        readonly property bool wrapTitle: modelData.kind === "message" || (backend.page === "show" && modelData.kind === "episode")
+                                        wrapMode: wrapTitle ? Text.Wrap : Text.NoWrap
+                                        elide: wrapTitle ? Text.ElideNone : Text.ElideRight
                                         Layout.fillWidth: true
                                         HoverHandler {
                                             enabled: titleLabel.visible && (modelData.kind === "todo" || modelData.kind === "done")

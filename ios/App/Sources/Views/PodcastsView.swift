@@ -254,7 +254,7 @@ struct PodcastShowView: View {
                 Text(ep.title)
                     .font(theme.font(14, weight: .semibold))
                     .foregroundStyle(isCurrent ? theme.accent : theme.fg)
-                    .lineLimit(2)
+                    .fixedSize(horizontal: false, vertical: true)
                 HStack(spacing: 8) {
                     if ep.publishedAt > 0 {
                         Text(TimeFormatters.shortDate(ep.publishedAt))
