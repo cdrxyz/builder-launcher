@@ -318,9 +318,133 @@ void Backend::signUp(const QString &email, const QString &password, const QStrin
                    });
 }
 
+void Backend::beginE2eeUpgrade() {
+    if (!signedIn() || m_authVersion >= 2)
+        return;
+    QString err;
+    const QByteArray vk = randomVaultKey(&err);
+    const auto bundle = vk.size() == kVaultKeyLen ? generateRecoveryBundle(vk, {}, {}, &err) : RecoveryBundle{};
+    if (!bundle.ok) {
+        setStatus(err.isEmpty() ? tr("Encryption failed.") : err);
+        return;
+    }
+    m_upgradeVaultKey = vk;
+    m_upgradeRecoveryKey = bundle.recoveryKey;
+    m_upgradeRecoveryAuthKey = bundle.recoveryAuthKeyHex;
+    m_upgradeRecoveryWrappedKey = bundle.recoveryWrappedKey;
+    m_upgradeBackupSaved = false;
+    m_upgradeRecoveryCopied = false;
+    m_upgradeInProgress = true;
+    emit changed();
+}
+
+void Backend::saveUpgradeBackup() {
+    if (!m_upgradeInProgress)
+        return;
+    QString dir = QStandardPaths::writableLocation(QStandardPaths::DownloadLocation);
+    if (dir.isEmpty())
+        dir = QDir::homePath();
+    const QString suggested = dir + QStringLiteral("/builder-launcher-backup-") +
+                              QDate::currentDate().toString(Qt::ISODate) + QStringLiteral(".json");
+    QFileDialog dialog;
+    dialog.setAcceptMode(QFileDialog::AcceptSave);
+    dialog.setWindowTitle(tr("Export backup"));
+    dialog.setNameFilter(tr("JSON files (*.json)"));
+    dialog.selectFile(suggested);
+    if (!dialog.windowHandle())
+        dialog.winId();
+    if (QWindow *window = dialog.windowHandle())
+        window->setTransientParent(QGuiApplication::focusWindow());
+    if (dialog.exec() != QDialog::Accepted)
+        return;
+    const QStringList files = dialog.selectedFiles();
+    if (!files.isEmpty() && exportBackupToPath(files.first())) {
+        m_upgradeBackupSaved = true;
+        emit changed();
+    }
+}
+
+void Backend::copyUpgradeRecoveryKey() {
+    if (!m_upgradeInProgress || m_upgradeRecoveryKey.isEmpty())
+        return;
+    if (auto *clip = QGuiApplication::clipboard()) {
+        clip->setText(m_upgradeRecoveryKey);
+        m_upgradeRecoveryCopied = true;
+        setStatus(tr("Recovery key copied. Store it somewhere safe."));
+        emit changed();
+    }
+}
+
+void Backend::cancelE2eeUpgrade() {
+    m_upgradeInProgress = false;
+    m_upgradeVaultKey.clear();
+    m_upgradeRecoveryKey.clear();
+    m_upgradeRecoveryAuthKey.clear();
+    m_upgradeRecoveryWrappedKey.clear();
+    m_upgradeBackupSaved = false;
+    m_upgradeRecoveryCopied = false;
+    emit changed();
+}
+
+void Backend::confirmE2eeUpgrade(const QString &password) {
+    if (!signedIn() || !m_upgradeInProgress)
+        return;
+    if (!m_upgradeBackupSaved) {
+        setStatus(tr("Save a backup JSON first before enabling E2EE."));
+        return;
+    }
+    if (!m_upgradeRecoveryCopied) {
+        setStatus(tr("Copy your recovery key first before enabling E2EE."));
+        return;
+    }
+    if (password.size() < 8 || password.size() > 128) {
+        setStatus(tr("Enter a password (8–128 characters)."));
+        return;
+    }
+    QString err;
+    const QString kdfSalt = randomVaultSaltHex(&err);
+    const auto derived = derivePasswordKeys(password, kdfSalt, kVaultKdfIterations, &err);
+    const QString wrapped = derived.ok ? wrapVaultKey(m_upgradeVaultKey, derived.kek, {}, &err) : QString();
+    if (!derived.ok || wrapped.isEmpty()) {
+        setStatus(err);
+        return;
+    }
+    QJsonObject body{
+        {QStringLiteral("currentPassword"), password},
+        {QStringLiteral("authKey"), derived.authKeyHex},
+        {QStringLiteral("kdfSalt"), kdfSalt},
+        {QStringLiteral("kdfIterations"), kVaultKdfIterations},
+        {QStringLiteral("wrappedVaultKey"), wrapped},
+        {QStringLiteral("recoveryAuthKey"), m_upgradeRecoveryAuthKey},
+        {QStringLiteral("recoveryWrappedKey"), m_upgradeRecoveryWrappedKey},
+    };
+    const QString vkB64 = QString::fromLatin1(m_upgradeVaultKey.toBase64());
+    setStatus(tr("Enabling end-to-end encryption…"));
+    api(QStringLiteral("POST"), QStringLiteral("/api/auth/upgrade"), body, true,
+        [this, vkB64](QJsonObject upg, QString upgErr) {
+            if (!upgErr.isEmpty()) {
+                setStatus(upgErr);
+                return;
+            }
+            m_authVersion = upg.value(QStringLiteral("authVersion")).toInt(2);
+            m_vaultKey = vkB64;
+            m_hasRecoveryKey = upg.value(QStringLiteral("hasRecoveryKey")).toBool(true);
+            m_recoveryReminder = false;
+            cancelE2eeUpgrade();
+            saveSession();
+            setStatus(tr("Private vault encrypted."));
+            emit changed();
+            pull();
+        });
+}
+
 void Backend::unlockOrUpgrade(const QString &password) {
     if (!signedIn())
         return;
+    if (m_authVersion < 2) {
+        beginE2eeUpgrade();
+        return;
+    }
     if (password.size() < 8 || password.size() > 128) {
         setStatus(tr("Enter a password (8–128 characters)."));
         return;
@@ -357,38 +481,7 @@ void Backend::unlockOrUpgrade(const QString &password) {
                 pull();
                 return;
             }
-            QString err;
-            const QString kdfSalt = randomVaultSaltHex(&err);
-            const QByteArray vk = randomVaultKey(&err);
-            const auto derived = derivePasswordKeys(password, kdfSalt, kVaultKdfIterations, &err);
-            const QString wrapped = derived.ok ? wrapVaultKey(vk, derived.kek, {}, &err) : QString();
-            if (!derived.ok || wrapped.isEmpty()) {
-                setStatus(err);
-                return;
-            }
-            QJsonObject body{
-                {QStringLiteral("currentPassword"), password},
-                {QStringLiteral("authKey"), derived.authKeyHex},
-                {QStringLiteral("kdfSalt"), kdfSalt},
-                {QStringLiteral("kdfIterations"), kVaultKdfIterations},
-                {QStringLiteral("wrappedVaultKey"), wrapped},
-            };
-            const QString vkB64 = QString::fromLatin1(vk.toBase64());
-            api(QStringLiteral("POST"), QStringLiteral("/api/auth/upgrade"), body, true,
-                [this, vkB64](QJsonObject upg, QString upgErr) {
-                    if (!upgErr.isEmpty()) {
-                        setStatus(upgErr);
-                        return;
-                    }
-                    m_authVersion = upg.value(QStringLiteral("authVersion")).toInt(2);
-                    m_vaultKey = vkB64;
-                    m_hasRecoveryKey = upg.value(QStringLiteral("hasRecoveryKey")).toBool(false);
-                    m_recoveryReminder = !m_hasRecoveryKey;
-                    saveSession();
-                    setStatus(tr("Vault unlocked."));
-                    emit changed();
-                    pull();
-                });
+            beginE2eeUpgrade();
         });
 }
 
@@ -536,6 +629,13 @@ void Backend::signOut() {
     m_hasRecoveryKey = false;
     m_recoveryKeyBanner.clear();
     m_recoveryReminder = false;
+    m_upgradeInProgress = false;
+    m_upgradeVaultKey.clear();
+    m_upgradeRecoveryKey.clear();
+    m_upgradeRecoveryAuthKey.clear();
+    m_upgradeRecoveryWrappedKey.clear();
+    m_upgradeBackupSaved = false;
+    m_upgradeRecoveryCopied = false;
     saveSession();
     m_backgroundSync.stop();
     clearSharesState();

@@ -718,6 +718,62 @@ final class AppStore: ObservableObject {
         await syncNow(quiet: false)
     }
 
+    struct PendingE2eeUpgrade: Sendable {
+        let vaultKey: Data
+        let recoveryKey: String
+        let recoveryAuthKeyHex: String
+        let recoveryWrappedKey: String
+    }
+
+    func exportBackupJsonData() throws -> Data {
+        flushPendingSave()
+        let includeAi = session?.includeAi ?? false
+        var exported = doc
+        if !includeAi {
+            exported = VaultMerge.stripAiCredentials(exported)
+        }
+        return try exported.encodeData(prettyPrinted: true)
+    }
+
+    func prepareE2eeUpgrade() throws -> PendingE2eeUpgrade {
+        let vaultKey = try VaultCrypto.randomVaultKey()
+        let bundle = try VaultCrypto.generateRecoveryBundle(vaultKey: vaultKey)
+        return PendingE2eeUpgrade(
+            vaultKey: vaultKey,
+            recoveryKey: bundle.recoveryKey,
+            recoveryAuthKeyHex: bundle.recoveryAuthKeyHex,
+            recoveryWrappedKey: bundle.recoveryWrappedKey
+        )
+    }
+
+    func completeE2eeUpgrade(password: String, pending: PendingE2eeUpgrade) async throws {
+        guard var current = session, current.isSignedIn else { return }
+        guard password.count >= 8 && password.count <= 128 else {
+            throw ApiError.message("Password must be 8–128 characters.")
+        }
+        let salt = try VaultCrypto.randomSaltHex()
+        let derived = try VaultCrypto.derivePasswordKeys(password: password, saltHex: salt)
+        let wrapped = try VaultCrypto.wrapVaultKey(pending.vaultKey, wrappingKey: derived.kek)
+        let hasRecovery = try await api.upgradeAccount(
+            currentPassword: password,
+            authKey: derived.authKeyHex,
+            kdfSalt: salt,
+            kdfIterations: VaultCrypto.kdfIterations,
+            wrappedVaultKey: wrapped,
+            recoveryAuthKey: pending.recoveryAuthKeyHex,
+            recoveryWrappedKey: pending.recoveryWrappedKey
+        )
+        current.authVersion = 2
+        current.vaultKey = pending.vaultKey.base64EncodedString()
+        current.hasRecoveryKey = hasRecovery
+        session = current
+        api.session = current
+        showRecoveryReminder = false
+        KeychainStore.saveSession(current)
+        await pullVault(quiet: false)
+        await syncNow(quiet: true)
+    }
+
     func unlockOrUpgradeVault(password: String) async throws {
         guard var current = session, current.isSignedIn else { return }
         guard password.count >= 8 && password.count <= 128 else {

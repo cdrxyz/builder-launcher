@@ -186,16 +186,23 @@ final class ApiClient {
         kdfSalt: String,
         kdfIterations: UInt32,
         wrappedVaultKey: String,
+        recoveryAuthKey: String = "",
+        recoveryWrappedKey: String = "",
         tokenOverride: String? = nil,
         baseOverride: String? = nil
     ) async throws -> Bool {
-        let payload: JsonValue = .object([
+        var fields: [String: JsonValue] = [
             "currentPassword": .string(currentPassword),
             "authKey": .string(authKey),
             "kdfSalt": .string(kdfSalt),
             "kdfIterations": .number(Double(kdfIterations)),
             "wrappedVaultKey": .string(wrappedVaultKey),
-        ])
+        ]
+        if !recoveryAuthKey.isEmpty && !recoveryWrappedKey.isEmpty {
+            fields["recoveryAuthKey"] = .string(recoveryAuthKey)
+            fields["recoveryWrappedKey"] = .string(recoveryWrappedKey)
+        }
+        let payload: JsonValue = .object(fields)
         if let tokenOverride {
             let base = normalizeBase(baseOverride ?? apiBase)
             guard let url = URL(string: "\(base)/api/auth/upgrade") else {

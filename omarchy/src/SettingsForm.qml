@@ -323,9 +323,63 @@ Flickable {
             }
             Button {
                 text: backend.authVersion >= 2 ? qsTr("Unlock vault") : qsTr("Enable E2EE")
-                visible: backend.signedIn && !backend.vaultUnlocked
+                visible: backend.signedIn && !backend.vaultUnlocked && !backend.upgradeInProgress
                 enabled: !backend.syncing
-                onClicked: backend.unlockOrUpgrade(password.text)
+                onClicked: backend.authVersion >= 2 ? backend.unlockOrUpgrade(password.text) : backend.beginE2eeUpgrade()
+            }
+        }
+        ColumnLayout {
+            visible: backend.signedIn && backend.authVersion < 2 && backend.upgradeInProgress
+            Layout.fillWidth: true
+            spacing: 6
+            Label {
+                text: qsTr("Complete both steps below, enter your password above, then confirm to enable end-to-end vault encryption:")
+                color: win.skin.accent
+                wrapMode: Text.WordWrap
+                Layout.fillWidth: true
+            }
+            Label {
+                text: (backend.upgradeBackupSaved ? "[x] " : "[ ] ") + qsTr("1. Save a backup JSON copy of your vault")
+                color: win.skin.fg
+                wrapMode: Text.WordWrap
+                Layout.fillWidth: true
+            }
+            Button {
+                text: backend.upgradeBackupSaved ? qsTr("Save backup JSON again") : qsTr("Save backup JSON")
+                enabled: !backend.syncing
+                onClicked: backend.saveUpgradeBackup()
+            }
+            Label {
+                text: (backend.upgradeRecoveryCopied ? "[x] " : "[ ] ") + qsTr("2. Copy and save your recovery key (passwords cannot be reset without it)")
+                color: win.skin.fg
+                wrapMode: Text.WordWrap
+                Layout.fillWidth: true
+            }
+            Label {
+                text: backend.upgradeRecoveryKey
+                color: win.skin.fg
+                wrapMode: Text.WrapAnywhere
+                Layout.fillWidth: true
+            }
+            Button {
+                text: backend.upgradeRecoveryCopied ? qsTr("Copy recovery key again") : qsTr("Copy recovery key")
+                enabled: !backend.syncing
+                onClicked: backend.copyUpgradeRecoveryKey()
+            }
+            Flow {
+                Layout.fillWidth: true
+                spacing: 8
+                Button {
+                    text: qsTr("Confirm & enable E2EE")
+                    enabled: !backend.syncing && backend.upgradeCanConfirm
+                    Material.accent: win.skin.accent
+                    onClicked: backend.confirmE2eeUpgrade(password.text)
+                }
+                Button {
+                    text: qsTr("Cancel")
+                    enabled: !backend.syncing
+                    onClicked: backend.cancelE2eeUpgrade()
+                }
             }
         }
         Label {

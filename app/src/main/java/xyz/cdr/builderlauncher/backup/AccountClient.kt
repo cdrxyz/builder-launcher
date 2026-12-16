@@ -73,6 +73,8 @@ class AccountClient(
         kdfSalt: String,
         kdfIterations: Int,
         wrappedVaultKey: String,
+        recoveryAuthKey: String = "",
+        recoveryWrappedKey: String = "",
     ): AccountSession {
         val body = json.encodeToString(
             UpgradeBody.serializer(),
@@ -82,6 +84,8 @@ class AccountClient(
                 kdfSalt = kdfSalt,
                 kdfIterations = kdfIterations,
                 wrappedVaultKey = wrappedVaultKey,
+                recoveryAuthKey = recoveryAuthKey,
+                recoveryWrappedKey = recoveryWrappedKey,
             ),
         )
         val raw = post("/api/auth/upgrade", body, token)
@@ -391,6 +395,8 @@ data class UpgradeBody(
     val kdfSalt: String,
     val kdfIterations: Int,
     val wrappedVaultKey: String,
+    val recoveryAuthKey: String = "",
+    val recoveryWrappedKey: String = "",
 )
 
 @Serializable

@@ -153,6 +153,11 @@ class Backend : public QObject {
     Q_PROPERTY(bool hasRecoveryKey READ hasRecoveryKey NOTIFY changed)
     Q_PROPERTY(QString recoveryKeyBanner READ recoveryKeyBanner NOTIFY changed)
     Q_PROPERTY(bool recoveryReminder READ recoveryReminder NOTIFY changed)
+    Q_PROPERTY(bool upgradeInProgress READ upgradeInProgress NOTIFY changed)
+    Q_PROPERTY(QString upgradeRecoveryKey READ upgradeRecoveryKey NOTIFY changed)
+    Q_PROPERTY(bool upgradeBackupSaved READ upgradeBackupSaved NOTIFY changed)
+    Q_PROPERTY(bool upgradeRecoveryCopied READ upgradeRecoveryCopied NOTIFY changed)
+    Q_PROPERTY(bool upgradeCanConfirm READ upgradeCanConfirm NOTIFY changed)
 
 public:
     explicit Backend(QObject *parent = nullptr);
@@ -170,6 +175,11 @@ public:
     bool hasRecoveryKey() const { return m_hasRecoveryKey; }
     QString recoveryKeyBanner() const { return m_recoveryKeyBanner; }
     bool recoveryReminder() const { return m_recoveryReminder; }
+    bool upgradeInProgress() const { return m_upgradeInProgress; }
+    QString upgradeRecoveryKey() const { return m_upgradeRecoveryKey; }
+    bool upgradeBackupSaved() const { return m_upgradeBackupSaved; }
+    bool upgradeRecoveryCopied() const { return m_upgradeRecoveryCopied; }
+    bool upgradeCanConfirm() const { return m_upgradeInProgress && m_upgradeBackupSaved && m_upgradeRecoveryCopied; }
     bool syncing() const { return m_syncing || m_s3Syncing; }
     QString syncLabel() const;
     QString autoSyncMode() const { return m_autoSyncMode; }
@@ -340,6 +350,11 @@ public:
     Q_INVOKABLE void signIn(const QString &email, const QString &password);
     Q_INVOKABLE void signUp(const QString &email, const QString &password, const QString &code);
     Q_INVOKABLE void unlockOrUpgrade(const QString &password);
+    Q_INVOKABLE void beginE2eeUpgrade();
+    Q_INVOKABLE void saveUpgradeBackup();
+    Q_INVOKABLE void copyUpgradeRecoveryKey();
+    Q_INVOKABLE void confirmE2eeUpgrade(const QString &password);
+    Q_INVOKABLE void cancelE2eeUpgrade();
     Q_INVOKABLE void generateRecoveryKey();
     Q_INVOKABLE void dismissRecoveryKeyBanner();
     Q_INVOKABLE void dismissRecoveryReminder();
@@ -643,6 +658,13 @@ private:
     bool m_hasRecoveryKey = false;
     QString m_recoveryKeyBanner;
     bool m_recoveryReminder = false;
+    bool m_upgradeInProgress = false;
+    QByteArray m_upgradeVaultKey;
+    QString m_upgradeRecoveryKey;
+    QString m_upgradeRecoveryAuthKey;
+    QString m_upgradeRecoveryWrappedKey;
+    bool m_upgradeBackupSaved = false;
+    bool m_upgradeRecoveryCopied = false;
     QString m_detailId;
     QString m_detail;
     QString m_nowPlaying;

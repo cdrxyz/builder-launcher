@@ -79,3 +79,14 @@ test('accountRecord preserves E2EE fields and recoveryKey is hidden from passwor
 	assert.equal(rec.hasRecoveryKey, true);
 	assert.equal(hideFromPasswordManagers('recoveryKey'), true);
 });
+
+test('E2EE opt-in upgrade gates confirm button until backup JSON is saved and recovery key is copied', async () => {
+	const { readFileSync } = await import('node:fs');
+	const ui = readFileSync(new URL('../public/web/settings-ui.js', import.meta.url), 'utf8');
+	const app = readFileSync(new URL('../public/web/app.js', import.meta.url), 'utf8');
+	assert.match(ui, /confirmBtn\.disabled = !\(e2eeUpgrade\.backupSaved && e2eeUpgrade\.recoveryCopied\)/);
+	assert.match(app, /if \(!upg\.backupSaved\)/);
+	assert.match(app, /if \(!upg\.recoveryCopied\)/);
+	assert.match(app, /recoveryAuthKey: upg\.recoveryAuthKey/);
+	assert.match(app, /recoveryWrappedKey: upg\.recoveryWrappedKey/);
+});

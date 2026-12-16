@@ -1,6 +1,24 @@
 import BuilderCore
 import SwiftUI
 import UIKit
+import UniformTypeIdentifiers
+
+private struct BackupJsonDocument: FileDocument {
+    static var readableContentTypes: [UTType] { [.json] }
+    var data: Data
+
+    init(data: Data = Data()) {
+        self.data = data
+    }
+
+    init(configuration: ReadConfiguration) throws {
+        data = configuration.file.regularFileContents ?? Data()
+    }
+
+    func fileWrapper(configuration: WriteConfiguration) throws -> FileWrapper {
+        FileWrapper(regularFileWithContents: data)
+    }
+}
 
 struct SettingsView: View {
     @ObservedObject var store: AppStore
@@ -15,6 +33,11 @@ struct SettingsView: View {
     @State private var authBusy = false
     @State private var authError = ""
     @State private var unlockPassword = ""
+    @State private var pendingUpgrade: AppStore.PendingE2eeUpgrade? = nil
+    @State private var upgradeBackupSaved = false
+    @State private var upgradeRecoveryCopied = false
+    @State private var upgradeBackupDoc = BackupJsonDocument()
+    @State private var showingUpgradeBackupExporter = false
     @State private var showRecoveryForm = false
     @State private var recoveryKeyInput = ""
     @State private var recoveryNewPassword = ""
@@ -56,6 +79,20 @@ struct SettingsView: View {
             .padding(.bottom, 32)
         }
         .onAppear(perform: loadFields)
+        .fileExporter(
+            isPresented: $showingUpgradeBackupExporter,
+            document: upgradeBackupDoc,
+            contentType: .json,
+            defaultFilename: "builder-launcher-backup.json"
+        ) { result in
+            switch result {
+            case .success:
+                upgradeBackupSaved = true
+                store.showBanner("Backup JSON saved")
+            case .failure(let error):
+                authError = error.localizedDescription
+            }
+        }
     }
 
     // MARK: - Account & Sync
@@ -195,14 +232,12 @@ struct SettingsView: View {
                     .font(theme.font(13, weight: .medium))
                     .foregroundStyle(theme.accent)
                     .disabled(authBusy)
-                } else {
-                    Text(session.authVersion >= 2
-                        ? "Private vault is end-to-end encrypted. Enter your password to unlock."
-                        : "Update your other devices first, then enter your password to enable end-to-end private vault encryption.")
+                } else if session.authVersion >= 2 {
+                    Text("Private vault is end-to-end encrypted. Enter your password to unlock.")
                         .font(theme.font(12))
                         .foregroundStyle(theme.muted)
                     secureField("Password", text: $unlockPassword)
-                    Button(session.authVersion >= 2 ? "Unlock Vault" : "Enable E2EE") {
+                    Button("Unlock Vault") {
                         authBusy = true
                         authError = ""
                         Task {
@@ -218,6 +253,100 @@ struct SettingsView: View {
                     .font(theme.font(13, weight: .semibold))
                     .foregroundStyle(theme.accent)
                     .disabled(authBusy)
+                } else {
+                    Text("Update your other devices first, then enable end-to-end private vault encryption.")
+                        .font(theme.font(12))
+                        .foregroundStyle(theme.muted)
+
+                    if let upg = pendingUpgrade {
+                        VStack(alignment: .leading, spacing: 8) {
+                            Text("Complete both steps below before enabling end-to-end vault encryption:")
+                                .font(theme.font(12, weight: .semibold))
+                                .foregroundStyle(theme.accent)
+
+                            Text("\(upgradeBackupSaved ? "[x]" : "[ ]") 1. Save a backup JSON copy of your vault")
+                                .font(theme.font(12))
+                                .foregroundStyle(theme.fg)
+                            Button(upgradeBackupSaved ? "Save Backup JSON Again" : "Save Backup JSON") {
+                                authError = ""
+                                do {
+                                    upgradeBackupDoc = BackupJsonDocument(data: try store.exportBackupJsonData())
+                                    showingUpgradeBackupExporter = true
+                                } catch {
+                                    authError = error.localizedDescription
+                                }
+                            }
+                            .font(theme.font(13, weight: .semibold))
+                            .foregroundStyle(theme.accent)
+                            .disabled(authBusy)
+
+                            Text("\(upgradeRecoveryCopied ? "[x]" : "[ ]") 2. Copy and save your recovery key (passwords cannot be reset without it)")
+                                .font(theme.font(12))
+                                .foregroundStyle(theme.fg)
+                            Text(upg.recoveryKey)
+                                .font(theme.mono(12))
+                                .foregroundStyle(theme.fg)
+                                .textSelection(.enabled)
+                            Button(upgradeRecoveryCopied ? "Copy Recovery Key Again" : "Copy Recovery Key") {
+                                UIPasteboard.general.string = upg.recoveryKey
+                                upgradeRecoveryCopied = true
+                                store.showBanner("Recovery key copied")
+                            }
+                            .font(theme.font(13, weight: .semibold))
+                            .foregroundStyle(theme.accent)
+                            .disabled(authBusy)
+
+                            secureField("Password", text: $unlockPassword)
+
+                            HStack(spacing: 14) {
+                                Button("Confirm & Enable E2EE") {
+                                    authBusy = true
+                                    authError = ""
+                                    Task {
+                                        do {
+                                            try await store.completeE2eeUpgrade(password: unlockPassword, pending: upg)
+                                            pendingUpgrade = nil
+                                            upgradeBackupSaved = false
+                                            upgradeRecoveryCopied = false
+                                            unlockPassword = ""
+                                        } catch {
+                                            authError = error.localizedDescription
+                                        }
+                                        authBusy = false
+                                    }
+                                }
+                                .font(theme.font(13, weight: .semibold))
+                                .foregroundStyle(upgradeBackupSaved && upgradeRecoveryCopied ? theme.accent : theme.muted)
+                                .disabled(authBusy || !upgradeBackupSaved || !upgradeRecoveryCopied)
+
+                                Button("Cancel") {
+                                    pendingUpgrade = nil
+                                    upgradeBackupSaved = false
+                                    upgradeRecoveryCopied = false
+                                    unlockPassword = ""
+                                }
+                                .font(theme.font(13))
+                                .foregroundStyle(theme.muted)
+                                .disabled(authBusy)
+                            }
+                        }
+                        .padding(10)
+                        .background(theme.surfaceAlt, in: RoundedRectangle(cornerRadius: 8))
+                    } else {
+                        Button("Enable E2EE") {
+                            authError = ""
+                            do {
+                                pendingUpgrade = try store.prepareE2eeUpgrade()
+                                upgradeBackupSaved = false
+                                upgradeRecoveryCopied = false
+                            } catch {
+                                authError = error.localizedDescription
+                            }
+                        }
+                        .font(theme.font(13, weight: .semibold))
+                        .foregroundStyle(theme.accent)
+                        .disabled(authBusy)
+                    }
                 }
                 if !authError.isEmpty {
                     Text(authError)

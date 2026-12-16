@@ -240,12 +240,18 @@ export function buildAccountCard({
 	signedIn = false,
 	recoveryKeyBanner = '',
 	showRecoveryReminder = false,
+	e2eeUpgrade = null,
 	onPromptAccountPassword,
 	onPull,
 	onSignOut,
 	onSubmitAccount,
 	onJoinWaitlist,
 	onUnlockOrUpgrade,
+	onStartE2eeUpgrade,
+	onSaveUpgradeBackup,
+	onCopyUpgradeRecoveryKey,
+	onConfirmE2eeUpgrade,
+	onCancelE2eeUpgrade,
 	onGenerateRecoveryKey,
 	onDismissRecoveryKey,
 	onDismissRecoveryReminder,
@@ -334,11 +340,46 @@ export function buildAccountCard({
 			actions.append(
 				button(account?.hasRecoveryKey ? 'rotate recovery key' : 'generate recovery key', () => onGenerateRecoveryKey?.(), 'ghost'),
 			);
-		} else {
+		} else if (isE2ee) {
 			actions.append(
-				button(isE2ee ? 'unlock vault' : 'enable E2EE', () => onUnlockOrUpgrade?.(form), 'ghost'),
+				button('unlock vault', () => onUnlockOrUpgrade?.(form), 'ghost'),
+			);
+		} else if (!e2eeUpgrade) {
+			actions.append(
+				button('enable E2EE', () => onStartE2eeUpgrade?.(), 'ghost'),
 			);
 		}
+	}
+	if (signedIn && !isE2ee && e2eeUpgrade) {
+		const gateBox = document.createElement('div');
+		gateBox.className = 'settings';
+		const title = document.createElement('p');
+		title.className = 'hint';
+		title.textContent = 'Complete both steps below, enter your password above, then confirm to enable end-to-end vault encryption:';
+		const step1 = document.createElement('p');
+		step1.className = 'hint';
+		step1.textContent = `${e2eeUpgrade.backupSaved ? '[x]' : '[ ]'} 1. Save a backup JSON copy of your vault`;
+		const step1Row = document.createElement('div');
+		step1Row.className = 'actions';
+		step1Row.append(button(e2eeUpgrade.backupSaved ? 'save backup json again' : 'save backup json', () => onSaveUpgradeBackup?.(), e2eeUpgrade.backupSaved ? 'ghost' : 'primary'));
+		const step2 = document.createElement('p');
+		step2.className = 'hint';
+		step2.textContent = `${e2eeUpgrade.recoveryCopied ? '[x]' : '[ ]'} 2. Copy and save your recovery key (passwords cannot be reset without it)`;
+		const keyCode = document.createElement('code');
+		keyCode.textContent = e2eeUpgrade.recoveryKey;
+		keyCode.style.display = 'block';
+		keyCode.style.wordBreak = 'break-all';
+		keyCode.style.margin = '6px 0';
+		const step2Row = document.createElement('div');
+		step2Row.className = 'actions';
+		step2Row.append(button(e2eeUpgrade.recoveryCopied ? 'copy recovery key again' : 'copy recovery key', () => onCopyUpgradeRecoveryKey?.(), e2eeUpgrade.recoveryCopied ? 'ghost' : 'primary'));
+		const confirmRow = document.createElement('div');
+		confirmRow.className = 'actions';
+		const confirmBtn = button('confirm & enable E2EE', () => onConfirmE2eeUpgrade?.(form), 'primary');
+		confirmBtn.disabled = !(e2eeUpgrade.backupSaved && e2eeUpgrade.recoveryCopied);
+		confirmRow.append(confirmBtn, button('cancel', () => onCancelE2eeUpgrade?.(), 'ghost'));
+		gateBox.append(title, step1, step1Row, step2, keyCode, step2Row, confirmRow);
+		form.append(gateBox);
 	}
 	{
 		const gate = document.createElement('button');

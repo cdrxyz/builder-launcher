@@ -1062,9 +1062,38 @@ internal fun BackupSettingsPage(
     var recoveryKeyInput by remember { mutableStateOf("") }
     var recoveryNewPassword by remember { mutableStateOf("") }
     var unlockPassword by remember { mutableStateOf("") }
+    var pendingUpgrade by remember { mutableStateOf<BackupService.PendingE2eeUpgrade?>(null) }
+    var upgradeBackupSaved by remember { mutableStateOf(false) }
+    var upgradeRecoveryCopied by remember { mutableStateOf(false) }
     var backupMsg by remember { mutableStateOf<String?>(null) }
     var backupBusy by remember { mutableStateOf(false) }
     var confirmRestore by remember { mutableStateOf(false) }
+    val saveUpgradeBackupLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.CreateDocument("application/json"),
+    ) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        backupBusy = true
+        scope.launch {
+            runCatching {
+                withContext(Dispatchers.IO) {
+                    val jsonText = backup.exportBackupJsonText()
+                    ctx.contentResolver.openOutputStream(uri)?.use { out ->
+                        out.write(jsonText.toByteArray(Charsets.UTF_8))
+                        out.flush()
+                    } ?: error("Could not open file to save backup.")
+                }
+            }.fold(
+                onSuccess = {
+                    upgradeBackupSaved = true
+                    backupMsg = "Backup JSON saved."
+                },
+                onFailure = {
+                    backupMsg = it.message ?: "Could not save backup JSON."
+                },
+            )
+            backupBusy = false
+        }
+    }
     var s3Probe by remember { mutableStateOf<S3Access>(S3Access.Idle) }
     LaunchedEffect(settings.s3Endpoint, settings.s3Bucket, settings.s3AccessKey, settings.s3SecretKey, settings.s3EncryptionKey) {
         if (!S3Signer.credentialsReady(settings.s3Endpoint, settings.s3Bucket, settings.s3AccessKey, settings.s3SecretKey)) {
@@ -1211,7 +1240,7 @@ internal fun BackupSettingsPage(
                         }
                         .padding(vertical = 8.dp),
                 )
-            } else {
+            } else if (isE2ee) {
                 LabeledField(
                     "Password",
                     unlockPassword,
@@ -1220,32 +1249,135 @@ internal fun BackupSettingsPage(
                     password = true,
                 ) { unlockPassword = it }
                 Text(
-                    if (isE2ee) "Unlock vault" else "Enable E2EE",
+                    "Unlock vault",
                     color = if (backupBusy) Dim else Accent,
                     modifier = Modifier
                         .clickable(enabled = !backupBusy) {
                             backupBusy = true
                             scope.launch {
-                                val wasLegacy = !isE2ee
                                 backupMsg = runCatching {
                                     withContext(Dispatchers.IO) {
                                         val msg = backup.unlockOrUpgrade(unlockPassword)
                                         val merged = backup.mergeAccount()
                                         "$msg. $merged"
                                     }
-                                }.fold(
-                                    onSuccess = {
-                                        if (wasLegacy) showRecoveryReminder = true
-                                        it
-                                    },
-                                    onFailure = { it.message ?: "Unlock failed" },
-                                )
+                                }.getOrElse { it.message ?: "Unlock failed" }
                                 unlockPassword = ""
                                 backupBusy = false
                             }
                         }
                         .padding(vertical = 8.dp),
                 )
+            } else {
+                val upg = pendingUpgrade
+                if (upg == null) {
+                    Text(
+                        "Enable E2EE",
+                        color = if (backupBusy) Dim else Accent,
+                        modifier = Modifier
+                            .clickable(enabled = !backupBusy) {
+                                pendingUpgrade = backup.prepareE2eeUpgrade()
+                                upgradeBackupSaved = false
+                                upgradeRecoveryCopied = false
+                            }
+                            .padding(vertical = 8.dp),
+                    )
+                } else {
+                    Text(
+                        "Complete both steps below before enabling end-to-end vault encryption:",
+                        color = Accent,
+                        style = MaterialTheme.typography.bodyMedium,
+                        modifier = Modifier.padding(top = 6.dp, bottom = 4.dp),
+                    )
+                    Text(
+                        "${if (upgradeBackupSaved) "[x]" else "[ ]"} 1. Save a backup JSON copy of your vault",
+                        color = Paper,
+                        style = MaterialTheme.typography.bodyMedium,
+                    )
+                    Text(
+                        if (upgradeBackupSaved) "Save backup JSON again" else "Save backup JSON",
+                        color = if (backupBusy) Dim else Accent,
+                        modifier = Modifier
+                            .clickable(enabled = !backupBusy) {
+                                saveUpgradeBackupLauncher.launch("builder-launcher-backup.json")
+                            }
+                            .padding(vertical = 6.dp),
+                    )
+                    Text(
+                        "${if (upgradeRecoveryCopied) "[x]" else "[ ]"} 2. Copy and save your recovery key (passwords cannot be reset without it)",
+                        color = Paper,
+                        style = MaterialTheme.typography.bodyMedium,
+                        modifier = Modifier.padding(top = 6.dp),
+                    )
+                    Text(
+                        upg.recoveryKey,
+                        color = Paper,
+                        style = MaterialTheme.typography.bodyLarge,
+                        modifier = Modifier.padding(vertical = 4.dp),
+                    )
+                    Text(
+                        if (upgradeRecoveryCopied) "Copy recovery key again" else "Copy recovery key",
+                        color = if (backupBusy) Dim else Accent,
+                        modifier = Modifier
+                            .clickable(enabled = !backupBusy) {
+                                val cm = ctx.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as? android.content.ClipboardManager
+                                cm?.setPrimaryClip(android.content.ClipData.newPlainText("Recovery key", upg.recoveryKey))
+                                upgradeRecoveryCopied = true
+                                backupMsg = "Recovery key copied. Store it somewhere safe."
+                            }
+                            .padding(vertical = 6.dp),
+                    )
+                    LabeledField(
+                        "Password",
+                        unlockPassword,
+                        "8+ characters",
+                        keyboardType = KeyboardType.Password,
+                        password = true,
+                    ) { unlockPassword = it }
+                    val canConfirm = !backupBusy && upgradeBackupSaved && upgradeRecoveryCopied
+                    Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                        Text(
+                            "Confirm & enable E2EE",
+                            color = if (canConfirm) Accent else Dim,
+                            modifier = Modifier
+                                .clickable(enabled = canConfirm) {
+                                    backupBusy = true
+                                    scope.launch {
+                                        backupMsg = runCatching {
+                                            withContext(Dispatchers.IO) {
+                                                val msg = backup.completeE2eeUpgrade(unlockPassword, upg)
+                                                val merged = backup.mergeAccount()
+                                                "$msg. $merged"
+                                            }
+                                        }.fold(
+                                            onSuccess = {
+                                                pendingUpgrade = null
+                                                upgradeBackupSaved = false
+                                                upgradeRecoveryCopied = false
+                                                unlockPassword = ""
+                                                it
+                                            },
+                                            onFailure = { it.message ?: "Upgrade failed" },
+                                        )
+                                        backupBusy = false
+                                    }
+                                }
+                                .padding(vertical = 8.dp),
+                        )
+                        Text(
+                            "Cancel",
+                            color = Dim,
+                            modifier = Modifier
+                                .clickable(enabled = !backupBusy) {
+                                    pendingUpgrade = null
+                                    upgradeBackupSaved = false
+                                    upgradeRecoveryCopied = false
+                                    unlockPassword = ""
+                                }
+                                .padding(vertical = 8.dp),
+                        )
+                    }
+                }
             }
             Text(
                 "Sign out",
@@ -1256,6 +1388,9 @@ internal fun BackupSettingsPage(
                         scope.launch {
                             recoveryKeyShown = ""
                             showRecoveryReminder = false
+                            pendingUpgrade = null
+                            upgradeBackupSaved = false
+                            upgradeRecoveryCopied = false
                             backupMsg = runCatching { withContext(Dispatchers.IO) { backup.logout() } }
                                 .getOrElse { it.message ?: "Sign out failed" }
                             backupBusy = false

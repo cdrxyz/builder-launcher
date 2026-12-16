@@ -344,6 +344,7 @@ const state = {
 	shareBusy: false,
 	recoveryKeyBanner: '',
 	recoveryReminder: false,
+	e2eeUpgrade: null,
 	shares: loadSharesCache(),
 	homePane: 0,
 	status: '',
@@ -3244,12 +3245,21 @@ function accountCard() {
 		signedIn: signedIn(),
 		recoveryKeyBanner: state.recoveryKeyBanner,
 		showRecoveryReminder: Boolean(state.recoveryReminder && !state.recoveryKeyBanner && !state.account?.hasRecoveryKey),
+		e2eeUpgrade: state.e2eeUpgrade,
 		onPromptAccountPassword: promptAccountPassword,
 		onPull: () => pull(),
 		onSignOut: () => signOut(),
 		onSubmitAccount: submitAccount,
 		onJoinWaitlist: joinWaitlist,
 		onUnlockOrUpgrade: unlockOrUpgradeAccount,
+		onStartE2eeUpgrade: startE2eeUpgrade,
+		onSaveUpgradeBackup: saveUpgradeBackupJson,
+		onCopyUpgradeRecoveryKey: copyUpgradeRecoveryKey,
+		onConfirmE2eeUpgrade: confirmE2eeUpgrade,
+		onCancelE2eeUpgrade: () => {
+			state.e2eeUpgrade = null;
+			render();
+		},
 		onGenerateRecoveryKey: generateAccountRecoveryKey,
 		onDismissRecoveryKey: () => {
 			state.recoveryKeyBanner = '';
@@ -3776,6 +3786,119 @@ async function submitAccount(form, mode) {
 	}
 }
 
+async function startE2eeUpgrade() {
+	if (!signedIn()) return;
+	try {
+		const vaultKey = randomVaultKey();
+		const bundle = await generateRecoveryBundle(vaultKey);
+		state.e2eeUpgrade = {
+			vaultKey,
+			recoveryKey: bundle.recoveryKey,
+			recoveryAuthKey: bundle.recoveryAuthKey,
+			recoveryWrappedKey: bundle.recoveryWrappedKey,
+			backupSaved: false,
+			recoveryCopied: false,
+		};
+		render();
+	} catch (err) {
+		setStatus(err.message || String(err));
+	}
+}
+
+function saveUpgradeBackupJson() {
+	if (!state.e2eeUpgrade) return;
+	exportBackupJson();
+	state.e2eeUpgrade = { ...state.e2eeUpgrade, backupSaved: true };
+	render();
+}
+
+async function copyUpgradeRecoveryKey() {
+	const upg = state.e2eeUpgrade;
+	if (!upg?.recoveryKey) return;
+	let copied = false;
+	try {
+		if (navigator.clipboard?.writeText) {
+			await navigator.clipboard.writeText(upg.recoveryKey);
+			copied = true;
+		}
+	} catch {
+		copied = false;
+	}
+	if (!copied && typeof document !== 'undefined') {
+		try {
+			const ta = document.createElement('textarea');
+			ta.value = upg.recoveryKey;
+			ta.style.position = 'fixed';
+			ta.style.opacity = '0';
+			document.body.append(ta);
+			ta.select();
+			copied = document.execCommand('copy');
+			ta.remove();
+		} catch {
+			copied = false;
+		}
+	}
+	if (!copied) {
+		setStatus('Could not access clipboard. Select and copy the recovery key manually, then try again.');
+		return;
+	}
+	state.e2eeUpgrade = { ...upg, recoveryCopied: true };
+	setStatus('Recovery key copied. Store it somewhere safe.');
+}
+
+async function confirmE2eeUpgrade(form) {
+	const upg = state.e2eeUpgrade;
+	if (!upg) return;
+	if (!upg.backupSaved) {
+		setStatus('Save a backup JSON first before enabling E2EE.');
+		return;
+	}
+	if (!upg.recoveryCopied) {
+		setStatus('Copy your recovery key first before enabling E2EE.');
+		return;
+	}
+	const data = new FormData(form);
+	const password = String(data.get('password') || '');
+	if (password.length < 8 || password.length > 128) {
+		setStatus('Enter your account password (8–128 characters).');
+		return;
+	}
+	state.busy = true;
+	setStatus('Enabling end-to-end encryption…');
+	try {
+		const kdfSalt = randomSaltHex();
+		const { authKey, kek } = await derivePasswordKeys(password, kdfSalt, VAULT_KDF_ITERATIONS);
+		const wrappedVaultKey = await wrapVaultKey(upg.vaultKey, kek);
+		const upgraded = await apiJson('/api/auth/upgrade', {
+			method: 'POST',
+			token: state.account?.token,
+			body: {
+				currentPassword: password,
+				authKey,
+				kdfSalt,
+				kdfIterations: VAULT_KDF_ITERATIONS,
+				wrappedVaultKey,
+				recoveryAuthKey: upg.recoveryAuthKey,
+				recoveryWrappedKey: upg.recoveryWrappedKey,
+			},
+		});
+		state.account = accountRecord({
+			...state.account,
+			authVersion: Number(upgraded.authVersion || 2),
+			hasRecoveryKey: Boolean(upgraded.hasRecoveryKey),
+			vaultKey: bytesToBase64(upg.vaultKey),
+		});
+		state.e2eeUpgrade = null;
+		state.recoveryReminder = false;
+		saveAccount(state.account);
+		await pull();
+	} catch (err) {
+		state.status = err.message || String(err);
+		state.busy = false;
+		render();
+	}
+}
+
 async function unlockOrUpgradeAccount(form) {
 	const data = new FormData(form);
 	const password = String(data.get('password') || '');
@@ -3796,32 +3919,12 @@ async function unlockOrUpgradeAccount(form) {
 				hasRecoveryKey: Boolean(me.hasRecoveryKey),
 				vaultKey: bytesToBase64(vaultKey),
 			});
+			saveAccount(state.account);
+			await pull();
 		} else {
-			const kdfSalt = randomSaltHex();
-			const vaultKey = randomVaultKey();
-			const { authKey, kek } = await derivePasswordKeys(password, kdfSalt, VAULT_KDF_ITERATIONS);
-			const wrappedVaultKey = await wrapVaultKey(vaultKey, kek);
-			const upgraded = await apiJson('/api/auth/upgrade', {
-				method: 'POST',
-				token: state.account?.token,
-				body: {
-					currentPassword: password,
-					authKey,
-					kdfSalt,
-					kdfIterations: VAULT_KDF_ITERATIONS,
-					wrappedVaultKey,
-				},
-			});
-			state.account = accountRecord({
-				...state.account,
-				authVersion: Number(upgraded.authVersion || 2),
-				hasRecoveryKey: Boolean(upgraded.hasRecoveryKey),
-				vaultKey: bytesToBase64(vaultKey),
-			});
-			state.recoveryReminder = !state.account.hasRecoveryKey;
+			state.busy = false;
+			await startE2eeUpgrade();
 		}
-		saveAccount(state.account);
-		await pull();
 	} catch (err) {
 		state.status = err.message || String(err);
 		state.busy = false;
@@ -3930,6 +4033,7 @@ async function signOut() {
 	state.cookieAuthed = false;
 	state.recoveryKeyBanner = '';
 	state.recoveryReminder = false;
+	state.e2eeUpgrade = null;
 	state.shares = emptySharesState();
 	state.activeTaskListId = PRIORITIES_LIST_ID;
 	state.taskListSettingsId = null;

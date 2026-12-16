@@ -189,6 +189,55 @@ class BackupService(
         return "Signed in as ${session.email}"
     }
 
+    data class PendingE2eeUpgrade(
+        val vaultKey: ByteArray,
+        val recoveryKey: String,
+        val recoveryAuthKey: String,
+        val recoveryWrappedKey: String,
+    )
+
+    fun prepareE2eeUpgrade(): PendingE2eeUpgrade {
+        val vaultKey = VaultCrypto.randomVaultKey()
+        val bundle = VaultCrypto.generateRecoveryBundle(vaultKey)
+        return PendingE2eeUpgrade(
+            vaultKey = vaultKey,
+            recoveryKey = bundle.recoveryKey,
+            recoveryAuthKey = bundle.recoveryAuthKey,
+            recoveryWrappedKey = bundle.recoveryWrappedKey,
+        )
+    }
+
+    fun exportBackupJsonText(): String = encode(document())
+
+    fun completeE2eeUpgrade(password: String, pending: PendingE2eeUpgrade): String {
+        require(password.length in 8..128) { "Password must be 8–128 characters" }
+        val kdfSalt = VaultCrypto.randomSaltHex()
+        val derived = VaultCrypto.derivePasswordKeys(password, kdfSalt, VaultCrypto.KDF_ITERATIONS)
+        val wrappedVaultKey = VaultCrypto.wrapVaultKey(pending.vaultKey, derived.kek)
+        val upgraded = withAccount { token ->
+            account.upgradeAccount(
+                token = token,
+                currentPassword = password,
+                authKey = derived.authKey,
+                kdfSalt = kdfSalt,
+                kdfIterations = VaultCrypto.KDF_ITERATIONS,
+                wrappedVaultKey = wrappedVaultKey,
+                recoveryAuthKey = pending.recoveryAuthKey,
+                recoveryWrappedKey = pending.recoveryWrappedKey,
+            )
+        }
+        settings.update {
+            it.copy(
+                accountAuthVersion = 2,
+                accountVaultKey = VaultCrypto.bytesToBase64(pending.vaultKey),
+                accountHasRecoveryKey = upgraded.hasRecoveryKey,
+                lastSyncError = "",
+                lastSyncErrorAtEpochMs = 0L,
+            )
+        }
+        return "Private vault encrypted"
+    }
+
     fun unlockOrUpgrade(password: String): String {
         require(password.length in 8..128) { "Password must be 8–128 characters" }
         val me = withAccount { account.me(it) }
