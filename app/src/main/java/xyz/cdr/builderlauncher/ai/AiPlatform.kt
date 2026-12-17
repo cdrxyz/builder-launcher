@@ -101,6 +101,13 @@ object AiPlatforms {
             chatKind = ChatKind.OPENAI_CHAT,
         ),
         AiPlatform(
+            provider = LlmProvider.NOUS,
+            label = "Nous Portal",
+            apiBase = "https://inference-api.nousresearch.com/v1",
+            defaultModel = "Hermes-4-70B",
+            chatKind = ChatKind.OPENAI_CHAT,
+        ),
+        AiPlatform(
             provider = LlmProvider.OPENROUTER,
             label = "OpenRouter",
             apiBase = "https://openrouter.ai/api/v1",

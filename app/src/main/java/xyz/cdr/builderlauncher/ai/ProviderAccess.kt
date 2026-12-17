@@ -26,9 +26,13 @@ object AccessReport {
     private val json = Json { ignoreUnknownKeys = true }
 
     fun fromModels(code: Int, body: String, wanted: String): Probe {
-        if (code == 401) return Probe(false, "Access failed: unauthorized. Check the API key.")
         if (code == 403) return Probe(false, "Access failed: forbidden.")
-        if (code !in 200..299) return Probe(false, "Access failed: LLM error $code.")
+        if (AiTools.isAuthError(code, body)) return Probe(false, "Access failed: unauthorized. Check the API key.")
+        if (code !in 200..299) {
+            val reason = AiTools.shortReason(body)
+            val detail = if (reason != "request failed") "Access failed: LLM error $code: $reason" else "Access failed: LLM error $code."
+            return Probe(false, detail)
+        }
         val ids = modelIds(body)
         val model = wanted.trim()
         val line = when {
@@ -113,40 +117,69 @@ class ProviderAccess(
         if (!CredentialResolver.readyForAsk(snapshot) && !platform.keyOptional) {
             return Probe(false, missingCreds(snapshot.provider))
         }
-        val bearer = if (snapshot.provider == settings.settings.value.provider) {
-            runCatching { oauth.bearer() }.getOrNull()
-        } else {
-            CredentialResolver.bearer(snapshot)
-        }
+        val bearer = runCatching { oauth.bearer(snapshot.provider) }.getOrNull()
+            ?: CredentialResolver.bearer(snapshot)
         if (!platform.keyOptional && bearer.isNullOrBlank()) {
             return Probe(false, missingCreds(snapshot.provider))
         }
-        val oauthLive = CredentialResolver.tokens(snapshot)
-            ?.valid(System.currentTimeMillis()) == true
+        val latest = settings.viewAs(snapshot.provider)
+        val oauthLive = CredentialResolver.tokens(latest)
+            ?.valid(System.currentTimeMillis()) == true &&
+            !bearer.isNullOrBlank() &&
+            bearer == latest.oauthAccess
+        val fallbackApiKey = latest.apiKey.trim().ifBlank { null }
         val url = modelsUrl(platform, base)
-        val reqBuilder = Request.Builder().url(url).get()
-        if (!bearer.isNullOrBlank()) {
-            if (platform.chatKind == ChatKind.ANTHROPIC_MESSAGES) {
-                if (oauthLive) {
-                    reqBuilder.header("Authorization", "Bearer $bearer")
-                    reqBuilder.header("anthropic-beta", "oauth-2024-10-22")
+        var activeBearer = bearer
+        var activeOauth = oauthLive
+        val tried = mutableSetOf<String>()
+        var attempts = 0
+        while (attempts < 3) {
+            val reqBuilder = Request.Builder().url(url).get()
+            if (!activeBearer.isNullOrBlank()) {
+                if (platform.chatKind == ChatKind.ANTHROPIC_MESSAGES) {
+                    if (activeOauth) {
+                        reqBuilder.header("Authorization", "Bearer $activeBearer")
+                        reqBuilder.header("anthropic-beta", "oauth-2024-10-22")
+                    } else {
+                        reqBuilder.header("x-api-key", activeBearer)
+                    }
+                    reqBuilder.header("anthropic-version", "2023-06-01")
                 } else {
-                    reqBuilder.header("x-api-key", bearer)
+                    reqBuilder.header("Authorization", "Bearer $activeBearer")
                 }
-                reqBuilder.header("anthropic-version", "2023-06-01")
-            } else {
-                reqBuilder.header("Authorization", "Bearer $bearer")
             }
-        }
-        platform.extraHeaders.forEach { (k, v) -> reqBuilder.header(k, v) }
-        return try {
-            http.newCall(reqBuilder.build()).execute().use { resp ->
-                val body = resp.body?.string().orEmpty()
-                AccessReport.fromModels(resp.code, body, settings.effectiveModel(snapshot))
+            platform.extraHeaders.forEach { (k, v) -> reqBuilder.header(k, v) }
+            val result = try {
+                http.newCall(reqBuilder.build()).execute().use { resp ->
+                    resp.code to resp.body?.string().orEmpty()
+                }
+            } catch (_: Throwable) {
+                return Probe(false, "Could not reach the model.")
             }
-        } catch (_: Throwable) {
-            Probe(false, "Could not reach the model.")
+            val (code, body) = result
+            if (activeOauth && attempts < 2 && AiTools.isAuthError(code, body)) {
+                activeBearer?.trim()?.takeIf { it.isNotEmpty() }?.let { tried += it }
+                val refreshed = oauth.forceRefresh(snapshot.provider)
+                    ?.trim()
+                    ?.takeIf { it.isNotEmpty() && it !in tried }
+                if (refreshed != null) {
+                    activeBearer = refreshed
+                    activeOauth = true
+                    attempts += 1
+                    continue
+                }
+                oauth.invalidateAccessToken(snapshot.provider)
+                val key = fallbackApiKey?.takeIf { it !in tried }
+                if (key != null) {
+                    activeBearer = key
+                    activeOauth = false
+                    attempts += 1
+                    continue
+                }
+            }
+            return AccessReport.fromModels(code, body, settings.effectiveModel(snapshot))
         }
+        return Probe(false, "Could not reach the model.")
     }
 
     private fun probeWebUi(base: String, password: String): Probe {

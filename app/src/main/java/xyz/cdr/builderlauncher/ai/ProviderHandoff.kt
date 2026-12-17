@@ -33,6 +33,7 @@ object ProviderHandoff {
         LlmProvider.OPENAI -> "ChatGPT"
         LlmProvider.ANTHROPIC -> "Claude"
         LlmProvider.GEMINI -> "Gemini"
+        LlmProvider.NOUS -> "Nous Portal"
         LlmProvider.OPENROUTER -> "OpenRouter"
         LlmProvider.GROQ -> "Groq"
         LlmProvider.DEEPSEEK -> "DeepSeek"
@@ -61,6 +62,7 @@ object ProviderHandoff {
             LlmProvider.OPENAI -> site("https://chatgpt.com/", q)
             LlmProvider.ANTHROPIC -> site("https://claude.ai/new", q)
             LlmProvider.GEMINI -> site("https://gemini.google.com/app", q)
+            LlmProvider.NOUS -> "https://portal.nousresearch.com/"
             LlmProvider.OPENROUTER -> site("https://openrouter.ai/chat", q)
             LlmProvider.HERMES -> {
                 val raw = hermesBaseUrl?.trim().orEmpty()

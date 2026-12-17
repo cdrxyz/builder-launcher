@@ -53,6 +53,7 @@ struct ProviderOption: Identifiable, Hashable {
         ProviderOption(id: "OPENAI", label: "OpenAI", defaultModel: "gpt-4o", needsBaseUrl: false),
         ProviderOption(id: "ANTHROPIC", label: "Anthropic", defaultModel: "claude-sonnet-4-5", needsBaseUrl: false),
         ProviderOption(id: "GEMINI", label: "Gemini", defaultModel: "gemini-2.5-flash", needsBaseUrl: false),
+        ProviderOption(id: "NOUS", label: "Nous Portal", defaultModel: "Hermes-4-70B", needsBaseUrl: false),
         ProviderOption(id: "GROQ", label: "Groq", defaultModel: "llama-3.3-70b-versatile", needsBaseUrl: false),
         ProviderOption(id: "OPENROUTER", label: "OpenRouter", defaultModel: "openrouter/auto", needsBaseUrl: false),
         ProviderOption(id: "DEEPSEEK", label: "DeepSeek", defaultModel: "deepseek-chat", needsBaseUrl: false),

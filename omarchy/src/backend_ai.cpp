@@ -59,6 +59,8 @@ QString providerBase(const QString &provider, const QJsonObject &settings) {
         return QStringLiteral("https://api.anthropic.com");
     if (key == QLatin1String("GEMINI"))
         return QStringLiteral("https://generativelanguage.googleapis.com/v1beta/openai");
+    if (key == QLatin1String("NOUS"))
+        return QStringLiteral("https://inference-api.nousresearch.com/v1");
     if (key == QLatin1String("GROQ"))
         return QStringLiteral("https://api.groq.com/openai/v1");
     if (key == QLatin1String("OPENROUTER"))
@@ -98,6 +100,22 @@ QString providerKind(const QString &provider) {
 bool providerKeyOptional(const QString &provider) {
     const QString key = provider.toUpper();
     return key == QLatin1String("HERMES") || key == QLatin1String("LMSTUDIO") || key == QLatin1String("OLLAMA");
+}
+
+bool isLlmAuthFailureText(const QString &text) {
+    const QString trimmed = text.trimmed();
+    if (trimmed.isEmpty())
+        return false;
+    static const QRegularExpression kDirectAuth(QStringLiteral("^LLM error (?:401|403)\\b"),
+                                                QRegularExpression::CaseInsensitiveOption);
+    if (kDirectAuth.match(trimmed).hasMatch())
+        return true;
+    static const QRegularExpression kBadReq(QStringLiteral("^LLM error 400\\b"),
+                                            QRegularExpression::CaseInsensitiveOption);
+    static const QRegularExpression kAuthDetail(
+        QStringLiteral("\\b(?:(?:incorrect|invalid|expired|revoked|missing)\\s+(?:api[\\s_-]?key|bearer(?:\\s+token)?|access[\\s_-]?token|oauth(?:\\s+token)?|credentials?)|(?:api[\\s_-]?key|access[\\s_-]?token|bearer(?:\\s+token)?|token)\\s+(?:(?:is|has)\\s+)?(?:invalid|incorrect|expired|revoked|disabled)|invalid_api_key|unauthenticated|unauthorized|authentication\\s+failed)\\b"),
+        QRegularExpression::CaseInsensitiveOption);
+    return kBadReq.match(trimmed).hasMatch() && kAuthDetail.match(trimmed).hasMatch();
 }
 
 QString jsonStringField(const QByteArray &raw, const QString &key) {
@@ -1460,10 +1478,11 @@ void Backend::ask(const QString &question) {
         return;
     }
 
-    auto sendChat = std::make_shared<std::function<void(const QJsonObject &, bool)>>();
-    std::weak_ptr<std::function<void(const QJsonObject &, bool)>> weakSendChat = sendChat;
+    auto sendChat = std::make_shared<std::function<void(const QJsonObject &, bool, bool)>>();
+    std::weak_ptr<std::function<void(const QJsonObject &, bool, bool)>> weakSendChat = sendChat;
     *sendChat = [this, provider, base, turns, auth, finishReply, weakSendChat](const QJsonObject &activeSettings,
-                                                                               bool allowAuthRetry) {
+                                                                               bool allowAuthRetry,
+                                                                               bool allowOauthRetry) {
         if (auth != m_authGen) {
             finishReply({}, {});
             return;
@@ -1497,7 +1516,7 @@ void Backend::ask(const QString &question) {
             plan.insert(QStringLiteral("extraHeaders"), extra);
         }
         auto parser = std::make_shared<ChatSseParser>();
-        auto retrySend = allowAuthRetry ? weakSendChat.lock() : nullptr;
+        auto retrySend = (allowAuthRetry || allowOauthRetry) ? weakSendChat.lock() : nullptr;
         const auto onSearch = [this, auth](const QString &progress) {
             if (auth == m_authGen && m_asking && !progress.isEmpty())
                 setStatus(progress);
@@ -1506,12 +1525,71 @@ void Backend::ask(const QString &question) {
             if (auth == m_authGen && m_asking)
                 applyHermesStreamEvent(ev);
         };
+        const auto handleDoneText = [this, provider, activeSettings, oauth, tok, allowOauthRetry, auth, retrySend, finishReply](
+                                        const QString &replyText) {
+            if (oauth && allowOauthRetry && retrySend && isLlmAuthFailureText(replyText)) {
+                const QString refreshTok = activeSettings.value(QStringLiteral("oauthRefresh")).toString().trimmed();
+                const QString fallbackKey = activeSettings.value(QStringLiteral("apiKey")).toString().trimmed();
+                if (provider == QLatin1String("XAI") && !refreshTok.isEmpty()) {
+                    QJsonObject refreshBody;
+                    refreshBody.insert(QStringLiteral("provider"), provider);
+                    refreshBody.insert(QStringLiteral("refreshToken"), refreshTok);
+                    api(QStringLiteral("POST"), QStringLiteral("/api/ai/refresh"), refreshBody, true,
+                        [this, activeSettings, tok, fallbackKey, auth, retrySend, finishReply, replyText](QJsonObject tokens, QString error) {
+                            if (auth != m_authGen) {
+                                finishReply({}, {});
+                                return;
+                            }
+                            const QString access = tokens.value(QStringLiteral("accessToken")).toString().trimmed();
+                            if (error.isEmpty() && !access.isEmpty() && access != tok) {
+                                auto nextSettings = m_doc.value(QStringLiteral("settings")).toObject();
+                                nextSettings.insert(QStringLiteral("oauthAccess"), access);
+                                const QString nextRefresh = tokens.value(QStringLiteral("refreshToken")).toString().trimmed();
+                                if (!nextRefresh.isEmpty())
+                                    nextSettings.insert(QStringLiteral("oauthRefresh"), nextRefresh);
+                                const double expiresAt = tokens.value(QStringLiteral("expiresAtEpochMs")).toDouble();
+                                if (expiresAt > 0)
+                                    nextSettings.insert(QStringLiteral("oauthExpiresAtEpochMs"), expiresAt);
+                                const QString account = tokens.value(QStringLiteral("account")).toString().trimmed();
+                                if (!account.isEmpty())
+                                    nextSettings.insert(QStringLiteral("oauthAccount"), account);
+                                const qint64 refreshNow = QDateTime::currentMSecsSinceEpoch();
+                                m_doc.insert(QStringLiteral("settings"), nextSettings);
+                                m_doc = touchExported(m_doc, refreshNow);
+                                ++m_editGen;
+                                m_dirty = true;
+                                saveVault();
+                                scheduleSync({});
+                                (*retrySend)(nextSettings, true, false);
+                                return;
+                            }
+                            if (!fallbackKey.isEmpty() && fallbackKey != tok) {
+                                auto keySettings = activeSettings;
+                                keySettings.insert(QStringLiteral("oauthAccess"), QString());
+                                keySettings.insert(QStringLiteral("oauthExpiresAtEpochMs"), 0.0);
+                                (*retrySend)(keySettings, true, false);
+                                return;
+                            }
+                            finishReply(replyText, {});
+                        });
+                    return;
+                }
+                if (!fallbackKey.isEmpty() && fallbackKey != tok) {
+                    auto keySettings = activeSettings;
+                    keySettings.insert(QStringLiteral("oauthAccess"), QString());
+                    keySettings.insert(QStringLiteral("oauthExpiresAtEpochMs"), 0.0);
+                    (*retrySend)(keySettings, true, false);
+                    return;
+                }
+            }
+            finishReply(replyText, {});
+        };
         m_http.request(
             QStringLiteral("POST"), QUrl(m_api + QStringLiteral("/api/ai/chat")),
             QJsonDocument(plan).toJson(QJsonDocument::Compact), m_token,
             QByteArrayLiteral("text/event-stream, application/json"), kAiChatTimeoutMs,
             [parser, onSearch, onHermes](const QByteArray &chunk) { parser->feed(chunk, onSearch, onHermes); },
-            [this, activeSettings, allowAuthRetry, auth, retrySend, parser, onSearch, onHermes, finishReply](
+            [this, activeSettings, allowAuthRetry, allowOauthRetry, auth, retrySend, parser, onSearch, onHermes, finishReply, handleDoneText](
                 int status, const QString &contentType, const QByteArray &body, const QString &transport) {
                 parser->finish(onSearch, onHermes);
                 if (auth != m_authGen) {
@@ -1519,12 +1597,12 @@ void Backend::ask(const QString &question) {
                     return;
                 }
                 if (status == 401 && allowAuthRetry && retrySend && !m_refresh.isEmpty()) {
-                    refreshAuth([retrySend, activeSettings, finishReply](const QString &refreshError) {
+                    refreshAuth([retrySend, activeSettings, allowOauthRetry, finishReply](const QString &refreshError) {
                         if (!refreshError.isEmpty()) {
                             finishReply({}, refreshError);
                             return;
                         }
-                        (*retrySend)(activeSettings, false);
+                        (*retrySend)(activeSettings, false, allowOauthRetry);
                     });
                     return;
                 }
@@ -1539,7 +1617,7 @@ void Backend::ask(const QString &question) {
                         finishReply({}, parser->errorText.isEmpty() ? tr("Could not reach the model.") : parser->errorText);
                         return;
                     }
-                    finishReply(parser->sawDone ? parser->doneText : QString(), {});
+                    handleDoneText(parser->sawDone ? parser->doneText : QString());
                     return;
                 }
                 const auto obj = QJsonDocument::fromJson(body).object();
@@ -1556,7 +1634,7 @@ void Backend::ask(const QString &question) {
                 }
                 const QString text = obj.value(QStringLiteral("text")).toString();
                 if (!text.isEmpty()) {
-                    finishReply(text, {});
+                    handleDoneText(text);
                     return;
                 }
                 const QString err = obj.value(QStringLiteral("error")).toString();
@@ -1597,16 +1675,16 @@ void Backend::ask(const QString &question) {
                     m_dirty = true;
                     saveVault();
                     scheduleSync({});
-                    (*sendChat)(nextSettings, true);
+                    (*sendChat)(nextSettings, true, false);
                     return;
                 }
                 if (!settings.value(QStringLiteral("apiKey")).toString().trimmed().isEmpty()) {
-                    (*sendChat)(settings, true);
+                    (*sendChat)(settings, true, false);
                     return;
                 }
                 finishReply({}, !error.isEmpty() ? error : tr("OAuth refresh failed"));
             });
         return;
     }
-    (*sendChat)(settings, true);
+    (*sendChat)(settings, true, true);
 }

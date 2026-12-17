@@ -156,7 +156,10 @@ class LlmClient(
         }
         val latest = settings.viewAs(snapshot.provider)
         val oauthLive = CredentialResolver.tokens(latest)
-            ?.valid(System.currentTimeMillis()) == true
+            ?.valid(System.currentTimeMillis()) == true &&
+            !bearer.isNullOrBlank() &&
+            bearer == latest.oauthAccess
+        val fallbackApiKey = latest.apiKey.trim().ifBlank { null }
         val text = try {
             when (platform.chatKind) {
                 ChatKind.OPENAI_CHAT -> openaiChat(
@@ -168,6 +171,8 @@ class LlmClient(
                     onSearch,
                     platform.extraHeaders,
                     snapshot.provider,
+                    usingOauth = oauthLive,
+                    fallbackApiKey = fallbackApiKey,
                 )
                 ChatKind.ANTHROPIC_MESSAGES -> anthropicMessages(
                     base,
@@ -178,6 +183,7 @@ class LlmClient(
                     onDelta,
                     onSearch,
                     snapshot.provider,
+                    fallbackApiKey = fallbackApiKey,
                 )
             }
         } catch (e: CancellationException) {
@@ -197,6 +203,8 @@ class LlmClient(
         onSearch: ((List<String>) -> Unit)?,
         extraHeaders: Map<String, String> = emptyMap(),
         provider: LlmProvider = LlmProvider.GENERIC,
+        usingOauth: Boolean = false,
+        fallbackApiKey: String? = null,
     ): String {
         val root = AiPlatforms.chatRoot(base)
         return toolChat(
@@ -209,7 +217,8 @@ class LlmClient(
             extraHeaders = extraHeaders,
             provider = provider,
             anthropic = false,
-            oauth = false,
+            oauth = usingOauth,
+            fallbackApiKey = fallbackApiKey,
         )
     }
 
@@ -222,6 +231,7 @@ class LlmClient(
         onDelta: ((String) -> Unit)?,
         onSearch: ((List<String>) -> Unit)?,
         provider: LlmProvider,
+        fallbackApiKey: String? = null,
     ): String {
         val root = base.trimEnd('/')
         val url = if (root.endsWith("/v1")) "$root/messages" else "$root/v1/messages"
@@ -236,6 +246,7 @@ class LlmClient(
             provider = provider,
             anthropic = true,
             oauth = oauth,
+            fallbackApiKey = fallbackApiKey,
         )
     }
 
@@ -250,25 +261,53 @@ class LlmClient(
         provider: LlmProvider,
         anthropic: Boolean,
         oauth: Boolean,
+        fallbackApiKey: String? = null,
     ): String {
         var wire = messages
         var privacy = true
         var tools = true
+        var omitLegacyParams = false
         var strips = 0
         var round = 0
+        var activeBearer = bearer
+        var activeOauth = oauth
+        var authRetries = 0
+        val triedBearers = mutableSetOf<String>()
         while (round <= AiTools.MAX_ROUNDS) {
             val body = if (anthropic) {
                 AiTools.anthropicRequest(model, wire, tools, stream = true)
             } else {
-                AiTools.openaiRequest(model, wire, provider, privacy, tools, stream = true)
+                AiTools.openaiRequest(model, wire, provider, privacy, tools, stream = true, omitLegacyParams = omitLegacyParams)
             }
-            val posted = postChat(url, body, bearer, extraHeaders, anthropic, oauth, onDelta, streamFirst = true)
+            val posted = postChat(url, body, activeBearer, extraHeaders, anthropic, activeOauth, onDelta, streamFirst = true)
             if (posted is ChatRound.Fail) {
+                if (activeOauth && authRetries < 2 && AiTools.isAuthError(posted.code, posted.raw)) {
+                    activeBearer?.trim()?.takeIf { it.isNotEmpty() }?.let { triedBearers += it }
+                    val refreshed = this.oauth.forceRefresh(provider)
+                        ?.trim()
+                        ?.takeIf { it.isNotEmpty() && it !in triedBearers }
+                    if (refreshed != null) {
+                        activeBearer = refreshed
+                        activeOauth = true
+                        authRetries += 1
+                        continue
+                    }
+                    this.oauth.invalidateAccessToken(provider)
+                    val key = fallbackApiKey?.trim()?.takeIf { it.isNotEmpty() && it !in triedBearers }
+                    if (key != null) {
+                        activeBearer = key
+                        activeOauth = false
+                        authRetries += 1
+                        continue
+                    }
+                }
                 val drop = if (posted.code == 400) AiTools.droppedFields(posted.raw) else AiTools.Drop(false, false)
-                val canStrip = (drop.privacy && privacy) || (drop.tools && tools)
-                if (canStrip && strips < 2) {
+                val dropParams = !anthropic && posted.code == 400 && AiTools.droppedLegacyParams(posted.raw)
+                val canStrip = (drop.privacy && privacy) || (drop.tools && tools) || (dropParams && !omitLegacyParams)
+                if (canStrip && strips < 3) {
                     if (drop.privacy) privacy = false
                     if (drop.tools) tools = false
+                    if (dropParams) omitLegacyParams = true
                     strips += 1
                     continue
                 }
@@ -319,8 +358,9 @@ class LlmClient(
         }
         val first = executeChat(url, if (streamFirst) streamedBody else body(false), bearer, extraHeaders, anthropic, oauth, onDelta)
         if (first is ChatRound.Fail && first.code in 400..499 && first.code != 401 && first.code != 403 && first.code != 429) {
+            if (AiTools.isAuthError(first.code, first.raw)) return first
             val drop = AiTools.droppedFields(first.raw)
-            if (drop.privacy || drop.tools) return first
+            if (drop.privacy || drop.tools || AiTools.droppedLegacyParams(first.raw)) return first
             return executeChat(url, body(false), bearer, extraHeaders, anthropic, oauth, onDelta)
         }
         return first

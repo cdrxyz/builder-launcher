@@ -21,6 +21,12 @@ const FIXED = {
 		model: 'gemini-2.5-flash',
 		kind: 'openai',
 	},
+	NOUS: {
+		label: 'Nous Portal',
+		apiBase: 'https://inference-api.nousresearch.com/v1',
+		model: 'Hermes-4-70B',
+		kind: 'openai',
+	},
 	OPENROUTER: {
 		label: 'OpenRouter',
 		apiBase: 'https://openrouter.ai/api/v1',
@@ -42,6 +48,7 @@ export const WEB_PROVIDERS = [
 	'OPENAI',
 	'ANTHROPIC',
 	'GEMINI',
+	'NOUS',
 	'GROQ',
 	'OPENROUTER',
 	'DEEPSEEK',
@@ -503,6 +510,28 @@ export function parseChatPayload(raw, kind) {
 	return typeof text === 'string' ? text : null;
 }
 
+const AUTH_ERROR_DETAIL =
+	/\b(?:(?:incorrect|invalid|expired|revoked|missing)\s+(?:api[\s_-]?key|bearer(?:\s+token)?|access[\s_-]?token|oauth(?:\s+token)?|credentials?)|(?:api[\s_-]?key|access[\s_-]?token|bearer(?:\s+token)?|token)\s+(?:(?:is|has)\s+)?(?:invalid|incorrect|expired|revoked|disabled)|invalid_api_key|unauthenticated|unauthorized|authentication\s+failed)\b/i;
+
+const SECRET_TOKEN =
+	/(?:bearer\s+[A-Za-z0-9._~+/=-]{8,}|(?:xai|sk|ns_at|ns_rt|AIza)[A-Za-z0-9._~+/=-]{8,}|eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}(?:\.[A-Za-z0-9_-]*)?)/gi;
+
+export function scrubAiSecrets(raw) {
+	return String(raw || '').replace(SECRET_TOKEN, '[redacted]');
+}
+
+export function isAuthError(code, raw) {
+	if (code === 401 || code === 403) return true;
+	return code === 400 && Boolean(raw) && AUTH_ERROR_DETAIL.test(String(raw));
+}
+
+export function isAuthFailureText(text) {
+	const value = String(text || '').trim();
+	if (!value) return false;
+	if (/^LLM error (?:401|403)\b/i.test(value)) return true;
+	return /^LLM error 400\b/i.test(value) && AUTH_ERROR_DETAIL.test(value);
+}
+
 export function llmError(code, raw) {
 	return `LLM error ${code}: ${shortReason(raw)}`.trim();
 }
@@ -511,14 +540,22 @@ export function shortReason(raw) {
 	let flat = '';
 	try {
 		const root = JSON.parse(String(raw || ''));
-		const message = typeof root?.message === 'string' ? root.message : '';
+		const message = typeof root?.message === 'string' && root.message.trim() ? root.message : '';
 		const err = root?.error;
-		const fromErr = typeof err === 'string' ? err : typeof err?.message === 'string' ? err.message : '';
-		flat = String(message || fromErr).replace(/\s+/g, ' ').trim();
+		const fromErr =
+			typeof err === 'string' && err.trim()
+				? err
+				: typeof err?.message === 'string' && err.message.trim()
+					? err.message
+					: '';
+		const code = typeof root?.code === 'string' && root.code.trim() ? root.code : '';
+		flat = scrubAiSecrets(message || fromErr || code).replace(/\s+/g, ' ').trim();
 	} catch {
 		flat = '';
 	}
-	if (flat.length >= 1 && flat.length <= 60 && !/[<{]/.test(flat)) return flat;
+	if (flat.length >= 1 && !/[<{]/.test(flat)) {
+		return flat.length <= 120 ? flat : `${flat.slice(0, 119).trimEnd()}…`;
+	}
 	return 'request failed';
 }
 
@@ -1129,7 +1166,7 @@ function jsonObject(raw) {
 
 export function droppedFields(errorText) {
 	const lower = String(errorText || '').toLowerCase();
-	const unknown = /unknown|unrecognized|unexpected|not supported|not a valid|invalid parameter|extra field|additional propert/.test(lower);
+	const unknown = /unknown|unrecognized|unexpected|not supported|not a valid|invalid parameter|invalid argument|extra field|additional propert|unsupported/.test(lower);
 	if (!unknown) return { privacy: false, tools: false };
 	return {
 		privacy: /store|data_collection|\bzdr\b|provider/.test(lower),
@@ -1139,7 +1176,7 @@ export function droppedFields(errorText) {
 
 export function droppedLegacyParams(errorText) {
 	const lower = String(errorText || '').toLowerCase();
-	const unknown = /unknown|unrecognized|unexpected|not supported|not a valid|invalid parameter|extra field|additional propert|unsupported/.test(lower);
+	const unknown = /unknown|unrecognized|unexpected|not supported|not a valid|invalid parameter|invalid argument|extra field|additional propert|unsupported/.test(lower);
 	return unknown && /max_tokens|temperature/.test(lower);
 }
 

@@ -3141,7 +3141,7 @@ fun ProviderIcon(provider: LlmProvider, modifier: Modifier = Modifier) {
         LlmProvider.MISTRAL, LlmProvider.LMSTUDIO, LlmProvider.OLLAMA, LlmProvider.GENERIC,
         -> R.drawable.ic_logo_openai
         LlmProvider.ANTHROPIC -> R.drawable.ic_logo_claude
-        LlmProvider.HERMES -> R.drawable.ic_logo_hermes
+        LlmProvider.HERMES, LlmProvider.NOUS -> R.drawable.ic_logo_hermes
         LlmProvider.GEMINI -> R.drawable.ic_logo_gemini
     }
     val tint = when (provider) {

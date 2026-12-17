@@ -23,6 +23,8 @@ class ProviderHandoffTest {
         assertEquals("ChatGPT", ProviderHandoff.label(LlmProvider.OPENAI))
         assertEquals("Claude", ProviderHandoff.label(LlmProvider.ANTHROPIC))
         assertEquals("Hermes", ProviderHandoff.label(LlmProvider.HERMES))
+        assertEquals("Nous Portal", ProviderHandoff.label(LlmProvider.NOUS))
+        assertEquals("https://portal.nousresearch.com/", ProviderHandoff.webUrl(LlmProvider.NOUS, "hello", null))
         assertEquals("open Grok", ProviderHandoff.contentDescription(LlmProvider.XAI))
     }
 

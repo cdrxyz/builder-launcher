@@ -63,6 +63,7 @@ object AiFallback {
             LlmProvider.OPENAI,
             LlmProvider.ANTHROPIC,
             LlmProvider.GEMINI,
+            LlmProvider.NOUS,
             LlmProvider.OPENROUTER,
             LlmProvider.GROQ,
             LlmProvider.DEEPSEEK,
