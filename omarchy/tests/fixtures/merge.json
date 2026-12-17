@@ -5615,5 +5615,214 @@
         "deletedChannelsAt": {}
       }
     }
+  },
+  {
+    "name": "habit startDate and weekly monthly yearly kind merge cleanly with order",
+    "a": {
+      "exportedAt": 60,
+      "habits": [
+        {
+          "id": "h2",
+          "name": "rent",
+          "kind": "monthly",
+          "everyMinutes": 0,
+          "times": [
+            540
+          ],
+          "remind": true,
+          "startDate": "2027-01-01",
+          "createdAt": 1,
+          "updatedAt": 60,
+          "enabled": true,
+          "order": 5,
+          "orderedAt": 10
+        }
+      ]
+    },
+    "b": {
+      "exportedAt": 70,
+      "habits": [
+        {
+          "id": "h2",
+          "name": "rent",
+          "kind": "weekly",
+          "everyMinutes": 0,
+          "times": [
+            480
+          ],
+          "remind": true,
+          "startDate": "2026-12-22",
+          "createdAt": 1,
+          "updatedAt": 20,
+          "enabled": true,
+          "order": 120,
+          "orderedAt": 70
+        }
+      ]
+    },
+    "ab": {
+      "exportedAt": 70,
+      "habits": [
+        {
+          "id": "h2",
+          "name": "rent",
+          "kind": "monthly",
+          "everyMinutes": 0,
+          "times": [
+            540
+          ],
+          "remind": true,
+          "startDate": "2027-01-01",
+          "createdAt": 1,
+          "updatedAt": 60,
+          "enabled": true,
+          "order": 120,
+          "orderedAt": 70
+        }
+      ],
+      "version": 1,
+      "items": [],
+      "deletedIds": [],
+      "chats": [],
+      "deletedChatIds": [],
+      "pins": [],
+      "pinChanges": [],
+      "watchlist": [],
+      "deletedWatchAt": {},
+      "podcasts": {
+        "shows": [],
+        "episodes": [],
+        "progress": [],
+        "cacheBytes": 0,
+        "deletedShowAt": {}
+      },
+      "reads": {
+        "articles": [],
+        "progress": [],
+        "deletedIds": [],
+        "deletedAt": {}
+      },
+      "videos": {
+        "videos": [],
+        "progress": [],
+        "deletedIds": [],
+        "deletedAt": {},
+        "channels": [],
+        "deletedChannelIds": [],
+        "deletedChannelsAt": {}
+      },
+      "alarms": [],
+      "zones": [],
+      "deletedZoneIds": [],
+      "habitMarks": [],
+      "deletedHabitIds": [],
+      "settings": {},
+      "deletedAlarmIds": []
+    },
+    "ba": {
+      "exportedAt": 70,
+      "habits": [
+        {
+          "id": "h2",
+          "name": "rent",
+          "kind": "monthly",
+          "everyMinutes": 0,
+          "times": [
+            540
+          ],
+          "remind": true,
+          "startDate": "2027-01-01",
+          "createdAt": 1,
+          "updatedAt": 60,
+          "enabled": true,
+          "order": 120,
+          "orderedAt": 70
+        }
+      ],
+      "version": 1,
+      "items": [],
+      "deletedIds": [],
+      "chats": [],
+      "deletedChatIds": [],
+      "pins": [],
+      "pinChanges": [],
+      "watchlist": [],
+      "deletedWatchAt": {},
+      "podcasts": {
+        "shows": [],
+        "episodes": [],
+        "progress": [],
+        "cacheBytes": 0,
+        "deletedShowAt": {}
+      },
+      "reads": {
+        "articles": [],
+        "progress": [],
+        "deletedIds": [],
+        "deletedAt": {}
+      },
+      "videos": {
+        "videos": [],
+        "progress": [],
+        "deletedIds": [],
+        "deletedAt": {},
+        "channels": [],
+        "deletedChannelIds": [],
+        "deletedChannelsAt": {}
+      },
+      "alarms": [],
+      "zones": [],
+      "deletedZoneIds": [],
+      "habitMarks": [],
+      "deletedHabitIds": [],
+      "settings": {},
+      "deletedAlarmIds": []
+    },
+    "slimA": {
+      "exportedAt": 60,
+      "habits": [
+        {
+          "id": "h2",
+          "name": "rent",
+          "kind": "monthly",
+          "everyMinutes": 0,
+          "times": [
+            540
+          ],
+          "remind": true,
+          "startDate": "2027-01-01",
+          "createdAt": 1,
+          "updatedAt": 60,
+          "enabled": true,
+          "order": 5,
+          "orderedAt": 10
+        }
+      ],
+      "watchlist": [],
+      "deletedWatchAt": {},
+      "deletedChatIds": [],
+      "deletedZoneIds": [],
+      "podcasts": {
+        "shows": [],
+        "episodes": [],
+        "progress": [],
+        "deletedShowAt": {}
+      },
+      "reads": {
+        "articles": [],
+        "progress": [],
+        "deletedIds": [],
+        "deletedAt": {}
+      },
+      "videos": {
+        "videos": [],
+        "progress": [],
+        "deletedIds": [],
+        "deletedAt": {},
+        "channels": [],
+        "deletedChannelIds": [],
+        "deletedChannelsAt": {}
+      }
+    }
   }
 ]

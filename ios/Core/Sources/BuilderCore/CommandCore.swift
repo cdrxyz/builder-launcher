@@ -13,12 +13,14 @@ public struct HabitDraft: Equatable, Hashable, Sendable {
     public let kind: String
     public let everyMinutes: Int
     public let times: [Int]
+    public let startDate: String
 
-    public init(name: String, kind: String, everyMinutes: Int, times: [Int]) {
+    public init(name: String, kind: String, everyMinutes: Int, times: [Int], startDate: String = "") {
         self.name = name
         self.kind = kind
         self.everyMinutes = everyMinutes
         self.times = times
+        self.startDate = startDate
     }
 }
 
@@ -57,8 +59,63 @@ public enum CommandCore {
 
     private static let mathCharsRegex = try! NSRegularExpression(pattern: "^[0-9.\\s+\\-*/()]+$")
     private static let mathOpRegex = try! NSRegularExpression(pattern: "[+\\-*/]")
+    private static let habitIsoDateRegex = try! NSRegularExpression(
+        pattern: "\\b(?:(?:starting|starts|from|on)\\s+)?(\\d{4})-(\\d{2})-(\\d{2})\\b",
+        options: .caseInsensitive
+    )
+    private static let habitIsoDateExactRegex = try! NSRegularExpression(
+        pattern: "^(\\d{4})-(\\d{2})-(\\d{2})$"
+    )
     private static let habitIntervalRegex = try! NSRegularExpression(
         pattern: "\\bevery\\s+(\\d+)\\s*(hours?|hrs?|h|minutes?|mins?|m)\\b",
+        options: .caseInsensitive
+    )
+    private static let habitYearlyWordRegex = try! NSRegularExpression(
+        pattern: "\\b(?:yearly|annually|annual|every\\s+year)\\b",
+        options: .caseInsensitive
+    )
+    private static let habitMonthDayRegex = try! NSRegularExpression(
+        pattern: "\\b(?:(?:every|on)\\s+(?:the\\s+)?)?(jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\\s+(\\d{1,2})(?:st|nd|rd|th)?\\b",
+        options: .caseInsensitive
+    )
+    private static let habitEveryMonthDayRegex = try! NSRegularExpression(
+        pattern: "\\bevery\\s+(jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\\s+(\\d{1,2})(?:st|nd|rd|th)?\\b",
+        options: .caseInsensitive
+    )
+    private static let habitMonthlyWordRegex = try! NSRegularExpression(
+        pattern: "\\b(?:monthly|every\\s+month)\\b",
+        options: .caseInsensitive
+    )
+    private static let habitMonthlyOrdinalRegex = try! NSRegularExpression(
+        pattern: "\\b(?:(?:every|on)\\s+)?(?:the\\s+)?(\\d{1,2})(?:st|nd|rd|th)(?:\\s+of\\s+(?:every|each|the)\\s+month)?\\b",
+        options: .caseInsensitive
+    )
+    private static let habitMonthlyOnDayRegex = try! NSRegularExpression(
+        pattern: "\\bon\\s+(?:the\\s+)?(\\d{1,2})(?:st|nd|rd|th)?(?:\\s+of\\s+(?:every|each|the)\\s+month)?\\b(?!\\s*(?:am|pm|a|p|:)\\b)",
+        options: .caseInsensitive
+    )
+    private static let habitMonthlyEveryOrdRegex = try! NSRegularExpression(
+        pattern: "\\bevery\\s+(?:the\\s+)?(\\d{1,2})(?:st|nd|rd|th)(?:\\s+of\\s+(?:every|each|the)\\s+month)?\\b",
+        options: .caseInsensitive
+    )
+    private static let habitMonthlyOfMonthRegex = try! NSRegularExpression(
+        pattern: "\\b(?:on\\s+)?(?:the\\s+)?(\\d{1,2})(?:st|nd|rd|th)\\s+of\\s+(?:every|each|the)\\s+month\\b",
+        options: .caseInsensitive
+    )
+    private static let habitWeeklyWordRegex = try! NSRegularExpression(
+        pattern: "\\b(?:weekly|every\\s+week)\\b",
+        options: .caseInsensitive
+    )
+    private static let habitWeeklyDayRegex = try! NSRegularExpression(
+        pattern: "\\b(?:(?:every|on)\\s+)?(mon(?:days?)?|tue(?:s(?:days?)?)?|wed(?:nesdays?)?|thu(?:r(?:s(?:days?)?)?)?|fri(?:days?)?|sat(?:urdays?)?|sun(?:days?)?)\\b",
+        options: .caseInsensitive
+    )
+    private static let habitEveryWeekdayRegex = try! NSRegularExpression(
+        pattern: "\\bevery\\s+(mon(?:days?)?|tue(?:s(?:days?)?)?|wed(?:nesdays?)?|thu(?:r(?:s(?:days?)?)?)?|fri(?:days?)?|sat(?:urdays?)?|sun(?:days?)?)\\b",
+        options: .caseInsensitive
+    )
+    private static let habitOnPluralWeekdayRegex = try! NSRegularExpression(
+        pattern: "\\bon\\s+(mondays|tuesdays|wednesdays|thursdays|fridays|saturdays|sundays)\\b",
         options: .caseInsensitive
     )
     private static let habitNamedRegex = try! NSRegularExpression(
@@ -242,15 +299,225 @@ public enum CommandCore {
         }
     }
 
+    // MARK: - Habit Date Helpers
+
+    public struct HabitDateParts: Equatable, Hashable, Sendable {
+        public let year: Int
+        public let month: Int
+        public let day: Int
+
+        public init(year: Int, month: Int, day: Int) {
+            self.year = year
+            self.month = month
+            self.day = day
+        }
+
+        public var isoString: String {
+            String(format: "%04d-%02d-%02d", year, month, day)
+        }
+    }
+
+    private static let weekdayNames = ["", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"]
+    private static let shortMonthNames = ["", "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
+
+    public static func isSingleSlotHabitKind(_ kind: String) -> Bool {
+        let lower = kind.lowercased()
+        return lower == "daily" || lower == "weekly" || lower == "monthly" || lower == "yearly"
+    }
+
+    public static func daysInMonth(year: Int, month: Int) -> Int {
+        var cal = Calendar(identifier: .gregorian)
+        cal.timeZone = TimeZone(secondsFromGMT: 0)!
+        guard let date = cal.date(from: DateComponents(year: year, month: month, day: 1)),
+              let range = cal.range(of: .day, in: .month, for: date)
+        else { return 30 }
+        return range.count
+    }
+
+    /// ISO weekday: 1 = Monday ... 7 = Sunday.
+    public static func isoWeekday(year: Int, month: Int, day: Int) -> Int {
+        var cal = Calendar(identifier: .gregorian)
+        cal.timeZone = TimeZone(secondsFromGMT: 0)!
+        guard let date = cal.date(from: DateComponents(year: year, month: month, day: day)) else { return 1 }
+        let wd = cal.component(.weekday, from: date) // 1 = Sun, 2 = Mon, ..., 7 = Sat
+        return wd == 1 ? 7 : wd - 1
+    }
+
+    public static func weekdayName(_ isoDow: Int) -> String {
+        (1...7).contains(isoDow) ? weekdayNames[isoDow] : ""
+    }
+
+    public static func shortMonthName(_ month: Int) -> String {
+        (1...12).contains(month) ? shortMonthNames[month] : ""
+    }
+
+    public static func ordinalDay(_ day: Int) -> String {
+        let mod100 = day % 100
+        let suffix: String
+        if mod100 >= 11 && mod100 <= 13 {
+            suffix = "th"
+        } else {
+            switch day % 10 {
+            case 1: suffix = "st"
+            case 2: suffix = "nd"
+            case 3: suffix = "rd"
+            default: suffix = "th"
+            }
+        }
+        return "\(day)\(suffix)"
+    }
+
+    public static func parseIsoDate(_ raw: String) -> HabitDateParts? {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        let ns = trimmed as NSString
+        guard let hit = habitIsoDateExactRegex.firstMatch(in: trimmed, range: NSRange(location: 0, length: ns.length)) else {
+            return nil
+        }
+        guard let y = Int(ns.substring(with: hit.range(at: 1))),
+              let m = Int(ns.substring(with: hit.range(at: 2))),
+              let d = Int(ns.substring(with: hit.range(at: 3))),
+              (1...12).contains(m),
+              (1...daysInMonth(year: y, month: m)).contains(d)
+        else { return nil }
+        return HabitDateParts(year: y, month: m, day: d)
+    }
+
+    public static func habitMatchesDate(
+        kind: String,
+        startDate: String,
+        createdAtDate: HabitDateParts,
+        date: HabitDateParts
+    ) -> Bool {
+        let explicit = parseIsoDate(startDate)
+        if let exp = explicit, compareDateParts(date, exp) < 0 {
+            return false
+        }
+        let anchor = explicit ?? createdAtDate
+        switch kind.lowercased() {
+        case "weekly":
+            return isoWeekday(year: date.year, month: date.month, day: date.day)
+                == isoWeekday(year: anchor.year, month: anchor.month, day: anchor.day)
+        case "monthly":
+            return date.day == min(anchor.day, daysInMonth(year: date.year, month: date.month))
+        case "yearly":
+            return date.month == anchor.month
+                && date.day == min(anchor.day, daysInMonth(year: date.year, month: date.month))
+        default:
+            return true
+        }
+    }
+
+    private static func compareDateParts(_ a: HabitDateParts, _ b: HabitDateParts) -> Int {
+        if a.year != b.year { return a.year - b.year }
+        if a.month != b.month { return a.month - b.month }
+        return a.day - b.day
+    }
+
+    private static func addDays(_ parts: HabitDateParts, delta: Int) -> HabitDateParts {
+        var cal = Calendar(identifier: .gregorian)
+        cal.timeZone = TimeZone(secondsFromGMT: 0)!
+        let base = cal.date(from: DateComponents(year: parts.year, month: parts.month, day: parts.day))!
+        let next = cal.date(byAdding: .day, value: delta, to: base)!
+        let c = cal.dateComponents([.year, .month, .day], from: next)
+        return HabitDateParts(year: c.year!, month: c.month!, day: c.day!)
+    }
+
+    private static func shiftMonth(year: Int, month: Int, delta: Int) -> (Int, Int) {
+        let total = year * 12 + (month - 1) + delta
+        let y = Int(floor(Double(total) / 12.0))
+        let m = ((total % 12) + 12) % 12 + 1
+        return (y, m)
+    }
+
+    private static func parseMonthToken(_ raw: String) -> Int {
+        let key = String(raw.prefix(3)).lowercased()
+        if let idx = shortMonthNames.firstIndex(where: { $0.lowercased() == key }), idx > 0 {
+            return idx
+        }
+        return 0
+    }
+
+    private static func maxMonthDay(_ month: Int) -> Int {
+        if month == 2 { return 29 }
+        if [4, 6, 9, 11].contains(month) { return 30 }
+        return 31
+    }
+
+    private static func parseWeekdayToken(_ raw: String) -> Int {
+        let key = String(raw.prefix(3)).lowercased()
+        if let idx = weekdayNames.firstIndex(where: { String($0.prefix(3)).lowercased() == key }), idx > 0 {
+            return idx
+        }
+        return 0
+    }
+
+    private static func nextWeeklyDate(today: HabitDateParts, targetDow: Int) -> HabitDateParts {
+        let todayDow = isoWeekday(year: today.year, month: today.month, day: today.day)
+        let diff = (targetDow - todayDow + 7) % 7
+        return addDays(today, delta: diff)
+    }
+
+    private static func nextMonthlyDate(today: HabitDateParts, day: Int) -> HabitDateParts {
+        let maxThis = daysInMonth(year: today.year, month: today.month)
+        if day <= maxThis {
+            let cand = HabitDateParts(year: today.year, month: today.month, day: day)
+            if compareDateParts(cand, today) >= 0 { return cand }
+            let (ny, nm) = shiftMonth(year: today.year, month: today.month, delta: 1)
+            if day <= daysInMonth(year: ny, month: nm) {
+                return HabitDateParts(year: ny, month: nm, day: day)
+            }
+            return cand
+        }
+        let (py, pm) = shiftMonth(year: today.year, month: today.month, delta: -1)
+        return HabitDateParts(year: py, month: pm, day: min(day, daysInMonth(year: py, month: pm)))
+    }
+
+    private static func nextYearlyDate(today: HabitDateParts, month: Int, day: Int) -> HabitDateParts {
+        if month == 2 && day == 29 {
+            for y in today.year...(today.year + 8) {
+                if daysInMonth(year: y, month: 2) == 29 {
+                    let cand = HabitDateParts(year: y, month: 2, day: 29)
+                    if compareDateParts(cand, today) >= 0 { return cand }
+                }
+            }
+        }
+        let thisYear = HabitDateParts(year: today.year, month: month, day: day)
+        return compareDateParts(thisYear, today) >= 0 ? thisYear : HabitDateParts(year: today.year + 1, month: month, day: day)
+    }
+
+    private static func removeMatch(_ text: String, _ hit: NSTextCheckingResult) -> String {
+        let ns = text as NSString
+        return ns.substring(to: hit.range.location) + ns.substring(from: hit.range.location + hit.range.length)
+    }
+
     // MARK: - Habit Schedule Parser & Formatter
 
-    public static func parseHabit(_ raw: String) -> HabitDraft? {
+    public static func parseHabit(
+        _ raw: String,
+        now: Date = Date(),
+        calendar: Calendar = .current
+    ) -> HabitDraft? {
         let text = simplified(raw)
         guard !text.isEmpty else { return nil }
-        let ns = text as NSString
+        let comps = calendar.dateComponents([.year, .month, .day], from: now)
+        let today = HabitDateParts(year: comps.year ?? 2026, month: comps.month ?? 1, day: comps.day ?? 1)
+
+        var explicitDate: HabitDateParts? = nil
+        var work = text
+        let workNs0 = work as NSString
+        if let isoHit = habitIsoDateRegex.firstMatch(in: work, range: NSRange(location: 0, length: workNs0.length)) {
+            let isoText = "\(workNs0.substring(with: isoHit.range(at: 1)))-\(workNs0.substring(with: isoHit.range(at: 2)))-\(workNs0.substring(with: isoHit.range(at: 3)))"
+            if let parsed = parseIsoDate(isoText) {
+                explicitDate = parsed
+                work = simplified(removeMatch(work, isoHit))
+            }
+        }
+        let explicitIso = explicitDate?.isoString ?? ""
+
+        let ns = work as NSString
         let full = NSRange(location: 0, length: ns.length)
 
-        if let hit = habitIntervalRegex.firstMatch(in: text, range: full) {
+        if let hit = habitIntervalRegex.firstMatch(in: work, range: full) {
             let count = Int(ns.substring(with: hit.range(at: 1))) ?? 0
             let unit = ns.substring(with: hit.range(at: 2)).lowercased()
             let minutes = unit.hasPrefix("h") ? count * 60 : count
@@ -264,22 +531,106 @@ public enum CommandCore {
                 name: name,
                 kind: "interval",
                 everyMinutes: minutes,
-                times: [afterClocks.first ?? defaultHabitMinute]
+                times: [afterClocks.first ?? defaultHabitMinute],
+                startDate: explicitIso
             )
         }
 
-        let times = clocksIn(text)
-        if times.count >= 2 {
-            let name = cleanHabitName(text)
-            guard !name.isEmpty else { return nil }
-            let unique = Array(Set(times)).sorted()
-            return HabitDraft(name: name, kind: "times", everyMinutes: 0, times: unique)
+        // Yearly
+        let yearlyWord = habitYearlyWordRegex.firstMatch(in: work, range: full)
+        let everyMonthDay = habitEveryMonthDayRegex.firstMatch(in: work, range: full)
+        if yearlyWord != nil || everyMonthDay != nil {
+            var rest = yearlyWord.map { removeMatch(work, $0) } ?? work
+            var month = 0
+            var day = 0
+            let restNs = rest as NSString
+            if let mdHit = habitMonthDayRegex.firstMatch(in: rest, range: NSRange(location: 0, length: restNs.length)) {
+                let pm = parseMonthToken(restNs.substring(with: mdHit.range(at: 1)))
+                let pd = Int(restNs.substring(with: mdHit.range(at: 2))) ?? 0
+                if (1...12).contains(pm), (1...maxMonthDay(pm)).contains(pd) {
+                    month = pm
+                    day = pd
+                    rest = removeMatch(rest, mdHit)
+                }
+            }
+            if yearlyWord != nil || month >= 1 {
+                let minute = clocksIn(rest).first ?? defaultHabitMinute
+                let name = cleanHabitName(rest)
+                guard !name.isEmpty else { return nil }
+                let start = explicitDate ?? (month >= 1 ? nextYearlyDate(today: today, month: month, day: day) : today)
+                return HabitDraft(name: name, kind: "yearly", everyMinutes: 0, times: [minute], startDate: start.isoString)
+            }
         }
 
-        if habitDailyWordRegex.firstMatch(in: text, range: full) != nil || times.count == 1 {
-            let name = cleanHabitName(text)
+        // Monthly
+        let monthlyWord = habitMonthlyWordRegex.firstMatch(in: work, range: full)
+        let monthlyStanding = monthlyWord == nil
+            ? (habitMonthlyEveryOrdRegex.firstMatch(in: work, range: full) ?? habitMonthlyOfMonthRegex.firstMatch(in: work, range: full))
+            : nil
+        if monthlyWord != nil || monthlyStanding != nil {
+            var rest = monthlyWord.map { removeMatch(work, $0) } ?? work
+            var day = 0
+            let restNs = rest as NSString
+            let dayHit: NSTextCheckingResult? = monthlyWord != nil
+                ? (habitMonthlyOrdinalRegex.firstMatch(in: rest, range: NSRange(location: 0, length: restNs.length))
+                    ?? habitMonthlyOnDayRegex.firstMatch(in: rest, range: NSRange(location: 0, length: restNs.length)))
+                : monthlyStanding
+            if let dh = dayHit {
+                let srcNs = (monthlyWord != nil ? rest : work) as NSString
+                let pd = Int(srcNs.substring(with: dh.range(at: 1))) ?? 0
+                if (1...31).contains(pd) {
+                    day = pd
+                    rest = removeMatch(rest, dh)
+                }
+            }
+            if monthlyWord != nil || (1...31).contains(day) {
+                let minute = clocksIn(rest).first ?? defaultHabitMinute
+                let name = cleanHabitName(rest)
+                guard !name.isEmpty else { return nil }
+                let start = explicitDate ?? (day >= 1 ? nextMonthlyDate(today: today, day: day) : today)
+                return HabitDraft(name: name, kind: "monthly", everyMinutes: 0, times: [minute], startDate: start.isoString)
+            }
+        }
+
+        // Weekly
+        let weeklyWord = habitWeeklyWordRegex.firstMatch(in: work, range: full)
+        let weeklyStanding = weeklyWord == nil
+            ? (habitEveryWeekdayRegex.firstMatch(in: work, range: full) ?? habitOnPluralWeekdayRegex.firstMatch(in: work, range: full))
+            : nil
+        if weeklyWord != nil || weeklyStanding != nil {
+            var rest = weeklyWord.map { removeMatch(work, $0) } ?? work
+            var dow = 0
+            let restNs = rest as NSString
+            let dayHit = weeklyWord != nil
+                ? habitWeeklyDayRegex.firstMatch(in: rest, range: NSRange(location: 0, length: restNs.length))
+                : weeklyStanding
+            if let dh = dayHit {
+                let srcNs = (weeklyWord != nil ? rest : work) as NSString
+                let parsed = parseWeekdayToken(srcNs.substring(with: dh.range(at: 1)))
+                if (1...7).contains(parsed) {
+                    dow = parsed
+                    rest = removeMatch(rest, dh)
+                }
+            }
+            let minute = clocksIn(rest).first ?? defaultHabitMinute
+            let name = cleanHabitName(rest)
             guard !name.isEmpty else { return nil }
-            return HabitDraft(name: name, kind: "daily", everyMinutes: 0, times: [times.first ?? defaultHabitMinute])
+            let start = explicitDate ?? (dow >= 1 ? nextWeeklyDate(today: today, targetDow: dow) : today)
+            return HabitDraft(name: name, kind: "weekly", everyMinutes: 0, times: [minute], startDate: start.isoString)
+        }
+
+        let times = clocksIn(work)
+        if times.count >= 2 {
+            let name = cleanHabitName(work)
+            guard !name.isEmpty else { return nil }
+            let unique = Array(Set(times)).sorted()
+            return HabitDraft(name: name, kind: "times", everyMinutes: 0, times: unique, startDate: explicitIso)
+        }
+
+        if habitDailyWordRegex.firstMatch(in: work, range: full) != nil || times.count == 1 {
+            let name = cleanHabitName(work)
+            guard !name.isEmpty else { return nil }
+            return HabitDraft(name: name, kind: "daily", everyMinutes: 0, times: [times.first ?? defaultHabitMinute], startDate: explicitIso)
         }
         return nil
     }
@@ -298,6 +649,36 @@ public enum CommandCore {
             let minute = draft.times.first ?? defaultHabitMinute
             return minute == defaultHabitMinute ? "daily" : "daily at \(formatHabitMinute(minute))"
         }
+        if draft.kind == "weekly" {
+            let minute = draft.times.first ?? defaultHabitMinute
+            let base: String
+            if let anchor = parseIsoDate(draft.startDate) {
+                base = "weekly on \(weekdayName(isoWeekday(year: anchor.year, month: anchor.month, day: anchor.day)))"
+            } else {
+                base = "weekly"
+            }
+            return minute == defaultHabitMinute ? base : "\(base) at \(formatHabitMinute(minute))"
+        }
+        if draft.kind == "monthly" {
+            let minute = draft.times.first ?? defaultHabitMinute
+            let base: String
+            if let anchor = parseIsoDate(draft.startDate) {
+                base = "monthly on the \(ordinalDay(anchor.day))"
+            } else {
+                base = "monthly"
+            }
+            return minute == defaultHabitMinute ? base : "\(base) at \(formatHabitMinute(minute))"
+        }
+        if draft.kind == "yearly" {
+            let minute = draft.times.first ?? defaultHabitMinute
+            let base: String
+            if let anchor = parseIsoDate(draft.startDate) {
+                base = "yearly on \(shortMonthName(anchor.month)) \(anchor.day)"
+            } else {
+                base = "yearly"
+            }
+            return minute == defaultHabitMinute ? base : "\(base) at \(formatHabitMinute(minute))"
+        }
         if draft.kind == "interval" {
             return draft.everyMinutes % 60 == 0
                 ? "every \(draft.everyMinutes / 60) hours"
@@ -312,6 +693,9 @@ public enum CommandCore {
             return minute == defaultHabitMinute
                 ? "\(draft.name) daily"
                 : "\(draft.name) daily at \(formatHabitMinute(minute))"
+        }
+        if draft.kind == "weekly" || draft.kind == "monthly" || draft.kind == "yearly" {
+            return "\(draft.name) \(formatHabitSchedule(draft))"
         }
         if draft.kind == "interval" {
             let gap = draft.everyMinutes % 60 == 0

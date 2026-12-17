@@ -2856,6 +2856,157 @@ qint64 plusDaysMs(qint64 start, int days) {
     return QDateTime::fromMSecsSinceEpoch(start).addDays(days).toMSecsSinceEpoch();
 }
 
+bool isSingleSlotHabitKind(const QString &kind) {
+    return kind == QLatin1String("daily") || kind == QLatin1String("weekly") ||
+           kind == QLatin1String("monthly") || kind == QLatin1String("yearly");
+}
+
+QDate parseHabitIsoDate(const QString &raw) {
+    static const QRegularExpression exact(QStringLiteral("^(\\d{4})-(\\d{2})-(\\d{2})$"));
+    const auto hit = exact.match(raw.trimmed());
+    if (!hit.hasMatch())
+        return {};
+    const QDate d(hit.captured(1).toInt(), hit.captured(2).toInt(), hit.captured(3).toInt());
+    return d.isValid() ? d : QDate();
+}
+
+QDate habitAnchorDate(const QJsonObject &habit) {
+    const QDate explicitDate = parseHabitIsoDate(habit.value(QStringLiteral("startDate")).toString());
+    if (explicitDate.isValid())
+        return explicitDate;
+    const qint64 created = static_cast<qint64>(habit.value(QStringLiteral("createdAt")).toDouble());
+    if (created > 0)
+        return QDateTime::fromMSecsSinceEpoch(created).date();
+    return QDate::currentDate();
+}
+
+QString habitOrdinal(int day) {
+    const int mod100 = day % 100;
+    QString suffix = QStringLiteral("th");
+    if (mod100 < 11 || mod100 > 13) {
+        if (day % 10 == 1)
+            suffix = QStringLiteral("st");
+        else if (day % 10 == 2)
+            suffix = QStringLiteral("nd");
+        else if (day % 10 == 3)
+            suffix = QStringLiteral("rd");
+    }
+    return QString::number(day) + suffix;
+}
+
+QString habitWeekdayName(int isoDow) {
+    static const QStringList names = {
+        QString(),
+        QStringLiteral("Monday"),
+        QStringLiteral("Tuesday"),
+        QStringLiteral("Wednesday"),
+        QStringLiteral("Thursday"),
+        QStringLiteral("Friday"),
+        QStringLiteral("Saturday"),
+        QStringLiteral("Sunday"),
+    };
+    return (isoDow >= 1 && isoDow <= 7) ? names.at(isoDow) : QString();
+}
+
+QString habitShortMonthName(int month) {
+    static const QStringList names = {
+        QString(),
+        QStringLiteral("Jan"),
+        QStringLiteral("Feb"),
+        QStringLiteral("Mar"),
+        QStringLiteral("Apr"),
+        QStringLiteral("May"),
+        QStringLiteral("Jun"),
+        QStringLiteral("Jul"),
+        QStringLiteral("Aug"),
+        QStringLiteral("Sep"),
+        QStringLiteral("Oct"),
+        QStringLiteral("Nov"),
+        QStringLiteral("Dec"),
+    };
+    return (month >= 1 && month <= 12) ? names.at(month) : QString();
+}
+
+int parseHabitMonthToken(const QString &raw) {
+    const QString key = raw.left(3).toLower();
+    static const QStringList keys = {
+        QString(),
+        QStringLiteral("jan"), QStringLiteral("feb"), QStringLiteral("mar"), QStringLiteral("apr"),
+        QStringLiteral("may"), QStringLiteral("jun"), QStringLiteral("jul"), QStringLiteral("aug"),
+        QStringLiteral("sep"), QStringLiteral("oct"), QStringLiteral("nov"), QStringLiteral("dec"),
+    };
+    const int idx = keys.indexOf(key);
+    return idx > 0 ? idx : 0;
+}
+
+int maxHabitMonthDay(int month) {
+    if (month == 2)
+        return 29;
+    if (month == 4 || month == 6 || month == 9 || month == 11)
+        return 30;
+    return 31;
+}
+
+int parseHabitWeekdayToken(const QString &raw) {
+    const QString key = raw.left(3).toLower();
+    static const QStringList keys = {
+        QString(),
+        QStringLiteral("mon"), QStringLiteral("tue"), QStringLiteral("wed"),
+        QStringLiteral("thu"), QStringLiteral("fri"), QStringLiteral("sat"), QStringLiteral("sun"),
+    };
+    const int idx = keys.indexOf(key);
+    return idx > 0 ? idx : 0;
+}
+
+QDate nextWeeklyHabitDate(const QDate &today, int targetDow) {
+    const int diff = (targetDow - today.dayOfWeek() + 7) % 7;
+    return today.addDays(diff);
+}
+
+QDate nextMonthlyHabitDate(const QDate &today, int day) {
+    if (day <= today.daysInMonth()) {
+        const QDate cand(today.year(), today.month(), day);
+        if (cand >= today)
+            return cand;
+        const QDate nextM = today.addMonths(1);
+        if (day <= nextM.daysInMonth())
+            return QDate(nextM.year(), nextM.month(), day);
+        return cand;
+    }
+    const QDate prevM = today.addMonths(-1);
+    return QDate(prevM.year(), prevM.month(), qMin(day, prevM.daysInMonth()));
+}
+
+QDate nextYearlyHabitDate(const QDate &today, int month, int day) {
+    if (month == 2 && day == 29) {
+        for (int y = today.year(); y <= today.year() + 8; ++y) {
+            if (QDate::isLeapYear(y)) {
+                const QDate cand(y, 2, 29);
+                if (cand >= today)
+                    return cand;
+            }
+        }
+    }
+    const QDate thisYear(today.year(), month, day);
+    return thisYear >= today ? thisYear : QDate(today.year() + 1, month, day);
+}
+
+bool habitMatchesDate(const QString &kind, const QDate &explicitStart, const QDate &anchor, const QDate &date) {
+    if (explicitStart.isValid() && date < explicitStart)
+        return false;
+    if (kind == QLatin1String("weekly"))
+        return date.dayOfWeek() == anchor.dayOfWeek();
+    if (kind == QLatin1String("monthly"))
+        return date.day() == qMin(anchor.day(), date.daysInMonth());
+    if (kind == QLatin1String("yearly"))
+        return date.month() == anchor.month() && date.day() == qMin(anchor.day(), date.daysInMonth());
+    return true;
+}
+
+QString removeMatchSpan(const QString &src, const QRegularExpressionMatch &hit) {
+    return src.left(hit.capturedStart()) + src.mid(hit.capturedEnd());
+}
+
 QVector<int> intervalMinutes(const QJsonObject &habit) {
     const int step = habit.value(QStringLiteral("everyMinutes")).toInt();
     if (step <= 0)
@@ -2876,7 +3027,12 @@ QVector<qint64> slotsOnDayRange(const QJsonObject &habit, qint64 start, qint64 e
     if (created >= end)
         return {};
     const QString kind = habit.value(QStringLiteral("kind")).toString();
-    if (kind == QLatin1String("daily"))
+    const QDate date = QDateTime::fromMSecsSinceEpoch(start).date();
+    const QDate explicitStart = parseHabitIsoDate(habit.value(QStringLiteral("startDate")).toString());
+    const QDate anchor = explicitStart.isValid() ? explicitStart : QDateTime::fromMSecsSinceEpoch(created).date();
+    if (!habitMatchesDate(kind, explicitStart, anchor, date))
+        return {};
+    if (isSingleSlotHabitKind(kind))
         return {start};
     QVector<int> minutes;
     if (kind == QLatin1String("interval"))
@@ -2902,20 +3058,37 @@ QVector<qint64> slotsOnDay(const QJsonObject &habit, qint64 start) {
 
 } // namespace
 
-QJsonObject parseHabit(const QString &raw) {
+QJsonObject parseHabit(const QString &raw, qint64 now) {
     const QString text = raw.simplified();
     if (text.isEmpty())
         return {};
+    const QDate today = now > 0 ? QDateTime::fromMSecsSinceEpoch(now).date() : QDate::currentDate();
+
+    QDate explicitDate;
+    QString work = text;
+    static const QRegularExpression isoRe(
+        QStringLiteral("\\b(?:(?:starting|starts|from|on)\\s+)?(\\d{4})-(\\d{2})-(\\d{2})\\b"),
+        QRegularExpression::CaseInsensitiveOption);
+    const auto isoHit = isoRe.match(work);
+    if (isoHit.hasMatch()) {
+        const QDate parsed(isoHit.captured(1).toInt(), isoHit.captured(2).toInt(), isoHit.captured(3).toInt());
+        if (parsed.isValid()) {
+            explicitDate = parsed;
+            work = removeMatchSpan(work, isoHit).simplified();
+        }
+    }
+    const QString explicitIso = explicitDate.isValid() ? explicitDate.toString(Qt::ISODate) : QString();
+
     static const QRegularExpression interval(QStringLiteral("\\bevery\\s+(\\d+)\\s*(hours?|hrs?|h|minutes?|mins?|m)\\b"),
                                               QRegularExpression::CaseInsensitiveOption);
-    const auto hit = interval.match(text);
+    const auto hit = interval.match(work);
     if (hit.hasMatch()) {
         const int count = hit.captured(1).toInt();
         const int minutes = hit.captured(2).toLower().startsWith('h') ? count * 60 : count;
         if (minutes <= 0 || minutes > kDayMinutes || kDayMinutes % minutes != 0)
             return {};
-        const auto after = clocksIn(text.mid(hit.capturedEnd()));
-        const QString name = cleanHabitName(text.left(hit.capturedStart()) + text.mid(hit.capturedEnd()));
+        const auto after = clocksIn(work.mid(hit.capturedEnd()));
+        const QString name = cleanHabitName(removeMatchSpan(work, hit));
         if (name.isEmpty())
             return {};
         QJsonObject draft;
@@ -2923,11 +3096,154 @@ QJsonObject parseHabit(const QString &raw) {
         draft.insert(QStringLiteral("kind"), QStringLiteral("interval"));
         draft.insert(QStringLiteral("everyMinutes"), minutes);
         draft.insert(QStringLiteral("times"), QJsonArray{after.isEmpty() ? kDefaultMinute : after.first()});
+        if (!explicitIso.isEmpty())
+            draft.insert(QStringLiteral("startDate"), explicitIso);
         return draft;
     }
-    const auto times = clocksIn(text);
+
+    // Yearly
+    static const QRegularExpression yearlyWordRe(
+        QStringLiteral("\\b(?:yearly|annually|annual|every\\s+year)\\b"),
+        QRegularExpression::CaseInsensitiveOption);
+    static const QRegularExpression monthDayRe(
+        QStringLiteral("\\b(?:(?:every|on)\\s+(?:the\\s+)?)?(jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\\s+(\\d{1,2})(?:st|nd|rd|th)?\\b"),
+        QRegularExpression::CaseInsensitiveOption);
+    static const QRegularExpression everyMonthDayRe(
+        QStringLiteral("\\bevery\\s+(jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\\s+(\\d{1,2})(?:st|nd|rd|th)?\\b"),
+        QRegularExpression::CaseInsensitiveOption);
+    const auto yearlyWord = yearlyWordRe.match(work);
+    const auto everyMonthDay = everyMonthDayRe.match(work);
+    if (yearlyWord.hasMatch() || everyMonthDay.hasMatch()) {
+        QString rest = yearlyWord.hasMatch() ? removeMatchSpan(work, yearlyWord) : work;
+        int month = 0;
+        int day = 0;
+        const auto mdHit = monthDayRe.match(rest);
+        if (mdHit.hasMatch()) {
+            const int pm = parseHabitMonthToken(mdHit.captured(1));
+            const int pd = mdHit.captured(2).toInt();
+            if (pm >= 1 && pm <= 12 && pd >= 1 && pd <= maxHabitMonthDay(pm)) {
+                month = pm;
+                day = pd;
+                rest = removeMatchSpan(rest, mdHit);
+            }
+        }
+        if (yearlyWord.hasMatch() || month >= 1) {
+            const auto times = clocksIn(rest);
+            const QString name = cleanHabitName(rest);
+            if (name.isEmpty())
+                return {};
+            const QDate start = explicitDate.isValid() ? explicitDate : (month >= 1 ? nextYearlyHabitDate(today, month, day) : today);
+            QJsonObject draft;
+            draft.insert(QStringLiteral("name"), name);
+            draft.insert(QStringLiteral("kind"), QStringLiteral("yearly"));
+            draft.insert(QStringLiteral("everyMinutes"), 0);
+            draft.insert(QStringLiteral("times"), QJsonArray{times.isEmpty() ? kDefaultMinute : times.first()});
+            draft.insert(QStringLiteral("startDate"), start.toString(Qt::ISODate));
+            return draft;
+        }
+    }
+
+    // Monthly
+    static const QRegularExpression monthlyWordRe(
+        QStringLiteral("\\b(?:monthly|every\\s+month)\\b"),
+        QRegularExpression::CaseInsensitiveOption);
+    static const QRegularExpression monthlyOrdinalRe(
+        QStringLiteral("\\b(?:(?:every|on)\\s+)?(?:the\\s+)?(\\d{1,2})(?:st|nd|rd|th)(?:\\s+of\\s+(?:every|each|the)\\s+month)?\\b"),
+        QRegularExpression::CaseInsensitiveOption);
+    static const QRegularExpression monthlyOnDayRe(
+        QStringLiteral("\\bon\\s+(?:the\\s+)?(\\d{1,2})(?:st|nd|rd|th)?(?:\\s+of\\s+(?:every|each|the)\\s+month)?\\b(?!\\s*(?:am|pm|a|p|:)\\b)"),
+        QRegularExpression::CaseInsensitiveOption);
+    static const QRegularExpression monthlyEveryOrdRe(
+        QStringLiteral("\\bevery\\s+(?:the\\s+)?(\\d{1,2})(?:st|nd|rd|th)(?:\\s+of\\s+(?:every|each|the)\\s+month)?\\b"),
+        QRegularExpression::CaseInsensitiveOption);
+    static const QRegularExpression monthlyOfMonthRe(
+        QStringLiteral("\\b(?:on\\s+)?(?:the\\s+)?(\\d{1,2})(?:st|nd|rd|th)\\s+of\\s+(?:every|each|the)\\s+month\\b"),
+        QRegularExpression::CaseInsensitiveOption);
+    const auto monthlyWord = monthlyWordRe.match(work);
+    const auto monthlyStanding = monthlyWord.hasMatch()
+                                     ? QRegularExpressionMatch()
+                                     : (monthlyEveryOrdRe.match(work).hasMatch() ? monthlyEveryOrdRe.match(work)
+                                                                                 : monthlyOfMonthRe.match(work));
+    if (monthlyWord.hasMatch() || monthlyStanding.hasMatch()) {
+        QString rest = monthlyWord.hasMatch() ? removeMatchSpan(work, monthlyWord) : work;
+        int day = 0;
+        QRegularExpressionMatch dayHit;
+        if (monthlyWord.hasMatch()) {
+            dayHit = monthlyOrdinalRe.match(rest);
+            if (!dayHit.hasMatch())
+                dayHit = monthlyOnDayRe.match(rest);
+        } else {
+            dayHit = monthlyStanding;
+        }
+        if (dayHit.hasMatch()) {
+            const int pd = dayHit.captured(1).toInt();
+            if (pd >= 1 && pd <= 31) {
+                day = pd;
+                rest = removeMatchSpan(rest, dayHit);
+            }
+        }
+        if (monthlyWord.hasMatch() || (day >= 1 && day <= 31)) {
+            const auto times = clocksIn(rest);
+            const QString name = cleanHabitName(rest);
+            if (name.isEmpty())
+                return {};
+            const QDate start = explicitDate.isValid() ? explicitDate : (day >= 1 ? nextMonthlyHabitDate(today, day) : today);
+            QJsonObject draft;
+            draft.insert(QStringLiteral("name"), name);
+            draft.insert(QStringLiteral("kind"), QStringLiteral("monthly"));
+            draft.insert(QStringLiteral("everyMinutes"), 0);
+            draft.insert(QStringLiteral("times"), QJsonArray{times.isEmpty() ? kDefaultMinute : times.first()});
+            draft.insert(QStringLiteral("startDate"), start.toString(Qt::ISODate));
+            return draft;
+        }
+    }
+
+    // Weekly
+    static const QRegularExpression weeklyWordRe(
+        QStringLiteral("\\b(?:weekly|every\\s+week)\\b"),
+        QRegularExpression::CaseInsensitiveOption);
+    static const QRegularExpression weeklyDayRe(
+        QStringLiteral("\\b(?:(?:every|on)\\s+)?(mon(?:days?)?|tue(?:s(?:days?)?)?|wed(?:nesdays?)?|thu(?:r(?:s(?:days?)?)?)?|fri(?:days?)?|sat(?:urdays?)?|sun(?:days?)?)\\b"),
+        QRegularExpression::CaseInsensitiveOption);
+    static const QRegularExpression everyWeekdayRe(
+        QStringLiteral("\\bevery\\s+(mon(?:days?)?|tue(?:s(?:days?)?)?|wed(?:nesdays?)?|thu(?:r(?:s(?:days?)?)?)?|fri(?:days?)?|sat(?:urdays?)?|sun(?:days?)?)\\b"),
+        QRegularExpression::CaseInsensitiveOption);
+    static const QRegularExpression onPluralWeekdayRe(
+        QStringLiteral("\\bon\\s+(mondays|tuesdays|wednesdays|thursdays|fridays|saturdays|sundays)\\b"),
+        QRegularExpression::CaseInsensitiveOption);
+    const auto weeklyWord = weeklyWordRe.match(work);
+    const auto weeklyStanding = weeklyWord.hasMatch()
+                                    ? QRegularExpressionMatch()
+                                    : (everyWeekdayRe.match(work).hasMatch() ? everyWeekdayRe.match(work)
+                                                                             : onPluralWeekdayRe.match(work));
+    if (weeklyWord.hasMatch() || weeklyStanding.hasMatch()) {
+        QString rest = weeklyWord.hasMatch() ? removeMatchSpan(work, weeklyWord) : work;
+        int dow = 0;
+        const auto dayHit = weeklyWord.hasMatch() ? weeklyDayRe.match(rest) : weeklyStanding;
+        if (dayHit.hasMatch()) {
+            const int parsed = parseHabitWeekdayToken(dayHit.captured(1));
+            if (parsed >= 1 && parsed <= 7) {
+                dow = parsed;
+                rest = removeMatchSpan(rest, dayHit);
+            }
+        }
+        const auto times = clocksIn(rest);
+        const QString name = cleanHabitName(rest);
+        if (name.isEmpty())
+            return {};
+        const QDate start = explicitDate.isValid() ? explicitDate : (dow >= 1 ? nextWeeklyHabitDate(today, dow) : today);
+        QJsonObject draft;
+        draft.insert(QStringLiteral("name"), name);
+        draft.insert(QStringLiteral("kind"), QStringLiteral("weekly"));
+        draft.insert(QStringLiteral("everyMinutes"), 0);
+        draft.insert(QStringLiteral("times"), QJsonArray{times.isEmpty() ? kDefaultMinute : times.first()});
+        draft.insert(QStringLiteral("startDate"), start.toString(Qt::ISODate));
+        return draft;
+    }
+
+    const auto times = clocksIn(work);
     if (times.size() >= 2) {
-        const QString name = cleanHabitName(text);
+        const QString name = cleanHabitName(work);
         if (name.isEmpty())
             return {};
         QJsonArray sorted;
@@ -2941,11 +3257,13 @@ QJsonObject parseHabit(const QString &raw) {
         draft.insert(QStringLiteral("kind"), QStringLiteral("times"));
         draft.insert(QStringLiteral("everyMinutes"), 0);
         draft.insert(QStringLiteral("times"), sorted);
+        if (!explicitIso.isEmpty())
+            draft.insert(QStringLiteral("startDate"), explicitIso);
         return draft;
     }
-    if (text.contains(QRegularExpression(QStringLiteral("\\b(?:daily|every\\s+day|everyday)\\b"), QRegularExpression::CaseInsensitiveOption)) ||
+    if (work.contains(QRegularExpression(QStringLiteral("\\b(?:daily|every\\s+day|everyday)\\b"), QRegularExpression::CaseInsensitiveOption)) ||
         times.size() == 1) {
-        const QString name = cleanHabitName(text);
+        const QString name = cleanHabitName(work);
         if (name.isEmpty())
             return {};
         QJsonObject draft;
@@ -2953,6 +3271,8 @@ QJsonObject parseHabit(const QString &raw) {
         draft.insert(QStringLiteral("kind"), QStringLiteral("daily"));
         draft.insert(QStringLiteral("everyMinutes"), 0);
         draft.insert(QStringLiteral("times"), QJsonArray{times.isEmpty() ? kDefaultMinute : times.first()});
+        if (!explicitIso.isEmpty())
+            draft.insert(QStringLiteral("startDate"), explicitIso);
         return draft;
     }
     return {};
@@ -2969,30 +3289,52 @@ QString habitMinuteLabel(int minute) {
 
 QString habitSchedule(const QJsonObject &habit) {
     const QString kind = habit.value(QStringLiteral("kind")).toString();
+    QString base;
     if (kind == QLatin1String("daily")) {
         const auto times = habit.value(QStringLiteral("times")).toArray();
         const int minute = times.isEmpty() ? kDefaultMinute : times.first().toInt();
-        return minute == kDefaultMinute ? QCoreApplication::translate("Backend", "daily")
+        base = minute == kDefaultMinute ? QCoreApplication::translate("Backend", "daily")
                                         : QCoreApplication::translate("Backend", "daily at %1").arg(habitMinuteLabel(minute));
-    }
-    if (kind == QLatin1String("interval")) {
+    } else if (kind == QLatin1String("weekly")) {
+        const auto times = habit.value(QStringLiteral("times")).toArray();
+        const int minute = times.isEmpty() ? kDefaultMinute : times.first().toInt();
+        const QDate anchor = habitAnchorDate(habit);
+        const QString dayPart = QStringLiteral("weekly on %1").arg(habitWeekdayName(anchor.dayOfWeek()));
+        base = minute == kDefaultMinute ? dayPart : QStringLiteral("%1 at %2").arg(dayPart, habitMinuteLabel(minute));
+    } else if (kind == QLatin1String("monthly")) {
+        const auto times = habit.value(QStringLiteral("times")).toArray();
+        const int minute = times.isEmpty() ? kDefaultMinute : times.first().toInt();
+        const QDate anchor = habitAnchorDate(habit);
+        const QString dayPart = QStringLiteral("monthly on the %1").arg(habitOrdinal(anchor.day()));
+        base = minute == kDefaultMinute ? dayPart : QStringLiteral("%1 at %2").arg(dayPart, habitMinuteLabel(minute));
+    } else if (kind == QLatin1String("yearly")) {
+        const auto times = habit.value(QStringLiteral("times")).toArray();
+        const int minute = times.isEmpty() ? kDefaultMinute : times.first().toInt();
+        const QDate anchor = habitAnchorDate(habit);
+        const QString dayPart = QStringLiteral("yearly on %1 %2").arg(habitShortMonthName(anchor.month())).arg(anchor.day());
+        base = minute == kDefaultMinute ? dayPart : QStringLiteral("%1 at %2").arg(dayPart, habitMinuteLabel(minute));
+    } else if (kind == QLatin1String("interval")) {
         const int every = habit.value(QStringLiteral("everyMinutes")).toInt();
-        return every % 60 == 0 ? QCoreApplication::translate("Backend", "every %1 hours").arg(every / 60)
+        base = every % 60 == 0 ? QCoreApplication::translate("Backend", "every %1 hours").arg(every / 60)
                                : QCoreApplication::translate("Backend", "every %1 minutes").arg(every);
+    } else {
+        QStringList labels;
+        for (const auto &value : habit.value(QStringLiteral("times")).toArray()) {
+            const int minute = value.toInt();
+            labels.append(habitMinuteLabel(minute));
+        }
+        base = labels.join(QCoreApplication::translate("Backend", " and "));
     }
-    QStringList labels;
-    for (const auto &value : habit.value(QStringLiteral("times")).toArray()) {
-        const int minute = value.toInt();
-        labels.append(habitMinuteLabel(minute));
-    }
-    return labels.join(QCoreApplication::translate("Backend", " and "));
+    if (habit.value(QStringLiteral("remind")).isBool() && !habit.value(QStringLiteral("remind")).toBool())
+        return base + QStringLiteral(" · alarm off");
+    return base;
 }
 
 qint64 openHabitSlot(const QJsonObject &habit, qint64 now) {
     const auto daySlots = slotsOnDay(habit, dayStartMs(now));
     if (daySlots.isEmpty())
         return 0;
-    if (habit.value(QStringLiteral("kind")).toString() == QLatin1String("daily"))
+    if (isSingleSlotHabitKind(habit.value(QStringLiteral("kind")).toString()))
         return daySlots.first();
     qint64 current = 0;
     for (qint64 slot : daySlots) {
@@ -3040,6 +3382,21 @@ QString habitPhrase(const QJsonObject &habit) {
     if (kind == QLatin1String("daily"))
         return minute == 8 * 60 ? QStringLiteral("%1 daily").arg(name)
                                 : QStringLiteral("%1 daily at %2").arg(name, habitMinuteLabel(minute));
+    if (kind == QLatin1String("weekly")) {
+        const QDate anchor = habitAnchorDate(habit);
+        const QString base = QStringLiteral("%1 weekly on %2").arg(name, habitWeekdayName(anchor.dayOfWeek()));
+        return minute == 8 * 60 ? base : QStringLiteral("%1 at %2").arg(base, habitMinuteLabel(minute));
+    }
+    if (kind == QLatin1String("monthly")) {
+        const QDate anchor = habitAnchorDate(habit);
+        const QString base = QStringLiteral("%1 monthly on the %2").arg(name, habitOrdinal(anchor.day()));
+        return minute == 8 * 60 ? base : QStringLiteral("%1 at %2").arg(base, habitMinuteLabel(minute));
+    }
+    if (kind == QLatin1String("yearly")) {
+        const QDate anchor = habitAnchorDate(habit);
+        const QString base = QStringLiteral("%1 yearly on %2 %3").arg(name, habitShortMonthName(anchor.month())).arg(anchor.day());
+        return minute == 8 * 60 ? base : QStringLiteral("%1 at %2").arg(base, habitMinuteLabel(minute));
+    }
     if (kind == QLatin1String("interval")) {
         const int every = habit.value(QStringLiteral("everyMinutes")).toInt();
         const QString gap = every % 60 == 0 ? QStringLiteral("every %1 hours").arg(every / 60)
@@ -3066,6 +3423,13 @@ QJsonObject updateHabit(QJsonObject doc, const QString &id, const QJsonObject &d
             habit.insert(QStringLiteral("kind"), draft.value(QStringLiteral("kind")));
             habit.insert(QStringLiteral("everyMinutes"), draft.value(QStringLiteral("everyMinutes")));
             habit.insert(QStringLiteral("times"), draft.value(QStringLiteral("times")));
+            if (draft.contains(QStringLiteral("startDate")))
+                habit.insert(QStringLiteral("startDate"), draft.value(QStringLiteral("startDate")));
+            else if (isSingleSlotHabitKind(draft.value(QStringLiteral("kind")).toString()) &&
+                     draft.value(QStringLiteral("kind")).toString() == QLatin1String("daily"))
+                habit.remove(QStringLiteral("startDate"));
+            if (draft.contains(QStringLiteral("remind")))
+                habit.insert(QStringLiteral("remind"), draft.value(QStringLiteral("remind")));
             habit.insert(QStringLiteral("updatedAt"), now);
         }
         habits.append(habit);
@@ -3170,8 +3534,11 @@ QVariantList habitHistory14(const QJsonObject &doc, qint64 now, const QLocale &l
 
     struct ParsedHabitSpec {
         QString id;
+        QString kind;
         qint64 created = 0;
-        bool isDaily = false;
+        QDate explicitStart;
+        QDate anchor;
+        bool isSingleSlot = false;
         QVector<int> minutes;
     };
     QVector<ParsedHabitSpec> specs;
@@ -3183,10 +3550,12 @@ QVariantList habitHistory14(const QJsonObject &doc, qint64 now, const QLocale &l
         ParsedHabitSpec spec;
         spec.id = habit.value(QStringLiteral("id")).toString();
         spec.created = static_cast<qint64>(habit.value(QStringLiteral("createdAt")).toDouble());
-        const QString kind = habit.value(QStringLiteral("kind")).toString();
-        if (kind == QLatin1String("daily")) {
-            spec.isDaily = true;
-        } else if (kind == QLatin1String("interval")) {
+        spec.kind = habit.value(QStringLiteral("kind")).toString();
+        spec.explicitStart = parseHabitIsoDate(habit.value(QStringLiteral("startDate")).toString());
+        spec.anchor = spec.explicitStart.isValid() ? spec.explicitStart : QDateTime::fromMSecsSinceEpoch(spec.created).date();
+        if (isSingleSlotHabitKind(spec.kind)) {
+            spec.isSingleSlot = true;
+        } else if (spec.kind == QLatin1String("interval")) {
             spec.minutes = intervalMinutes(habit);
         } else {
             for (const auto &mv : habit.value(QStringLiteral("times")).toArray())
@@ -3207,7 +3576,9 @@ QVariantList habitHistory14(const QJsonObject &doc, qint64 now, const QLocale &l
         for (const auto &spec : specs) {
             if (spec.created >= end)
                 continue;
-            if (spec.isDaily) {
+            if (!habitMatchesDate(spec.kind, spec.explicitStart, spec.anchor, date))
+                continue;
+            if (spec.isSingleSlot) {
                 due += 1;
                 if (hasDone && doneMarks.contains(habitMarkKey(spec.id, start)))
                     completed += 1;
@@ -3249,12 +3620,14 @@ QJsonObject dueHabit(const QJsonObject &doc, qint64 now, const QSet<QString> &re
     const qint64 todayEnd = plusDaysMs(todayStart, 1);
     for (const auto &value : habits) {
         const auto habit = value.toObject();
+        if (habit.value(QStringLiteral("remind")).isBool() && !habit.value(QStringLiteral("remind")).toBool())
+            continue;
         const auto daySlots = slotsOnDayRange(habit, todayStart, todayEnd);
         if (daySlots.isEmpty())
             continue;
         qint64 slot = 0;
         const QString kind = habit.value(QStringLiteral("kind")).toString();
-        if (kind == QLatin1String("daily")) {
+        if (isSingleSlotHabitKind(kind)) {
             slot = daySlots.first();
         } else {
             for (qint64 s : daySlots) {
@@ -3271,7 +3644,7 @@ QJsonObject dueHabit(const QJsonObject &doc, qint64 now, const QSet<QString> &re
         if (doneMarks.contains(key))
             continue;
         qint64 at = slot;
-        if (kind == QLatin1String("daily")) {
+        if (isSingleSlotHabitKind(kind)) {
             const auto times = habit.value(QStringLiteral("times")).toArray();
             const int minute = times.isEmpty() ? kDefaultMinute : times.first().toInt();
             at = todayStart + static_cast<qint64>(minute) * 60'000;

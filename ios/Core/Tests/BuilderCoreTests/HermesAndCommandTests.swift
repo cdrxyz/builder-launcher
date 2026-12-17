@@ -114,5 +114,23 @@ final class HermesAndCommandTests: XCTestCase {
         let multi = CommandCore.parseHabit("meds 08:30 20:00")
         XCTAssertEqual(multi, HabitDraft(name: "meds", kind: "times", everyMinutes: 0, times: [510, 1200]))
         XCTAssertEqual(multi.map(CommandCore.formatHabitSchedule), "8:30am and 8pm")
+
+        var utcCal = Calendar(identifier: .gregorian)
+        utcCal.timeZone = TimeZone(secondsFromGMT: 0)!
+        let sun = utcCal.date(from: DateComponents(year: 2026, month: 11, day: 15, hour: 12))!
+        let weekly = CommandCore.parseHabit("trash weekly on Tuesday", now: sun, calendar: utcCal)
+        XCTAssertEqual(weekly, HabitDraft(name: "trash", kind: "weekly", everyMinutes: 0, times: [480], startDate: "2026-11-17"))
+        XCTAssertEqual(weekly.map(CommandCore.formatHabitSchedule), "weekly on Tuesday")
+
+        let monthly = CommandCore.parseHabit("rent monthly on the 1st at 9am", now: sun, calendar: utcCal)
+        XCTAssertEqual(monthly, HabitDraft(name: "rent", kind: "monthly", everyMinutes: 0, times: [540], startDate: "2026-12-01"))
+        XCTAssertEqual(monthly.map(CommandCore.formatHabitSchedule), "monthly on the 1st at 9am")
+
+        let yearly = CommandCore.parseHabit("taxes yearly every Feb 28", now: sun, calendar: utcCal)
+        XCTAssertEqual(yearly, HabitDraft(name: "taxes", kind: "yearly", everyMinutes: 0, times: [480], startDate: "2027-02-28"))
+        XCTAssertEqual(yearly.map(CommandCore.formatHabitSchedule), "yearly on Feb 28")
+
+        let isoStart = CommandCore.parseHabit("rent monthly starting 2027-01-01", now: sun, calendar: utcCal)
+        XCTAssertEqual(isoStart?.startDate, "2027-01-01")
     }
 }

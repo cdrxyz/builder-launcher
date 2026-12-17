@@ -558,7 +558,8 @@ main.home-main {
 }
 
 .habit-name-input,
-.habit-time-input {
+.habit-time-input,
+.habit-date-input {
 	background: transparent;
 	border: 1px solid var(--border);
 	border-radius: 6px;
@@ -572,11 +573,17 @@ main.home-main {
 	box-sizing: border-box;
 }
 
-.habit-time-picker {
+.habit-time-picker,
+.habit-date-picker {
 	display: flex;
 	flex-direction: column;
 	gap: 0.45rem;
 	align-items: flex-start;
+}
+
+.task-check:disabled {
+	opacity: 0.35;
+	cursor: default;
 }
 
 .habit-times-list {

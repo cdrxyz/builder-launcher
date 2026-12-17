@@ -1644,11 +1644,13 @@ void Backend::rebuild() {
             const auto habits = m_doc.value(QStringLiteral("habits")).toArray();
             int shown = 0;
             for (const auto &value : habits) {
-                if (shown++ >= 3)
-                    break;
                 const auto habit = value.toObject();
                 const QString hid = habit.value(QStringLiteral("id")).toString();
                 const qint64 slot = openHabitSlot(habit, now);
+                if (slot == 0)
+                    continue;
+                if (shown++ >= 3)
+                    break;
                 const bool done = !doneMarks.isEmpty() && doneMarks.contains(habitMarkKey(hid, slot));
                 add(row(hid, habit.value(QStringLiteral("name")).toString(),
                         habitSchedule(habit), done ? tr("done") : tr("check"), QStringLiteral("habit")));
@@ -1717,9 +1719,10 @@ void Backend::rebuild() {
             const auto habit = value.toObject();
             const QString hid = habit.value(QStringLiteral("id")).toString();
             const qint64 slot = openHabitSlot(habit, now);
-            const bool done = !doneMarks.isEmpty() && doneMarks.contains(habitMarkKey(hid, slot));
+            const bool done = slot != 0 && !doneMarks.isEmpty() && doneMarks.contains(habitMarkKey(hid, slot));
+            const QString trail = slot == 0 ? QString() : (done ? tr("done") : tr("check"));
             add(row(hid, habit.value(QStringLiteral("name")).toString(),
-                    habitSchedule(habit), done ? tr("done") : tr("check"), QStringLiteral("habit")));
+                    habitSchedule(habit), trail, QStringLiteral("habit")));
         }
     } else if (m_page == QLatin1String("notes")) {
         for (const auto &item : notesOf(m_doc))

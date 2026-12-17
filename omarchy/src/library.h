@@ -345,7 +345,7 @@ int sendBarCommand(const QStringList &args);
 // that desk instead of taking its socket.
 bool barDeskListening();
 
-QJsonObject parseHabit(const QString &raw);
+QJsonObject parseHabit(const QString &raw, qint64 now = 0);
 QString habitPhrase(const QJsonObject &habit);
 QString habitSchedule(const QJsonObject &habit);
 qint64 openHabitSlot(const QJsonObject &habit, qint64 now);

@@ -393,6 +393,17 @@ const cases = [
 			habits: [{ id: 'h1', name: 'morning stretch', kind: 'daily', everyMinutes: 0, times: [540], remind: false, createdAt: 1, updatedAt: 40, enabled: true, order: 1, orderedAt: 10 }],
 		},
 	},
+	{
+		name: 'habit startDate and weekly monthly yearly kind merge cleanly with order',
+		a: {
+			exportedAt: 60,
+			habits: [{ id: 'h2', name: 'rent', kind: 'monthly', everyMinutes: 0, times: [540], remind: true, startDate: '2027-01-01', createdAt: 1, updatedAt: 60, enabled: true, order: 5, orderedAt: 10 }],
+		},
+		b: {
+			exportedAt: 70,
+			habits: [{ id: 'h2', name: 'rent', kind: 'weekly', everyMinutes: 0, times: [480], remind: true, startDate: '2026-12-22', createdAt: 1, updatedAt: 20, enabled: true, order: 120, orderedAt: 70 }],
+		},
+	},
 ];
 
 function pack(entry) {
