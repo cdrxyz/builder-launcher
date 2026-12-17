@@ -8,6 +8,8 @@ import {
 	continueOpenAi,
 	droppedFields,
 	formatHits,
+	isAuthError,
+	isAuthFailureText,
 	isPublicHttps,
 	openaiTools,
 	parseChatPayload,
@@ -19,6 +21,8 @@ import {
 	publicPageUrl,
 	readHermesSse,
 	searchUrl,
+	shortReason,
+	droppedLegacyParams,
 	stripHtml,
 	toolStep,
 	searchActivity,
@@ -285,4 +289,38 @@ test('openaiAsk blocks redirects from user-supplied GENERIC base URL to private 
 	} finally {
 		globalThis.fetch = origFetch;
 	}
+});
+
+test('Nous Portal routes to inference-api.nousresearch.com with Hermes-4-70B default', () => {
+	const plan = planUpstream({
+		provider: 'NOUS',
+		bearer: 'sk-nous-test',
+		messages: [{ role: 'user', content: 'hi' }],
+	});
+	assert.equal('error' in plan, false);
+	if (!('error' in plan)) {
+		assert.equal(plan.url, 'https://inference-api.nousresearch.com/v1');
+		assert.equal(plan.model, 'Hermes-4-70B');
+		assert.equal(plan.kind, 'openai');
+	}
+	assert.deepEqual(privacyExtra('NOUS'), {});
+});
+
+test('xAI 400 auth errors, secret scrubbing, and invalid argument stripping work', () => {
+	const raw = JSON.stringify({
+		code: 'Client specified an invalid argument',
+		error: 'Incorrect API key provided: xai-secret1234567890. Obtain a key from https://console.x.ai.',
+	});
+	assert.equal(isAuthError(400, raw), true);
+	assert.equal(isAuthError(400, JSON.stringify({ error: 'Model not found' })), false);
+	const reason = shortReason(raw);
+	assert.match(reason, /Incorrect API key provided: \[redacted\]/);
+	assert.equal(reason.includes('xai-secret'), false);
+	assert.equal(isAuthFailureText(`LLM error 400: ${reason}`), true);
+	assert.equal(isAuthFailureText('LLM error 400: Model not found'), false);
+	assert.equal(droppedLegacyParams('Client specified an invalid argument: max_tokens is not supported'), true);
+	assert.deepEqual(droppedFields('Client specified an invalid argument: unsupported field store'), {
+		privacy: true,
+		tools: false,
+	});
 });

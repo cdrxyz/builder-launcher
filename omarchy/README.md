@@ -50,7 +50,7 @@ To keep the Omarchy desk up to date automatically without `sudo` prompts, enable
 ./bin/update
 ```
 
-`builder-launcher-update` maintains a clean shallow checkout under `~/.local/state/builder-launcher-update/repo`, skips rebuilding whenever `omarchy/` has not changed on `master`, smoke-tests the new binary with `--version` before atomically installing to `~/.local/bin/builder-launcher` (plus bar files, desktop entry, and icon under `~/.local/share/`), and restarts the hidden `--resident` daemon automatically once idle (deferring restart with a notification if the desk window is open or media is playing). Run `builder-launcher-update --status` to inspect the installed commit and timer, or `builder-launcher-update --disable` to turn off the daily timer.
+`builder-launcher-update` maintains a clean shallow checkout under `~/.local/state/builder-launcher-update/repo`, skips rebuilding whenever `omarchy/` has not changed on `master`, smoke-tests the new binary with `--version` before atomically installing to `~/.local/bin/builder-launcher` (plus bar files, desktop entry, and icon under `~/.local/share/`), and restarts the hidden `--resident` daemon automatically once idle (deferring restart with a notification if the desk window is open or media is playing). Run `/update` in the command bar at any time to force-rebuild from `master` and restart immediately, `builder-launcher-update --status` to inspect the installed commit and timer, or `builder-launcher-update --disable` to turn off the daily timer.
 
 ## Keys
 
@@ -63,7 +63,7 @@ To keep the Omarchy desk up to date automatically without `sudo` prompts, enable
 | `+` | New note |
 | `$` | On the watchlist, type a ticker or a company name. Matches replace the list. Enter adds the selected one |
 | `?` | Ask, once Include AI credentials is on |
-| `/` | Open a page: tasks, habits, notes, podcasts, articles, videos, weather, clock, settings, keybindings. A unique prefix is enough |
+| `/` | Open a page: tasks, habits, notes, podcasts, articles, videos, weather, clock, settings, keybindings, or run `/pull`, `/push`, `/update`. A unique prefix is enough |
 | Up / Down | Move the selection |
 | Drag | On Tasks, Notes, and Stocks, drag a row to change its order. The circle completes a task or reopens it. A click renames a task or opens the row. Enter saves the task, Esc cancels. Done tasks stay put |
 | Space | Complete or reopen the selected task, toggle a habit, alarm, or countdown timer, when the bar is empty |

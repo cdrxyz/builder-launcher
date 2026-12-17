@@ -256,6 +256,12 @@ Backend::~Backend() {
         m_ytDlpDownloadProc->waitForFinished(500);
         m_ytDlpDownloadProc = nullptr;
     }
+    if (m_updateProc) {
+        m_updateProc->disconnect(this);
+        m_updateProc->kill();
+        m_updateProc->waitForFinished(500);
+        m_updateProc = nullptr;
+    }
     flushNoteSave();
     m_videoPlayer.stop();
     m_videoPlayer.setVideoSink(nullptr);
@@ -1629,7 +1635,8 @@ void Backend::rebuild() {
             {QStringLiteral("notes"), tr("all notes")},         {QStringLiteral("podcasts"), tr("all podcasts")},
             {QStringLiteral("pull"), tr("sync down")},          {QStringLiteral("push"), tr("sync up")},
             {QStringLiteral("settings"), tr("settings")},       {QStringLiteral("stocks"), tr("watchlist")},
-            {QStringLiteral("tasks"), tr("all tasks")},         {QStringLiteral("videos"), tr("saved videos")},
+            {QStringLiteral("tasks"), tr("all tasks")},         {QStringLiteral("update"), tr("force update")},
+            {QStringLiteral("videos"), tr("saved videos")},
             {QStringLiteral("weather"), tr("forecast")}};
         for (const auto &name : slashNames()) {
             if (!query.isEmpty() && !name.startsWith(query) && slashCommand(query) != name)

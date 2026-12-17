@@ -21,7 +21,7 @@ import xyz.cdr.builderlauncher.clock.ClockSound
 import xyz.cdr.builderlauncher.hub.HubAppSelection
 
 enum class LlmProvider {
-    HERMES, XAI, OPENAI, ANTHROPIC, GEMINI, OPENROUTER, GROQ, DEEPSEEK, MISTRAL, LMSTUDIO, OLLAMA, GENERIC,
+    HERMES, XAI, OPENAI, ANTHROPIC, GEMINI, NOUS, OPENROUTER, GROQ, DEEPSEEK, MISTRAL, LMSTUDIO, OLLAMA, GENERIC,
 }
 
 data class BuilderSettings(

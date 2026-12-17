@@ -1039,7 +1039,7 @@ test('command dock keeps extra bottom space on iPhone standalone PWA', async () 
 		css,
 		/@media \(display-mode: standalone\) \{\s*\.command-dock \{\s*padding-bottom:\s*max\(3\.5rem, calc\(2\.25rem \+ env\(safe-area-inset-bottom, 0px\)\)\)/s,
 	);
-	assert.match(sw, /builder-launcher-web-v89/);
+	assert.match(sw, /builder-launcher-web-v90/);
 	assert.doesNotMatch(sw, /\/api\/articles\/live/);
 	assert.doesNotMatch(sw, /liveStreams/);
 });
@@ -1758,8 +1758,15 @@ test('clock module parses alarms, timers, and world zones accurately (#276)', as
 });
 
 test('AI settings support provider/model/base URL, /ai command, chat provider nav, and new chat (#276)', async () => {
-	const { WEB_PROVIDERS, effectiveProvider, defaultModelOf, providerNeedsBaseUrl, chatPlan } = await import('../public/web/ai.js');
-	assert.deepEqual(WEB_PROVIDERS, ['XAI', 'OPENAI', 'ANTHROPIC', 'GEMINI', 'GROQ', 'OPENROUTER', 'DEEPSEEK', 'MISTRAL', 'HERMES', 'GENERIC']);
+	const { WEB_PROVIDERS, effectiveProvider, defaultModelOf, providerNeedsBaseUrl, chatPlan, isAuthFailureText } = await import('../public/web/ai.js');
+	assert.deepEqual(WEB_PROVIDERS, ['XAI', 'OPENAI', 'ANTHROPIC', 'GEMINI', 'NOUS', 'GROQ', 'OPENROUTER', 'DEEPSEEK', 'MISTRAL', 'HERMES', 'GENERIC']);
+	assert.equal(defaultModelOf('NOUS'), 'Hermes-4-70B');
+	assert.equal(providerNeedsBaseUrl('NOUS'), false);
+	const nousPlan = chatPlan({ provider: 'NOUS', apiKey: 'sk-nous' }, [{ role: 'user', content: 'hi' }], 1000);
+	assert.equal(nousPlan.base, 'https://inference-api.nousresearch.com/v1');
+	assert.equal(nousPlan.model, 'Hermes-4-70B');
+	assert.equal(isAuthFailureText('LLM error 400: Incorrect API key provided: [redacted]'), true);
+	assert.equal(isAuthFailureText('LLM error 400: Model not found'), false);
 	// New web-only user with an API key should not break on default HERMES
 	assert.equal(effectiveProvider({ apiKey: 'sk-123' }), 'XAI');
 	assert.equal(effectiveProvider({ provider: 'OPENAI', apiKey: 'sk-123' }), 'OPENAI');

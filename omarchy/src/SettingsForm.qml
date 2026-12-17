@@ -355,7 +355,7 @@ Flickable {
             ComboBox {
                 id: providerCombo
                 property string savedProvider: backend.aiProvider
-                model: ["XAI", "OPENAI", "ANTHROPIC", "GEMINI", "GROQ", "OPENROUTER", "DEEPSEEK", "MISTRAL", "HERMES", "OLLAMA", "LMSTUDIO", "GENERIC"]
+                model: ["XAI", "OPENAI", "ANTHROPIC", "GEMINI", "NOUS", "GROQ", "OPENROUTER", "DEEPSEEK", "MISTRAL", "HERMES", "OLLAMA", "LMSTUDIO", "GENERIC"]
                 currentIndex: Math.max(0, model.indexOf(savedProvider))
                 Material.accent: win.skin.accent
                 Layout.fillWidth: true

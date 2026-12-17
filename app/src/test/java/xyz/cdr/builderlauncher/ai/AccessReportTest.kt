@@ -33,6 +33,16 @@ class AccessReportTest {
         val probe = AccessReport.fromModels(401, """{"error":"invalid"}""", "gpt-4o")
         assertFalse(probe.ok)
         assertEquals("Access failed: unauthorized. Check the API key.", probe.detail)
+        val xai400 = AccessReport.fromModels(
+            400,
+            """{"code":"Client specified an invalid argument","error":"Incorrect API key provided: xai-secret1234567890"}""",
+            "grok-4.6",
+        )
+        assertFalse(xai400.ok)
+        assertEquals("Access failed: unauthorized. Check the API key.", xai400.detail)
+        val badReq = AccessReport.fromModels(400, """{"error":"Model not found"}""", "grok-99")
+        assertFalse(badReq.ok)
+        assertEquals("Access failed: LLM error 400: Model not found", badReq.detail)
     }
 
     @Test

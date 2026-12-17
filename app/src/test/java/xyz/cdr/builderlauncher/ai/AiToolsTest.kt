@@ -286,4 +286,76 @@ class AiToolsTest {
         assertEquals(4, toolUses.size)
         assertEquals(4, toolResults.size)
     }
+
+    @Test
+    fun xai400AuthErrorsAreDetected() {
+        assertTrue(AiTools.isAuthError(401, ""))
+        assertTrue(AiTools.isAuthError(403, ""))
+        assertTrue(
+            AiTools.isAuthError(
+                400,
+                """{"code":"Client specified an invalid argument","error":"Incorrect API key provided: xai-1234567890abcdef. You can obtain an API key from https://console.x.ai."}""",
+            ),
+        )
+        assertTrue(AiTools.isAuthError(400, """{"error":{"message":"Access token expired"}}"""))
+        assertFalse(AiTools.isAuthError(400, """{"error":"Model not found: grok-99"}"""))
+        assertFalse(AiTools.isAuthError(500, """{"error":"Incorrect API key provided"}"""))
+    }
+
+    @Test
+    fun reasoningModelsAndDroppedLegacyParamsOmitMaxTokensAndTemperature() {
+        val o3Body = json.parseToJsonElement(
+            AiTools.openaiRequest(
+                model = "o3-mini",
+                messages = AiTools.textMessages(listOf(ChatMessage(role = "user", content = "hi")), system = true),
+                provider = LlmProvider.OPENAI,
+                privacy = true,
+                tools = false,
+                stream = false,
+            ),
+        ).jsonObject
+        assertEquals(2048, o3Body["max_completion_tokens"]?.jsonPrimitive?.content?.toInt())
+        assertNull(o3Body["max_tokens"])
+        assertNull(o3Body["temperature"])
+
+        val fallbackBody = json.parseToJsonElement(
+            AiTools.openaiRequest(
+                model = "grok-4.6",
+                messages = AiTools.textMessages(listOf(ChatMessage(role = "user", content = "hi")), system = true),
+                provider = LlmProvider.XAI,
+                privacy = false,
+                tools = false,
+                stream = false,
+                omitLegacyParams = true,
+            ),
+        ).jsonObject
+        assertEquals(2048, fallbackBody["max_completion_tokens"]?.jsonPrimitive?.content?.toInt())
+        assertNull(fallbackBody["max_tokens"])
+        assertNull(fallbackBody["temperature"])
+
+        assertTrue(AiTools.droppedLegacyParams("Unsupported parameter: 'max_tokens' is not supported with this model."))
+        assertTrue(AiTools.droppedLegacyParams("Client specified an invalid argument: temperature is not supported"))
+        assertFalse(AiTools.droppedLegacyParams("Incorrect API key provided"))
+        assertEquals(
+            AiTools.Drop(privacy = true, tools = false),
+            AiTools.droppedFields("Client specified an invalid argument: unsupported field store"),
+        )
+    }
+
+    @Test
+    fun shortReasonKeepsUsefulDetailAndScrubsSecrets() {
+        val raw = """{"code":"Client specified an invalid argument","error":"Incorrect API key provided: xai-secret1234567890. Obtain a key from console.x.ai."}"""
+        val reason = AiTools.shortReason(raw)
+        assertTrue(reason.contains("Incorrect API key provided: [redacted]"))
+        assertFalse(reason.contains("xai-secret"))
+        assertTrue(reason.length <= 120)
+
+        val codeOnly = """{"code":"Client specified an invalid argument"}"""
+        assertEquals("Client specified an invalid argument", AiTools.shortReason(codeOnly))
+
+        val nous = json.parseToJsonElement(
+            AiTools.openaiRequest("Hermes-4-70B", AiTools.textMessages(emptyList(), system = true), LlmProvider.NOUS, privacy = true, tools = false, stream = false),
+        ).jsonObject
+        assertNull(nous["store"])
+    }
 }

@@ -1,6 +1,6 @@
 ---
 title: AI providers
-description: Point ? at Hermes, xAI, OpenAI, Anthropic, Gemini, OpenRouter, Groq, DeepSeek, Mistral, LM Studio, Ollama, or a generic OpenAI API. Keys never leave the device except as Bearer tokens.
+description: Point ? at Hermes, xAI, OpenAI, Anthropic, Gemini, Nous Portal, OpenRouter, Groq, DeepSeek, Mistral, LM Studio, Ollama, or a generic OpenAI API. Keys never leave the device except as Bearer tokens.
 ---
 
 ![AI providers screen](../../../assets/screenshots/ai-providers.png)
@@ -38,7 +38,15 @@ Paste an API key. Default model `claude-sonnet-4-5`. Hits `https://api.anthropic
 
 ## Gemini
 
-Paste a Google AI Studio key. Default model `gemini-2.5-flash`. Uses the OpenAI-compatible Gemini endpoint.
+Paste a Google AI Studio or Google Cloud Billing key. Default model `gemini-2.5-flash`. Uses the OpenAI-compatible Gemini endpoint (`https://generativelanguage.googleapis.com/v1beta/openai`).
+
+**Google AI Ultra subscription:** Google limits consumer AI Ultra OAuth to an allowlisted pilot of coding agents (including Hermes Agent) and prohibits third-party apps from reusing Gemini CLI OAuth tokens. To use a Google AI Ultra plan with `?`, authenticate Hermes Agent with Google AI Ultra and point Builder Launcher's **Hermes** provider at your Hermes server.
+
+## Nous Portal
+
+Paste a Nous Portal API key (`sk-...`) from [portal.nousresearch.com](https://portal.nousresearch.com). Default model `Hermes-4-70B` (override with `Hermes-4-405B`, `Hermes-4.3-36B`, or any model in your Nous Portal catalog). Hits `https://inference-api.nousresearch.com/v1`.
+
+If you use a Nous Portal OAuth subscription via Hermes Agent (`hermes setup --portal`), you can also select the **Hermes** provider and pick your Portal models from the grouped model picker.
 
 ## OpenRouter
 

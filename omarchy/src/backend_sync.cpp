@@ -1256,6 +1256,12 @@ void Backend::runSlash(const QString &name) {
         rebuild();
         return;
     }
+    if (key == QLatin1String("update")) {
+        m_prompt = QStringLiteral("-");
+        forceUpdate();
+        rebuild();
+        return;
+    }
     if (key == QLatin1String("help") || key == QLatin1String("keybindings")) {
         m_prompt = QStringLiteral("-");
         showHelp();
@@ -1268,6 +1274,113 @@ void Backend::runSlash(const QString &name) {
         return;
     }
     go(key);
+}
+
+namespace {
+
+QString resolveUpdaterPath(bool preferInstalled) {
+    const QString envPath = qEnvironmentVariable("BUILDER_LAUNCHER_UPDATE_BIN").trimmed();
+    if (!envPath.isEmpty()) {
+        const QFileInfo fi(envPath);
+        if (fi.exists() && fi.isExecutable())
+            return fi.absoluteFilePath();
+        return {};
+    }
+    const QString localBin = QDir::homePath() + QStringLiteral("/.local/bin/builder-launcher-update");
+    if (preferInstalled) {
+        const QFileInfo installed(localBin);
+        if (installed.exists() && installed.isExecutable())
+            return installed.absoluteFilePath();
+    }
+    const QString onPath = QStandardPaths::findExecutable(QStringLiteral("builder-launcher-update"));
+    if (!onPath.isEmpty())
+        return onPath;
+    const QFileInfo homeBin(localBin);
+    if (homeBin.exists() && homeBin.isExecutable())
+        return homeBin.absoluteFilePath();
+    const QFileInfo sibling(QDir(QCoreApplication::applicationDirPath()).filePath(QStringLiteral("../bin/update")));
+    if (sibling.exists() && sibling.isExecutable())
+        return sibling.absoluteFilePath();
+    return {};
+}
+
+QString lastNonEmptyLine(const QString &text) {
+    const QStringList lines = text.split(QLatin1Char('\n'));
+    for (int i = lines.size() - 1; i >= 0; --i) {
+        const QString line = lines.at(i).trimmed();
+        if (!line.isEmpty())
+            return line.size() > 120 ? line.left(119).trimmed() + QStringLiteral("…") : line;
+    }
+    return {};
+}
+
+} // namespace
+
+void Backend::forceUpdate() {
+    if (m_updateProc) {
+        setStatus(tr("Update already running…"));
+        return;
+    }
+    const QString updater = resolveUpdaterPath(false);
+    if (updater.isEmpty()) {
+        setStatus(tr("Updater not found. Run omarchy/bin/update --enable first."));
+        return;
+    }
+    saveVault();
+    auto *proc = new QProcess(this);
+    proc->setProcessChannelMode(QProcess::MergedChannels);
+    m_updateProc = proc;
+    setStatus(tr("Updating Builder Launcher…"));
+
+    connect(proc, &QProcess::errorOccurred, this, [this, proc](QProcess::ProcessError err) {
+        if (err != QProcess::FailedToStart || m_updateProc != proc)
+            return;
+        m_updateProc = nullptr;
+        setStatus(tr("Update failed."));
+        proc->deleteLater();
+    });
+
+    connect(proc, qOverload<int, QProcess::ExitStatus>(&QProcess::finished), this,
+            [this, proc, updater](int exitCode, QProcess::ExitStatus exitStatus) {
+                if (m_updateProc != proc) {
+                    proc->deleteLater();
+                    return;
+                }
+                m_updateProc = nullptr;
+                const QString output = QString::fromUtf8(proc->readAll());
+                proc->deleteLater();
+                if (exitStatus != QProcess::NormalExit || exitCode != 0) {
+                    const QString detail = lastNonEmptyLine(output);
+                    setStatus(detail.isEmpty() ? tr("Update failed.") : tr("Update failed: %1").arg(detail));
+                    return;
+                }
+                saveVault();
+                setStatus(tr("Updated. Restarting…"));
+                const QString restartBin = resolveUpdaterPath(true).isEmpty() ? updater : resolveUpdaterPath(true);
+                const QStringList restartArgs = {QStringLiteral("--restart-only"), QStringLiteral("--restart-now"),
+                                                 QStringLiteral("--show")};
+                const bool skipSystemctl = qEnvironmentVariable("BUILDER_LAUNCHER_SKIP_SYSTEMCTL") == QLatin1String("1");
+                const QString systemdRun =
+                    skipSystemctl ? QString() : QStandardPaths::findExecutable(QStringLiteral("systemd-run"));
+                bool launched = false;
+                if (!systemdRun.isEmpty()) {
+                    const QString unit =
+                        QStringLiteral("builder-launcher-restart-%1").arg(QDateTime::currentMSecsSinceEpoch());
+                    QStringList unitArgs = {QStringLiteral("--user"),
+                                            QStringLiteral("--quiet"),
+                                            QStringLiteral("--collect"),
+                                            QStringLiteral("-p"),
+                                            QStringLiteral("KillMode=process"),
+                                            QStringLiteral("--unit=") + unit,
+                                            restartBin};
+                    unitArgs.append(restartArgs);
+                    launched = QProcess::startDetached(systemdRun, unitArgs);
+                }
+                if (!launched)
+                    QProcess::startDetached(restartBin, restartArgs);
+            });
+
+    proc->start(updater, {QStringLiteral("--force"), QStringLiteral("--no-restart")});
 }
 
 void Backend::openSelection() {

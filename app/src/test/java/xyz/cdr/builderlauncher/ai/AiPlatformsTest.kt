@@ -10,8 +10,13 @@ class AiPlatformsTest {
     @Test
     fun catalogCoversTheRequestedProviders() {
         val labels = AiPlatforms.all.map { it.label }
-        assertTrue(labels.containsAll(listOf("Hermes", "xAI", "OpenAI", "Anthropic", "Gemini", "OpenRouter", "LM Studio", "OpenAI API")))
+        assertTrue(labels.containsAll(listOf("Hermes", "xAI", "OpenAI", "Anthropic", "Gemini", "Nous Portal", "OpenRouter", "LM Studio", "OpenAI API")))
         assertEquals(LlmProvider.entries.toSet(), AiPlatforms.all.map { it.provider }.toSet())
+        val nous = AiPlatforms.of(LlmProvider.NOUS)
+        assertEquals("https://inference-api.nousresearch.com/v1", nous.apiBase)
+        assertEquals("Hermes-4-70B", nous.defaultModel)
+        assertFalse(nous.keyOptional)
+        assertFalse(nous.needsBaseUrl)
     }
 
     @Test

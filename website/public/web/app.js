@@ -44,6 +44,7 @@ import {
 	chatPlan,
 	dropThread,
 	effectiveProvider,
+	isAuthFailureText,
 	needsRefresh,
 	providerLabel,
 	providerNeedsBaseUrl,
@@ -3075,7 +3076,42 @@ async function askAi(question) {
 			finishAsk(thread, plan.error);
 			return;
 		}
-		const data = await readChat(plan);
+		let data = await readChat(plan);
+		if (plan.oauth && isAuthFailureText(data?.text)) {
+			const failedBearer = plan.bearer;
+			let retried = false;
+			const refresh = refreshPlan(settings);
+			if (refresh) {
+				try {
+					const tokens = await apiJson('/api/ai/refresh', {
+						method: 'POST',
+						token: state.account?.token || '',
+						body: refresh,
+						timeout: 20_000,
+					});
+					settings = applyRefresh(settings, tokens);
+					writeAiSettings(settings);
+					const nextPlan = chatPlan(settings, thread.messages, Date.now());
+					if (!nextPlan.error && nextPlan.bearer && nextPlan.bearer !== failedBearer) {
+						data = await readChat(nextPlan);
+						retried = true;
+					}
+				} catch {
+					/* fall through to API key fallback */
+				}
+			}
+			if (!retried || isAuthFailureText(data?.text)) {
+				const fallbackKey = String(settings.apiKey || '').trim();
+				if (fallbackKey && fallbackKey !== failedBearer) {
+					const keySettings = { ...settings, oauthAccess: '', oauthExpiresAtEpochMs: 0 };
+					writeAiSettings(keySettings);
+					const keyPlan = chatPlan(keySettings, thread.messages, Date.now());
+					if (!keyPlan.error && keyPlan.bearer) {
+						data = await readChat(keyPlan);
+					}
+				}
+			}
+		}
 		finishAsk(thread, chatDisplay(data?.text || 'Empty reply from the model.'));
 	} catch (err) {
 		finishAsk(thread, chatDisplay(err?.message || 'Could not reach the model.'));

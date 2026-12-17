@@ -72,6 +72,38 @@ class OAuthService(
         return CredentialResolver.bearer(settings.viewAs(provider), now())
     }
 
+    fun invalidateAccessToken(provider: LlmProvider = settings.settings.value.provider) {
+        val s = settings.viewAs(provider)
+        if (s.oauthAccess.isBlank() && s.oauthExpiresAtEpochMs <= 0L) return
+        settings.saveOAuth(
+            provider,
+            OAuthTokens(
+                accessToken = "",
+                refreshToken = "",
+                expiresAtEpochMs = 0L,
+                account = "",
+            ),
+        )
+    }
+
+    fun forceRefresh(provider: LlmProvider = settings.settings.value.provider): String? {
+        val s = settings.viewAs(provider)
+        val oauth = spec(provider) ?: return null
+        val refresh = s.oauthRefresh
+        if (refresh.isBlank()) {
+            invalidateAccessToken(provider)
+            return null
+        }
+        return runCatching {
+            val tokens = DeviceCodeFlow.refresh(poster, oauth, refresh, now())
+            settings.saveOAuth(provider, tokens)
+            tokens.accessToken.trim().ifBlank { null }
+        }.getOrElse {
+            invalidateAccessToken(provider)
+            null
+        }
+    }
+
     fun signOut() {
         settings.clearOAuth()
     }

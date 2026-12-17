@@ -1768,7 +1768,7 @@ QStringList slashNames() {
     return {QStringLiteral("articles"), QStringLiteral("clock"),    QStringLiteral("habits"),   QStringLiteral("help"),
             QStringLiteral("home"),     QStringLiteral("keybindings"), QStringLiteral("notes"), QStringLiteral("podcasts"),
             QStringLiteral("pull"),     QStringLiteral("push"),     QStringLiteral("settings"), QStringLiteral("stocks"),
-            QStringLiteral("tasks"),    QStringLiteral("videos"),   QStringLiteral("weather")};
+            QStringLiteral("tasks"),    QStringLiteral("update"),   QStringLiteral("videos"),   QStringLiteral("weather")};
 }
 
 QString slashCommand(const QString &query) {
@@ -1787,7 +1787,8 @@ QString slashCommand(const QString &query) {
         {QStringLiteral("keys"), QStringLiteral("keybindings")},
         {QStringLiteral("shortcuts"), QStringLiteral("keybindings")},
         {QStringLiteral("keybinding"), QStringLiteral("keybindings")},
-        {QStringLiteral("bindings"), QStringLiteral("keybindings")}};
+        {QStringLiteral("bindings"), QStringLiteral("keybindings")},
+        {QStringLiteral("upgrade"), QStringLiteral("update")}};
     if (alias.contains(q))
         return alias.value(q);
     const QStringList names = slashNames();

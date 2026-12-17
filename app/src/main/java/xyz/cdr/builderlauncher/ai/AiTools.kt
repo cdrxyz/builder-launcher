@@ -26,6 +26,14 @@ object AiTools {
     const val SEARCH_UA = "BuilderLauncher/0.1 (+https://cdr.xyz)"
 
     private val json = Json { ignoreUnknownKeys = true }
+    private val reasoningModel = Regex("^(?:o[1-9]|gpt-5)", RegexOption.IGNORE_CASE)
+    private val authErrorDetail = Regex(
+        """\b(?:(?:incorrect|invalid|expired|revoked|missing)\s+(?:api[\s_-]?key|bearer(?:\s+token)?|access[\s_-]?token|oauth(?:\s+token)?|credentials?)|(?:api[\s_-]?key|access[\s_-]?token|bearer(?:\s+token)?|token)\s+(?:(?:is|has)\s+)?(?:invalid|incorrect|expired|revoked|disabled)|invalid_api_key|unauthenticated|unauthorized|authentication\s+failed)\b""",
+        RegexOption.IGNORE_CASE,
+    )
+    private val secretToken = Regex(
+        """(?i)(?:bearer\s+[A-Za-z0-9._~+/=-]{8,}|(?:xai|sk|ns_at|ns_rt|AIza)[A-Za-z0-9._~+/=-]{8,}|eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}(?:\.[A-Za-z0-9_-]*)?)""",
+    )
     private val storeFalse = setOf(
         LlmProvider.OPENAI,
         LlmProvider.GENERIC,
@@ -48,11 +56,17 @@ object AiTools {
         privacy: Boolean,
         tools: Boolean,
         stream: Boolean,
+        omitLegacyParams: Boolean = false,
     ): String = buildJsonObject {
+        val reasoning = omitLegacyParams || reasoningModel.containsMatchIn(model.trim())
         put("model", model)
         put("messages", JsonArray(messages))
-        put("max_tokens", 2048)
-        put("temperature", 0.4)
+        if (reasoning) {
+            put("max_completion_tokens", 2048)
+        } else {
+            put("max_tokens", 2048)
+            put("temperature", 0.4)
+        }
         put("stream", stream)
         if (privacy) {
             for ((key, value) in privacyFields(provider)) put(key, value)
@@ -166,13 +180,26 @@ object AiTools {
 
     fun droppedFields(errorText: String): Drop {
         val lower = errorText.lowercase()
-        val unknown = Regex("unknown|unrecognized|unexpected|not supported|not a valid|invalid parameter|extra field|additional propert").containsMatchIn(lower)
+        val unknown = Regex("unknown|unrecognized|unexpected|not supported|not a valid|invalid parameter|invalid argument|extra field|additional propert|unsupported").containsMatchIn(lower)
         if (!unknown) return Drop(privacy = false, tools = false)
         return Drop(
             privacy = Regex("store|data_collection|\\bzdr\\b|provider").containsMatchIn(lower),
             tools = lower.contains("tool"),
         )
     }
+
+    fun droppedLegacyParams(errorText: String): Boolean {
+        val lower = errorText.lowercase()
+        val unknown = Regex("unknown|unrecognized|unexpected|not supported|not a valid|invalid parameter|invalid argument|extra field|additional propert|unsupported").containsMatchIn(lower)
+        return unknown && Regex("max_tokens|temperature").containsMatchIn(lower)
+    }
+
+    fun isAuthError(code: Int, raw: String): Boolean {
+        if (code == 401 || code == 403) return true
+        return code == 400 && raw.isNotBlank() && authErrorDetail.containsMatchIn(raw)
+    }
+
+    fun scrubSecrets(raw: String): String = secretToken.replace(raw, "[redacted]")
 
     fun publicPageUrl(raw: String): String? {
         val value = raw.trim()
@@ -282,13 +309,16 @@ object AiTools {
     fun shortReason(raw: String): String {
         val flat = runCatching {
             val root = json.parseToJsonElement(raw).jsonObject
-            val message = root["message"]?.jsonPrimitive?.contentOrNull
+            val message = root["message"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
             val err = root["error"]
-            val fromErr = runCatching { err?.jsonPrimitive?.contentOrNull }.getOrNull()
-                ?: err?.jsonObject?.get("message")?.jsonPrimitive?.contentOrNull
-            (message ?: fromErr)?.replace(Regex("\\s+"), " ")?.trim().orEmpty()
+            val fromErr = runCatching { err?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() } }.getOrNull()
+                ?: err?.jsonObject?.get("message")?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
+            val code = root["code"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
+            scrubSecrets(message ?: fromErr ?: code ?: "").replace(Regex("\\s+"), " ").trim()
         }.getOrDefault("")
-        if (flat.length in 1..60 && flat.none { it == '<' || it == '{' || it == '\n' }) return flat
+        if (flat.isNotEmpty() && flat.none { it == '<' || it == '{' || it == '\n' }) {
+            return if (flat.length <= 120) flat else flat.take(119).trimEnd() + "…"
+        }
         return "request failed"
     }
 

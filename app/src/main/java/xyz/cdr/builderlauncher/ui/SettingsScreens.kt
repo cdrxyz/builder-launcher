@@ -1587,8 +1587,13 @@ internal fun AiProvidersPage(
             Spacer(Modifier.height(8.dp))
         }
         if (!platform.needsBaseUrl) {
+            val detail = when (settings.provider) {
+                LlmProvider.GEMINI -> "${platform.apiBase} — paste a Google AI Studio key. For a Google AI Ultra subscription, connect via Hermes."
+                LlmProvider.NOUS -> "${platform.apiBase} — paste a Nous Portal key (portal.nousresearch.com), or use Nous OAuth via Hermes."
+                else -> "${platform.apiBase} — sign in or paste an API key. Used only for ? questions."
+            }
             Text(
-                "${platform.apiBase} — sign in or paste an API key. Used only for ? questions.",
+                detail,
                 color = Dim,
                 style = MaterialTheme.typography.bodyMedium,
             )

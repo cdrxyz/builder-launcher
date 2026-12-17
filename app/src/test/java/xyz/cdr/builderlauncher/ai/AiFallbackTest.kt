@@ -13,6 +13,7 @@ class AiFallbackTest {
         assertEquals("Fell back to ChatGPT.", AiFallback.notice(LlmProvider.OPENAI))
         assertEquals("Fell back to Claude.", AiFallback.notice(LlmProvider.ANTHROPIC))
         assertEquals("Fell back to Gemini.", AiFallback.notice(LlmProvider.GEMINI))
+        assertEquals("Fell back to Nous Portal.", AiFallback.notice(LlmProvider.NOUS))
         assertEquals("Fell back to OpenRouter.", AiFallback.notice(LlmProvider.OPENROUTER))
     }
 
