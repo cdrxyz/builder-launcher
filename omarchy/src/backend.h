@@ -320,6 +320,7 @@ public:
     // QML does not apply a C++ default, so the buttons call these with no flag.
     Q_INVOKABLE void pull();
     Q_INVOKABLE void push();
+    Q_INVOKABLE void forceUpdate();
     Q_INVOKABLE void signIn(const QString &email, const QString &password);
     Q_INVOKABLE void signUp(const QString &email, const QString &password, const QString &code);
     Q_INVOKABLE void joinWaitlist(const QString &email);
@@ -713,6 +714,7 @@ private:
     QProcess *m_ytDlpResolveProc = nullptr;
     QProcess *m_ytDlpSearchProc = nullptr;
     QProcess *m_ytDlpDownloadProc = nullptr;
+    QProcess *m_updateProc = nullptr;
     bool m_localVideoExtract = true;
     QString m_innerTubeBase = QStringLiteral("https://www.youtube.com");
     QString m_sponsorBlockBase = QStringLiteral("https://sponsor.ajay.app");

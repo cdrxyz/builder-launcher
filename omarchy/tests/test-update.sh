@@ -160,4 +160,32 @@ run_updater --disable
 test ! -f "$CONFIG_DIR/systemd/user/builder-launcher-update.service"
 test ! -f "$CONFIG_DIR/systemd/user/builder-launcher-update.timer"
 
-echo "PASS: omarchy/bin/update tests (6/6)"
+# 7. --force --no-restart + --restart-only --restart-now --show (used by /update)
+cat > "$ORIGIN/omarchy/bin/build" <<EOF
+#!/usr/bin/env bash
+set -euo pipefail
+ROOT="\$(CDPATH= cd -- "\$(dirname -- "\$0")/.." && pwd)"
+echo "build" >> "$BUILD_LOG"
+mkdir -p "\$ROOT/build"
+cat > "\$ROOT/build/builder-launcher" <<'BIN'
+#!/usr/bin/env bash
+echo "builder-launcher 0.1.0-v3"
+BIN
+chmod +x "\$ROOT/build/builder-launcher"
+EOF
+chmod +x "$ORIGIN/omarchy/bin/build"
+git -C "$ORIGIN" add omarchy/bin/build
+git -C "$ORIGIN" commit -q -m "restore v3"
+
+rm -f "$STATE_DIR/last-restart"
+printf '{"media":{"title":"Episode","playing":true}}\n' > "$DATA_DIR/cdr/builder-launcher/bar.json"
+BUILDER_LAUNCHER_TEST_RUNNING=1 run_updater --force --no-restart
+assert_eq "builder-launcher 0.1.0-v3" "$("$BIN_DIR/builder-launcher" --version)" "force --no-restart binary version"
+test ! -f "$STATE_DIR/last-restart"
+
+BEFORE_RESTART_BUILDS="$(wc -l < "$BUILD_LOG" | tr -d ' ')"
+BUILDER_LAUNCHER_TEST_RUNNING=1 run_updater --restart-only --restart-now --show
+assert_eq "$BEFORE_RESTART_BUILDS" "$(wc -l < "$BUILD_LOG" | tr -d ' ')" "--restart-only does not rebuild"
+assert_eq "test-restarted-show" "$(cat "$STATE_DIR/last-restart")" "--restart-now --show restarts even while busy"
+
+echo "PASS: omarchy/bin/update tests (7/7)"

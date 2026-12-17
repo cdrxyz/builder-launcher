@@ -54,7 +54,7 @@ To keep the Omarchy desk up to date automatically without `sudo` prompts, enable
 ./bin/update
 ```
 
-`builder-launcher-update` keeps a clean checkout under `~/.local/state/builder-launcher-update/repo`, rebuilds only when `omarchy/` changes on `master`, verifies the new build with `--version` before atomically installing into `~/.local/bin/builder-launcher` (plus bar assets, desktop entry, and icon under `~/.local/share/`), and restarts the hidden `--resident` desk once idle (deferring restart with a notification while the desk window is open or media is playing). Use `builder-launcher-update --status` to check the installed commit and timer, or `builder-launcher-update --disable` to remove the timer.
+`builder-launcher-update` keeps a clean checkout under `~/.local/state/builder-launcher-update/repo`, rebuilds only when `omarchy/` changes on `master`, verifies the new build with `--version` before atomically installing into `~/.local/bin/builder-launcher` (plus bar assets, desktop entry, and icon under `~/.local/share/`), and restarts the hidden `--resident` desk once idle (deferring restart with a notification while the desk window is open or media is playing). Run `/update` in the command bar at any time to force-rebuild from `master` and restart immediately, `builder-launcher-update --status` to check the installed commit and timer, or `builder-launcher-update --disable` to remove the timer.
 
 ## Sign in
 

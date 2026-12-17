@@ -23,6 +23,8 @@ SCRIPT_PATH="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)/$(basename -- "$0")"
 FORCE=0
 RESTART_NOW=0
 NO_RESTART=0
+RESTART_ONLY=0
+SHOW_WINDOW=0
 ACTION="update"
 
 usage() {
@@ -39,6 +41,8 @@ Options:
   --force         Rebuild and reinstall even if already up to date
   --restart-now   Restart a running desk even if its window is open or media is playing
   --no-restart    Install updates without restarting a running desk
+  --restart-only  Restart into the already-installed binary without fetching or rebuilding
+  --show          Open the desk window after restarting instead of starting hidden
   -h, --help      Show this help and exit
 EOF
 }
@@ -62,6 +66,12 @@ while [ $# -gt 0 ]; do
       ;;
     --no-restart)
       NO_RESTART=1
+      ;;
+    --restart-only)
+      RESTART_ONLY=1
+      ;;
+    --show)
+      SHOW_WINDOW=1
       ;;
     -h|--help)
       usage
@@ -229,16 +239,24 @@ stop_running() {
 
 start_resident() {
   if [ -n "${BUILDER_LAUNCHER_TEST_RUNNING:-}" ]; then
-    echo "test-restarted" > "$STATE_DIR/last-restart"
+    if [ "$SHOW_WINDOW" -eq 1 ]; then
+      echo "test-restarted-show" > "$STATE_DIR/last-restart"
+    else
+      echo "test-restarted" > "$STATE_DIR/last-restart"
+    fi
     return 0
   fi
   if [ -z "${WAYLAND_DISPLAY:-}" ] && [ -z "${DISPLAY:-}" ]; then
     return 0
   fi
+  local -a cmd=("$BIN_DIR/builder-launcher")
+  if [ "$SHOW_WINDOW" -ne 1 ]; then
+    cmd+=(--resident)
+  fi
   if [ "${BUILDER_LAUNCHER_SKIP_SYSTEMCTL:-0}" != "1" ] && command -v systemd-run >/dev/null 2>&1 && systemctl --user show-environment >/dev/null 2>&1; then
-    systemd-run --user --quiet --collect --unit="builder-launcher-resident-$(date +%s)-$$" "$BIN_DIR/builder-launcher" --resident
+    systemd-run --user --quiet --collect -p KillMode=process --unit="builder-launcher-resident-$(date +%s)-$$" "${cmd[@]}"
   else
-    setsid -f "$BIN_DIR/builder-launcher" --resident >/dev/null 2>&1 </dev/null
+    setsid -f "${cmd[@]}" >/dev/null 2>&1 </dev/null
   fi
 }
 
@@ -303,6 +321,13 @@ run_update() {
       echo "builder-launcher-update: another update is already running"
       exit 0
     fi
+  fi
+
+  if [ "$RESTART_ONLY" -eq 1 ]; then
+    local installed_sha="installed"
+    [ -f "$STATE_DIR/installed-commit" ] && installed_sha="$(cat "$STATE_DIR/installed-commit")"
+    maybe_restart "$installed_sha"
+    return 0
   fi
 
   local target_ref

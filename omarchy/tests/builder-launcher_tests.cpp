@@ -237,6 +237,7 @@ private slots:
     void settingsParityClockHabitsCaptionsAutoSyncAiAndWeather();
     void translatorLanguageOverrideSwitchesLive();
     void qmlComponentsCompileCleanly();
+    void slashUpdateForceUpdatesAndHandlesErrors();
 
 private:
     static void finishRemovals(Backend &backend) {
@@ -4770,6 +4771,62 @@ void BuilderLauncherTests::qmlComponentsCompileCleanly() {
     }
     QCOMPARE(barComp.status(), QQmlComponent::Ready);
     QVERIFY(barComp.errors().isEmpty());
+}
+
+void BuilderLauncherTests::slashUpdateForceUpdatesAndHandlesErrors() {
+    QVERIFY(slashNames().contains(QStringLiteral("update")));
+    QCOMPARE(slashCommand(QStringLiteral("update")), QStringLiteral("update"));
+    QCOMPARE(slashCommand(QStringLiteral("upgrade")), QStringLiteral("update"));
+    QCOMPARE(slashCommand(QStringLiteral("u")), QStringLiteral("update"));
+
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    const QString logPath = dir.path() + QStringLiteral("/invocations.log");
+    const QString okScript = dir.path() + QStringLiteral("/mock-update-ok.sh");
+    const QString failScript = dir.path() + QStringLiteral("/mock-update-fail.sh");
+
+    write(okScript, QStringLiteral("#!/usr/bin/env bash\necho \"$*\" >> \"%1\"\necho \"builder-launcher: installed abc1234\"\n")
+                        .arg(logPath)
+                        .toUtf8());
+    QVERIFY(QFile::setPermissions(okScript, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
+
+    write(failScript, "#!/usr/bin/env bash\necho \"git fetch failed\" >&2\nexit 1\n");
+    QVERIFY(QFile::setPermissions(failScript, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
+
+    const QByteArray prevBin = qgetenv("BUILDER_LAUNCHER_UPDATE_BIN");
+    const QByteArray prevSkip = qgetenv("BUILDER_LAUNCHER_SKIP_SYSTEMCTL");
+    qputenv("BUILDER_LAUNCHER_SKIP_SYSTEMCTL", "1");
+
+    Backend backend;
+    qputenv("BUILDER_LAUNCHER_UPDATE_BIN", okScript.toUtf8());
+    backend.setPrompt(QStringLiteral("/"));
+    backend.setDraft(QStringLiteral("update"));
+    backend.submit();
+
+    QTRY_COMPARE_WITH_TIMEOUT(backend.status(), QStringLiteral("Updated. Restarting…"), 3000);
+    QTRY_VERIFY_WITH_TIMEOUT(QFile::exists(logPath) && QFile(logPath).size() > 0, 2000);
+    QTRY_VERIFY_WITH_TIMEOUT([&]() {
+        QFile f(logPath);
+        if (!f.open(QIODevice::ReadOnly))
+            return false;
+        const QString text = QString::fromUtf8(f.readAll());
+        return text.contains(QStringLiteral("--force --no-restart")) &&
+               text.contains(QStringLiteral("--restart-only --restart-now --show"));
+    }(), 3000);
+
+    // Non-zero exit surfaces last stderr line cleanly without restarting.
+    qputenv("BUILDER_LAUNCHER_UPDATE_BIN", failScript.toUtf8());
+    backend.forceUpdate();
+    QTRY_COMPARE_WITH_TIMEOUT(backend.status(), QStringLiteral("Update failed: git fetch failed"), 3000);
+
+    if (prevBin.isEmpty())
+        qunsetenv("BUILDER_LAUNCHER_UPDATE_BIN");
+    else
+        qputenv("BUILDER_LAUNCHER_UPDATE_BIN", prevBin);
+    if (prevSkip.isEmpty())
+        qunsetenv("BUILDER_LAUNCHER_SKIP_SYSTEMCTL");
+    else
+        qputenv("BUILDER_LAUNCHER_SKIP_SYSTEMCTL", prevSkip);
 }
 
 QTEST_MAIN(BuilderLauncherTests)
