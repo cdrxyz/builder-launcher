@@ -84,16 +84,16 @@ object Habits {
     private val ISO_DATE = Regex("""(?i)\b(?:(?:starting|starts|from|on)\s+)?(\d{4})-(\d{2})-(\d{2})\b""")
     private val ISO_DATE_EXACT = Regex("""^(\d{4})-(\d{2})-(\d{2})$""")
     private val INTERVAL = Regex("""(?i)\bevery\s+(\d+)\s*(hours?|hrs?|h|minutes?|mins?|m)\b""")
-    private val YEARLY_WORD = Regex("""(?i)\b(?:yearly|annually|annual|every\s+year)\b""")
+    private val YEARLY_WORD = Regex("""(?i)\b(?:yearly|annually|annual|(?:every(?:\s+1)?|each|once\s+a)\s+year)\b""")
     private val MONTH_NAMES_PATTERN = """jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?"""
     private val MONTH_DAY = Regex("""(?i)\b(?:(?:every|on)\s+(?:the\s+)?)?($MONTH_NAMES_PATTERN)\s+(\d{1,2})(?:st|nd|rd|th)?\b""")
     private val EVERY_MONTH_DAY = Regex("""(?i)\bevery\s+($MONTH_NAMES_PATTERN)\s+(\d{1,2})(?:st|nd|rd|th)?\b""")
-    private val MONTHLY_WORD = Regex("""(?i)\b(?:monthly|every\s+month)\b""")
+    private val MONTHLY_WORD = Regex("""(?i)\b(?:monthly|(?:every(?:\s+1)?|each|once\s+a)\s+month)\b""")
     private val MONTHLY_ORDINAL = Regex("""(?i)\b(?:(?:every|on)\s+)?(?:the\s+)?(\d{1,2})(?:st|nd|rd|th)(?:\s+of\s+(?:every|each|the)\s+month)?\b""")
     private val MONTHLY_ON_DAY = Regex("""(?i)\bon\s+(?:the\s+)?(\d{1,2})(?:st|nd|rd|th)?(?:\s+of\s+(?:every|each|the)\s+month)?\b(?!\s*(?:am|pm|a|p|:)\b)""")
     private val MONTHLY_EVERY_ORDINAL = Regex("""(?i)\bevery\s+(?:the\s+)?(\d{1,2})(?:st|nd|rd|th)(?:\s+of\s+(?:every|each|the)\s+month)?\b""")
     private val MONTHLY_OF_MONTH = Regex("""(?i)\b(?:on\s+)?(?:the\s+)?(\d{1,2})(?:st|nd|rd|th)\s+of\s+(?:every|each|the)\s+month\b""")
-    private val WEEKLY_WORD = Regex("""(?i)\b(?:weekly|every\s+week)\b""")
+    private val WEEKLY_WORD = Regex("""(?i)\b(?:weekly|(?:every(?:\s+1)?|each|once\s+a)\s+week)\b""")
     private val WEEKDAY_PATTERN = """mon(?:days?)?|tue(?:s(?:days?)?)?|wed(?:nesdays?)?|thu(?:r(?:s(?:days?)?)?)?|fri(?:days?)?|sat(?:urdays?)?|sun(?:days?)?"""
     private val WEEKLY_DAY = Regex("""(?i)\b(?:(?:every|on)\s+)?($WEEKDAY_PATTERN)\b""")
     private val EVERY_WEEKDAY = Regex("""(?i)\bevery\s+($WEEKDAY_PATTERN)\b""")
@@ -102,8 +102,8 @@ object Habits {
     private val AMPM = Regex("""(?i)(?<![A-Za-z0-9])(\d{1,2})(?::([0-5]\d))?\s*(am|pm|a|p)\b""")
     private val COLON = Regex("""(?<![A-Za-z0-9])([01]?\d|2[0-3]):([0-5]\d)\b""")
     private val COMPACT = Regex("""(?<![A-Za-z0-9])(\d{3,4})\b""")
-    private val DAILY_WORD = Regex("""(?i)\b(?:daily|every\s+day|everyday)\b""")
-    private val FILLER = Regex("""(?i)\b(?:starting at|starts at|from|at|and|daily|every\s+day|everyday)\b|[,]+""")
+    private val DAILY_WORD = Regex("""(?i)\b(?:daily|everyday|(?:every(?:\s+1)?|each|once\s+a)\s+day)\b""")
+    private val FILLER = Regex("""(?i)\b(?:starting at|starts at|from|at|and|daily|everyday|(?:every(?:\s+1)?|each|once\s+a)\s+day)\b|[,]+""")
     private val WS = Regex("""\s+""")
 
     fun parse(raw: String, now: Long = System.currentTimeMillis(), zone: ZoneId = ZoneId.systemDefault()): HabitDraft? {

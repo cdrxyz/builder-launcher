@@ -132,5 +132,9 @@ final class HermesAndCommandTests: XCTestCase {
 
         let isoStart = CommandCore.parseHabit("rent monthly starting 2027-01-01", now: sun, calendar: utcCal)
         XCTAssertEqual(isoStart?.startDate, "2027-01-01")
+
+        let furnace = CommandCore.parseHabit("Change furnace filter every month", now: sun, calendar: utcCal)
+        XCTAssertEqual(furnace, HabitDraft(name: "Change furnace filter", kind: "monthly", everyMinutes: 0, times: [480], startDate: "2026-11-15"))
+        XCTAssertEqual(CommandCore.parseHabit("Change furnace filter once a month", now: sun, calendar: utcCal)?.kind, "monthly")
     }
 }

@@ -1198,6 +1198,8 @@ QString Backend::commandHint() const {
     if (m_prompt == QLatin1String("-")) {
         if (m_page == QLatin1String("clock"))
             return tr("7:30 alarm · 5m timer · zone Tokyo");
+        if (m_page == QLatin1String("habits") || (m_page == QLatin1String("home") && m_homePane == 1))
+            return tr("Add a habit");
         return tr("Add a task");
     }
     if (m_prompt == QLatin1String("+"))

@@ -1318,20 +1318,39 @@ void Backend::submit() {
         runSlash(text);
         return;
     }
-    if (m_prompt == QLatin1String("-") && m_page == QLatin1String("habits")) {
+    if (m_prompt == QLatin1String("-") &&
+        (m_page == QLatin1String("habits") || (m_page == QLatin1String("home") && m_homePane == 1))) {
         const auto draft = parseHabit(text);
         if (draft.isEmpty()) {
-            setStatus(tr("stretch daily · daily at noon Vitamin D · water every 4 hours"));
+            setStatus(tr("stretch daily · trash weekly on Tue · rent monthly on the 1st · taxes yearly every Feb 28"));
             return;
         }
         const QString editId = m_editingHabitId;
         m_editingHabitId.clear();
         clearDraft();
         const qint64 now = QDateTime::currentMSecsSinceEpoch();
-        if (editId.isEmpty())
-            mutate(addHabit(m_doc, draft, now));
-        else
+        if (editId.isEmpty()) {
+            const auto nextDoc = addHabit(m_doc, draft, now);
+            mutate(nextDoc);
+            const auto habitsArr = nextDoc.value(QStringLiteral("habits")).toArray();
+            if (!habitsArr.isEmpty()) {
+                const auto added = habitsArr.first().toObject();
+                const QString addedId = added.value(QStringLiteral("id")).toString();
+                if (m_page == QLatin1String("habits")) {
+                    for (int i = 0; i < m_rows.size(); ++i) {
+                        if (m_rows.at(i).toMap().value(QStringLiteral("id")).toString() == addedId) {
+                            m_selected = i;
+                            emit changed();
+                            break;
+                        }
+                    }
+                } else if (openHabitSlot(added, now) == 0) {
+                    setStatus(tr("Added habit: %1").arg(added.value(QStringLiteral("name")).toString()));
+                }
+            }
+        } else {
             mutate(updateHabit(m_doc, editId, draft, now));
+        }
         return;
     }
     if (m_prompt == QLatin1String("-")) {

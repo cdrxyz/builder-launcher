@@ -71,7 +71,7 @@ public enum CommandCore {
         options: .caseInsensitive
     )
     private static let habitYearlyWordRegex = try! NSRegularExpression(
-        pattern: "\\b(?:yearly|annually|annual|every\\s+year)\\b",
+        pattern: "\\b(?:yearly|annually|annual|(?:every(?:\\s+1)?|each|once\\s+a)\\s+year)\\b",
         options: .caseInsensitive
     )
     private static let habitMonthDayRegex = try! NSRegularExpression(
@@ -83,7 +83,7 @@ public enum CommandCore {
         options: .caseInsensitive
     )
     private static let habitMonthlyWordRegex = try! NSRegularExpression(
-        pattern: "\\b(?:monthly|every\\s+month)\\b",
+        pattern: "\\b(?:monthly|(?:every(?:\\s+1)?|each|once\\s+a)\\s+month)\\b",
         options: .caseInsensitive
     )
     private static let habitMonthlyOrdinalRegex = try! NSRegularExpression(
@@ -103,7 +103,7 @@ public enum CommandCore {
         options: .caseInsensitive
     )
     private static let habitWeeklyWordRegex = try! NSRegularExpression(
-        pattern: "\\b(?:weekly|every\\s+week)\\b",
+        pattern: "\\b(?:weekly|(?:every(?:\\s+1)?|each|once\\s+a)\\s+week)\\b",
         options: .caseInsensitive
     )
     private static let habitWeeklyDayRegex = try! NSRegularExpression(
@@ -133,11 +133,11 @@ public enum CommandCore {
         pattern: "(?<![A-Za-z0-9])(\\d{3,4})\\b"
     )
     private static let habitDailyWordRegex = try! NSRegularExpression(
-        pattern: "\\b(?:daily|every\\s+day|everyday)\\b",
+        pattern: "\\b(?:daily|everyday|(?:every(?:\\s+1)?|each|once\\s+a)\\s+day)\\b",
         options: .caseInsensitive
     )
     private static let habitFillerRegex = try! NSRegularExpression(
-        pattern: "\\b(?:starting at|starts at|from|at|and|daily|every\\s+day|everyday)\\b|[,]+",
+        pattern: "\\b(?:starting at|starts at|from|at|and|daily|everyday|(?:every(?:\\s+1)?|each|once\\s+a)\\s+day)\\b|[,]+",
         options: .caseInsensitive
     )
 

@@ -75,6 +75,7 @@ import {
 	habitSoundName,
 	moveHabits,
 	nextReminderAt,
+	openSlot,
 	orderedHabits,
 	parseHabit,
 	phrase as habitPhrase,
@@ -1703,6 +1704,7 @@ function helpScreen() {
 function commandDock() {
 	return buildCommandDock({
 		tab: state.tab,
+		homePane: state.homePane,
 		prompt: state.prompt,
 		draft: state.draft,
 		menu: state.menu,
@@ -1765,7 +1767,7 @@ function submitCommand() {
 	const prompt = state.prompt;
 	if (prompt === '-') {
 		if (!text) return;
-		if (state.tab === 'habits') {
+		if (state.tab === 'habits' || (state.tab === 'home' && state.homePane === 1)) {
 			const draft = parseHabit(text);
 			if (!draft) {
 				setStatus(HABIT_HINT);
@@ -1774,8 +1776,14 @@ function submitCommand() {
 			const editing = state.editHabitId;
 			state.draft = '';
 			state.editHabitId = null;
-			if (editing) updateHabit(editing, draft);
-			else addHabit(draft);
+			if (editing) {
+				updateHabit(editing, draft);
+			} else {
+				const added = addHabit(draft);
+				if (state.tab === 'home' && openSlot(added, Date.now(), zoneOf()) == null) {
+					setStatus(`Added habit: ${added.name} (${scheduleLabel(added)})`);
+				}
+			}
 			return;
 		}
 		const editing = state.editTodoId;
@@ -2058,12 +2066,13 @@ function addHabit(draft) {
 	const now = Date.now();
 	const habit = { id: newId(now), ...draft, createdAt: now, updatedAt: now, enabled: true };
 	mutate({
-		habits: [habit, ...(state.doc.habits || [])],
-		deletedHabitIds: (state.doc.deletedHabitIds || []).filter((id) => id !== habit.id),
+		habits: [habit, ...(state.doc?.habits || [])],
+		deletedHabitIds: (state.doc?.deletedHabitIds || []).filter((id) => id !== habit.id),
 	});
 	if (typeof Notification !== 'undefined' && Notification.permission === 'default') {
 		Notification.requestPermission().catch(() => {});
 	}
+	return habit;
 }
 
 function removeHabit(id) {

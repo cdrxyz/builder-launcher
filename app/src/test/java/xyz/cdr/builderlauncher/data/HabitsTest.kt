@@ -336,6 +336,14 @@ class HabitsTest {
         assertEquals(9 * 60, explicitIso.times.single())
 
         assertEquals("walk on treadmill", Habits.parse("walk on treadmill daily", morning, zone)!!.name)
+        val furnace = Habits.parse("Change furnace filter every month", morning, zone)!!
+        assertEquals("Change furnace filter", furnace.name)
+        assertEquals(HabitKind.MONTHLY, furnace.kind)
+        assertEquals("2026-11-15", furnace.startDate)
+        assertEquals(HabitKind.MONTHLY, Habits.parse("Change furnace filter once a month", morning, zone)!!.kind)
+        assertEquals(HabitKind.MONTHLY, Habits.parse("Change furnace filter every 1 month", morning, zone)!!.kind)
+        assertEquals(HabitKind.WEEKLY, Habits.parse("Clean desk each week", morning, zone)!!.kind)
+        assertEquals(HabitKind.YEARLY, Habits.parse("Renew license once a year", morning, zone)!!.kind)
         assertNull(Habits.parse("weekly on Tuesday", morning, zone))
         assertNull(Habits.parse("monthly on the 1st", morning, zone))
         assertNull(Habits.parse("yearly every Feb 28", morning, zone))
