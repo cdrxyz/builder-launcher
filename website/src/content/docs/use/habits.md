@@ -23,6 +23,6 @@ The phone reminds you when a slot is due, with a check action on the notificatio
 
 The page reminds while it is open. The desk sends the same reminder.
 
-On home, swipe the task list to the habits. Tap a line to check the current slot. `… more habits >` opens the full list, the delete control, and the chart.
+On home, swipe or switch the task list to the habits tab. You can add a habit right from the command bar there (as well as on `/habits`), or tap a line to check the current slot. `… more habits >` opens the full list, settings, delete control, and chart.
 
 The chart is the last 14 days. Each bar is how many slots you checked that day. The line under it is the absolute count and the percent of slots that were due, for example `3 of 5 · 60%`.

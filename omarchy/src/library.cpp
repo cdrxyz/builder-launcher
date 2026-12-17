@@ -2842,7 +2842,7 @@ QString cleanHabitName(QString raw) {
     const auto hits = clockHits(raw);
     for (int i = hits.size() - 1; i >= 0; --i)
         raw.remove(hits.at(i).start, hits.at(i).end - hits.at(i).start);
-    static const QRegularExpression filler(QStringLiteral("\\b(?:starting at|starts at|from|at|and|daily|every\\s+day|everyday)\\b|[,]+"),
+    static const QRegularExpression filler(QStringLiteral("\\b(?:starting at|starts at|from|at|and|daily|everyday|(?:every(?:\\s+1)?|each|once\\s+a)\\s+day)\\b|[,]+"),
                                             QRegularExpression::CaseInsensitiveOption);
     return raw.replace(filler, QStringLiteral(" ")).simplified();
 }
@@ -3103,7 +3103,7 @@ QJsonObject parseHabit(const QString &raw, qint64 now) {
 
     // Yearly
     static const QRegularExpression yearlyWordRe(
-        QStringLiteral("\\b(?:yearly|annually|annual|every\\s+year)\\b"),
+        QStringLiteral("\\b(?:yearly|annually|annual|(?:every(?:\\s+1)?|each|once\\s+a)\\s+year)\\b"),
         QRegularExpression::CaseInsensitiveOption);
     static const QRegularExpression monthDayRe(
         QStringLiteral("\\b(?:(?:every|on)\\s+(?:the\\s+)?)?(jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\\s+(\\d{1,2})(?:st|nd|rd|th)?\\b"),
@@ -3145,7 +3145,7 @@ QJsonObject parseHabit(const QString &raw, qint64 now) {
 
     // Monthly
     static const QRegularExpression monthlyWordRe(
-        QStringLiteral("\\b(?:monthly|every\\s+month)\\b"),
+        QStringLiteral("\\b(?:monthly|(?:every(?:\\s+1)?|each|once\\s+a)\\s+month)\\b"),
         QRegularExpression::CaseInsensitiveOption);
     static const QRegularExpression monthlyOrdinalRe(
         QStringLiteral("\\b(?:(?:every|on)\\s+)?(?:the\\s+)?(\\d{1,2})(?:st|nd|rd|th)(?:\\s+of\\s+(?:every|each|the)\\s+month)?\\b"),
@@ -3200,7 +3200,7 @@ QJsonObject parseHabit(const QString &raw, qint64 now) {
 
     // Weekly
     static const QRegularExpression weeklyWordRe(
-        QStringLiteral("\\b(?:weekly|every\\s+week)\\b"),
+        QStringLiteral("\\b(?:weekly|(?:every(?:\\s+1)?|each|once\\s+a)\\s+week)\\b"),
         QRegularExpression::CaseInsensitiveOption);
     static const QRegularExpression weeklyDayRe(
         QStringLiteral("\\b(?:(?:every|on)\\s+)?(mon(?:days?)?|tue(?:s(?:days?)?)?|wed(?:nesdays?)?|thu(?:r(?:s(?:days?)?)?)?|fri(?:days?)?|sat(?:urdays?)?|sun(?:days?)?)\\b"),
@@ -3261,7 +3261,7 @@ QJsonObject parseHabit(const QString &raw, qint64 now) {
             draft.insert(QStringLiteral("startDate"), explicitIso);
         return draft;
     }
-    if (work.contains(QRegularExpression(QStringLiteral("\\b(?:daily|every\\s+day|everyday)\\b"), QRegularExpression::CaseInsensitiveOption)) ||
+    if (work.contains(QRegularExpression(QStringLiteral("\\b(?:daily|everyday|(?:every(?:\\s+1)?|each|once\\s+a)\\s+day)\\b"), QRegularExpression::CaseInsensitiveOption)) ||
         times.size() == 1) {
         const QString name = cleanHabitName(work);
         if (name.isEmpty())

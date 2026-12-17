@@ -245,4 +245,20 @@ test('weekly, monthly, yearly parsing, startDate anchoring, edit mode, and remin
 	assert.equal(nextReminderAt([wHabit], [], sunNoon, zone), Date.parse('2026-11-17T08:00:00-05:00'));
 	assert.equal(nextReminderAt([mHabit], [], sunNoon, zone), Date.parse('2026-12-01T09:00:00-05:00'));
 	assert.equal(nextReminderAt([yHabit], [], sunNoon, zone), Date.parse('2027-02-28T10:00:00-05:00'));
+
+	// Natural recurring phrasing (every month, once a month, each week, every 1 year)
+	const filter = parseHabit('Change furnace filter every month', morning, zone);
+	assert.equal(filter.name, 'Change furnace filter');
+	assert.equal(filter.kind, 'monthly');
+	assert.equal(filter.startDate, '2026-11-15');
+	assert.equal(parseHabit('Change furnace filter once a month', morning, zone).kind, 'monthly');
+	assert.equal(parseHabit('Change furnace filter every 1 month', morning, zone).kind, 'monthly');
+	assert.equal(parseHabit('Clean desk each week', morning, zone).kind, 'weekly');
+	assert.equal(parseHabit('Renew license once a year', morning, zone).kind, 'yearly');
+});
+
+test('home habits pane submits habits instead of todos', async () => {
+	const fs = await import('node:fs');
+	const app = fs.readFileSync(new URL('../public/web/app.js', import.meta.url), 'utf8');
+	assert.match(app, /state\.tab === 'habits' \|\| \(state\.tab === 'home' && state\.homePane === 1\)/);
 });

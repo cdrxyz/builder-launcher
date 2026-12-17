@@ -943,6 +943,20 @@ void BuilderLauncherTests::habitParsesNoonAndEditsInPlace() {
     QCOMPARE(habitSchedule(wSaved), QStringLiteral("weekly on Thursday"));
     QCOMPARE(openHabitSlot(wSaved, QDateTime(QDate(2026, 11, 17), QTime(10, 0)).toMSecsSinceEpoch()), qint64(0));
     QVERIFY(openHabitSlot(wSaved, QDateTime(QDate(2026, 11, 19), QTime(10, 0)).toMSecsSinceEpoch()) > 0);
+
+    // Natural recurring phrasing
+    const auto filter = parseHabit(QStringLiteral("Change furnace filter every month"), sunNoon);
+    QCOMPARE(filter.value(QStringLiteral("name")).toString(), QStringLiteral("Change furnace filter"));
+    QCOMPARE(filter.value(QStringLiteral("kind")).toString(), QStringLiteral("monthly"));
+    QCOMPARE(filter.value(QStringLiteral("startDate")).toString(), QStringLiteral("2026-11-15"));
+    QCOMPARE(parseHabit(QStringLiteral("Change furnace filter once a month"), sunNoon).value(QStringLiteral("kind")).toString(),
+             QStringLiteral("monthly"));
+    QCOMPARE(parseHabit(QStringLiteral("Change furnace filter every 1 month"), sunNoon).value(QStringLiteral("kind")).toString(),
+             QStringLiteral("monthly"));
+    QCOMPARE(parseHabit(QStringLiteral("Clean desk each week"), sunNoon).value(QStringLiteral("kind")).toString(),
+             QStringLiteral("weekly"));
+    QCOMPARE(parseHabit(QStringLiteral("Renew license once a year"), sunNoon).value(QStringLiteral("kind")).toString(),
+             QStringLiteral("yearly"));
 }
 
 void BuilderLauncherTests::taskSettleHoldsThenLeaves() {
@@ -1920,10 +1934,17 @@ void BuilderLauncherTests::habitsSlashBarDraftAndReminders() {
     backend.handleBar(barCmd);
     QCOMPARE(backend.page(), QStringLiteral("habits"));
 
-    // Home pane 1 exposes "All habits" link row that navigates to habits
+    // Home pane 1 exposes "All habits" link row and allows adding a habit directly
     backend.go(QStringLiteral("home"));
     backend.nudgeHomePane(-80);
     QCOMPARE(backend.homePane(), 1);
+    const int beforeHomeAddHabits = backend.m_doc.value(QStringLiteral("habits")).toArray().size();
+    backend.setDraft(QStringLiteral("Change furnace filter every month"));
+    backend.submit();
+    QCOMPARE(backend.draft(), QString());
+    QCOMPARE(backend.m_doc.value(QStringLiteral("habits")).toArray().size(), beforeHomeAddHabits + 1);
+    QCOMPARE(backend.m_doc.value(QStringLiteral("habits")).toArray().first().toObject().value(QStringLiteral("name")).toString(),
+             QStringLiteral("Change furnace filter"));
     int allHabitsIdx = -1;
     for (int i = 0; i < backend.rows().size(); ++i) {
         const auto row = backend.rows().at(i).toMap();
@@ -1944,7 +1965,7 @@ void BuilderLauncherTests::habitsSlashBarDraftAndReminders() {
     backend.submit();
     QCOMPARE(backend.draft(), QString());
     QVERIFY(changedSpy.count() > 0);
-    QCOMPARE(backend.m_doc.value(QStringLiteral("habits")).toArray().size(), 1);
+    QCOMPARE(backend.m_doc.value(QStringLiteral("habits")).toArray().size(), 2);
 
     // setHabitReminders and setHabitSound bump exportedAt
     backend.m_doc.insert(QStringLiteral("exportedAt"), 100.0);

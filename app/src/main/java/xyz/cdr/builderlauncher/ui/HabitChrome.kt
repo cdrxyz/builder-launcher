@@ -73,10 +73,14 @@ internal fun HomeLists(
     onToggleHabit: (String, Long) -> Unit,
     onOpenHabits: () -> Unit,
     openTodoCount: Int = previewTodos.size,
+    homePane: Int = 0,
+    onHomePane: (Int) -> Unit = {},
 ) {
     val zone = java.time.ZoneId.systemDefault()
     val now = System.currentTimeMillis()
     HomeTaskSwipe(
+        page = homePane,
+        onPage = onHomePane,
         tasks = {
             TodoPreview(
                 open = previewTodos,
@@ -178,16 +182,20 @@ internal fun HomeTaskSwipe(
     tasks: @Composable () -> Unit,
     habits: @Composable () -> Unit,
     modifier: Modifier = Modifier,
+    page: Int? = null,
+    onPage: ((Int) -> Unit)? = null,
 ) {
-    var page by remember { mutableIntStateOf(0) }
+    var localPage by remember { mutableIntStateOf(0) }
+    val activePage = page ?: localPage
     var drag by remember { mutableFloatStateOf(0f) }
     val threshold = 48.dp
     Column(
-        modifier.pointerInput(page) {
+        modifier.pointerInput(activePage) {
             val px = threshold.toPx()
             detectHorizontalDragGestures(
                 onDragEnd = {
-                    page = Habits.pageAfterSwipe(page, drag, px)
+                    val next = Habits.pageAfterSwipe(activePage, drag, px)
+                    if (onPage != null) onPage(next) else localPage = next
                     drag = 0f
                 },
                 onDragCancel = { drag = 0f },
@@ -198,7 +206,7 @@ internal fun HomeTaskSwipe(
             )
         },
     ) {
-        if (page == 0) tasks() else habits()
+        if (activePage == 0) tasks() else habits()
     }
 }
 

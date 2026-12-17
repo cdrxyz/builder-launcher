@@ -77,6 +77,8 @@ internal class HomePageArgs(
     val calendar: xyz.cdr.builderlauncher.calendar.CalendarRepository,
     val page: Page,
     val setPage: (Page) -> Unit,
+    val homePane: Int = 0,
+    val setHomePane: (Int) -> Unit = {},
     val pagerState: PagerState,
     val index: Int,
     val grokPlayback: ReadPlayback,
@@ -158,6 +160,8 @@ internal fun ColumnScope.HomePageContent(a: HomePageArgs) {
     val calendar = a.calendar
     val page = a.page
     val setPage = a.setPage
+    val homePane = a.homePane
+    val setHomePane = a.setHomePane
     val pagerState = a.pagerState
     val index = a.index
     val grokPlayback = a.grokPlayback
@@ -426,6 +430,8 @@ internal fun ColumnScope.HomePageContent(a: HomePageArgs) {
                             setPage(Page.Habits)
                         },
                         openTodoCount = HomeTodos.of(local).count { !it.done },
+                        homePane = homePane,
+                        onHomePane = setHomePane,
                     )
                     Spacer(Modifier.height(sectionGap))
                 }

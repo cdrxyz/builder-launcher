@@ -522,6 +522,7 @@ export function buildSlashMenu(draft, onRunSlash) {
 
 export function buildCommandBar({
 	tab,
+	homePane = 0,
 	prompt,
 	draft,
 	menu,
@@ -543,9 +544,11 @@ export function buildCommandBar({
 		const resetHome = tab === 'home' && isModePrompt(prompt) && prompt !== DEFAULT_PROMPT && !draft;
 		onGlyphClick?.(resetHome, menu);
 	});
+	const habitMode = prompt === '-' && (tab === 'habits' || (tab === 'home' && homePane === 1));
 	const input = document.createElement('input');
 	input.className = 'command-input';
-	input.setAttribute('aria-label', 'Command input');
+	input.setAttribute('aria-label', habitMode ? 'Add habit' : 'Command input');
+	if (habitMode) input.placeholder = 'Add a habit';
 	input.value = draft;
 	input.autocomplete = 'off';
 	input.autocapitalize = prompt === '$' ? 'off' : 'sentences';
@@ -580,6 +583,7 @@ export function buildCommandBar({
 
 export function buildCommandDock({
 	tab,
+	homePane = 0,
 	prompt,
 	draft,
 	menu,
@@ -609,6 +613,7 @@ export function buildCommandDock({
 	dock.append(
 		buildCommandBar({
 			tab,
+			homePane,
 			prompt,
 			draft,
 			menu,

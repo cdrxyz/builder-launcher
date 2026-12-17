@@ -193,6 +193,7 @@ fun BuilderRoot(
     val nowPlayingRequestCount by nowPlayingRequests.collectAsState()
     val inPip by inPictureInPicture.collectAsState()
     var page by remember { mutableStateOf(lastPage) }
+    var homePane by remember { mutableIntStateOf(0) }
     var prompt by remember { mutableStateOf(PrefixCommands.DEFAULT_PROMPT) }
     var actionMenuOpen by remember { mutableStateOf(false) }
     var input by remember { mutableStateOf("") }
@@ -951,7 +952,7 @@ fun BuilderRoot(
     )
 
     fun runCommand(line: String = mode().line) {
-        if (PromptRouting.screenOwns('-', prompt) && page == Page.Habits) {
+        if (PromptRouting.screenOwns('-', prompt) && (page == Page.Habits || (page == Page.Home && homePane == 1))) {
             val trimmed = line.trim().removePrefix("-").trim()
             if (trimmed.isEmpty()) {
                 editingHabitId = null
@@ -964,7 +965,14 @@ fun BuilderRoot(
                 return
             }
             val editId = editingHabitId
-            if (editId != null) habits.update(editId, draft) else habits.add(draft)
+            if (editId != null) {
+                habits.update(editId, draft)
+            } else {
+                val added = habits.add(draft)
+                if (page == Page.Home && Habits.openSlot(added, System.currentTimeMillis(), java.time.ZoneId.systemDefault()) == null) {
+                    Toast.makeText(ctx, "Added habit: ${added.name} (${Habits.scheduleLabel(added)})", Toast.LENGTH_SHORT).show()
+                }
+            }
             editingHabitId = null
             HabitScheduler.reconcile(ctx, habits)
             taskMode()
@@ -1240,6 +1248,8 @@ fun BuilderRoot(
                         calendar = calendar,
                         page = page,
                         setPage = { page = it },
+                        homePane = homePane,
+                        setHomePane = { homePane = it },
                         pagerState = pagerState,
                         index = index,
                         grokPlayback = grokPlayback,
