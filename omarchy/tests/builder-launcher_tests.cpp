@@ -898,6 +898,51 @@ void BuilderLauncherTests::habitParsesNoonAndEditsInPlace() {
     QCOMPARE(saved.value(QStringLiteral("createdAt")).toInt(), 1);
     QCOMPARE(saved.value(QStringLiteral("times")).toArray().first().toInt(), 21 * 60);
     QCOMPARE(saved.value(QStringLiteral("updatedAt")).toInt(), 9);
+
+    // Weekly on Tuesday, monthly on the 1st, yearly every Feb 28, and startDate edits
+    const qint64 sunNoon = QDateTime(QDate(2026, 11, 15), QTime(12, 0)).toMSecsSinceEpoch();
+    const auto weekly = parseHabit(QStringLiteral("trash weekly on Tuesday"), sunNoon);
+    QCOMPARE(weekly.value(QStringLiteral("name")).toString(), QStringLiteral("trash"));
+    QCOMPARE(weekly.value(QStringLiteral("kind")).toString(), QStringLiteral("weekly"));
+    QCOMPARE(weekly.value(QStringLiteral("startDate")).toString(), QStringLiteral("2026-11-17"));
+    QCOMPARE(habitSchedule(weekly), QStringLiteral("weekly on Tuesday"));
+    QCOMPARE(habitPhrase(weekly), QStringLiteral("trash weekly on Tuesday"));
+
+    const auto monthly = parseHabit(QStringLiteral("rent monthly on the 1st at 9am"), sunNoon);
+    QCOMPARE(monthly.value(QStringLiteral("name")).toString(), QStringLiteral("rent"));
+    QCOMPARE(monthly.value(QStringLiteral("kind")).toString(), QStringLiteral("monthly"));
+    QCOMPARE(monthly.value(QStringLiteral("startDate")).toString(), QStringLiteral("2026-12-01"));
+    QCOMPARE(monthly.value(QStringLiteral("times")).toArray().first().toInt(), 9 * 60);
+    QCOMPARE(habitSchedule(monthly), QStringLiteral("monthly on the 1st at 9am"));
+
+    const auto yearly = parseHabit(QStringLiteral("taxes yearly every Feb 28"), sunNoon);
+    QCOMPARE(yearly.value(QStringLiteral("name")).toString(), QStringLiteral("taxes"));
+    QCOMPARE(yearly.value(QStringLiteral("kind")).toString(), QStringLiteral("yearly"));
+    QCOMPARE(yearly.value(QStringLiteral("startDate")).toString(), QStringLiteral("2027-02-28"));
+    QCOMPARE(habitSchedule(yearly), QStringLiteral("yearly on Feb 28"));
+
+    const auto isoStart = parseHabit(QStringLiteral("rent monthly starting 2027-01-01"), sunNoon);
+    QCOMPARE(isoStart.value(QStringLiteral("startDate")).toString(), QStringLiteral("2027-01-01"));
+
+    // Slots only open on matching dates
+    QJsonObject wHabit = weekly;
+    wHabit.insert(QStringLiteral("id"), QStringLiteral("w1"));
+    wHabit.insert(QStringLiteral("createdAt"), QDateTime(QDate(2026, 1, 1), QTime(0, 0)).toMSecsSinceEpoch());
+    wHabit.insert(QStringLiteral("enabled"), true);
+    QCOMPARE(openHabitSlot(wHabit, QDateTime(QDate(2026, 11, 16), QTime(10, 0)).toMSecsSinceEpoch()), qint64(0));
+    QVERIFY(openHabitSlot(wHabit, QDateTime(QDate(2026, 11, 17), QTime(10, 0)).toMSecsSinceEpoch()) > 0);
+    QCOMPARE(openHabitSlot(wHabit, QDateTime(QDate(2026, 11, 18), QTime(10, 0)).toMSecsSinceEpoch()), qint64(0));
+    QVERIFY(openHabitSlot(wHabit, QDateTime(QDate(2026, 11, 24), QTime(10, 0)).toMSecsSinceEpoch()) > 0);
+
+    // Updating startDate changes recurrence anchor
+    QJsonObject wDoc;
+    wDoc.insert(QStringLiteral("habits"), QJsonArray{wHabit});
+    const auto wEdited = updateHabit(wDoc, QStringLiteral("w1"), parseHabit(QStringLiteral("trash weekly starting 2026-11-19"), sunNoon), 99);
+    const auto wSaved = wEdited.value(QStringLiteral("habits")).toArray().first().toObject();
+    QCOMPARE(wSaved.value(QStringLiteral("startDate")).toString(), QStringLiteral("2026-11-19"));
+    QCOMPARE(habitSchedule(wSaved), QStringLiteral("weekly on Thursday"));
+    QCOMPARE(openHabitSlot(wSaved, QDateTime(QDate(2026, 11, 17), QTime(10, 0)).toMSecsSinceEpoch()), qint64(0));
+    QVERIFY(openHabitSlot(wSaved, QDateTime(QDate(2026, 11, 19), QTime(10, 0)).toMSecsSinceEpoch()) > 0);
 }
 
 void BuilderLauncherTests::taskSettleHoldsThenLeaves() {

@@ -19,18 +19,28 @@ import {
 	HABIT_SOUNDS,
 	INTERVAL_PRESETS,
 	TIME_PRESETS,
+	addCalendarDays,
+	anchorDateParts,
 	dayLabel,
+	daysInMonth,
+	formatIsoDate,
 	formatMinute,
 	formatTimeInput,
 	graph as habitGraph,
 	habitRemindersOn,
 	habitSoundName,
 	isDone,
+	isoWeekday,
 	openSlot,
 	orderedHabits,
+	ordinal,
+	parseIsoDate,
 	parseTimeInput,
 	recentDayStarts,
 	scheduleLabel,
+	shortMonthName,
+	shortWeekdayName,
+	weekdayName,
 } from './habits.js';
 import { displayDoneTodos, displayOpenTodos, openTodos } from './items.js';
 
@@ -372,7 +382,12 @@ export function buildHabitRow(habit, slot, details, {
 		if (slot == null) return;
 		onToggleHabitMark?.(habit.id, slot);
 	};
-	row.append(taskCheckButton(done, check));
+	const checkBtn = taskCheckButton(done, check);
+	if (slot == null) {
+		checkBtn.disabled = true;
+		checkBtn.setAttribute('aria-label', 'not due today');
+	}
+	row.append(checkBtn);
 	if (details) {
 		body.setAttribute('aria-label', `${habit.name} settings`);
 		body.addEventListener('click', (event) => {
@@ -405,8 +420,14 @@ export function buildHabitDetailPanel(habit, {
 	const panel = document.createElement('div');
 	panel.className = 'habit-detail';
 
+	const zone = Intl.DateTimeFormat().resolvedOptions().timeZone;
+	const todayParts = anchorDateParts({ createdAt: Date.now() }, zone);
+	const todayIso = formatIsoDate(todayParts);
+
 	let name = habit.name || '';
 	let kind = habit.kind || 'daily';
+	let startDate = formatIsoDate(anchorDateParts(habit, zone));
+	let startDateTouched = false;
 	let everyMinutes = habit.everyMinutes > 0 ? habit.everyMinutes : 240;
 	let primaryMinute = habit.times?.[0] ?? DEFAULT_MINUTE;
 	let timesList = habit.times?.length ? [...new Set(habit.times)].sort((a, b) => a - b) : [DEFAULT_MINUTE];
@@ -451,6 +472,90 @@ export function buildHabitDetailPanel(habit, {
 		return box;
 	}
 
+	function makeDatePicker(currentIso, currentKind, onChange) {
+		const box = document.createElement('div');
+		box.className = 'habit-date-picker';
+		const input = document.createElement('input');
+		input.type = 'date';
+		input.className = 'habit-date-input';
+		input.value = currentIso;
+		input.addEventListener('change', () => {
+			if (parseIsoDate(input.value)) {
+				onChange(input.value);
+				renderPanel();
+			}
+		});
+		const parts = parseIsoDate(currentIso) || todayParts;
+		const summary = document.createElement('p');
+		summary.className = 'hint';
+		if (currentKind === 'weekly') {
+			summary.textContent = `Repeats every ${weekdayName(isoWeekday(parts.year, parts.month, parts.day))}.`;
+		} else if (currentKind === 'monthly') {
+			summary.textContent = `Repeats on the ${ordinal(parts.day)} of each month.`;
+		} else if (currentKind === 'yearly') {
+			summary.textContent = `Repeats every ${shortMonthName(parts.month)} ${parts.day}.`;
+		} else {
+			summary.textContent = `Starts ${formatIsoDate(parts)}.`;
+		}
+		const presets = document.createElement('div');
+		presets.className = 'actions';
+		if (currentKind === 'weekly') {
+			const currentDow = isoWeekday(parts.year, parts.month, parts.day);
+			const todayDow = isoWeekday(todayParts.year, todayParts.month, todayParts.day);
+			const diffFromToday = Math.round(
+				(Date.UTC(parts.year, parts.month - 1, parts.day) - Date.UTC(todayParts.year, todayParts.month - 1, todayParts.day)) / 86_400_000,
+			);
+			for (let dow = 1; dow <= 7; dow += 1) {
+				presets.append(
+					button(
+						shortWeekdayName(dow),
+						() => {
+							const next =
+								diffFromToday >= 0 && diffFromToday <= 6
+									? addCalendarDays(todayParts, (dow - todayDow + 7) % 7)
+									: addCalendarDays(parts, dow - currentDow);
+							onChange(formatIsoDate(next));
+							renderPanel();
+						},
+						currentDow === dow ? 'primary' : 'ghost',
+					),
+				);
+			}
+		} else if (currentKind === 'monthly') {
+			const lastDay = daysInMonth(parts.year, parts.month);
+			for (const [label, target, active] of [
+				['1st', formatIsoDate({ year: parts.year, month: parts.month, day: 1 }), parts.day === 1],
+				['15th', formatIsoDate({ year: parts.year, month: parts.month, day: 15 }), parts.day === 15],
+				['last', formatIsoDate({ year: parts.year, month: parts.month, day: lastDay }), parts.day === lastDay],
+				['today', todayIso, currentIso === todayIso],
+			]) {
+				presets.append(
+					button(
+						label,
+						() => {
+							onChange(target);
+							renderPanel();
+						},
+						active ? 'primary' : 'ghost',
+					),
+				);
+			}
+		} else {
+			presets.append(
+				button(
+					'today',
+					() => {
+						onChange(todayIso);
+						renderPanel();
+					},
+					currentIso === todayIso ? 'primary' : 'ghost',
+				),
+			);
+		}
+		box.append(input, summary, presets);
+		return box;
+	}
+
 	function renderPanel() {
 		body.replaceChildren();
 
@@ -471,6 +576,9 @@ export function buildHabitDetailPanel(habit, {
 		repeatRow.className = 'actions';
 		for (const [opt, label] of [
 			['daily', 'daily'],
+			['weekly', 'weekly'],
+			['monthly', 'monthly'],
+			['yearly', 'yearly'],
 			['interval', 'interval'],
 			['times', 'times'],
 		]) {
@@ -491,7 +599,15 @@ export function buildHabitDetailPanel(habit, {
 		}
 		body.append(repeatRow);
 
-		if (kind === 'daily') {
+		body.append(section('start date'));
+		body.append(
+			makeDatePicker(startDate, kind, (next) => {
+				startDate = next;
+				startDateTouched = true;
+			}),
+		);
+
+		if (kind === 'daily' || kind === 'weekly' || kind === 'monthly' || kind === 'yearly') {
 			body.append(section('alarm time'));
 			body.append(
 				makeTimePicker(primaryMinute, (next) => {
@@ -619,12 +735,19 @@ export function buildHabitDetailPanel(habit, {
 						finalKind === 'times'
 							? [...new Set(timesList)].sort((a, b) => a - b)
 							: [primaryMinute];
+					const finalStartDate =
+						finalKind === 'weekly' || finalKind === 'monthly' || finalKind === 'yearly'
+							? startDate
+							: startDateTouched || habit.startDate
+								? startDate
+								: '';
 					onSaveHabitSettings?.(habit.id, {
 						name: trimmed,
 						kind: finalKind,
 						everyMinutes: finalKind === 'interval' ? everyMinutes : 0,
 						times: finalTimes,
 						remind,
+						startDate: finalStartDate,
 					});
 				},
 				'primary',

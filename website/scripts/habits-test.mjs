@@ -157,3 +157,92 @@ test('habits reorder, merge order independently, and respect per-habit alarm tog
 	assert.equal(parseTimeInput('21:30'), 21 * 60 + 30);
 	assert.equal(parseTimeInput('bad'), null);
 });
+
+test('weekly, monthly, yearly parsing, startDate anchoring, edit mode, and reminders', () => {
+	// morning is 2026-11-15 (Sunday)
+	const weekly = parseHabit('trash weekly on Tuesday', morning, zone);
+	assert.equal(weekly.name, 'trash');
+	assert.equal(weekly.kind, 'weekly');
+	assert.equal(weekly.times[0], 8 * 60);
+	assert.equal(weekly.startDate, '2026-11-17');
+	assert.equal(phrase(weekly, zone), 'trash weekly on Tuesday');
+	assert.equal(scheduleLabel(weekly, zone), 'weekly on Tuesday');
+
+	const weeklyAt = parseHabit('weekly on Tue at 7pm trash', morning, zone);
+	assert.equal(weeklyAt.name, 'trash');
+	assert.equal(weeklyAt.times[0], 19 * 60);
+	assert.equal(weeklyAt.startDate, '2026-11-17');
+
+	const everyTue = parseHabit('bin every Tuesday at 6am', morning, zone);
+	assert.equal(everyTue.name, 'bin');
+	assert.equal(everyTue.kind, 'weekly');
+	assert.equal(everyTue.times[0], 6 * 60);
+	assert.equal(everyTue.startDate, '2026-11-17');
+
+	const monthly = parseHabit('rent monthly on the 1st', morning, zone);
+	assert.equal(monthly.name, 'rent');
+	assert.equal(monthly.kind, 'monthly');
+	assert.equal(monthly.startDate, '2026-12-01');
+	assert.equal(phrase(monthly, zone), 'rent monthly on the 1st');
+	assert.equal(scheduleLabel(monthly, zone), 'monthly on the 1st');
+
+	const yearly = parseHabit('taxes yearly every Feb 28', morning, zone);
+	assert.equal(yearly.name, 'taxes');
+	assert.equal(yearly.kind, 'yearly');
+	assert.equal(yearly.startDate, '2027-02-28');
+	assert.equal(phrase(yearly, zone), 'taxes yearly on Feb 28');
+	assert.equal(scheduleLabel(yearly, zone), 'yearly on Feb 28');
+
+	const isoStart = parseHabit('rent monthly starting 2027-01-01 at 9am', morning, zone);
+	assert.equal(isoStart.name, 'rent');
+	assert.equal(isoStart.startDate, '2027-01-01');
+	assert.equal(isoStart.times[0], 9 * 60);
+
+	assert.equal(parseHabit('walk on treadmill daily', morning, zone).name, 'walk on treadmill');
+	assert.equal(parseHabit('weekly on Tuesday', morning, zone), null);
+	assert.equal(parseHabit('monthly on the 1st', morning, zone), null);
+	assert.equal(parseHabit('yearly every Feb 28', morning, zone), null);
+
+	const created = Date.parse('2026-01-01T00:00:00-05:00');
+	const wHabit = { id: 'w', ...weekly, createdAt: created, updatedAt: created, enabled: true };
+	const mon = dayStart(Date.parse('2026-11-16T10:00:00-05:00'), zone);
+	const tue = dayStart(Date.parse('2026-11-17T10:00:00-05:00'), zone);
+	const wed = dayStart(Date.parse('2026-11-18T10:00:00-05:00'), zone);
+	const nextTue = dayStart(Date.parse('2026-11-24T10:00:00-05:00'), zone);
+	assert.deepEqual(slotsOnDay(wHabit, mon, zone), []);
+	assert.deepEqual(slotsOnDay(wHabit, tue, zone), [tue]);
+	assert.deepEqual(slotsOnDay(wHabit, wed, zone), []);
+	assert.deepEqual(slotsOnDay(wHabit, nextTue, zone), [nextTue]);
+
+	// Changing startDate in edit mode shifts weekly day to Thursday (2026-11-19)
+	const editedW = applyEdit(wHabit, { name: 'trash', kind: 'weekly', everyMinutes: 0, times: [9 * 60], startDate: '2026-11-19' }, created + 50);
+	const thu = dayStart(Date.parse('2026-11-19T10:00:00-05:00'), zone);
+	assert.equal(scheduleLabel(editedW, zone), 'weekly on Thursday at 9am');
+	assert.deepEqual(slotsOnDay(editedW, tue, zone), []);
+	assert.deepEqual(slotsOnDay(editedW, thu, zone), [thu]);
+
+	// Monthly on the 1st + month-end clamping (31st -> Feb 28 / Apr 30)
+	const mHabit = { id: 'm', name: 'rent', kind: 'monthly', everyMinutes: 0, times: [9 * 60], startDate: '2026-01-01', createdAt: created, enabled: true };
+	const dec1 = dayStart(Date.parse('2026-12-01T10:00:00-05:00'), zone);
+	const dec2 = dayStart(Date.parse('2026-12-02T10:00:00-05:00'), zone);
+	assert.deepEqual(slotsOnDay(mHabit, dec1, zone), [dec1]);
+	assert.deepEqual(slotsOnDay(mHabit, dec2, zone), []);
+	const mEnd = { ...mHabit, id: 'me', startDate: '2026-01-31' };
+	const feb28 = dayStart(Date.parse('2026-02-28T10:00:00-05:00'), zone);
+	const apr30 = dayStart(Date.parse('2026-04-30T10:00:00-04:00'), zone);
+	assert.deepEqual(slotsOnDay(mEnd, feb28, zone), [feb28]);
+	assert.deepEqual(slotsOnDay(mEnd, apr30, zone), [apr30]);
+
+	// Yearly every Feb 28
+	const yHabit = { id: 'y', name: 'taxes', kind: 'yearly', everyMinutes: 0, times: [10 * 60], startDate: '2026-02-28', createdAt: created, enabled: true };
+	const feb28_2027 = dayStart(Date.parse('2027-02-28T10:00:00-05:00'), zone);
+	const feb27_2027 = dayStart(Date.parse('2027-02-27T10:00:00-05:00'), zone);
+	assert.deepEqual(slotsOnDay(yHabit, feb28_2027, zone), [feb28_2027]);
+	assert.deepEqual(slotsOnDay(yHabit, feb27_2027, zone), []);
+
+	// nextReminderAt jumps directly across weeks, months, and years
+	const sunNoon = Date.parse('2026-11-15T12:00:00-05:00');
+	assert.equal(nextReminderAt([wHabit], [], sunNoon, zone), Date.parse('2026-11-17T08:00:00-05:00'));
+	assert.equal(nextReminderAt([mHabit], [], sunNoon, zone), Date.parse('2026-12-01T09:00:00-05:00'));
+	assert.equal(nextReminderAt([yHabit], [], sunNoon, zone), Date.parse('2027-02-28T10:00:00-05:00'));
+});

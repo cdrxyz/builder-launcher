@@ -22,7 +22,7 @@ final class VaultMergeFixtureTests: XCTestCase {
             XCTFail("merge.json root is not an array")
             return
         }
-        XCTAssertEqual(fixtures.count, 30, "Expected 30 cross-platform merge fixtures")
+        XCTAssertEqual(fixtures.count, 31, "Expected 31 cross-platform merge fixtures")
 
         for (index, fixture) in fixtures.enumerated() {
             let name = fixture["name"]?.stringValue ?? "#\(index + 1)"

@@ -56,7 +56,11 @@ import xyz.cdr.builderlauncher.ui.theme.Line
 import xyz.cdr.builderlauncher.ui.theme.LocalTokens
 import xyz.cdr.builderlauncher.ui.theme.Paper
 import xyz.cdr.builderlauncher.ui.theme.ThemedList
+import java.time.DayOfWeek
+import java.time.LocalDate
+import java.time.YearMonth
 import java.time.ZoneId
+import java.time.temporal.TemporalAdjusters
 
 @Composable
 internal fun HomeLists(
@@ -301,6 +305,7 @@ internal fun HabitScreen(
                         HabitLine(
                             habit = habit,
                             checked = slot != null && Habits.markId(habit.id, slot) in doneKeys,
+                            due = slot != null,
                             onToggle = { if (slot != null) onToggle(habit.id, slot) },
                             onDelete = { onDelete(habit.id) },
                             onEdit = { onOpen(habit) },
@@ -370,8 +375,12 @@ internal fun HabitDetailScreen(
     onDelete: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val zone = ZoneId.systemDefault()
+    val today = remember { LocalDate.now(zone) }
     var name by remember(habit.id) { mutableStateOf(habit.name) }
     var kind by remember(habit.id) { mutableStateOf(habit.kind) }
+    var startDate by remember(habit.id) { mutableStateOf(Habits.anchorDate(habit, zone)) }
+    var startDateTouched by remember(habit.id) { mutableStateOf(false) }
     var everyMinutes by remember(habit.id) {
         mutableIntStateOf(if (habit.everyMinutes > 0) habit.everyMinutes else 240)
     }
@@ -414,32 +423,55 @@ internal fun HabitDetailScreen(
 
             Spacer(Modifier.height(18.dp))
             Text("repeat", color = Dim, style = MaterialTheme.typography.labelSmall)
-            Row(
-                horizontalArrangement = Arrangement.spacedBy(20.dp),
-                modifier = Modifier.padding(vertical = 8.dp),
-            ) {
+            val repeatRows = listOf(
                 listOf(
                     HabitKind.DAILY to "daily",
+                    HabitKind.WEEKLY to "weekly",
+                    HabitKind.MONTHLY to "monthly",
+                ),
+                listOf(
+                    HabitKind.YEARLY to "yearly",
                     HabitKind.INTERVAL to "interval",
                     HabitKind.TIMES to "times",
-                ).forEach { (option, label) ->
-                    Text(
-                        label,
-                        color = if (kind == option) Accent else Dim,
-                        style = MaterialTheme.typography.bodyLarge,
-                        modifier = Modifier.clickable {
-                            kind = option
-                            if (option == HabitKind.TIMES && timesList.size < 2) {
-                                val second = if (primaryMinute == 19 * 60) 8 * 60 else 19 * 60
-                                timesList = listOf(primaryMinute, second).distinct().sorted()
-                            }
-                        },
-                    )
+                ),
+            )
+            repeatRows.forEachIndexed { rowIdx, rowOptions ->
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(20.dp),
+                    modifier = Modifier.padding(top = if (rowIdx == 0) 8.dp else 4.dp, bottom = if (rowIdx == repeatRows.lastIndex) 8.dp else 4.dp),
+                ) {
+                    rowOptions.forEach { (option, label) ->
+                        Text(
+                            label,
+                            color = if (kind == option) Accent else Dim,
+                            style = MaterialTheme.typography.bodyLarge,
+                            modifier = Modifier.clickable {
+                                kind = option
+                                if (option == HabitKind.TIMES && timesList.size < 2) {
+                                    val second = if (primaryMinute == 19 * 60) 8 * 60 else 19 * 60
+                                    timesList = listOf(primaryMinute, second).distinct().sorted()
+                                }
+                            },
+                        )
+                    }
                 }
             }
 
+            Spacer(Modifier.height(14.dp))
+            Text("start date", color = Dim, style = MaterialTheme.typography.labelSmall)
+            Spacer(Modifier.height(6.dp))
+            HabitDatePicker(
+                date = startDate,
+                today = today,
+                kind = kind,
+                onDate = {
+                    startDate = it
+                    startDateTouched = true
+                },
+            )
+
             when (kind) {
-                HabitKind.DAILY -> {
+                HabitKind.DAILY, HabitKind.WEEKLY, HabitKind.MONTHLY, HabitKind.YEARLY -> {
                     Spacer(Modifier.height(14.dp))
                     Text("alarm time", color = Dim, style = MaterialTheme.typography.labelSmall)
                     Spacer(Modifier.height(6.dp))
@@ -568,9 +600,14 @@ internal fun HabitDetailScreen(
                     modifier = Modifier.clickable(enabled = trimmed.isNotEmpty()) {
                         val finalKind = if (kind == HabitKind.TIMES && timesList.size < 2) HabitKind.DAILY else kind
                         val finalTimes = when (finalKind) {
-                            HabitKind.DAILY -> listOf(primaryMinute)
+                            HabitKind.DAILY, HabitKind.WEEKLY, HabitKind.MONTHLY, HabitKind.YEARLY -> listOf(primaryMinute)
                             HabitKind.INTERVAL -> listOf(primaryMinute)
                             HabitKind.TIMES -> timesList.distinct().sorted()
+                        }
+                        val finalStartDate = when {
+                            finalKind == HabitKind.WEEKLY || finalKind == HabitKind.MONTHLY || finalKind == HabitKind.YEARLY -> startDate.toString()
+                            startDateTouched || habit.startDate.isNotBlank() -> startDate.toString()
+                            else -> ""
                         }
                         onSave(
                             HabitDraft(
@@ -579,6 +616,7 @@ internal fun HabitDetailScreen(
                                 everyMinutes = if (finalKind == HabitKind.INTERVAL) everyMinutes else 0,
                                 times = finalTimes,
                                 remind = remind,
+                                startDate = finalStartDate,
                             ),
                         )
                     },
@@ -589,6 +627,159 @@ internal fun HabitDetailScreen(
                     style = MaterialTheme.typography.bodyLarge,
                     modifier = Modifier.clickable { onDelete() },
                 )
+            }
+        }
+    }
+}
+
+@Composable
+private fun HabitDatePicker(
+    date: LocalDate,
+    today: LocalDate,
+    kind: HabitKind,
+    onDate: (LocalDate) -> Unit,
+) {
+    val label = "${Habits.shortWeekdayName(date.dayOfWeek)}, ${Habits.shortMonthName(date.monthValue)} ${date.dayOfMonth}, ${date.year}"
+    val summary = when (kind) {
+        HabitKind.WEEKLY -> "Repeats every ${Habits.weekdayName(date.dayOfWeek)}."
+        HabitKind.MONTHLY -> "Repeats on the ${Habits.ordinal(date.dayOfMonth)} of each month."
+        HabitKind.YEARLY -> "Repeats every ${Habits.shortMonthName(date.monthValue)} ${date.dayOfMonth}."
+        HabitKind.DAILY, HabitKind.INTERVAL, HabitKind.TIMES -> "Starts $date."
+    }
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text(label, color = Paper, style = MaterialTheme.typography.titleLarge)
+        Text(summary, color = Dim, style = MaterialTheme.typography.bodyMedium)
+        Row(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+            Text(
+                "-1d",
+                color = Dim,
+                style = MaterialTheme.typography.bodyMedium,
+                modifier = Modifier.clickable { onDate(date.minusDays(1)) }.padding(vertical = 4.dp),
+            )
+            Text(
+                "+1d",
+                color = Paper,
+                style = MaterialTheme.typography.bodyMedium,
+                modifier = Modifier.clickable { onDate(date.plusDays(1)) }.padding(vertical = 4.dp),
+            )
+            Text(
+                "-1m",
+                color = Dim,
+                style = MaterialTheme.typography.bodyMedium,
+                modifier = Modifier.clickable { onDate(date.minusMonths(1)) }.padding(vertical = 4.dp),
+            )
+            Text(
+                "+1m",
+                color = Paper,
+                style = MaterialTheme.typography.bodyMedium,
+                modifier = Modifier.clickable { onDate(date.plusMonths(1)) }.padding(vertical = 4.dp),
+            )
+            Text(
+                "-1y",
+                color = Dim,
+                style = MaterialTheme.typography.bodyMedium,
+                modifier = Modifier.clickable { onDate(date.minusYears(1)) }.padding(vertical = 4.dp),
+            )
+            Text(
+                "+1y",
+                color = Paper,
+                style = MaterialTheme.typography.bodyMedium,
+                modifier = Modifier.clickable { onDate(date.plusYears(1)) }.padding(vertical = 4.dp),
+            )
+        }
+        when (kind) {
+            HabitKind.WEEKLY -> {
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    DayOfWeek.entries.forEach { dow ->
+                        Text(
+                            Habits.shortWeekdayName(dow),
+                            color = if (date.dayOfWeek == dow) Accent else Dim,
+                            style = MaterialTheme.typography.bodyMedium,
+                            modifier = Modifier.clickable {
+                                val next = if (!date.isBefore(today) && !date.isAfter(today.plusDays(6))) {
+                                    today.with(TemporalAdjusters.nextOrSame(dow))
+                                } else {
+                                    date.with(TemporalAdjusters.previousOrSame(DayOfWeek.MONDAY))
+                                        .plusDays((dow.value - 1).toLong())
+                                }
+                                onDate(next)
+                            }.padding(vertical = 2.dp),
+                        )
+                    }
+                }
+            }
+            HabitKind.MONTHLY -> {
+                Row(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+                    val lastDay = date.lengthOfMonth()
+                    listOf(
+                        "1st" to date.withDayOfMonth(1),
+                        "15th" to date.withDayOfMonth(15),
+                        "last" to date.withDayOfMonth(lastDay),
+                        "today" to today,
+                    ).forEach { (presetLabel, presetDate) ->
+                        val active = when (presetLabel) {
+                            "1st" -> date.dayOfMonth == 1
+                            "15th" -> date.dayOfMonth == 15
+                            "last" -> date.dayOfMonth == lastDay
+                            else -> date == today
+                        }
+                        Text(
+                            presetLabel,
+                            color = if (active) Accent else Dim,
+                            style = MaterialTheme.typography.bodyMedium,
+                            modifier = Modifier.clickable { onDate(presetDate) }.padding(vertical = 2.dp),
+                        )
+                    }
+                }
+            }
+            HabitKind.YEARLY -> {
+                listOf(1..6, 7..12).forEach { range ->
+                    Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        range.forEach { month ->
+                            Text(
+                                Habits.shortMonthName(month),
+                                color = if (date.monthValue == month) Accent else Dim,
+                                style = MaterialTheme.typography.bodyMedium,
+                                modifier = Modifier.clickable {
+                                    val maxDay = YearMonth.of(date.year, month).lengthOfMonth()
+                                    onDate(LocalDate.of(date.year, month, minOf(date.dayOfMonth, maxDay)))
+                                }.padding(vertical = 2.dp),
+                            )
+                        }
+                    }
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+                    val lastDay = date.lengthOfMonth()
+                    listOf(
+                        "1st" to date.withDayOfMonth(1),
+                        "15th" to date.withDayOfMonth(15),
+                        "last" to date.withDayOfMonth(lastDay),
+                        "today" to today,
+                    ).forEach { (presetLabel, presetDate) ->
+                        Text(
+                            presetLabel,
+                            color = if (date == presetDate) Accent else Dim,
+                            style = MaterialTheme.typography.bodyMedium,
+                            modifier = Modifier.clickable { onDate(presetDate) }.padding(vertical = 2.dp),
+                        )
+                    }
+                }
+            }
+            HabitKind.DAILY, HabitKind.INTERVAL, HabitKind.TIMES -> {
+                Row(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+                    listOf(
+                        "today" to today,
+                        "+1d" to today.plusDays(1),
+                        "+1w" to today.plusWeeks(1),
+                    ).forEach { (presetLabel, presetDate) ->
+                        Text(
+                            presetLabel,
+                            color = if (date == presetDate) Accent else Dim,
+                            style = MaterialTheme.typography.bodyMedium,
+                            modifier = Modifier.clickable { onDate(presetDate) }.padding(vertical = 2.dp),
+                        )
+                    }
+                }
             }
         }
     }
@@ -710,6 +901,7 @@ internal fun HabitLine(
     habit: Habit,
     checked: Boolean,
     onToggle: () -> Unit,
+    due: Boolean = true,
     onDelete: (() -> Unit)? = null,
     onEdit: (() -> Unit)? = null,
     last: Boolean = false,
@@ -728,8 +920,15 @@ internal fun HabitLine(
         TaskCheckIcon(
             checked = checked,
             modifier = Modifier
-                .semantics { contentDescription = if (checked) "reopen habit" else "check habit" }
-                .clickable { onToggle() }
+                .graphicsLayer { alpha = if (due) 1f else 0.35f }
+                .semantics {
+                    contentDescription = when {
+                        !due -> "not due today"
+                        checked -> "reopen habit"
+                        else -> "check habit"
+                    }
+                }
+                .clickable(enabled = due) { onToggle() }
                 .padding(end = 12.dp, top = 6.dp, bottom = 6.dp),
         )
         Column(

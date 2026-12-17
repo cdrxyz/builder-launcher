@@ -44,6 +44,8 @@ class HabitStore internal constructor(
             times = draft.times,
             createdAt = now,
             updatedAt = now,
+            remind = draft.remind,
+            startDate = draft.startDate,
         )
         val deleted = _state.value.deletedIds.filterNot { it == habit.id }
         persist(_state.value.copy(habits = listOf(habit) + _state.value.habits, deletedIds = deleted))

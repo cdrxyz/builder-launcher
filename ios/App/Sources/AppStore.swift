@@ -886,16 +886,21 @@ final class AppStore: ObservableObject {
         )
         let nowMs = VaultMerge.currentEpochMs()
         let id = VaultMerge.newId(nowMs: nowMs)
-        let row: JsonValue = .object([
+        var rowObj: [String: JsonValue] = [
             "id": .string(id),
             "name": .string(draft.name),
             "kind": .string(draft.kind),
             "everyMinutes": .int(draft.everyMinutes),
             "times": .array(draft.times.map { .int($0) }),
             "enabled": .bool(true),
+            "remind": .bool(true),
             "createdAt": .int64(nowMs),
             "updatedAt": .int64(nowMs),
-        ])
+        ]
+        if !draft.startDate.isEmpty {
+            rowObj["startDate"] = .string(draft.startDate)
+        }
+        let row: JsonValue = .object(rowObj)
         mutateDoc { current in
             var root = current.objectValue ?? [:]
             var list = root["habits"]?.arrayValue ?? []
@@ -904,6 +909,36 @@ final class AppStore: ObservableObject {
             return VaultMerge.touchExported(.object(root), nowMs: nowMs)
         }
         return true
+    }
+
+    func updateHabit(
+        id: String,
+        name: String,
+        kind: String,
+        everyMinutes: Int,
+        times: [Int],
+        remind: Bool,
+        startDate: String
+    ) {
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !id.isEmpty, !trimmed.isEmpty else { return }
+        let nowMs = VaultMerge.currentEpochMs()
+        mutateDoc { current in
+            var root = current.objectValue ?? [:]
+            let updated: [JsonValue] = (root["habits"]?.arrayValue ?? []).map { entry in
+                guard var obj = entry.objectValue, (obj["id"]?.stringValue ?? "") == id else { return entry }
+                obj["name"] = .string(trimmed)
+                obj["kind"] = .string(kind)
+                obj["everyMinutes"] = .int(everyMinutes)
+                obj["times"] = .array(times.map { .int($0) })
+                obj["remind"] = .bool(remind)
+                obj["startDate"] = .string(startDate)
+                obj["updatedAt"] = .int64(nowMs)
+                return .object(obj)
+            }
+            root["habits"] = .array(updated)
+            return VaultMerge.touchExported(.object(root), nowMs: nowMs)
+        }
     }
 
     func deleteHabit(id: String) {
@@ -945,6 +980,16 @@ final class AppStore: ObservableObject {
         return minutes
     }
 
+    func habitAnchorParts(_ habit: [String: JsonValue]) -> CommandCore.HabitDateParts {
+        if let start = habit["startDate"]?.stringValue, let parsed = CommandCore.parseIsoDate(start) {
+            return parsed
+        }
+        let createdMs = habit["createdAt"]?.int64Value ?? VaultMerge.currentEpochMs()
+        let createdDate = Date(timeIntervalSince1970: Double(createdMs) / 1000.0)
+        let comps = Calendar.current.dateComponents([.year, .month, .day], from: createdDate)
+        return CommandCore.HabitDateParts(year: comps.year ?? 2026, month: comps.month ?? 1, day: comps.day ?? 1)
+    }
+
     func habitSlotsOnDay(
         _ habit: [String: JsonValue],
         daysAgo: Int = 0,
@@ -964,7 +1009,24 @@ final class AppStore: ObservableObject {
             return []
         }
         let kind = (habit["kind"]?.stringValue ?? "daily").lowercased()
-        if kind == "daily" {
+        let dayComps = cal.dateComponents([.year, .month, .day], from: dayStart)
+        let dateParts = CommandCore.HabitDateParts(
+            year: dayComps.year ?? 2026,
+            month: dayComps.month ?? 1,
+            day: dayComps.day ?? 1
+        )
+        let createdDate = Date(timeIntervalSince1970: Double(habit["createdAt"]?.int64Value ?? 0) / 1000.0)
+        let createdComps = cal.dateComponents([.year, .month, .day], from: createdDate)
+        let createdParts = CommandCore.HabitDateParts(
+            year: createdComps.year ?? 2026,
+            month: createdComps.month ?? 1,
+            day: createdComps.day ?? 1
+        )
+        let startDate = habit["startDate"]?.stringValue ?? ""
+        if !CommandCore.habitMatchesDate(kind: kind, startDate: startDate, createdAtDate: createdParts, date: dateParts) {
+            return []
+        }
+        if CommandCore.isSingleSlotHabitKind(kind) {
             return [dayStartMs]
         }
         let minutes: [Int]
@@ -973,7 +1035,6 @@ final class AppStore: ObservableObject {
         } else {
             minutes = (habit["times"]?.arrayValue ?? []).compactMap { $0.intValue }.sorted()
         }
-        let dayComps = cal.dateComponents([.year, .month, .day], from: dayStart)
         return minutes.compactMap { minute -> Int64? in
             var comps = dayComps
             comps.hour = minute / 60
@@ -986,17 +1047,23 @@ final class AppStore: ObservableObject {
         }
     }
 
-    func openHabitSlot(_ habit: [String: JsonValue], nowMs: Int64 = VaultMerge.currentEpochMs()) -> Int64 {
+    func openHabitSlot(_ habit: [String: JsonValue], nowMs: Int64 = VaultMerge.currentEpochMs()) -> Int64? {
         let kind = (habit["kind"]?.stringValue ?? "daily").lowercased()
         let slots = habitSlotsOnDay(habit, daysAgo: 0)
-        if kind == "daily" {
-            return slots.first ?? daySlotMs(daysAgo: 0)
+        if slots.isEmpty {
+            return nil
         }
-        let candidates = slots.isEmpty ? habitSlotsOnDay(habit, daysAgo: 0, ignoreCreatedAt: true) : slots
-        if let current = candidates.last(where: { $0 <= nowMs }) {
+        if CommandCore.isSingleSlotHabitKind(kind) {
+            return slots.first
+        }
+        if let current = slots.last(where: { $0 <= nowMs }) {
             return current
         }
-        return candidates.first ?? daySlotMs(daysAgo: 0)
+        return slots.first
+    }
+
+    func isHabitDueToday(_ habit: [String: JsonValue]) -> Bool {
+        openHabitSlot(habit) != nil
     }
 
     func isHabitSlotDone(habitId: String, slotAt: Int64, allowSameDayFallback: Bool = false) -> Bool {
@@ -1017,45 +1084,41 @@ final class AppStore: ObservableObject {
     func isHabitDoneToday(_ habit: [String: JsonValue]) -> Bool {
         let id = habit["id"]?.stringValue ?? ""
         let kind = (habit["kind"]?.stringValue ?? "daily").lowercased()
-        let slot = openHabitSlot(habit)
-        return isHabitSlotDone(habitId: id, slotAt: slot, allowSameDayFallback: kind == "daily")
+        guard let slot = openHabitSlot(habit) else { return false }
+        return isHabitSlotDone(habitId: id, slotAt: slot, allowSameDayFallback: CommandCore.isSingleSlotHabitKind(kind))
     }
 
     func habitTodayProgress(_ habit: [String: JsonValue]) -> (done: Int, total: Int) {
         let id = habit["id"]?.stringValue ?? ""
         let kind = (habit["kind"]?.stringValue ?? "daily").lowercased()
         let slots = habitSlotsOnDay(habit, daysAgo: 0)
-        if kind == "daily" {
+        guard !slots.isEmpty else { return (0, 0) }
+        if CommandCore.isSingleSlotHabitKind(kind) {
             let done = isHabitDoneToday(habit) ? 1 : 0
             return (done, 1)
         }
-        let effectiveSlots = slots.isEmpty ? habitSlotsOnDay(habit, daysAgo: 0, ignoreCreatedAt: true) : slots
-        guard !effectiveSlots.isEmpty else { return (0, 0) }
-        let completed = effectiveSlots.filter { isHabitSlotDone(habitId: id, slotAt: $0) }.count
-        return (completed, effectiveSlots.count)
+        let completed = slots.filter { isHabitSlotDone(habitId: id, slotAt: $0) }.count
+        return (completed, slots.count)
     }
 
     func isHabitDone(habitId: String, daysAgo: Int = 0) -> Bool {
         if let habit = habitsById[habitId] {
             let kind = (habit["kind"]?.stringValue ?? "daily").lowercased()
-            if kind != "daily" {
-                let slots = habitSlotsOnDay(habit, daysAgo: daysAgo)
-                if !slots.isEmpty {
-                    return slots.contains { isHabitSlotDone(habitId: habitId, slotAt: $0) }
-                }
+            let slots = habitSlotsOnDay(habit, daysAgo: daysAgo)
+            if slots.isEmpty {
+                return false
             }
+            if !CommandCore.isSingleSlotHabitKind(kind) {
+                return slots.contains { isHabitSlotDone(habitId: habitId, slotAt: $0) }
+            }
+            return isHabitSlotDone(habitId: habitId, slotAt: slots[0], allowSameDayFallback: true)
         }
         let slot = daySlotMs(daysAgo: daysAgo)
         return isHabitSlotDone(habitId: habitId, slotAt: slot, allowSameDayFallback: true)
     }
 
     func toggleHabitToday(habitId: String) {
-        let slot: Int64
-        if let habit = habitsById[habitId] {
-            slot = openHabitSlot(habit)
-        } else {
-            slot = daySlotMs(daysAgo: 0)
-        }
+        guard let habit = habitsById[habitId], let slot = openHabitSlot(habit) else { return }
         mutateDoc { VaultMerge.toggleHabitCompletion($0, habitId: habitId, slotAt: slot) }
     }
 
@@ -1101,6 +1164,7 @@ final class AppStore: ObservableObject {
                 if !staleIds.isEmpty {
                     center.removePendingNotificationRequests(withIdentifiers: staleIds)
                 }
+                let anchor = self.habitAnchorParts(habit)
                 for minute in minutes {
                     let content = UNMutableNotificationContent()
                     content.title = "Builder Habit"
@@ -1109,6 +1173,15 @@ final class AppStore: ObservableObject {
                     var comps = DateComponents()
                     comps.hour = minute / 60
                     comps.minute = minute % 60
+                    if kind == "weekly" {
+                        let iso = CommandCore.isoWeekday(year: anchor.year, month: anchor.month, day: anchor.day)
+                        comps.weekday = iso == 7 ? 1 : iso + 1 // Foundation weekday: 1=Sun, 2=Mon..7=Sat
+                    } else if kind == "monthly" {
+                        comps.day = anchor.day
+                    } else if kind == "yearly" {
+                        comps.month = anchor.month
+                        comps.day = anchor.day
+                    }
                     let trigger = UNCalendarNotificationTrigger(dateMatching: comps, repeats: true)
                     let req = UNNotificationRequest(
                         identifier: "habit-\(id)-\(minute)",
@@ -1118,7 +1191,17 @@ final class AppStore: ObservableObject {
                     try? await center.add(req)
                 }
                 if minutes.count == 1 {
-                    self.showBanner("Daily reminder set for \(CommandCore.formatHabitMinute(minutes[0]))")
+                    let label = CommandCore.formatHabitMinute(minutes[0])
+                    if kind == "weekly" {
+                        let day = CommandCore.weekdayName(CommandCore.isoWeekday(year: anchor.year, month: anchor.month, day: anchor.day))
+                        self.showBanner("Weekly reminder set for \(day) at \(label)")
+                    } else if kind == "monthly" {
+                        self.showBanner("Monthly reminder set for the \(CommandCore.ordinalDay(anchor.day)) at \(label)")
+                    } else if kind == "yearly" {
+                        self.showBanner("Yearly reminder set for \(CommandCore.shortMonthName(anchor.month)) \(anchor.day) at \(label)")
+                    } else {
+                        self.showBanner("Daily reminder set for \(label)")
+                    }
                 } else {
                     self.showBanner("Scheduled \(minutes.count) daily reminders for \(name)")
                 }
