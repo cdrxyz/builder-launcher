@@ -149,6 +149,8 @@ void Backend::removeWatched(const QString &symbol) {
     next.insert(QStringLiteral("watchlist"), kept);
     next.insert(QStringLiteral("deletedWatchAt"), deletedWatchAt);
     cancelQuoteRefresh();
+    m_quotes.remove(id.toUpper());
+    m_quoteFetchedAt.remove(id.toUpper());
     mutate(touchExported(next, now));
 }
 
@@ -530,10 +532,12 @@ void Backend::flushQuoteRebuild() {
         rebuild();
 }
 
-void Backend::refreshQuotes() {
+void Backend::refreshQuotes(bool force) {
     cancelQuoteRefresh();
     if (m_token == QLatin1String("demo"))
         return;
+    constexpr qint64 kQuoteFreshMs = 60LL * 1000;
+    const qint64 now = QDateTime::currentMSecsSinceEpoch();
     QSet<QString> seen;
     const auto list = m_doc.value(QStringLiteral("watchlist")).toArray();
     for (const auto &value : list) {
@@ -541,6 +545,8 @@ void Backend::refreshQuotes() {
         if (symbol.isEmpty() || seen.contains(symbol))
             continue;
         seen.insert(symbol);
+        if (!force && m_quotes.value(symbol).ok && now - m_quoteFetchedAt.value(symbol, 0) < kQuoteFreshMs)
+            continue;
         m_quoteQueue.append(symbol);
     }
     pumpQuotes(m_quotesGen);
@@ -563,9 +569,12 @@ void Backend::pumpQuotes(int gen) {
                     const Quote quote = quoteFromChart(body);
                     if (quote.ok) {
                         m_quotes.insert(symbol, quote);
+                        m_quoteFetchedAt.insert(symbol, QDateTime::currentMSecsSinceEpoch());
                         scheduleBar();
                         updated = true;
                     }
+                } else if (error.contains(QLatin1String("Too many"), Qt::CaseInsensitive)) {
+                    m_quoteQueue.clear();
                 }
                 pumpQuotes(gen);
                 if (updated && (m_page == QLatin1String("stocks") || m_page == QLatin1String("home"))) {
@@ -697,6 +706,7 @@ void Backend::fetchStockChart() {
         if (quoteForShownRange(m_quotes.value(symbol), shownRange, m_stockChart.price, m_stockChart.percent,
                                m_stockChart.currency, &quote)) {
             m_quotes.insert(symbol, quote);
+            m_quoteFetchedAt.insert(symbol, QDateTime::currentMSecsSinceEpoch());
             scheduleBar();
         }
         refreshStockView();
