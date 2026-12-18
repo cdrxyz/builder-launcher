@@ -615,7 +615,7 @@ private:
     QString xaiFallbackBearer() const;
     void ask(const QString &question);
     void refreshWeather(bool quiet = false);
-    void refreshQuotes();
+    void refreshQuotes(bool force = false);
     void pumpQuotes(int gen);
     void cancelQuoteRefresh();
     void openStock(const QString &symbol);
@@ -811,6 +811,7 @@ private:
     QJsonObject m_forecast;
     QJsonObject m_airQuality;
     QHash<QString, Quote> m_quotes;
+    QHash<QString, qint64> m_quoteFetchedAt;
     QLocale m_locale;
     QLocalServer m_barServer;
     QTimer m_barTimer;

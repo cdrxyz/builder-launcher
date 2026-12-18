@@ -106,18 +106,34 @@ async function handleApi(request: Request, url: URL, env: Env, ctx: ExecutionCon
 			return url.pathname === '/api/s3/get' ? s3Get(request) : s3Put(request);
 		}
 		if (url.pathname === '/api/yahoo/search' && request.method === 'GET') {
-			const limited = await publicIpLimits(request, env, [
-				{ bucket: 'yahoo-m', max: 60, windowSec: 60 },
-				{ bucket: 'yahoo-h', max: 600, windowSec: 60 * 60 },
-			]);
+			const limited = await publicOrUserLimits(
+				request,
+				env,
+				[
+					{ bucket: 'yahoo-m', max: 60, windowSec: 60 },
+					{ bucket: 'yahoo-h', max: 600, windowSec: 60 * 60 },
+				],
+				[
+					{ bucket: 'yahoo-m', max: 600, windowSec: 60 },
+					{ bucket: 'yahoo-h', max: 10_000, windowSec: 60 * 60 },
+				],
+			);
 			if (limited) return limited;
 			return yahooSearch(url.searchParams.get('q') || '', ctx);
 		}
 		if (url.pathname === '/api/yahoo/chart' && request.method === 'GET') {
-			const limited = await publicIpLimits(request, env, [
-				{ bucket: 'yahoo-m', max: 60, windowSec: 60 },
-				{ bucket: 'yahoo-h', max: 600, windowSec: 60 * 60 },
-			]);
+			const limited = await publicOrUserLimits(
+				request,
+				env,
+				[
+					{ bucket: 'yahoo-m', max: 60, windowSec: 60 },
+					{ bucket: 'yahoo-h', max: 600, windowSec: 60 * 60 },
+				],
+				[
+					{ bucket: 'yahoo-m', max: 600, windowSec: 60 },
+					{ bucket: 'yahoo-h', max: 10_000, windowSec: 60 * 60 },
+				],
+			);
 			if (limited) return limited;
 			return yahooChart(
 				url.searchParams.get('symbol') || '',
@@ -127,18 +143,34 @@ async function handleApi(request: Request, url: URL, env: Env, ctx: ExecutionCon
 			);
 		}
 		if (url.pathname === '/api/yahoo/timeseries' && request.method === 'GET') {
-			const limited = await publicIpLimits(request, env, [
-				{ bucket: 'yahoo-m', max: 60, windowSec: 60 },
-				{ bucket: 'yahoo-h', max: 600, windowSec: 60 * 60 },
-			]);
+			const limited = await publicOrUserLimits(
+				request,
+				env,
+				[
+					{ bucket: 'yahoo-m', max: 60, windowSec: 60 },
+					{ bucket: 'yahoo-h', max: 600, windowSec: 60 * 60 },
+				],
+				[
+					{ bucket: 'yahoo-m', max: 600, windowSec: 60 },
+					{ bucket: 'yahoo-h', max: 10_000, windowSec: 60 * 60 },
+				],
+			);
 			if (limited) return limited;
 			return yahooTimeseries(url.searchParams.get('symbol') || '', ctx);
 		}
 		if (url.pathname === '/api/podcasts/search' && request.method === 'GET') {
-			const limited = await publicIpLimits(request, env, [
-				{ bucket: 'podcasts-m', max: 20, windowSec: 60 },
-				{ bucket: 'podcasts-h', max: 120, windowSec: 60 * 60 },
-			]);
+			const limited = await publicOrUserLimits(
+				request,
+				env,
+				[
+					{ bucket: 'podcasts-m', max: 20, windowSec: 60 },
+					{ bucket: 'podcasts-h', max: 120, windowSec: 60 * 60 },
+				],
+				[
+					{ bucket: 'podcasts-m', max: 120, windowSec: 60 },
+					{ bucket: 'podcasts-h', max: 1_200, windowSec: 60 * 60 },
+				],
+			);
 			if (limited) return limited;
 			return itunesSearch(url.searchParams.get('q') || '', ctx);
 		}
@@ -170,26 +202,50 @@ async function handleApi(request: Request, url: URL, env: Env, ctx: ExecutionCon
 			if (audio) return audio;
 		}
 		if (url.pathname === '/api/weather/search' && request.method === 'GET') {
-			const limited = await publicIpLimits(request, env, [
-				{ bucket: 'weather-m', max: 30, windowSec: 60 },
-				{ bucket: 'weather-h', max: 240, windowSec: 60 * 60 },
-			]);
+			const limited = await publicOrUserLimits(
+				request,
+				env,
+				[
+					{ bucket: 'weather-m', max: 30, windowSec: 60 },
+					{ bucket: 'weather-h', max: 240, windowSec: 60 * 60 },
+				],
+				[
+					{ bucket: 'weather-m', max: 180, windowSec: 60 },
+					{ bucket: 'weather-h', max: 2_400, windowSec: 60 * 60 },
+				],
+			);
 			if (limited) return limited;
 			return weatherSearch(url.searchParams.get('q') || '', ctx);
 		}
 		if (url.pathname === '/api/weather/forecast' && request.method === 'GET') {
-			const limited = await publicIpLimits(request, env, [
-				{ bucket: 'weather-m', max: 30, windowSec: 60 },
-				{ bucket: 'weather-h', max: 240, windowSec: 60 * 60 },
-			]);
+			const limited = await publicOrUserLimits(
+				request,
+				env,
+				[
+					{ bucket: 'weather-m', max: 30, windowSec: 60 },
+					{ bucket: 'weather-h', max: 240, windowSec: 60 * 60 },
+				],
+				[
+					{ bucket: 'weather-m', max: 180, windowSec: 60 },
+					{ bucket: 'weather-h', max: 2_400, windowSec: 60 * 60 },
+				],
+			);
 			if (limited) return limited;
 			return weatherForecast(url.searchParams.get('lat') || '', url.searchParams.get('lon') || '', ctx);
 		}
 		if (url.pathname === '/api/weather/air' && request.method === 'GET') {
-			const limited = await publicIpLimits(request, env, [
-				{ bucket: 'weather-m', max: 30, windowSec: 60 },
-				{ bucket: 'weather-h', max: 240, windowSec: 60 * 60 },
-			]);
+			const limited = await publicOrUserLimits(
+				request,
+				env,
+				[
+					{ bucket: 'weather-m', max: 30, windowSec: 60 },
+					{ bucket: 'weather-h', max: 240, windowSec: 60 * 60 },
+				],
+				[
+					{ bucket: 'weather-m', max: 180, windowSec: 60 },
+					{ bucket: 'weather-h', max: 2_400, windowSec: 60 * 60 },
+				],
+			);
 			if (limited) return limited;
 			return weatherAir(url.searchParams.get('lat') || '', url.searchParams.get('lon') || '', ctx);
 		}
@@ -249,6 +305,25 @@ async function publicIpLimits(
 		env.DB,
 		windows.map((w) => ({ key: `pub:${w.bucket}:${ip}`, max: w.max, windowSec: w.windowSec })),
 	);
+}
+
+async function publicOrUserLimits(
+	request: Request,
+	env: Env,
+	anonWindows: LimitWindow[],
+	authedWindows: LimitWindow[],
+): Promise<Response | null> {
+	if (!env.DB) return null;
+	if (request.headers.has('authorization')) {
+		const user = await currentUser(request, { DB: env.DB });
+		if (user) {
+			return rateLimits(
+				env.DB,
+				authedWindows.map((w) => ({ key: `user:${w.bucket}:${user.id}`, max: w.max, windowSec: w.windowSec })),
+			);
+		}
+	}
+	return publicIpLimits(request, env, anonWindows);
 }
 
 type Creds = { endpoint: string; bucket: string; accessKey: string; secretKey: string };

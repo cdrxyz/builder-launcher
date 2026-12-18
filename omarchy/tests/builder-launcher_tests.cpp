@@ -247,6 +247,7 @@ private slots:
     void slashUpdateForceUpdatesAndHandlesErrors();
     void articleLinksHtmlAndPreview();
     void listViewMouseScrollDragReorderAndTaskEdit();
+    void quoteRefreshSkipsFreshSymbols();
 
 private:
     static void finishRemovals(Backend &backend) {
@@ -5053,6 +5054,41 @@ void BuilderLauncherTests::listViewMouseScrollDragReorderAndTaskEdit() {
     QVERIFY(backend.rows().at(1).toMap().value(QStringLiteral("title")).toString() == before0 ||
             backend.rows().at(2).toMap().value(QStringLiteral("title")).toString() == before0);
     QCOMPARE(list->property("editingId").toString(), QString());
+}
+
+void BuilderLauncherTests::quoteRefreshSkipsFreshSymbols() {
+    QStandardPaths::setTestModeEnabled(true);
+    MockHttpServer server;
+    QVERIFY(server.listen());
+    server.handler = [](const MockHttpRequest &) {
+        MockHttpResponse res;
+        res.body = QByteArrayLiteral(
+            "{\"chart\":{\"result\":[{\"meta\":{\"regularMarketPrice\":123.45,\"chartPreviousClose\":120.0,\"currency\":\"USD\"}}]}}");
+        return res;
+    };
+
+    Backend backend;
+    backend.m_api = server.url();
+    backend.m_token = QStringLiteral("tok");
+    backend.m_doc = emptyDoc(1000);
+    backend.m_doc = addTicker(backend.m_doc, QStringLiteral("AAPL"), QStringLiteral("Apple"), QStringLiteral("NMS"), 1001);
+    backend.m_doc = addTicker(backend.m_doc, QStringLiteral("MSFT"), QStringLiteral("Microsoft"), QStringLiteral("NMS"), 1002);
+
+    // Initial refresh fetches both symbols.
+    backend.refreshQuotes();
+    QTRY_COMPARE_WITH_TIMEOUT(server.requests.size(), 2, 3000);
+    QTRY_COMPARE_WITH_TIMEOUT(backend.m_quotesInFlight, 0, 3000);
+
+    // Immediate revisit / refresh skips already-fresh quotes (0 new requests).
+    backend.refreshQuotes();
+    QTest::qWait(80);
+    QCOMPARE(server.requests.size(), 2);
+
+    // Adding a new ticker only fetches the newly added symbol (1 request, not all 3).
+    QVERIFY(backend.addWatched(QStringLiteral("NVDA"), QStringLiteral("NVIDIA"), QStringLiteral("NMS")));
+    QTRY_COMPARE_WITH_TIMEOUT(server.requests.size(), 3, 3000);
+    QTRY_COMPARE_WITH_TIMEOUT(backend.m_quotesInFlight, 0, 3000);
+    QVERIFY(server.requests.last().path.contains(QStringLiteral("symbol=NVDA")));
 }
 
 QTEST_MAIN(BuilderLauncherTests)

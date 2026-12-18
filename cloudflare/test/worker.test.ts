@@ -184,6 +184,36 @@ test('cost and arbitrary-proxy endpoints require authentication while weather/st
 		);
 		assert.equal(limited.status, 429);
 		assert.ok(Number(limited.headers.get('retry-after')) >= 1);
+
+		// Signed-in users get higher per-user limits on Yahoo & weather endpoints even from the same IP.
+		const token = 'signed-in-token-123';
+		const tokenHash = await sha256Hex(token);
+		db.prepare("INSERT INTO users (id, email, password_hash) VALUES ('u-rate', 'u@b.co', 'h')").run();
+		db.prepare("INSERT INTO sessions (token_hash, user_id, expires_at) VALUES (?, 'u-rate', datetime('now', '+1 day'))").run(tokenHash);
+		for (let i = 0; i < 75; i++) {
+			const res = await worker.fetch(
+				new Request('https://builder.cdr.xyz/api/yahoo/chart?symbol=AAPL&range=1d&interval=1d', {
+					headers: {
+						'cf-connecting-ip': '198.51.100.42',
+						authorization: `Bearer ${token}`,
+					},
+				}),
+				env,
+				ctx,
+			);
+			assert.equal(res.status, 200, `signed-in yahoo call #${i + 1} should not hit anonymous 60/min cap`);
+		}
+		const weatherAuthed = await worker.fetch(
+			new Request('https://builder.cdr.xyz/api/weather/search?q=waterloo', {
+				headers: {
+					'cf-connecting-ip': '198.51.100.42',
+					authorization: `Bearer ${token}`,
+				},
+			}),
+			env,
+			ctx,
+		);
+		assert.equal(weatherAuthed.status, 200);
 	} finally {
 		globalThis.fetch = origFetch;
 	}
