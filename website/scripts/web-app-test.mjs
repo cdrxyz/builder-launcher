@@ -1039,7 +1039,7 @@ test('command dock keeps extra bottom space on iPhone standalone PWA', async () 
 		css,
 		/@media \(display-mode: standalone\) \{\s*\.command-dock \{\s*padding-bottom:\s*max\(3\.5rem, calc\(2\.25rem \+ env\(safe-area-inset-bottom, 0px\)\)\)/s,
 	);
-	assert.match(sw, /builder-launcher-web-v90/);
+	assert.match(sw, /builder-launcher-web-v91/);
 	assert.doesNotMatch(sw, /\/api\/articles\/live/);
 	assert.doesNotMatch(sw, /liveStreams/);
 });
@@ -2601,8 +2601,9 @@ test('podcasts-ui has no nested buttons, Minimal OS renders Peek widget, and a11
 		assert.deepEqual(skipped, [10_000, -10_000]);
 
 		const artSkipped = [];
+		const openedLinks = [];
 		const artScreen = buildArticleScreen({
-			doc: { reads: { articles: [{ id: 'r1', title: 'Read', text: 'Hello world. Second sentence.' }], progress: [] } },
+			doc: { reads: { articles: [{ id: 'r1', title: 'Read', text: 'Hello [world](https://example.com/world). Second sentence.' }], progress: [] } },
 			articleId: 'r1',
 			readSpeak: { id: null, playing: false, positionMs: 0 },
 			voice: 'ara',
@@ -2610,7 +2611,46 @@ test('podcasts-ui has no nested buttons, Minimal OS renders Peek widget, and a11
 			renderAudioState: () => miniDoc.createElement('span'),
 			renderDownloadControl: () => miniDoc.createElement('span'),
 			onSkip: (_a, delta) => artSkipped.push(delta),
+			onOpenLink: (url) => openedLinks.push(url),
 		});
+		const artLinks = artScreen.findAll((el) => el.classList.contains('read-link'));
+		assert.equal(artLinks.length, 1);
+		assert.equal(artLinks[0].textContent, 'world');
+		assert.equal(artLinks[0].href, 'https://example.com/world');
+		artLinks[0].dispatch('click', { preventDefault() {}, stopPropagation() {} });
+		assert.deepEqual(openedLinks, ['https://example.com/world']);
+
+		const { buildLinkPreviewModal } = await import('../public/web/reads-ui.js');
+		let previewSaved = 0;
+		let previewCopied = 0;
+		let previewExternal = 0;
+		let previewClosed = 0;
+		const previewModal = buildLinkPreviewModal({
+			url: 'https://example.com/world',
+			saved: false,
+			saving: false,
+			copied: false,
+			error: '',
+			onSave: () => { previewSaved += 1; },
+			onCopyUrl: () => { previewCopied += 1; },
+			onOpenExternal: () => { previewExternal += 1; },
+			onClose: () => { previewClosed += 1; },
+		});
+		const iframe = previewModal.findAll((el) => el.tagName === 'IFRAME')[0];
+		assert.ok(iframe);
+		assert.equal(iframe.src, 'https://example.com/world');
+		const modalButtons = previewModal.findAll((el) => el.tagName === 'BUTTON');
+		const saveBtn = modalButtons.find((b) => b.textContent.includes('save article'));
+		const copyBtnPreview = modalButtons.find((b) => b.textContent.includes('copy url'));
+		const openBtn = modalButtons.find((b) => b.textContent.includes('open'));
+		const closeBtn = modalButtons.find((b) => b.textContent === '×');
+		assert.ok(saveBtn && copyBtnPreview && openBtn && closeBtn);
+		saveBtn.dispatch('click');
+		copyBtnPreview.dispatch('click');
+		openBtn.dispatch('click');
+		closeBtn.dispatch('click');
+		assert.deepEqual([previewSaved, previewCopied, previewExternal, previewClosed], [1, 1, 1, 1]);
+
 		const artScrub = artScreen.findAll((el) => el.classList.contains('scrub'))[0];
 		assert.equal(artScrub.getAttribute('role'), 'slider');
 		assert.equal(artScrub.tabIndex, 0);

@@ -110,6 +110,9 @@ bool looksLikeMath(const QString &text);
 QString weatherCode(int code);
 
 QString articleIdForUrl(const QString &raw);
+bool isPublicArticleUrl(const QString &raw);
+QString plainArticleText(const QString &raw);
+QString articleTextToHtml(const QString &raw, const QString &accentColor);
 
 // BPC-style article fetch strategies, mirroring website/public/web/reads.js
 // (SITE_STRATEGIES) and the phone's Reads.kt. The desk fetches article HTML from

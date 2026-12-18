@@ -6,6 +6,7 @@
 #include <QDir>
 #include <QFileInfo>
 #include <QJsonArray>
+#include <QRegularExpression>
 #include <QSaveFile>
 #include <QUrl>
 
@@ -114,7 +115,7 @@ void Backend::tryArticleAttempt(const QString &url, const QList<ArticleFetchAtte
                    attempt.userAgent, headers);
 }
 
-void Backend::commitFetchedArticle(const QJsonObject &body, const QString &url) {
+void Backend::commitFetchedArticle(const QJsonObject &body, const QString &url, bool openAfter) {
     const QString id = articleIdForUrl(body.value(QStringLiteral("url")).toString(url));
     if (id.isEmpty()) {
         setStatus(tr("That link is not a public article."));
@@ -146,10 +147,186 @@ void Backend::commitFetchedArticle(const QJsonObject &body, const QString &url) 
     auto next = m_doc;
     next.insert(QStringLiteral("reads"), reads);
     mutate(touchExported(next, QDateTime::currentMSecsSinceEpoch()));
-    m_detailId = id;
-    m_page = QStringLiteral("article");
-    rebuild();
+    if (openAfter) {
+        m_detailId = id;
+        m_page = QStringLiteral("article");
+        rebuild();
+    } else {
+        setStatus(tr("Saved to articles."));
+        emit changed();
+    }
     probeArticleAudio(id, true);
+}
+
+bool Backend::linkPreviewSaved() const {
+    const QString id = articleIdForUrl(m_linkPreviewUrl);
+    if (id.isEmpty())
+        return false;
+    const auto articles = m_doc.value(QStringLiteral("reads")).toObject().value(QStringLiteral("articles")).toArray();
+    for (const auto &value : articles) {
+        if (value.toObject().value(QStringLiteral("id")).toString() == id)
+            return true;
+    }
+    return false;
+}
+
+QString Backend::articleHtml(const QString &accentColor) const {
+    return articleTextToHtml(m_detail, accentColor);
+}
+
+QString Backend::linkPreviewHtml(const QString &accentColor) const {
+    return articleTextToHtml(m_linkPreviewText, accentColor);
+}
+
+void Backend::openArticleLinkPreview(const QString &url) {
+    const QString trimmed = url.trimmed();
+    if (!isPublicArticleUrl(trimmed) || articleIdForUrl(trimmed).isEmpty()) {
+        setStatus(tr("That link is not a public article."));
+        return;
+    }
+    ++m_linkPreviewGen;
+    m_linkPreviewOpen = true;
+    m_linkPreviewLoading = true;
+    m_linkPreviewUrl = trimmed;
+    m_linkPreviewTitle.clear();
+    m_linkPreviewPublication = QUrl(trimmed).host().toLower().remove(QRegularExpression(QStringLiteral("^www\\.")));
+    m_linkPreviewText.clear();
+    m_linkPreviewError.clear();
+    m_linkPreviewArticle = QJsonObject();
+    emit changed();
+    tryPreviewAttempt(m_linkPreviewGen, trimmed, articleFetchAttemptQueue(trimmed), 0, QJsonObject());
+}
+
+void Backend::closeArticleLinkPreview() {
+    if (!m_linkPreviewOpen)
+        return;
+    ++m_linkPreviewGen;
+    m_linkPreviewOpen = false;
+    m_linkPreviewLoading = false;
+    emit changed();
+}
+
+void Backend::savePreviewedArticle() {
+    if (m_linkPreviewUrl.isEmpty())
+        return;
+    if (!m_linkPreviewArticle.isEmpty() && !m_linkPreviewArticle.value(QStringLiteral("text")).toString().trimmed().isEmpty()) {
+        commitFetchedArticle(m_linkPreviewArticle, m_linkPreviewUrl, false);
+        return;
+    }
+    const QString target = m_linkPreviewUrl;
+    setStatus(tr("Reading the article…"));
+    api(QStringLiteral("GET"), QStringLiteral("/api/articles?url=") + QString::fromUtf8(QUrl::toPercentEncoding(target)), {},
+        true, [this, target](QJsonObject body, QString error) {
+            if (!error.isEmpty()) {
+                setStatus(error.compare(QLatin1String("Not signed in"), Qt::CaseInsensitive) == 0
+                              ? tr("Sign in to a Builder account in Settings to save articles.")
+                              : error);
+                return;
+            }
+            commitFetchedArticle(body, target, false);
+        });
+}
+
+void Backend::copyPreviewUrl() {
+    if (m_linkPreviewUrl.isEmpty())
+        return;
+    copyText(m_linkPreviewUrl);
+    setStatus(tr("Copied URL."));
+}
+
+void Backend::tryPreviewAttempt(int gen, const QString &url, const QList<ArticleFetchAttempt> &queue, int index,
+                                const QJsonObject &teaser) {
+    if (gen != m_linkPreviewGen || !m_linkPreviewOpen)
+        return;
+    const auto finishPreview = [this, gen](const QJsonObject &article, const QString &error) {
+        if (gen != m_linkPreviewGen || !m_linkPreviewOpen)
+            return;
+        m_linkPreviewLoading = false;
+        if (!error.isEmpty()) {
+            m_linkPreviewError = error;
+            emit changed();
+            return;
+        }
+        m_linkPreviewArticle = article;
+        m_linkPreviewTitle = article.value(QStringLiteral("title")).toString();
+        const QString pub = article.value(QStringLiteral("publication")).toString();
+        if (!pub.isEmpty())
+            m_linkPreviewPublication = pub;
+        m_linkPreviewText = article.value(QStringLiteral("text")).toString();
+        m_linkPreviewError.clear();
+        emit changed();
+    };
+    if (index >= queue.size() || index >= 6) {
+        if (!teaser.isEmpty()) {
+            finishPreview(teaser, {});
+            return;
+        }
+        api(QStringLiteral("GET"), QStringLiteral("/api/articles?url=") + QString::fromUtf8(QUrl::toPercentEncoding(url)), {},
+            true, [finishPreview](QJsonObject body, QString error) {
+                if (!error.isEmpty()) {
+                    finishPreview(QJsonObject(),
+                                  error.compare(QLatin1String("Not signed in"), Qt::CaseInsensitive) == 0
+                                      ? tr("Sign in to a Builder account in Settings to preview articles.")
+                                      : error);
+                    return;
+                }
+                finishPreview(body, {});
+            });
+        return;
+    }
+    const ArticleFetchAttempt attempt = queue.at(index);
+    Http::HeaderList headers;
+    if (!attempt.referer.isEmpty())
+        headers.append({QByteArrayLiteral("Referer"), attempt.referer.toUtf8()});
+    m_http.request(QStringLiteral("GET"), QUrl(attempt.url), {}, {}, QByteArrayLiteral("text/html,application/xhtml+xml"),
+                   15000, nullptr,
+                   [this, gen, url, queue, index, attempt, teaser, finishPreview](int status, const QString &,
+                                                                                  const QByteArray &body,
+                                                                                  const QString &error) {
+                       if (gen != m_linkPreviewGen || !m_linkPreviewOpen)
+                           return;
+                       if (!error.isEmpty() || status < 200 || status >= 300 || body.isEmpty()) {
+                           tryPreviewAttempt(gen, url, queue, index + 1, teaser);
+                           return;
+                       }
+                       QJsonObject req;
+                       req.insert(QStringLiteral("url"), attempt.url);
+                       req.insert(QStringLiteral("html"), QString::fromUtf8(body));
+                       api(QStringLiteral("POST"), QStringLiteral("/api/articles/extract"), req, true,
+                           [this, gen, url, queue, index, attempt, teaser, finishPreview](QJsonObject ex, QString exError) {
+                               if (gen != m_linkPreviewGen || !m_linkPreviewOpen)
+                                   return;
+                               if (!exError.isEmpty()) {
+                                   if (exError.compare(QLatin1String("Not signed in"), Qt::CaseInsensitive) == 0) {
+                                       finishPreview(QJsonObject(),
+                                                     tr("Sign in to a Builder account in Settings to preview articles."));
+                                       return;
+                                   }
+                                   tryPreviewAttempt(gen, url, queue, index + 1, teaser);
+                                   return;
+                               }
+                               if (ex.value(QStringLiteral("blocked")).toBool()) {
+                                   tryPreviewAttempt(gen, url, queue, index + 1, teaser);
+                                   return;
+                               }
+                               const QString text = ex.value(QStringLiteral("text")).toString();
+                               if (text.trimmed().isEmpty()) {
+                                   tryPreviewAttempt(gen, url, queue, index + 1, teaser);
+                                   return;
+                               }
+                               QJsonObject article;
+                               article.insert(QStringLiteral("url"), ex.value(QStringLiteral("url")).toString(attempt.url));
+                               article.insert(QStringLiteral("title"), ex.value(QStringLiteral("title")).toString());
+                               article.insert(QStringLiteral("publication"), ex.value(QStringLiteral("publication")).toString());
+                               article.insert(QStringLiteral("text"), text);
+                               if (!ex.value(QStringLiteral("paywalled")).toBool()) {
+                                   finishPreview(article, {});
+                                   return;
+                               }
+                               tryPreviewAttempt(gen, url, queue, index + 1, teaser.isEmpty() ? article : teaser);
+                           });
+                   },
+                   attempt.userAgent, headers);
 }
 
 QString Backend::xaiFallbackBearer() const {

@@ -118,8 +118,9 @@ public enum ArticleAudioCore {
     }
 
     public static func speechDurationMs(_ text: String) -> Int64 {
+        let visible = ArticleLinksCore.plainText(text)
         var words: Int64 = 0
-        for token in text.split(whereSeparator: { $0.isWhitespace }) {
+        for token in visible.split(whereSeparator: { $0.isWhitespace }) {
             if token.unicodeScalars.contains(where: { isAsciiAlnum($0) }) {
                 words += 1
             }

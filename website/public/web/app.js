@@ -192,7 +192,7 @@ import {
 } from './home-ui.js';
 import { createVideoController } from './video-controller.js';
 import { buildNoteScreen, buildNotesScreen } from './notes-ui.js';
-import { buildArticleScreen, buildReadScreen } from './reads-ui.js';
+import { buildArticleScreen, buildLinkPreviewModal, buildReadScreen } from './reads-ui.js';
 import { buildChatHistoryScreen, buildChatScreen, consumeSseChunk, hermesHandoffHref } from './ai-ui.js';
 import {
 	buildEpisodeScreen,
@@ -5335,6 +5335,132 @@ function readSeek(article, ms) {
 	paintReadPos();
 }
 
+async function saveArticleByUrl(rawUrl, { openAfter = false } = {}) {
+	const url = fetchUrl(rawUrl);
+	if (!url) throw new Error('Paste a URL.');
+	const res = await apiFetch(`/api/articles?url=${encodeURIComponent(url)}`, {
+		token: state.account?.token || '',
+		timeout: FETCH_TIMEOUT_MS,
+	});
+	const body = await res.json().catch(() => ({}));
+	if (!res.ok) {
+		if (res.status === 401) throw new Error('Sign in to a Builder account in Settings to save articles.');
+		throw new Error(body.error || 'Could not read that page.');
+	}
+	const id = articleId(body.url || url);
+	if (!id || !body.text) throw new Error('Could not read that page.');
+	const bag = readsOf(state.doc);
+	const now = Date.now();
+	const added = addArticle(bag.articles, {
+		id,
+		url: body.url || url,
+		title: body.title || url,
+		publication: body.publication || '',
+		text: body.text,
+	}, now);
+	const deletedIds = deletedIdsAfterAdd(bag.deletedIds, id, added.droppedIds);
+	const deletedAt = deletedAtAfterAdd(bag.deletedAt, id, added.droppedIds, now);
+	mutate({
+		exportedAt: now,
+		reads: {
+			...bag,
+			articles: added.articles,
+			deletedIds,
+			deletedAt,
+			progress: (bag.progress || []).filter((row) => !added.droppedIds.includes(row.articleId)),
+		},
+	});
+	if (openAfter && state.tab === 'article') openArticle(id);
+	const saved = added.articles.find((item) => item.id === id);
+	if (saved) void prepareArticleAudio(saved);
+	return saved || null;
+}
+
+let linkPreviewEl = null;
+let linkPreviewState = null;
+
+function closeLinkPreview() {
+	linkPreviewState = null;
+	if (linkPreviewEl) {
+		linkPreviewEl.remove();
+		linkPreviewEl = null;
+	}
+	document.removeEventListener('keydown', onLinkPreviewKeydown);
+}
+
+function onLinkPreviewKeydown(event) {
+	if (event.key === 'Escape' && linkPreviewState) {
+		event.preventDefault();
+		closeLinkPreview();
+	}
+}
+
+function paintLinkPreview() {
+	if (!linkPreviewState) {
+		closeLinkPreview();
+		return;
+	}
+	const current = linkPreviewState;
+	const targetId = articleId(current.url);
+	const alreadySaved = Boolean(targetId && readsOf(state.doc).articles.some((item) => item.id === targetId));
+	const modal = buildLinkPreviewModal({
+		url: current.url,
+		saved: alreadySaved || current.saved,
+		saving: current.saving,
+		copied: current.copied,
+		error: current.error,
+		onSave: async (url) => {
+			if (!linkPreviewState || linkPreviewState.saving) return;
+			linkPreviewState = { ...linkPreviewState, saving: true, error: '' };
+			paintLinkPreview();
+			try {
+				await saveArticleByUrl(url, { openAfter: false });
+				if (linkPreviewState && linkPreviewState.url === url) {
+					linkPreviewState = { ...linkPreviewState, saving: false, saved: true, error: '' };
+					paintLinkPreview();
+				}
+				setStatus('Saved to articles.');
+			} catch (err) {
+				if (linkPreviewState && linkPreviewState.url === url) {
+					linkPreviewState = {
+						...linkPreviewState,
+						saving: false,
+						error: err?.message || 'Could not read that page.',
+					};
+					paintLinkPreview();
+				}
+			}
+		},
+		onCopyUrl: async (url) => {
+			try {
+				await navigator.clipboard.writeText(url);
+				if (linkPreviewState && linkPreviewState.url === url) {
+					linkPreviewState = { ...linkPreviewState, copied: true };
+					paintLinkPreview();
+				}
+				setStatus('Copied URL.');
+			} catch {
+				setStatus('Could not copy URL.');
+			}
+		},
+		onOpenExternal: (url) => {
+			if (isHttpUrl(url)) window.open(url, '_blank', 'noopener,noreferrer');
+		},
+		onClose: closeLinkPreview,
+	});
+	if (linkPreviewEl) linkPreviewEl.replaceWith(modal);
+	else document.body.append(modal);
+	linkPreviewEl = modal;
+}
+
+function openLinkPreview(rawUrl) {
+	const safe = fetchUrl(rawUrl);
+	if (!safe) return;
+	linkPreviewState = { url: safe, saving: false, saved: false, copied: false, error: '' };
+	document.addEventListener('keydown', onLinkPreviewKeydown);
+	paintLinkPreview();
+}
+
 async function submitRead(text) {
 	const articles = readsOf(state.doc).articles;
 	const index = indexFromInput(text, articles.length);
@@ -5352,42 +5478,8 @@ async function submitRead(text) {
 	state.busy = true;
 	setStatus('Reading…');
 	try {
-		const res = await apiFetch(`/api/articles?url=${encodeURIComponent(url)}`, {
-			token: state.account?.token || '',
-			timeout: FETCH_TIMEOUT_MS,
-		});
-		const body = await res.json().catch(() => ({}));
-		if (!res.ok) {
-			if (res.status === 401) throw new Error('Sign in to a Builder account in Settings to save articles.');
-			throw new Error(body.error || 'Could not read that page.');
-		}
-		const id = articleId(body.url || url);
-		if (!id || !body.text) throw new Error('Could not read that page.');
-		const bag = readsOf(state.doc);
-		const now = Date.now();
-		const added = addArticle(bag.articles, {
-			id,
-			url: body.url || url,
-			title: body.title || url,
-			publication: body.publication || '',
-			text: body.text,
-		}, now);
-		const deletedIds = deletedIdsAfterAdd(bag.deletedIds, id, added.droppedIds);
-		const deletedAt = deletedAtAfterAdd(bag.deletedAt, id, added.droppedIds, now);
-		mutate({
-			exportedAt: now,
-			reads: {
-				...bag,
-				articles: added.articles,
-				deletedIds,
-				deletedAt,
-				progress: (bag.progress || []).filter((row) => !added.droppedIds.includes(row.articleId)),
-			},
-		});
-		if (state.tab === 'article') openArticle(id);
-		else setStatus('');
-		const saved = added.articles.find((item) => item.id === id);
-		if (saved) void prepareArticleAudio(saved);
+		await saveArticleByUrl(url, { openAfter: true });
+		if (state.tab !== 'article') setStatus('');
 	} catch (err) {
 		setStatus(err.message || 'Could not read that page.');
 	} finally {
@@ -5480,6 +5572,7 @@ function articleScreen() {
 		onOpenInBrowser: (article) => {
 			if (isHttpUrl(article?.url)) window.open(article.url, '_blank', 'noopener');
 		},
+		onOpenLink: (url) => openLinkPreview(url),
 		onReprocess: (article) => {
 			void reprocessArticle(article);
 		},

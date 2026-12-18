@@ -1405,15 +1405,16 @@ final class AppStore: ObservableObject {
         articleProgressById[articleId] ?? 0
     }
 
-    func saveArticle(fromUrl rawUrl: String) async {
+    @discardableResult
+    func saveArticle(fromUrl rawUrl: String, openAfter: Bool = true) async -> Bool {
         let trimmed = rawUrl.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return }
+        guard !trimmed.isEmpty else { return false }
         do {
             let fetched = try await api.fetchArticle(url: trimmed)
             let id = ArticleAudioCore.articleIdForUrl(fetched.url)
             guard !id.isEmpty else {
                 showBanner("Invalid article URL.")
-                return
+                return false
             }
             let nowMs = VaultMerge.currentEpochMs()
             let row: JsonValue = .object([
@@ -1439,9 +1440,13 @@ final class AppStore: ObservableObject {
                 return VaultMerge.touchExported(.object(root), nowMs: nowMs)
             }
             showBanner("Saved article")
-            navigate(to: .articleDetail(id))
+            if openAfter {
+                navigate(to: .articleDetail(id))
+            }
+            return true
         } catch {
             showBanner(error.localizedDescription)
+            return false
         }
     }
 

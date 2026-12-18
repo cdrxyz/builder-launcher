@@ -1,4 +1,4 @@
-import { durationMs, fnv1a64 } from './reads.js';
+import { durationMs, fnv1a64, plainArticleText } from './reads.js';
 import { SPEAK_STORE, speakPieces, voiceId } from './ai.js';
 
 const ARTICLE_ID = /^r[0-9a-f]{16}$/;
@@ -30,7 +30,7 @@ export function speechHash(text) {
 }
 
 export function stripSpeechNoise(text) {
-	return String(text || '')
+	return plainArticleText(text)
 		.replace(/https?:\/\/\S+/gi, '')
 		.replace(/\bwww\.\S+/gi, '')
 		.replace(/[ 	]{2,}/g, ' ')

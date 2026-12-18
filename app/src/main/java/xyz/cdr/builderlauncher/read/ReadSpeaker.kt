@@ -117,8 +117,8 @@ class ReadSpeaker(context: Context) : ArticleControls {
     fun play(article: ReadArticle, startMs: Long, speed: Float) {
         runWhenReady {
             val rate = Podcasts.snapSpeed(speed)
-            val chunks = Reads.chunks(article.text)
-            val body = article.text
+            val body = Reads.plainText(article.text)
+            val chunks = Reads.chunks(body)
             val nextSession = UtteranceSession(
                 token = tokenGen.incrementAndGet(),
                 articleId = article.id,

@@ -11,12 +11,13 @@ Item {
     clip: true
 
     readonly property bool showingPreview: backend.page === "note" && backend.notePreview
+    readonly property bool showingArticle: backend.page === "article"
     property alias cursorPosition: editor.cursorPosition
     property alias length: editor.length
     readonly property bool editorFocused: editor.activeFocus
 
     function focusEditor() {
-        if (!showingPreview)
+        if (!showingPreview && !showingArticle)
             editor.forceActiveFocus()
     }
 
@@ -32,7 +33,7 @@ Item {
     Flickable {
         id: scroller
         anchors.fill: parent
-        visible: !pane.showingPreview
+        visible: !pane.showingPreview && !pane.showingArticle
         clip: true
         boundsBehavior: Flickable.StopAtBounds
         flickableDirection: Flickable.VerticalFlick
@@ -210,6 +211,116 @@ Item {
             Material.accent: win.skin.accent
             background: Item {}
             onLinkActivated: link => backend.openExternalUrl(link)
+        }
+    }
+
+    Flickable {
+        id: articleScroller
+        anchors.fill: parent
+        visible: pane.showingArticle
+        clip: true
+        contentWidth: width
+        contentHeight: articleText.implicitHeight + 24
+        boundsBehavior: Flickable.StopAtBounds
+        flickableDirection: Flickable.VerticalFlick
+
+        property string placedKey: ""
+        property string scrolledKey: ""
+        property bool placing: false
+
+        function clampedContentY(y) {
+            const top = originY
+            const bottom = originY + Math.max(0, contentHeight - height)
+            return Math.max(top, Math.min(bottom, y))
+        }
+
+        function reportProgress() {
+            if (!pane.showingArticle || placing || scrolledKey !== backend.detailKey)
+                return
+            const span = Math.max(0, articleText.implicitHeight - articleScroller.height)
+            if (span <= 0)
+                return
+            const fraction = Math.max(0, Math.min(1, (articleScroller.contentY - articleScroller.originY) / span))
+            backend.saveReadingProgress(fraction)
+        }
+
+        function placeReading() {
+            if (placing || !pane.showingArticle || scrolledKey === backend.detailKey || articleScroller.height <= 0)
+                return
+            const span = Math.max(0, articleText.implicitHeight - articleScroller.height)
+            if (span <= 0)
+                return
+            placing = true
+            articleScroller.contentY = articleScroller.clampedContentY(span * backend.readingFraction)
+            scrolledKey = backend.detailKey
+            placing = false
+        }
+
+        function syncArticle() {
+            if (!pane.showingArticle) {
+                articleProgressTimer.stop()
+                placedKey = ""
+                scrolledKey = ""
+                return
+            }
+            const key = backend.detailKey
+            if (key !== placedKey) {
+                articleProgressTimer.stop()
+                scrolledKey = ""
+                articleScroller.contentY = 0
+                placedKey = key
+            }
+            articleText.text = backend.articleHtml(String(win.skin.accent))
+            if (scrolledKey !== key)
+                placeReading()
+        }
+
+        onHeightChanged: placeReading()
+        onContentYChanged: {
+            if (pane.showingArticle && !placing && scrolledKey === backend.detailKey)
+                articleProgressTimer.restart()
+        }
+
+        Timer {
+            id: articleProgressTimer
+            interval: 600
+            repeat: false
+            onTriggered: articleScroller.reportProgress()
+        }
+
+        WheelHandler {
+            blocking: true
+            onWheel: wheel => {
+                const dy = scroller.wheelDistance(wheel)
+                if (dy !== 0) {
+                    articleScroller.cancelFlick()
+                    articleScroller.contentY = articleScroller.clampedContentY(articleScroller.contentY - dy)
+                }
+                wheel.accepted = true
+            }
+        }
+
+        ScrollBar.vertical: ScrollBar {
+            policy: ScrollBar.AsNeeded
+        }
+
+        TextArea {
+            id: articleText
+            width: articleScroller.width - 12
+            readOnly: true
+            selectByMouse: true
+            wrapMode: TextArea.Wrap
+            textFormat: TextEdit.RichText
+            color: win.skin.fg
+            Material.accent: win.skin.accent
+            background: Item {}
+            onImplicitHeightChanged: articleScroller.placeReading()
+            onLinkActivated: link => backend.openArticleLinkPreview(link)
+            Connections {
+                target: backend
+                function onChanged() { articleScroller.syncArticle() }
+            }
+            Component.onCompleted: articleScroller.syncArticle()
         }
     }
 }

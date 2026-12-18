@@ -4,10 +4,111 @@ import { formatSpeed } from './media.js';
 import {
 	chunks as readChunks,
 	durationMs as readDurationMs,
+	parseArticleLinks,
 	positionLabel,
 	progressFor,
+	publicationFromUrl,
 	readsOf,
 } from './reads.js';
+
+export function appendLinkedSlice(container, plain, start, end, links, onOpenLink) {
+	if (!links || !links.length) {
+		container.textContent = plain.slice(start, end);
+		return;
+	}
+	let cursor = start;
+	for (const link of links) {
+		if (link.end <= start) continue;
+		if (link.start >= end) break;
+		const segStart = Math.max(start, link.start);
+		const segEnd = Math.min(end, link.end);
+		if (segStart > cursor) {
+			container.append(document.createTextNode(plain.slice(cursor, segStart)));
+		}
+		if (segEnd > segStart) {
+			const a = document.createElement('a');
+			a.className = 'read-link';
+			a.href = link.url;
+			a.rel = 'noopener noreferrer';
+			a.textContent = plain.slice(segStart, segEnd);
+			a.addEventListener('click', (event) => {
+				if (onOpenLink) {
+					event.preventDefault();
+					onOpenLink(link.url);
+				}
+			});
+			container.append(a);
+		}
+		cursor = segEnd;
+	}
+	if (cursor < end) {
+		container.append(document.createTextNode(plain.slice(cursor, end)));
+	}
+}
+
+export function buildLinkPreviewModal({
+	url,
+	saved = false,
+	saving = false,
+	copied = false,
+	error = '',
+	onSave,
+	onCopyUrl,
+	onOpenExternal,
+	onClose,
+}) {
+	const backdrop = document.createElement('div');
+	backdrop.className = 'link-preview-backdrop';
+	backdrop.addEventListener('click', (event) => {
+		if (event.target === backdrop) onClose?.();
+	});
+
+	const modal = document.createElement('div');
+	modal.className = 'link-preview-modal';
+	modal.setAttribute('role', 'dialog');
+	modal.setAttribute('aria-modal', 'true');
+	modal.setAttribute('aria-label', 'Link preview');
+
+	const bar = document.createElement('div');
+	bar.className = 'link-preview-bar';
+	const closeBtn = button('×', () => onClose?.(), 'ghost link-preview-close');
+	closeBtn.setAttribute('aria-label', 'Close preview');
+
+	const meta = document.createElement('div');
+	meta.className = 'link-preview-meta';
+	const host = document.createElement('span');
+	host.className = 'link-preview-host';
+	host.textContent = publicationFromUrl(url) || url;
+	const raw = document.createElement('span');
+	raw.className = 'link-preview-url';
+	raw.textContent = url;
+	meta.append(host, raw);
+
+	const actions = document.createElement('div');
+	actions.className = 'link-preview-actions';
+	const saveLabel = saving ? 'saving…' : saved ? 'saved' : '+ save article';
+	const saveBtn = button(saveLabel, () => onSave?.(url), saved || saving ? 'ghost' : 'ghost link-preview-save');
+	if (saving) saveBtn.disabled = true;
+	const copyBtn = button(copied ? 'copied' : 'copy url', () => onCopyUrl?.(url), 'ghost');
+	const openBtn = button('open ↗', () => onOpenExternal?.(url), 'ghost');
+	actions.append(saveBtn, copyBtn, openBtn);
+	bar.append(closeBtn, meta, actions);
+
+	const note = document.createElement('div');
+	note.className = error ? 'link-preview-note error' : 'link-preview-note';
+	note.textContent = error || 'Some sites block embedded preview — use + save article, copy url, or open ↗.';
+
+	const frame = document.createElement('iframe');
+	frame.className = 'link-preview-frame';
+	frame.src = url;
+	frame.title = publicationFromUrl(url) || 'Article link preview';
+	frame.setAttribute('sandbox', 'allow-scripts allow-same-origin allow-forms allow-popups');
+	frame.setAttribute('referrerpolicy', 'no-referrer');
+
+	modal.append(bar, note, frame);
+	backdrop.append(modal);
+	return backdrop;
+}
 
 export function buildReadScreen({
 	doc,
@@ -78,6 +179,7 @@ export function buildArticleScreen({
 	onSkip,
 	onTogglePlay,
 	onOpenInBrowser,
+	onOpenLink,
 	onReprocess,
 	onRemove,
 }) {
@@ -178,8 +280,11 @@ export function buildArticleScreen({
 	);
 	const text = document.createElement('div');
 	text.className = 'read-text';
-	const rows = readChunks(article.text);
-	if (!rows.length) text.textContent = article.text;
+	const parsed = parseArticleLinks(article.text);
+	const rows = readChunks(parsed.text);
+	if (!rows.length) {
+		appendLinkedSlice(text, parsed.text, 0, parsed.text.length, parsed.links, onOpenLink);
+	}
 	rows.forEach((row, index) => {
 		if (index) text.append(document.createTextNode(' '));
 		const span = document.createElement('span');
@@ -187,7 +292,7 @@ export function buildArticleScreen({
 		span.dataset.i = String(index);
 		span.dataset.start = String(row.start);
 		if (live && readSpeak.playing && index === readSpeak.index) span.classList.add('read-current');
-		span.textContent = article.text.slice(row.start, row.end);
+		appendLinkedSlice(span, parsed.text, row.start, row.end, parsed.links, onOpenLink);
 		text.append(span);
 	});
 	wrap.append(posRow, scrub, controls, actions, text);

@@ -238,6 +238,7 @@ private slots:
     void translatorLanguageOverrideSwitchesLive();
     void qmlComponentsCompileCleanly();
     void slashUpdateForceUpdatesAndHandlesErrors();
+    void articleLinksHtmlAndPreview();
 
 private:
     static void finishRemovals(Backend &backend) {
@@ -4827,6 +4828,93 @@ void BuilderLauncherTests::slashUpdateForceUpdatesAndHandlesErrors() {
         qunsetenv("BUILDER_LAUNCHER_SKIP_SYSTEMCTL");
     else
         qputenv("BUILDER_LAUNCHER_SKIP_SYSTEMCTL", prevSkip);
+}
+
+void BuilderLauncherTests::articleLinksHtmlAndPreview() {
+    QStandardPaths::setTestModeEnabled(true);
+    const QString raw = QStringLiteral(
+        "Read [the follow-up](https://example.com/next) and [unsafe](javascript:alert(1)) & [priv](http://127.0.0.1/a) <tag>.");
+    QCOMPARE(plainArticleText(raw),
+             QStringLiteral("Read the follow-up and [unsafe](javascript:alert(1)) & [priv](http://127.0.0.1/a) <tag>."));
+
+    const QString html = articleTextToHtml(raw, QStringLiteral("#4a90e2"));
+    QVERIFY(html.contains(QStringLiteral("<a href=\"https://example.com/next\" style=\"color:#4a90e2;text-decoration:underline;\">the follow-up</a>")));
+    QVERIFY(!html.contains(QStringLiteral("href=\"javascript:")));
+    QVERIFY(!html.contains(QStringLiteral("href=\"http://127.0.0.1")));
+    QVERIFY(html.contains(QStringLiteral("&lt;tag&gt;")));
+
+    // speechDurationMs strips URLs so long URLs don't inflate duration.
+    const QString plainSample = QStringLiteral("Hello world today.");
+    const QString linkedSample = QStringLiteral("Hello [world](https://example.com/very/long/path/with/many/words/and/segments) today.");
+    QCOMPARE(speechDurationMs(linkedSample), speechDurationMs(plainSample));
+
+    MockHttpServer server;
+    QVERIFY(server.listen());
+    server.handler = [](const MockHttpRequest &req) {
+        MockHttpResponse res;
+        if (req.path.startsWith(QLatin1String("/api/articles?url="))) {
+            QJsonObject art;
+            art.insert(QStringLiteral("url"), QStringLiteral("https://example.com/linked"));
+            art.insert(QStringLiteral("title"), QStringLiteral("Linked Story"));
+            art.insert(QStringLiteral("publication"), QStringLiteral("Example Press"));
+            art.insert(QStringLiteral("text"), QStringLiteral("Body with [another](https://example.org/other) link."));
+            res.body = QJsonDocument(art).toJson(QJsonDocument::Compact);
+            return res;
+        }
+        res.status = 404;
+        return res;
+    };
+
+    Backend backend;
+    backend.m_api = server.url();
+    backend.m_token = QStringLiteral("tok");
+    const QString currentId = articleIdForUrl(QStringLiteral("https://example.com/current"));
+    QJsonObject currentArt{{QStringLiteral("id"), currentId},
+                           {QStringLiteral("url"), QStringLiteral("https://example.com/current")},
+                           {QStringLiteral("title"), QStringLiteral("Current Article")},
+                           {QStringLiteral("publication"), QStringLiteral("Example")},
+                           {QStringLiteral("text"), QStringLiteral("Check [linked](https://example.com/linked).")}};
+    QJsonObject doc = emptyDoc(1000);
+    QJsonObject reads = doc.value(QStringLiteral("reads")).toObject();
+    reads.insert(QStringLiteral("articles"), QJsonArray{currentArt});
+    doc.insert(QStringLiteral("reads"), reads);
+    backend.m_doc = doc;
+    backend.m_page = QStringLiteral("article");
+    backend.m_detailId = currentId;
+    backend.rebuild();
+
+    // Non-public links are refused cleanly.
+    backend.openArticleLinkPreview(QStringLiteral("javascript:alert(1)"));
+    QVERIFY(!backend.linkPreviewOpen());
+    QCOMPARE(backend.status(), QStringLiteral("That link is not a public article."));
+
+    // Drive preview resolution via the /api/articles fallback (empty direct attempt queue).
+    ++backend.m_linkPreviewGen;
+    backend.m_linkPreviewOpen = true;
+    backend.m_linkPreviewLoading = true;
+    backend.m_linkPreviewUrl = QStringLiteral("https://example.com/linked");
+    backend.m_linkPreviewArticle = QJsonObject();
+    backend.tryPreviewAttempt(backend.m_linkPreviewGen, backend.m_linkPreviewUrl, {}, 0, QJsonObject());
+    QTRY_VERIFY_WITH_TIMEOUT(!backend.linkPreviewLoading(), 3000);
+
+    QVERIFY(backend.linkPreviewOpen());
+    QCOMPARE(backend.linkPreviewTitle(), QStringLiteral("Linked Story"));
+    QCOMPARE(backend.linkPreviewPublication(), QStringLiteral("Example Press"));
+    QVERIFY(backend.linkPreviewHtml(QStringLiteral("#4a90e2")).contains(QStringLiteral("https://example.org/other")));
+    QVERIFY(!backend.linkPreviewSaved());
+
+    // Saving from preview adds to saved articles without navigating away from current article.
+    backend.savePreviewedArticle();
+    QVERIFY(backend.linkPreviewSaved());
+    QCOMPARE(backend.page(), QStringLiteral("article"));
+    QCOMPARE(backend.m_detailId, currentId);
+    QCOMPARE(backend.m_doc.value(QStringLiteral("reads")).toObject().value(QStringLiteral("articles")).toArray().size(), 2);
+
+    backend.copyPreviewUrl();
+    QCOMPARE(backend.status(), QStringLiteral("Copied URL."));
+
+    backend.closeArticleLinkPreview();
+    QVERIFY(!backend.linkPreviewOpen());
 }
 
 QTEST_MAIN(BuilderLauncherTests)

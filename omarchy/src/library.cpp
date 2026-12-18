@@ -8,6 +8,7 @@
 #include <QFile>
 #include <QFont>
 #include <QHash>
+#include <QHostAddress>
 #include <QJsonDocument>
 #include <QLocalSocket>
 #include <QPrinter>
@@ -1649,6 +1650,136 @@ QString articleIdForUrl(const QString &raw) {
     return QStringLiteral("r") + QString::number(hash, 16).rightJustified(16, QLatin1Char('0'));
 }
 
+namespace {
+
+bool isPublicArticleLink(const QString &raw, QString *cleanedOut = nullptr) {
+    const QString trimmed = raw.trimmed();
+    if (trimmed.isEmpty() || trimmed.contains(QLatin1Char(' ')))
+        return false;
+    QUrl url(trimmed);
+    if (!url.isValid() || (url.scheme() != QLatin1String("http") && url.scheme() != QLatin1String("https")))
+        return false;
+    if (!url.userName().isEmpty() || !url.password().isEmpty())
+        return false;
+    QString host = url.host().toLower();
+    while (host.endsWith(QLatin1Char('.')))
+        host.chop(1);
+    if (host.isEmpty() || !host.contains(QLatin1Char('.')) || host.contains(QLatin1Char(':')) ||
+        host.startsWith(QLatin1Char('[')) || host.endsWith(QLatin1Char(']')) ||
+        host == QLatin1String("localhost") || host.endsWith(QLatin1String(".localhost")) ||
+        host.endsWith(QLatin1String(".local")) || host.endsWith(QLatin1String(".localdomain")) ||
+        host.endsWith(QLatin1String(".lan")) || host.endsWith(QLatin1String(".home.arpa")) ||
+        host.endsWith(QLatin1String(".internal"))) {
+        return false;
+    }
+    QHostAddress addr;
+    if (addr.setAddress(host)) {
+        if (addr.protocol() != QAbstractSocket::IPv4Protocol)
+            return false;
+        const quint32 ip = addr.toIPv4Address();
+        const int a = (ip >> 24) & 0xff;
+        const int b = (ip >> 16) & 0xff;
+        const int c = (ip >> 8) & 0xff;
+        if (a == 0 || a == 10 || (a == 100 && b >= 64 && b <= 127) || a == 127 ||
+            (a == 169 && b == 254) || (a == 172 && b >= 16 && b <= 31) ||
+            (a == 192 && b == 0 && c == 0) || (a == 192 && b == 168) ||
+            (a == 198 && (b == 18 || b == 19)) || a >= 224) {
+            return false;
+        }
+    }
+    if (cleanedOut)
+        *cleanedOut = url.toString(QUrl::FullyEncoded);
+    return true;
+}
+
+} // namespace
+
+bool isPublicArticleUrl(const QString &raw) {
+    return isPublicArticleLink(raw);
+}
+
+QString plainArticleText(const QString &raw) {
+    if (!raw.contains(QLatin1String("](")))
+        return raw;
+    QString out;
+    out.reserve(raw.size());
+    qsizetype i = 0;
+    const qsizetype len = raw.size();
+    while (i < len) {
+        if (raw.at(i) == QLatin1Char('[')) {
+            const qsizetype closeBracket = raw.indexOf(QLatin1String("]("), i + 1);
+            if (closeBracket > i + 1) {
+                const qsizetype closeParen = raw.indexOf(QLatin1Char(')'), closeBracket + 2);
+                if (closeParen > closeBracket + 2) {
+                    const QString label = raw.mid(i + 1, closeBracket - i - 1);
+                    if (!label.contains(QLatin1Char('\n')) && !label.contains(QLatin1Char('[')) && !label.trimmed().isEmpty()) {
+                        const QString rawUrl = raw.mid(closeBracket + 2, closeParen - closeBracket - 2).trimmed();
+                        if (isPublicArticleLink(rawUrl)) {
+                            out.append(label);
+                            i = closeParen + 1;
+                            continue;
+                        }
+                    }
+                }
+            }
+        }
+        out.append(raw.at(i));
+        ++i;
+    }
+    return out;
+}
+
+QString articleTextToHtml(const QString &raw, const QString &accentColor) {
+    const QString color = accentColor.trimmed().isEmpty() ? QStringLiteral("#4ade80") : accentColor.trimmed().toHtmlEscaped();
+    QString out;
+    out.reserve(raw.size() + 128);
+    out.append(QStringLiteral("<div style=\"white-space:pre-wrap;\">"));
+    qsizetype i = 0;
+    const qsizetype len = raw.size();
+    while (i < len) {
+        if (raw.at(i) == QLatin1Char('[')) {
+            const qsizetype closeBracket = raw.indexOf(QLatin1String("]("), i + 1);
+            if (closeBracket > i + 1) {
+                const qsizetype closeParen = raw.indexOf(QLatin1Char(')'), closeBracket + 2);
+                if (closeParen > closeBracket + 2) {
+                    const QString label = raw.mid(i + 1, closeBracket - i - 1);
+                    if (!label.contains(QLatin1Char('\n')) && !label.contains(QLatin1Char('[')) && !label.trimmed().isEmpty()) {
+                        const QString rawUrl = raw.mid(closeBracket + 2, closeParen - closeBracket - 2).trimmed();
+                        QString safeUrl;
+                        if (isPublicArticleLink(rawUrl, &safeUrl)) {
+                            out.append(QStringLiteral("<a href=\""));
+                            out.append(safeUrl.toHtmlEscaped());
+                            out.append(QStringLiteral("\" style=\"color:"));
+                            out.append(color);
+                            out.append(QStringLiteral(";text-decoration:underline;\">"));
+                            out.append(label.toHtmlEscaped());
+                            out.append(QStringLiteral("</a>"));
+                            i = closeParen + 1;
+                            continue;
+                        }
+                    }
+                }
+            }
+        }
+        const QChar ch = raw.at(i);
+        if (ch == QLatin1Char('&'))
+            out.append(QStringLiteral("&amp;"));
+        else if (ch == QLatin1Char('<'))
+            out.append(QStringLiteral("&lt;"));
+        else if (ch == QLatin1Char('>'))
+            out.append(QStringLiteral("&gt;"));
+        else if (ch == QLatin1Char('"'))
+            out.append(QStringLiteral("&quot;"));
+        else if (ch == QLatin1Char('\n'))
+            out.append(QStringLiteral("<br/>"));
+        else
+            out.append(ch);
+        ++i;
+    }
+    out.append(QStringLiteral("</div>"));
+    return out;
+}
+
 QString articleAppUserAgent() {
     return QStringLiteral("Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 BuilderLauncher");
 }
@@ -1939,11 +2070,12 @@ QStringList feedsToRefresh(const QJsonObject &doc, qint64 now, const QString &op
 }
 
 qint64 speechDurationMs(const QString &text) {
+    const QString visible = plainArticleText(text);
     int words = 0;
     bool inWord = false;
     bool hasAlnum = false;
-    const QChar *data = text.constData();
-    const qsizetype n = text.size();
+    const QChar *data = visible.constData();
+    const qsizetype n = visible.size();
     for (qsizetype i = 0; i < n; ++i) {
         const ushort u = data[i].unicode();
         const bool isSpace = (u <= 0x20) ? (u == ' ' || (u >= '\t' && u <= '\r')) : data[i].isSpace();

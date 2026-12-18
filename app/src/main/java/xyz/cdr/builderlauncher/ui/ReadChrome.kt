@@ -54,8 +54,11 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.LinkAnnotation
 import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextLinkStyles
 import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import xyz.cdr.builderlauncher.commands.SlashCommand
@@ -65,6 +68,7 @@ import xyz.cdr.builderlauncher.read.ArticleControls
 import xyz.cdr.builderlauncher.read.ArticleDownload
 import xyz.cdr.builderlauncher.read.ArticleMedia
 import xyz.cdr.builderlauncher.read.ArticlePlaybackService
+import xyz.cdr.builderlauncher.read.ParsedArticleText
 import xyz.cdr.builderlauncher.read.ReadArticle
 import xyz.cdr.builderlauncher.read.ReadPlayback
 import xyz.cdr.builderlauncher.read.ReadProgress
@@ -91,6 +95,7 @@ fun ReadListChrome(
     downloaded: (ReadArticle) -> Boolean = { false },
     onRetryAudio: (ReadArticle) -> Unit = {},
     onReprocess: (ReadArticle) -> Unit = {},
+    onLinkClick: (String) -> Unit = {},
 ) {
     Column(Modifier.fillMaxSize()) {
         ScreenHeader(
@@ -216,10 +221,12 @@ fun ReadPlayerChrome(
     onReadingPlace: (Long) -> Unit = {},
     onRetryAudio: () -> Unit = {},
     onReprocess: () -> Unit = {},
+    onLinkClick: (String) -> Unit = {},
 ) {
     val scroll = rememberScrollState()
     val sample = remember(articleKey) { ReadingSample() }
-    val chunks = remember(articleKey, text) { Reads.chunks(text) }
+    val parsed = remember(articleKey, text) { Reads.parseLinks(text) }
+    val chunks = remember(articleKey, parsed.plain) { Reads.chunks(parsed.plain) }
     val totalDurationMs = remember(chunks) { chunks.lastOrNull()?.endMs ?: 0L }
     var layout by remember(articleKey) { mutableStateOf<TextLayoutResult?>(null) }
     val lines = remember(layout) {
@@ -400,8 +407,8 @@ fun ReadPlayerChrome(
             }
             Spacer(Modifier.height(12.dp))
             val highlightColor = Accent
-            val bodyText = remember(text, highlightStart, highlightEnd, highlightColor) {
-                highlighted(text, highlightStart, highlightEnd, highlightColor)
+            val bodyText = remember(parsed, highlightStart, highlightEnd, highlightColor, onLinkClick) {
+                highlightedWithLinks(parsed, highlightStart, highlightEnd, highlightColor, onLinkClick)
             }
             BasicText(
                 text = bodyText,
@@ -428,14 +435,34 @@ private class ReadingSample {
     var lastSavedAt: Long = 0L
 }
 
-private fun highlighted(text: String, start: Int, end: Int, accent: Color) = buildAnnotatedString {
-    if (start < 0 || end <= start || end > text.length) {
-        append(text)
-        return@buildAnnotatedString
+private fun highlightedWithLinks(
+    parsed: ParsedArticleText,
+    start: Int,
+    end: Int,
+    accent: Color,
+    onLinkClick: (String) -> Unit,
+) = buildAnnotatedString {
+    val text = parsed.plain
+    append(text)
+    if (start >= 0 && end > start && end <= text.length) {
+        addStyle(SpanStyle(color = accent), start, end)
     }
-    if (start > 0) append(text.substring(0, start))
-    withStyle(SpanStyle(color = accent)) { append(text.substring(start, end)) }
-    if (end < text.length) append(text.substring(end))
+    val linkStyle = TextLinkStyles(
+        style = SpanStyle(color = accent, textDecoration = TextDecoration.Underline),
+    )
+    for (link in parsed.links) {
+        if (link.start >= 0 && link.end > link.start && link.end <= text.length) {
+            addLink(
+                LinkAnnotation.Clickable(
+                    tag = "article_link",
+                    styles = linkStyle,
+                    linkInteractionListener = { onLinkClick(link.url) },
+                ),
+                link.start,
+                link.end,
+            )
+        }
+    }
 }
 
 sealed interface ReadEvent {
@@ -476,6 +503,7 @@ fun ColumnScope.ReadHost(
     val article = articles.find { it.id == articleId }
     val voice by reads.voice.collectAsState()
     var voiceMenu by remember { mutableStateOf(false) }
+    var previewUrl by remember(articleId) { mutableStateOf<String?>(null) }
     val downloads = rememberArticleDownloads(
         articles = articles,
         audio = audio,
@@ -607,7 +635,29 @@ fun ColumnScope.ReadHost(
                 AccountSync.pulse()
             }
         },
+        onLinkClick = { url ->
+            if (Reads.publicUri(url) != null) previewUrl = url
+        },
     )
+    val openPreview = previewUrl
+    if (openPreview != null) {
+        ArticleWebPreviewDialog(
+            initialUrl = openPreview,
+            isSaved = { candidate ->
+                val id = Reads.articleId(candidate)
+                id != null && articles.any { it.id == id }
+            },
+            onSaveUrl = { targetUrl ->
+                val fetched = runCatching { reads.fetch(targetUrl) }.getOrNull() ?: return@ArticleWebPreviewDialog false
+                reads.remember(fetched)
+                prepareSpeech(fetched, false)
+                AccountSync.pulse()
+                true
+            },
+            onOpenExternal = { url -> onEvent(ReadEvent.Browser(url)) },
+            onDismiss = { previewUrl = null },
+        )
+    }
 }
 
 @Composable
@@ -650,6 +700,7 @@ fun ColumnScope.ReadOverlay(
     onReadingPlace: (Long) -> Unit = {},
     onRetryAudio: (ReadArticle) -> Unit = {},
     onReprocess: (ReadArticle) -> Unit = {},
+    onLinkClick: (String) -> Unit = {},
 ) {
     var speedMenu by remember(article?.id) { mutableStateOf(false) }
     Column(Modifier.weight(1f)) {
@@ -698,6 +749,7 @@ fun ColumnScope.ReadOverlay(
                 onReadingPlace = onReadingPlace,
                 onRetryAudio = { onRetryAudio(article) },
                 onReprocess = { onReprocess(article) },
+                onLinkClick = onLinkClick,
                 speed = {
                     PodcastSpeedMenu(
                         speed = speed,

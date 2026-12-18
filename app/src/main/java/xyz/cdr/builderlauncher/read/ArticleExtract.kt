@@ -29,10 +29,11 @@ object ArticleExtract {
             ?: Reads.publicationFromUrl(pageUrl)
         val substack = substackPost(html)
         if (substack != null) {
-            val bodyText = plain(substack.bodyHtml, Reads.MAX_TEXT)
-            if (bodyText.length >= 40) {
+            val bodyText = plain(substack.bodyHtml, Reads.MAX_TEXT, pageUrl)
+            val visibleSubstack = Reads.plainText(bodyText)
+            if (visibleSubstack.length >= 40) {
                 return Article(
-                    title = substack.title.ifBlank { title.ifBlank { bodyText.lineSequence().first() } }.trim().take(180),
+                    title = substack.title.ifBlank { title.ifBlank { visibleSubstack.lineSequence().first() } }.trim().take(180),
                     publication = substack.publication.ifBlank { publication.ifBlank { Reads.publicationFromUrl(pageUrl) } },
                     text = bodyText,
                     paywalled = substack.paywalled,
@@ -43,21 +44,22 @@ object ArticleExtract {
             ?: elementInner(html, "main")
             ?: elementInner(html, "body")
             ?: html
-        var text = plain(region, Reads.MAX_TEXT)
+        var text = plain(region, Reads.MAX_TEXT, pageUrl)
         var ldHeadline = ""
         var ldPublisher = ""
         val ld = jsonLdArticle(html)
         if (ld != null) {
             val ldText = plain(ld.body, Reads.MAX_TEXT)
-            if (ldText.length > text.length) {
+            if (ldText.length > Reads.plainText(text).length) {
                 text = ldText
                 ldHeadline = ld.headline
                 ldPublisher = ld.publisher
             }
         }
-        if (text.length < 40) return null
+        val visible = Reads.plainText(text)
+        if (visible.length < 40) return null
         return Article(
-            title = title.ifBlank { ldHeadline.ifBlank { text.lineSequence().first() } }.trim().take(180),
+            title = title.ifBlank { ldHeadline.ifBlank { visible.lineSequence().first() } }.trim().take(180),
             publication = publication.ifBlank { ldPublisher.ifBlank { Reads.publicationFromUrl(pageUrl) } },
             text = text,
         )
@@ -111,11 +113,11 @@ object ArticleExtract {
 
     // Some publishers keep a free AMP copy; the page advertises it itself.
     private val AMP_LINK = Regex("""<link[^>]*rel=["']amphtml["'][^>]*>""", RegexOption.IGNORE_CASE)
-    private val HREF_ATTR = Regex("""href=["']([^"']+)["']""", RegexOption.IGNORE_CASE)
+    private val HREF_ATTR = Regex("""\bhref\s*=\s*(?:"([^"]*)"|'([^']*)')""", RegexOption.IGNORE_CASE)
 
     fun ampUrl(html: String, pageUrl: String): String? {
         val tag = AMP_LINK.find(html)?.value ?: return null
-        val href = HREF_ATTR.find(tag)?.groupValues?.get(1) ?: return null
+        val href = attr(tag, HREF_ATTR) ?: return null
         return runCatching {
             val uri = java.net.URI(pageUrl).resolve(href)
             if (uri.scheme == "http" || uri.scheme == "https") uri.toString() else null
@@ -181,7 +183,7 @@ object ArticleExtract {
 
     fun looksBlocked(html: String, text: String, title: String = ""): Boolean {
         if (BLOCK_TITLE_START.containsMatchIn(title) || BLOCK_TITLE_ANY.containsMatchIn(title)) return true
-        val body = text.lowercase(Locale.ROOT)
+        val body = Reads.plainText(text).lowercase(Locale.ROOT)
         if (body.length < 400 && BLOCK_PHRASES.any { body.contains(it) }) return true
         return BLOCK_HEAD.containsMatchIn(html.take(4000))
     }
@@ -207,13 +209,14 @@ object ArticleExtract {
     )
 
     fun looksPaywalled(html: String, text: String): Boolean {
-        val body = text.lowercase(Locale.ROOT)
+        val visible = Reads.plainText(text)
+        val body = visible.lowercase(Locale.ROOT)
         val page = html.lowercase(Locale.ROOT)
         // A paywall sales pitch can run past 250 words; phrases in the opening
         // lines are a teaser signal at any length.
         val opening = body.take(600)
         if (PAYWALL_PHRASES.any { opening.contains(it) }) return true
-        if (Reads.wordCount(text) >= 250) return false
+        if (Reads.wordCount(visible) >= 250) return false
         return PAYWALL_PHRASES.any { body.contains(it) || page.contains(it) }
     }
 
@@ -322,7 +325,7 @@ object ArticleExtract {
         return match.groupValues[1].ifEmpty { match.groupValues[2] }
     }
 
-    private fun plain(html: String, maxChars: Int = Int.MAX_VALUE): String {
+    private fun plain(html: String, maxChars: Int = Int.MAX_VALUE, baseUrl: String? = null): String {
         val len = html.length
         val out = StringBuilder(minOf(len, minOf(maxChars, 65_536)))
         var lineStarted = false
@@ -348,6 +351,48 @@ object ArticleExtract {
                                 if (lineStarted) pendingSpace = true
                                 i = closeEnd + dropTag.length + 3
                                 continue
+                            }
+                        }
+                        if (baseUrl != null &&
+                            nameLen == 1 &&
+                            (html[nameStart] == 'a' || html[nameStart] == 'A') &&
+                            html[gt - 1] != '/'
+                        ) {
+                            val closeAnchor = indexOfAsciiIgnoreCase(html, "</a>", gt + 1)
+                            if (closeAnchor >= 0) {
+                                val tag = html.substring(i, gt + 1)
+                                val href = attr(tag, HREF_ATTR)
+                                val resolved = href?.let { Reads.resolveArticleLink(it, baseUrl) }
+                                if (resolved != null) {
+                                    val inner = html.substring(gt + 1, closeAnchor)
+                                    val label = WS.replace(plain(inner, maxChars = 400, baseUrl = null), " ")
+                                        .replace('[', '(')
+                                        .replace(']', ')')
+                                        .trim()
+                                    if (label.isNotEmpty() && label.any { it.isLetterOrDigit() }) {
+                                        val token = "[$label]($resolved)"
+                                        if (!lineStarted) {
+                                            if (hasLine) {
+                                                if (out.length >= maxChars) break
+                                                out.append('\n')
+                                            }
+                                            hasLine = true
+                                            lineStarted = true
+                                        } else if (pendingSpace) {
+                                            if (out.length >= maxChars) break
+                                            out.append(' ')
+                                        }
+                                        pendingSpace = false
+                                        if (out.length + token.length <= maxChars) {
+                                            out.append(token)
+                                        } else {
+                                            val rem = maxChars - out.length
+                                            if (rem > 0) out.append(label.take(rem))
+                                        }
+                                        i = closeAnchor + 4
+                                        continue
+                                    }
+                                }
                             }
                         }
                         if (nameLen == 2 && html.regionMatches(nameStart, "br", 0, 2, ignoreCase = true)) {
