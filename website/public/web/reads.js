@@ -145,8 +145,47 @@ function isWhitespaceCode(c) {
 	);
 }
 
+export function parseArticleLinks(raw) {
+	const src = String(raw || '');
+	if (!src.includes('](')) return { text: src, links: [] };
+	let out = '';
+	const links = [];
+	let i = 0;
+	const len = src.length;
+	while (i < len) {
+		if (src[i] === '[') {
+			const closeBracket = src.indexOf('](', i + 1);
+			if (closeBracket > i + 1) {
+				const closeParen = src.indexOf(')', closeBracket + 2);
+				const label = src.slice(i + 1, closeBracket);
+				if (closeParen > closeBracket + 2 && !label.includes('\n') && !label.includes('[')) {
+					const rawUrl = src.slice(closeBracket + 2, closeParen).trim();
+					const safeUrl = fetchUrl(rawUrl);
+					if (safeUrl && label.trim()) {
+						const start = out.length;
+						out += label;
+						const end = out.length;
+						links.push({ start, end, url: safeUrl });
+						i = closeParen + 1;
+						continue;
+					}
+				}
+			}
+		}
+		out += src[i];
+		i += 1;
+	}
+	return { text: out, links };
+}
+
+export function plainArticleText(raw) {
+	const src = String(raw || '');
+	if (!src.includes('](')) return src;
+	return parseArticleLinks(src).text;
+}
+
 export function wordCount(text) {
-	const s = String(text || '');
+	const s = plainArticleText(text);
 	const len = s.length;
 	let count = 0;
 	let hasAlnum = false;
@@ -227,7 +266,7 @@ export function refreshArticle(prev, fresh, now) {
 }
 
 export function chunks(text) {
-	const key = String(text || '');
+	const key = plainArticleText(text);
 	if (!key) return [];
 	const cached = chunksCache.get(key);
 	if (cached !== undefined) {
@@ -519,10 +558,10 @@ export function extractArticle(html, pageUrl) {
 	const publication = meta(source, 'og:site_name') || meta(source, 'application-name') || meta(source, 'publisher') || publicationFromUrl(pageUrl);
 	const substack = substackPost(source);
 	if (substack) {
-		const bodyText = plain(substack.bodyHtml).slice(0, MAX_TEXT);
-		if (bodyText.length >= 40) {
+		const bodyText = plain(substack.bodyHtml, pageUrl).slice(0, MAX_TEXT);
+		if (plainArticleText(bodyText).length >= 40) {
 			return {
-				title: (substack.title || title || bodyText.split('\n')[0] || '').trim().slice(0, 180),
+				title: (substack.title || title || plainArticleText(bodyText).split('\n')[0] || '').trim().slice(0, 180),
 				publication: substack.publication || publication || publicationFromUrl(pageUrl),
 				text: bodyText,
 				paywalled: substack.paywalled,
@@ -530,21 +569,22 @@ export function extractArticle(html, pageUrl) {
 		}
 	}
 	const region = elementInner(source, 'article') || elementInner(source, 'main') || elementInner(source, 'body') || source;
-	let text = plain(region).slice(0, MAX_TEXT);
+	let text = plain(region, pageUrl).slice(0, MAX_TEXT);
 	let ldHeadline = '';
 	let ldPublisher = '';
 	const ld = jsonLdArticle(source);
 	if (ld) {
 		const ldText = plain(ld.body).slice(0, MAX_TEXT);
-		if (ldText.length > text.length) {
+		if (ldText.length > plainArticleText(text).length) {
 			text = ldText;
 			ldHeadline = ld.headline;
 			ldPublisher = ld.publisher;
 		}
 	}
-	if (text.length < 40) return null;
+	const visible = plainArticleText(text);
+	if (visible.length < 40) return null;
 	return {
-		title: (title || ldHeadline || text.split('\n')[0] || '').trim().slice(0, 180),
+		title: (title || ldHeadline || visible.split('\n')[0] || '').trim().slice(0, 180),
 		publication: publication || ldPublisher || publicationFromUrl(pageUrl),
 		text,
 	};
@@ -738,7 +778,7 @@ const BLOCK_PHRASES = [
 export function looksBlocked(html, text, title = '') {
 	const name = String(title || '');
 	if (BLOCK_TITLE_START.test(name) || BLOCK_TITLE_ANY.test(name)) return true;
-	const body = String(text || '').toLowerCase();
+	const body = plainArticleText(text).toLowerCase();
 	if (body.length < 400 && BLOCK_PHRASES.some((phrase) => body.includes(phrase))) return true;
 	return BLOCK_HEAD.test(String(html || '').slice(0, 4000));
 }
@@ -764,7 +804,7 @@ const PAYWALL_PHRASES = [
 ];
 
 export function looksPaywalled(html, text) {
-	const rawText = String(text || '');
+	const rawText = plainArticleText(text);
 	// A paywall sales pitch can run past 250 words; phrases in the opening
 	// lines are a teaser signal at any length.
 	const opening = rawText.slice(0, 600).toLowerCase();
@@ -871,8 +911,83 @@ function stripNoiseBlocks(html) {
 	return parts.join('');
 }
 
-function plain(html) {
+function unwrapWaybackHref(raw) {
+	const m = /^https?:\/\/web\.archive\.org\/web\/\d{4,14}(?:[a-z_]+)?\/(https?:\/\/.+)$/i.exec(raw);
+	return m ? m[1] : raw;
+}
+
+export function resolveArticleLink(rawHref, baseUrl) {
+	const decoded = decode(String(rawHref || '')).trim();
+	if (!decoded || decoded.startsWith('#') || /^(?:javascript|mailto|tel|data):/i.test(decoded)) return null;
+	let candidate = decoded;
+	if (baseUrl) {
+		try {
+			candidate = new URL(decoded, baseUrl).toString();
+		} catch {
+			return null;
+		}
+	}
+	candidate = unwrapWaybackHref(candidate);
+	const resolved = fetchUrl(candidate);
+	if (!resolved) return null;
+	return resolved.replace(/\(/g, '%28').replace(/\)/g, '%29').replace(/\s+/g, '%20');
+}
+
+function preserveLinks(html, baseUrl) {
+	if (!baseUrl) return html;
+	const src = String(html || '');
+	const lower = src.toLowerCase();
+	let out = '';
+	let pos = 0;
+	while (pos < src.length) {
+		const open = lower.indexOf('<a', pos);
+		if (open < 0) {
+			out += src.slice(pos);
+			break;
+		}
+		const after = open + 2;
+		if (after < src.length && !isTagNameBoundary(lower.charCodeAt(after))) {
+			out += src.slice(pos, after);
+			pos = after;
+			continue;
+		}
+		const gt = src.indexOf('>', after);
+		if (gt < 0) {
+			out += src.slice(pos);
+			break;
+		}
+		out += src.slice(pos, open);
+		if (src.charCodeAt(gt - 1) === 47) {
+			pos = gt + 1;
+			continue;
+		}
+		const close = lower.indexOf('</a>', gt + 1);
+		if (close < 0) {
+			out += src.slice(open, gt + 1);
+			pos = gt + 1;
+			continue;
+		}
+		const tag = src.slice(open, gt + 1);
+		const inner = src.slice(gt + 1, close);
+		const url = resolveArticleLink(attr(tag, 'href'), baseUrl);
+		const label = decode(inner.replace(/<[^>]+>/g, ' '))
+			.replace(/\s+/g, ' ')
+			.replace(/\[/g, '(')
+			.replace(/\]/g, ')')
+			.trim();
+		if (url && label && /[0-9A-Za-z]/.test(label)) {
+			out += `[${label}](${url})`;
+		} else {
+			out += inner;
+		}
+		pos = close + 4;
+	}
+	return out;
+}
+
+function plain(html, baseUrl = '') {
 	let body = stripNoiseBlocks(html);
+	if (baseUrl) body = preserveLinks(body, baseUrl);
 	body = body.replace(/<br\s*\/?>/gi, '\n');
 	body = body.replace(/<\/(p|div|h[1-6]|li|blockquote|tr|section|article|figcaption)>/gi, '\n');
 	body = body.replace(/<[^>]+>/g, ' ');

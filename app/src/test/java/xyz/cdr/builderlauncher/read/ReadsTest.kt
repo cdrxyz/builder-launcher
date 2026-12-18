@@ -647,6 +647,59 @@ class ReadsTest {
         assertEquals("http://198.20.0.1/a", Reads.normalizeUrl("http://198.20.0.1/a"))
     }
 
+    @Test
+    fun extractionPreservesPublicHyperlinksAndAlignsChunksWithVisibleText() {
+        val html = """
+            <!doctype html>
+            <html>
+            <head><title>Linked <a href="https://example.com/nope">Title</a></title></head>
+            <body>
+            <article>
+                <p>See <a href="/other-post">the follow-up</a> and <a href="https://other.org/a(1)">this paper</a> for details.</p>
+                <p>Ignore <a href="javascript:alert(1)">js</a>, <a href="#top">anchor</a>, <a href="http://127.0.0.1/secret">private</a>, and <a href="mailto:a@b.com">email</a>.</p>
+                <p>Archived <a href="https://web.archive.org/web/20260424040514/https://news.example.com/story">snapshot</a> unwraps cleanly.</p>
+            </article>
+            </body>
+            </html>
+        """.trimIndent()
+        val article = ArticleExtract.extract(html, "https://example.com/posts/main")!!
+        assertEquals("Linked Title", article.title)
+        assertTrue(article.text.contains("[the follow-up](https://example.com/other-post)"))
+        assertTrue(article.text.contains("[this paper](https://other.org/a%281%29)"))
+        assertTrue(article.text.contains("[snapshot](https://news.example.com/story)"))
+        assertTrue(!article.text.contains("javascript:"))
+        assertTrue(!article.text.contains("127.0.0.1"))
+        assertTrue(!article.text.contains("mailto:"))
+        assertTrue(!article.text.contains("#top"))
+
+        val parsed = Reads.parseLinks(article.text)
+        assertEquals(3, parsed.links.size)
+        assertEquals("the follow-up", parsed.plain.substring(parsed.links[0].start, parsed.links[0].end))
+        assertEquals("https://example.com/other-post", parsed.links[0].url)
+        assertEquals("this paper", parsed.plain.substring(parsed.links[1].start, parsed.links[1].end))
+        assertEquals("https://other.org/a%281%29", parsed.links[1].url)
+        assertEquals("snapshot", parsed.plain.substring(parsed.links[2].start, parsed.links[2].end))
+        assertEquals("https://news.example.com/story", parsed.links[2].url)
+
+        // Word count and sentence chunks operate on the visible plain text, not raw markdown URLs.
+        assertEquals(Reads.wordCount(parsed.plain), Reads.wordCount(article.text))
+        val chunks = Reads.chunks(article.text)
+        assertTrue(chunks.isNotEmpty())
+        val firstSentence = parsed.plain.substring(chunks.first().start, chunks.first().end)
+        assertEquals("See the follow-up and this paper for details.", firstSentence)
+        assertTrue(!firstSentence.contains("https://"))
+    }
+
+    @Test
+    fun substackExtractionPreservesBodyLinks() {
+        val bodyHtml = """<p>Read <a href="/p/part-two">part two</a> and <a href="https://example.org/ref">reference</a> to follow along with the full post.</p>"""
+        val json = """{"post":{"title":"Substack Links","audience":"everyone","body_html":${'"'}${Reads.jsonEscape(bodyHtml)}${'"'}},"pub":{"name":"Pub"}}"""
+        val html = """<html><body><script id="preloads-json" type="application/json">$json</script></body></html>"""
+        val article = ArticleExtract.extract(html, "https://pub.substack.com/p/part-one")!!
+        assertTrue(article.text.contains("[part two](https://pub.substack.com/p/part-two)"))
+        assertTrue(article.text.contains("[reference](https://example.org/ref)"))
+    }
+
     private fun article(id: String, title: String = id, text: String = "body", addedAt: Long = 0) =
         ReadArticle(id = id, url = "https://example.com/$id", title = title, publication = "Example", text = text, addedAt = addedAt)
 }

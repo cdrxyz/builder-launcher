@@ -3,6 +3,7 @@ package xyz.cdr.builderlauncher.hub
 import android.app.ActivityOptions
 import android.app.Notification
 import android.app.PendingIntent
+import android.app.Person
 import android.app.RemoteInput
 import android.content.Intent
 import android.os.Build
@@ -209,8 +210,9 @@ class NotificationHubService : NotificationListenerService() {
         val summary = extras.getCharSequence(Notification.EXTRA_SUMMARY_TEXT)?.toString().orEmpty()
         val conversation = extras.getCharSequence(Notification.EXTRA_CONVERSATION_TITLE)?.toString().orEmpty()
         val lines = messageLines(extras)
+        val sender = lastMessageSender(extras)
         val body = HubMessages.notificationBody(text, big, lines, summary)
-        val shownTitle = title.ifBlank { conversation }
+        val shownTitle = HubMessages.notificationTitle(title, conversation, sender)
         if (shownTitle.isBlank() && body.isBlank()) return null
         val replyAction = notification.actions?.firstOrNull { action ->
             action.remoteInputs?.any { it.resultKey.isNotBlank() } == true
@@ -252,7 +254,7 @@ class NotificationHubService : NotificationListenerService() {
         return HubItem(
             key = key,
             source = label,
-            title = shownTitle.ifBlank { label },
+            title = HubMessages.notificationTitle(shownTitle, fallback = label),
             body = body,
             postedAt = sbn.postTime,
             packageName = sbn.packageName,
@@ -282,4 +284,29 @@ class NotificationHubService : NotificationListenerService() {
             .orEmpty()
         fromStyle + fromLines
     }.getOrDefault(emptyList())
+
+    private fun lastMessageSender(extras: Bundle): String = runCatching {
+        val raw = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            extras.getParcelableArray(Notification.EXTRA_MESSAGES, Parcelable::class.java)
+        } else {
+            @Suppress("DEPRECATION")
+            extras.getParcelableArray(Notification.EXTRA_MESSAGES)
+        }
+        raw.orEmpty().reversed().firstNotNullOfOrNull { item ->
+            val bundle = item as? Bundle ?: return@firstNotNullOfOrNull null
+            val personName = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                val person = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    bundle.getParcelable("sender_person", Person::class.java)
+                } else {
+                    @Suppress("DEPRECATION")
+                    bundle.getParcelable("sender_person") as? Person
+                }
+                person?.name?.toString()?.trim().orEmpty()
+            } else {
+                ""
+            }
+            val legacy = bundle.getCharSequence("sender")?.toString()?.trim().orEmpty()
+            personName.ifEmpty { legacy }.takeIf { it.isNotEmpty() }
+        }.orEmpty()
+    }.getOrDefault("")
 }

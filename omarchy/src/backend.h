@@ -103,6 +103,13 @@ class Backend : public QObject {
     Q_PROPERTY(QVariantList weatherPlaceHits READ weatherPlaceHits NOTIFY changed)
     Q_PROPERTY(bool articlePlaying READ articlePlaying NOTIFY playbackChanged)
     Q_PROPERTY(bool notePreview READ notePreview NOTIFY changed)
+    Q_PROPERTY(bool linkPreviewOpen READ linkPreviewOpen NOTIFY changed)
+    Q_PROPERTY(QString linkPreviewUrl READ linkPreviewUrl NOTIFY changed)
+    Q_PROPERTY(QString linkPreviewTitle READ linkPreviewTitle NOTIFY changed)
+    Q_PROPERTY(QString linkPreviewPublication READ linkPreviewPublication NOTIFY changed)
+    Q_PROPERTY(QString linkPreviewError READ linkPreviewError NOTIFY changed)
+    Q_PROPERTY(bool linkPreviewLoading READ linkPreviewLoading NOTIFY changed)
+    Q_PROPERTY(bool linkPreviewSaved READ linkPreviewSaved NOTIFY changed)
     Q_PROPERTY(QString s3Endpoint READ s3Endpoint NOTIFY changed)
     Q_PROPERTY(QString s3Bucket READ s3Bucket NOTIFY changed)
     Q_PROPERTY(QString s3AccessKey READ s3AccessKey NOTIFY changed)
@@ -239,6 +246,19 @@ public:
         return !m_articleAudioId.isEmpty() && m_articleAudioId == m_detailId && playing();
     }
     bool notePreview() const { return m_notePreview; }
+    bool linkPreviewOpen() const { return m_linkPreviewOpen; }
+    QString linkPreviewUrl() const { return m_linkPreviewUrl; }
+    QString linkPreviewTitle() const { return m_linkPreviewTitle; }
+    QString linkPreviewPublication() const { return m_linkPreviewPublication; }
+    QString linkPreviewError() const { return m_linkPreviewError; }
+    bool linkPreviewLoading() const { return m_linkPreviewLoading; }
+    bool linkPreviewSaved() const;
+    Q_INVOKABLE QString articleHtml(const QString &accentColor) const;
+    Q_INVOKABLE QString linkPreviewHtml(const QString &accentColor) const;
+    Q_INVOKABLE void openArticleLinkPreview(const QString &url);
+    Q_INVOKABLE void closeArticleLinkPreview();
+    Q_INVOKABLE void savePreviewedArticle();
+    Q_INVOKABLE void copyPreviewUrl();
     QString s3Endpoint() const { return m_s3.endpoint; }
     QString s3Bucket() const { return m_s3.bucket; }
     QString s3AccessKey() const { return m_s3.accessKey; }
@@ -543,7 +563,9 @@ private:
     void searchPodcast(const QString &query);
     void saveArticle(const QString &url);
     void tryArticleAttempt(const QString &url, const QList<ArticleFetchAttempt> &queue, int index, const QJsonObject &teaser);
-    void commitFetchedArticle(const QJsonObject &body, const QString &url);
+    void tryPreviewAttempt(int gen, const QString &url, const QList<ArticleFetchAttempt> &queue, int index,
+                           const QJsonObject &teaser);
+    void commitFetchedArticle(const QJsonObject &body, const QString &url, bool openAfter = true);
     void saveVideo(const QString &url);
     void saveVideoWithMeta(const QString &url, const QString &title, const QString &author, qint64 durationMs);
     void resolveVideo(const QString &id);
@@ -776,6 +798,15 @@ private:
     int m_articleAudioGen = 0;
     bool m_articleAutoPlay = false;
     bool m_notePreview = false;
+    bool m_linkPreviewOpen = false;
+    bool m_linkPreviewLoading = false;
+    int m_linkPreviewGen = 0;
+    QString m_linkPreviewUrl;
+    QString m_linkPreviewTitle;
+    QString m_linkPreviewPublication;
+    QString m_linkPreviewText;
+    QString m_linkPreviewError;
+    QJsonObject m_linkPreviewArticle;
     S3Config m_s3;
     QJsonObject m_forecast;
     QJsonObject m_airQuality;

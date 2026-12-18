@@ -177,6 +177,8 @@ ApplicationWindow {
         onActivated: {
             if (quitDialog.visible)
                 quitDialog.close()
+            else if (backend.linkPreviewOpen)
+                backend.closeArticleLinkPreview()
             else if (win.helpVisible)
                 win.helpVisible = false
             else
@@ -2017,6 +2019,110 @@ ApplicationWindow {
                         visible: backend.alert.length > 0
                         Button { text: qsTr("Snooze"); onClicked: backend.snoozeAlert(); Material.accent: win.skin.accent }
                         Button { text: qsTr("Dismiss"); onClicked: backend.dismissAlert() }
+                    }
+                }
+            }
+        }
+
+        Rectangle {
+            id: linkPreviewOverlay
+            anchors.fill: parent
+            color: Qt.rgba(0, 0, 0, 0.72)
+            visible: backend.linkPreviewOpen
+            z: 9
+            MouseArea {
+                anchors.fill: parent
+                onClicked: backend.closeArticleLinkPreview()
+            }
+            Rectangle {
+                anchors.fill: parent
+                anchors.margins: 20
+                color: win.skin.bg
+                border.color: win.skin.line
+                border.width: 1
+                radius: win.skin.radius
+                MouseArea { anchors.fill: parent }
+                ColumnLayout {
+                    anchors.fill: parent
+                    anchors.margins: 14
+                    spacing: 10
+                    RowLayout {
+                        Layout.fillWidth: true
+                        spacing: 8
+                        Button {
+                            text: "×"
+                            onClicked: backend.closeArticleLinkPreview()
+                        }
+                        ColumnLayout {
+                            Layout.fillWidth: true
+                            spacing: 2
+                            Label {
+                                text: backend.linkPreviewTitle.length > 0 ? backend.linkPreviewTitle : backend.linkPreviewPublication
+                                color: win.skin.fg
+                                font.bold: true
+                                elide: Text.ElideRight
+                                Layout.fillWidth: true
+                            }
+                            Label {
+                                text: backend.linkPreviewUrl
+                                color: win.skin.muted
+                                font.pixelSize: 12
+                                elide: Text.ElideMiddle
+                                Layout.fillWidth: true
+                            }
+                        }
+                        Button {
+                            text: backend.linkPreviewSaved ? qsTr("Saved") : qsTr("+ Save article")
+                            enabled: !backend.linkPreviewSaved
+                            Material.accent: win.skin.accent
+                            onClicked: backend.savePreviewedArticle()
+                        }
+                        Button {
+                            text: qsTr("Copy URL")
+                            onClicked: backend.copyPreviewUrl()
+                        }
+                        Button {
+                            text: qsTr("Open in browser")
+                            onClicked: backend.openExternalUrl(backend.linkPreviewUrl)
+                        }
+                    }
+                    Rectangle { Layout.fillWidth: true; height: 1; color: win.skin.line }
+                    Label {
+                        visible: backend.linkPreviewLoading
+                        text: qsTr("Loading preview…")
+                        color: win.skin.muted
+                    }
+                    Label {
+                        visible: !backend.linkPreviewLoading && backend.linkPreviewError.length > 0
+                        text: backend.linkPreviewError
+                        color: win.skin.muted
+                        wrapMode: Text.WordWrap
+                        Layout.fillWidth: true
+                    }
+                    Flickable {
+                        id: previewLinkScroll
+                        Layout.fillWidth: true
+                        Layout.fillHeight: true
+                        visible: !backend.linkPreviewLoading && backend.linkPreviewError.length === 0
+                        clip: true
+                        contentWidth: width
+                        contentHeight: previewLinkBody.implicitHeight + 24
+                        boundsBehavior: Flickable.StopAtBounds
+                        flickableDirection: Flickable.VerticalFlick
+                        ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
+                        TextArea {
+                            id: previewLinkBody
+                            width: previewLinkScroll.width - 12
+                            readOnly: true
+                            selectByMouse: true
+                            wrapMode: TextArea.Wrap
+                            textFormat: TextEdit.RichText
+                            text: backend.linkPreviewOpen ? backend.linkPreviewHtml(String(win.skin.accent)) : ""
+                            color: win.skin.fg
+                            Material.accent: win.skin.accent
+                            background: Item {}
+                            onLinkActivated: link => backend.openArticleLinkPreview(link)
+                        }
                     }
                 }
             }

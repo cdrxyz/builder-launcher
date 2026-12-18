@@ -41,6 +41,10 @@ data class ReadBackup(
 
 data class ReadChunk(val start: Int, val end: Int, val startMs: Long, val endMs: Long)
 
+data class ArticleLink(val start: Int, val end: Int, val url: String)
+
+data class ParsedArticleText(val plain: String, val links: List<ArticleLink>)
+
 object Reads {
     const val BACK = "<"
     const val TITLE = "articles"
@@ -212,7 +216,61 @@ object Reads {
     }
 
     private val WAYBACK_PATH = Regex("^/web/\\d{6,14}/")
+    private val WAYBACK_LINK = Regex("^https?://web\\.archive\\.org/web/\\d{4,14}(?:[a-z_]+)?/(https?://.+)$", RegexOption.IGNORE_CASE)
     private val WAYBACK_TS = Regex("^\\d{14}$")
+
+    fun resolveArticleLink(rawHref: String, baseUrl: String?): String? {
+        val decoded = ArticleExtract.decode(rawHref).trim()
+        if (decoded.isEmpty() || decoded.startsWith("#")) return null
+        val lower = decoded.lowercase(Locale.ROOT)
+        if (lower.startsWith("javascript:") || lower.startsWith("mailto:") || lower.startsWith("tel:") || lower.startsWith("data:")) {
+            return null
+        }
+        val candidate = if (!baseUrl.isNullOrBlank()) {
+            runCatching { URI(baseUrl).resolve(decoded).toString() }.getOrNull() ?: return null
+        } else {
+            decoded
+        }
+        val unwrapped = WAYBACK_LINK.matchEntire(candidate)?.groupValues?.get(1) ?: candidate
+        val resolved = fetchUrl(unwrapped) ?: return null
+        return resolved.replace("(", "%28").replace(")", "%29").replace(" ", "%20")
+    }
+
+    fun parseLinks(raw: String): ParsedArticleText {
+        if (!raw.contains("](")) return ParsedArticleText(raw, emptyList())
+        val out = StringBuilder(raw.length)
+        val links = ArrayList<ArticleLink>()
+        var i = 0
+        val len = raw.length
+        while (i < len) {
+            if (raw[i] == '[') {
+                val closeBracket = raw.indexOf("](", i + 1)
+                if (closeBracket > i + 1) {
+                    val closeParen = raw.indexOf(')', closeBracket + 2)
+                    if (closeParen > closeBracket + 2) {
+                        val label = raw.substring(i + 1, closeBracket)
+                        if ('\n' !in label && '[' !in label && label.isNotBlank()) {
+                            val rawUrl = raw.substring(closeBracket + 2, closeParen).trim()
+                            val safeUrl = fetchUrl(rawUrl)
+                            if (safeUrl != null) {
+                                val start = out.length
+                                out.append(label)
+                                val end = out.length
+                                links.add(ArticleLink(start, end, safeUrl))
+                                i = closeParen + 1
+                                continue
+                            }
+                        }
+                    }
+                }
+            }
+            out.append(raw[i])
+            i++
+        }
+        return ParsedArticleText(out.toString(), links)
+    }
+
+    fun plainText(raw: String): String = if (raw.contains("](")) parseLinks(raw).plain else raw
     private val FILE_CLEAN = Regex("[^A-Za-z0-9._ -]")
     private val WS = Regex("\\s+")
 
@@ -282,7 +340,10 @@ object Reads {
         return n - 1
     }
 
-    fun wordCount(text: String): Int = wordCountRange(text, 0, text.length)
+    fun wordCount(text: String): Int {
+        val visible = plainText(text)
+        return wordCountRange(visible, 0, visible.length)
+    }
 
     private fun wordCountRange(text: String, start: Int, end: Int): Int {
         var count = 0
@@ -580,19 +641,20 @@ object Reads {
         articles.filterNot { it.id == id }
 
     fun chunks(text: String): List<ReadChunk> {
-        val spans = sentenceSpans(text)
+        val visible = plainText(text)
+        val spans = sentenceSpans(visible)
         if (spans.isEmpty()) return emptyList()
         val count = spans.size
         val words = IntArray(count)
         var total = 0
         for (i in 0 until count) {
             val span = spans[i]
-            val w = wordCountRange(text, span.first, span.second).coerceAtLeast(1)
+            val w = wordCountRange(visible, span.first, span.second).coerceAtLeast(1)
             words[i] = w
             total += w
         }
         val denom = total.coerceAtLeast(1)
-        val dur = durationMs(text).coerceAtLeast(1L)
+        val dur = durationMs(visible).coerceAtLeast(1L)
         var cursor = 0L
         val out = ArrayList<ReadChunk>(count)
         val lastIdx = count - 1

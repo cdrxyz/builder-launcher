@@ -10,6 +10,10 @@ import {
 	indexFromInput,
 	mergeReads,
 	normalizeUrl,
+	parseArticleLinks,
+	plainArticleText,
+	resolveArticleLink,
+	wordCount,
 	fetchUrl,
 	nextFetchUrl,
 	positionLabel,
@@ -405,4 +409,49 @@ test('FT client-challenge and security-verification pages are blocks', () => {
 	assert.equal(looksBlocked('', challenge, 'Client Challenge'), true);
 	assert.equal(looksBlocked('', challenge, ''), true);
 	assert.equal(looksBlocked('', 'x'.repeat(500), 'Security verification | Financial Times'), true);
+});
+
+test('article extraction preserves public hyperlinks and aligns chunks and wordCount with plain text', () => {
+	const html = `<!doctype html><html><head><title>Linked <a href="https://example.com/nope">Title</a></title></head><body><article>
+		<p>See <a href="/other-post">the follow-up</a> and <a href="https://other.org/a(1)">this paper</a> for details.</p>
+		<p>Ignore <a href="javascript:alert(1)">js</a>, <a href="#top">anchor</a>, <a href="http://127.0.0.1/secret">private</a>, and <a href="mailto:a@b.com">email</a>.</p>
+		<p>Archived <a href="https://web.archive.org/web/20260424040514/https://news.example.com/story">snapshot</a> unwraps cleanly.</p>
+	</article></body></html>`;
+	const article = extractArticle(html, 'https://example.com/posts/main');
+	assert.equal(article.title, 'Linked Title');
+	assert.ok(article.text.includes('[the follow-up](https://example.com/other-post)'));
+	assert.ok(article.text.includes('[this paper](https://other.org/a%281%29)'));
+	assert.ok(article.text.includes('[snapshot](https://news.example.com/story)'));
+	assert.ok(!article.text.includes('javascript:'));
+	assert.ok(!article.text.includes('127.0.0.1'));
+	assert.ok(!article.text.includes('mailto:'));
+	assert.ok(!article.text.includes('#top'));
+
+	const parsed = parseArticleLinks(article.text);
+	assert.equal(parsed.links.length, 3);
+	assert.equal(parsed.text.slice(parsed.links[0].start, parsed.links[0].end), 'the follow-up');
+	assert.equal(parsed.links[0].url, 'https://example.com/other-post');
+	assert.equal(parsed.text.slice(parsed.links[1].start, parsed.links[1].end), 'this paper');
+	assert.equal(parsed.links[1].url, 'https://other.org/a%281%29');
+	assert.equal(parsed.text.slice(parsed.links[2].start, parsed.links[2].end), 'snapshot');
+	assert.equal(parsed.links[2].url, 'https://news.example.com/story');
+	assert.equal(plainArticleText(article.text), parsed.text);
+	assert.equal(wordCount(article.text), wordCount(parsed.text));
+
+	const rows = chunks(article.text);
+	assert.ok(rows.length >= 2);
+	const firstSentence = parsed.text.slice(rows[0].start, rows[0].end);
+	assert.equal(firstSentence, 'See the follow-up and this paper for details.');
+	assert.ok(!firstSentence.includes('https://'));
+
+	assert.equal(resolveArticleLink('/next', 'https://example.com/a/b'), 'https://example.com/next');
+	assert.equal(resolveArticleLink('javascript:alert(1)', 'https://example.com/a'), null);
+	assert.equal(resolveArticleLink('http://10.0.0.1/x', 'https://example.com/a'), null);
+
+	// Substack preloads JSON preserves body links too.
+	const subBody = '<p>Read <a href="/p/part-two">part two</a> and <a href="https://example.org/ref">reference</a> for the full argument.</p>';
+	const subHtml = `<html><body><script id="preloads-json" type="application/json">${JSON.stringify({ post: { title: 'Substack Links', audience: 'everyone', body_html: subBody }, pub: { name: 'Pub' } })}</script></body></html>`;
+	const sub = extractArticle(subHtml, 'https://pub.substack.com/p/part-one');
+	assert.ok(sub.text.includes('[part two](https://pub.substack.com/p/part-two)'));
+	assert.ok(sub.text.includes('[reference](https://example.org/ref)'));
 });

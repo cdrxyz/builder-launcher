@@ -111,6 +111,7 @@ struct ArticleDetailView: View {
 
     @State private var isDraggingSlider = false
     @State private var sliderValue: Double = 0
+    @State private var previewTarget: ArticlePreviewTarget?
 
     private var article: [String: JsonValue]? {
         store.savedArticles.first(where: { ($0["id"]?.stringValue ?? "") == articleId })
@@ -138,11 +139,18 @@ struct ArticleDetailView: View {
 
                         Divider().overlay(theme.line)
 
-                        Text(article["text"]?.stringValue ?? "")
+                        Text(linkedArticleText(article["text"]?.stringValue ?? ""))
                             .font(theme.font(16))
                             .foregroundStyle(theme.fg)
                             .lineSpacing(6)
                             .textSelection(.enabled)
+                            .environment(\.openURL, OpenURLAction { url in
+                                if ArticleLinksCore.isPublicHttpUrl(url.absoluteString) {
+                                    previewTarget = ArticlePreviewTarget(url: url)
+                                    return .handled
+                                }
+                                return .systemAction
+                            })
                     }
                     .padding(18)
                     .padding(.bottom, 32)
@@ -154,6 +162,33 @@ struct ArticleDetailView: View {
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
+        .sheet(item: $previewTarget) { target in
+            ArticleWebPreviewSheet(store: store, initialUrl: target.url)
+                .environment(\.builderTheme, theme)
+        }
+    }
+
+    private func linkedArticleText(_ raw: String) -> AttributedString {
+        let parsed = ArticleLinksCore.parse(raw)
+        var attributed = AttributedString(parsed.plain)
+        let plainChars = Array(parsed.plain)
+        for span in parsed.links {
+            guard span.start >= 0, span.end > span.start, span.end <= plainChars.count,
+                  let url = URL(string: span.url)
+            else {
+                continue
+            }
+            let startIdx = parsed.plain.index(parsed.plain.startIndex, offsetBy: span.start)
+            let endIdx = parsed.plain.index(parsed.plain.startIndex, offsetBy: span.end)
+            if let attrStart = AttributedString.Index(startIdx, within: attributed),
+               let attrEnd = AttributedString.Index(endIdx, within: attributed)
+            {
+                attributed[attrStart..<attrEnd].link = url
+                attributed[attrStart..<attrEnd].foregroundColor = theme.accent
+                attributed[attrStart..<attrEnd].underlineStyle = .single
+            }
+        }
+        return attributed
     }
 
     private func ttsBar(_ article: [String: JsonValue]) -> some View {

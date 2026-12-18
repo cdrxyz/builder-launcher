@@ -20,6 +20,7 @@ test('article speech is generated on the account host, not in the browser', asyn
 	assert.equal(speechBearer('server-key', ''), 'server-key');
 	assert.equal(speechBearer('', 'user-token'), 'user-token');
 	assert.equal(stripSpeechNoise('Read this https://example.com/ad now.'), 'Read this now.');
+	assert.equal(stripSpeechNoise('Read [the follow-up](https://example.com/next) now.'), 'Read the follow-up now.');
 	assert.equal(acceptSpeechScript('a'.repeat(80), 'a'.repeat(80)), true);
 	assert.equal(acceptSpeechScript('a'.repeat(80), 'short'), false);
 	const app = await import('node:fs').then((fs) => fs.readFileSync(new URL('../public/web/app.js', import.meta.url), 'utf8'));
@@ -201,7 +202,7 @@ test('browser speechSynthesis is pausable, article speed updates live, TTS reque
 	}
 	assert.doesNotMatch(sw, /\/api\/articles\/live/);
 	assert.doesNotMatch(sw, /liveStreams/);
-	assert.match(sw, /builder-launcher-web-v90/);
+	assert.match(sw, /builder-launcher-web-v91/);
 	assert.match(body('onSpeedMenuKey'), /state\.voiceMenu/);
 	assert.match(body('onSpeedMenuPointer'), /state\.voiceMenu/);
 	assert.match(body('onSpeedMenuPointer'), /\.voice-trigger/);
