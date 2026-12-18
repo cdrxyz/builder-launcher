@@ -46,15 +46,14 @@ Item {
             return Math.max(top, Math.min(bottom, y))
         }
         function wheelDistance(wheel) {
-            const notch = Math.max(1, Application.styleHints.wheelScrollLines) * 24 * 4
-            const device = wheel.device
-            const trackpad = device && (device.type === PointerDevice.TouchPad
-                                         || device.pointerType === PointerDevice.Finger)
-            if (trackpad)
-                return wheel.pixelDelta.y !== 0 ? wheel.pixelDelta.y * 4 : wheel.angleDelta.y / 120 * notch
-            if (wheel.angleDelta.y !== 0)
+            const notch = Math.max(1, Application.styleHints.wheelScrollLines) * 24 * 3
+            if (wheel.angleDelta && Math.abs(wheel.angleDelta.y) >= 120)
                 return wheel.angleDelta.y / 120 * notch
-            return wheel.pixelDelta.y * 4
+            if (wheel.pixelDelta && wheel.pixelDelta.y !== 0)
+                return wheel.pixelDelta.y * 3
+            if (wheel.angleDelta && wheel.angleDelta.y !== 0)
+                return wheel.angleDelta.y / 120 * notch
+            return 0
         }
         onHeightChanged: editor.placeReading()
         onContentYChanged: {
@@ -79,8 +78,10 @@ Item {
             onTriggered: scroller.reportProgress()
         }
 
-        WheelHandler {
-            blocking: true
+        MouseArea {
+            anchors.fill: parent
+            z: 10
+            acceptedButtons: Qt.NoButton
             onWheel: wheel => {
                 const dy = scroller.wheelDistance(wheel)
                 if (dy !== 0) {
@@ -183,8 +184,10 @@ Item {
             return Math.max(top, Math.min(bottom, y))
         }
 
-        WheelHandler {
-            blocking: true
+        MouseArea {
+            anchors.fill: parent
+            z: 10
+            acceptedButtons: Qt.NoButton
             onWheel: wheel => {
                 const dy = scroller.wheelDistance(wheel)
                 if (dy !== 0) {
@@ -288,8 +291,10 @@ Item {
             onTriggered: articleScroller.reportProgress()
         }
 
-        WheelHandler {
-            blocking: true
+        MouseArea {
+            anchors.fill: parent
+            z: 10
+            acceptedButtons: Qt.NoButton
             onWheel: wheel => {
                 const dy = scroller.wheelDistance(wheel)
                 if (dy !== 0) {

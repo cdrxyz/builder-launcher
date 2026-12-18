@@ -846,6 +846,7 @@ ApplicationWindow {
 
                 ListView {
                     id: list
+                    objectName: "mainList"
                     Layout.fillWidth: true
                     Layout.fillHeight: true
                     clip: true
@@ -854,15 +855,17 @@ ApplicationWindow {
                     ScrollBar.vertical: ScrollBar {
                         policy: ScrollBar.AsNeeded
                         minimumSize: 0.1
+                        interactive: true
                     }
                     model: backend.menuOpen ? backend.menu : backend.rows
                     // A press on a list that can be reordered is a drag, not a flick.
                     interactive: backend.reorderCount < 2
-                    // Qt's wheel handler on Wayland moves about one row per notch, and a
-                    // trackpad pixelDelta is left raw. Four desktop steps matches the
-                    // other Omarchy apps. Keyboard movement still follows the selection;
-                    // playback and status updates do not pull the list back.
+                    // Wheel scrolling is handled by listWheel below so Mouse, TouchPad,
+                    // and Wayland virtual/unknown pointer devices all scroll reliably,
+                    // even when interactive is false for drag-to-reorder lists.
                     property int followedSelection: -1
+                    property real savedContentY: 0
+                    property string savedPage: ""
                     property bool dragging: false
                     property int dragFrom: -1
                     property int dragTo: -1
@@ -884,15 +887,23 @@ ApplicationWindow {
                         return Math.max(top, Math.min(bottom, y))
                     }
                     function wheelDistance(wheel) {
-                        const notch = Math.max(1, Application.styleHints.wheelScrollLines) * 24 * 4
-                        const device = wheel.device
-                        const trackpad = device && (device.type === PointerDevice.TouchPad
-                                                     || device.pointerType === PointerDevice.Finger)
-                        if (trackpad)
-                            return wheel.pixelDelta.y !== 0 ? wheel.pixelDelta.y * 4 : wheel.angleDelta.y / 120 * notch
-                        if (wheel.angleDelta.y !== 0)
+                        const notch = Math.max(1, Application.styleHints.wheelScrollLines) * 24 * 3
+                        if (wheel.angleDelta && Math.abs(wheel.angleDelta.y) >= 120)
                             return wheel.angleDelta.y / 120 * notch
-                        return wheel.pixelDelta.y * 4
+                        if (wheel.pixelDelta && wheel.pixelDelta.y !== 0)
+                            return wheel.pixelDelta.y * 3
+                        if (wheel.angleDelta && wheel.angleDelta.y !== 0)
+                            return wheel.angleDelta.y / 120 * notch
+                        return 0
+                    }
+                    function restoreScroll() {
+                        if (dragging || backend.menuOpen || backend.page !== savedPage)
+                            return
+                        contentY = clampedContentY(savedContentY)
+                    }
+                    onContentYChanged: {
+                        if (!dragging && !backend.menuOpen && count > 0 && backend.page === savedPage)
+                            savedContentY = contentY
                     }
                     function beginDrag(index, step, sceneX, sceneY) {
                         cancelFlick()
@@ -909,6 +920,10 @@ ApplicationWindow {
                         if (!dragging)
                             return
                         const local = mapFromGlobal(sceneX, sceneY)
+                        if (local.y < 36)
+                            contentY = clampedContentY(contentY - 12)
+                        else if (local.y > height - 36)
+                            contentY = clampedContentY(contentY + 12)
                         dragDy = local.y + contentY - dragPressContentY
                         const shift = Math.round(dragDy / dragStep)
                         const limit = Math.max(0, backend.reorderCount - 1)
@@ -977,13 +992,9 @@ ApplicationWindow {
                     function openTaskFromTap(rowIndex, id, title, kind, onCircle) {
                         backend.moveSelection(rowIndex - backend.selected)
                         if (kind === "todo" || kind === "done") {
-                            if (onCircle) {
-                                commitTaskEdit()
+                            commitTaskEdit()
+                            if (onCircle)
                                 backend.toggleSelection()
-                            } else {
-                                commitTaskEdit()
-                                beginTaskEdit(id, title)
-                            }
                             return
                         }
                         commitTaskEdit()
@@ -991,7 +1002,15 @@ ApplicationWindow {
                         if (backend.page !== "note")
                             command.forceActiveFocus()
                     }
-                    Component.onCompleted: followedSelection = backend.selected
+                    function editTaskFromButton(rowIndex, id, title) {
+                        backend.moveSelection(rowIndex - backend.selected)
+                        commitTaskEdit()
+                        beginTaskEdit(id, title)
+                    }
+                    Component.onCompleted: {
+                        followedSelection = backend.selected
+                        savedPage = backend.page
+                    }
                     delegate: Item {
                         id: taskRow
                         width: list.width
@@ -1006,19 +1025,26 @@ ApplicationWindow {
                         property bool animateShown: false
                         property string boundId: modelData.id
                         property real shown: phase === "leave" ? 0 : 1
+                        Timer {
+                            id: animateEnableTimer
+                            interval: 0
+                            repeat: false
+                            onTriggered: taskRow.animateShown = true
+                        }
                         onBoundIdChanged: {
                             animateShown = false
                             shown = phase === "leave" ? 0 : 1
-                            Qt.callLater(function() { animateShown = true })
+                            animateEnableTimer.restart()
                         }
                         ListView.onPooled: {
+                            animateEnableTimer.stop()
                             animateShown = false
                             shown = 1
                         }
                         ListView.onReused: {
                             animateShown = false
                             shown = phase === "leave" ? 0 : 1
-                            Qt.callLater(function() { animateShown = true })
+                            animateEnableTimer.restart()
                         }
                         Component.onCompleted: animateShown = true
                         implicitHeight: fullHeight * shown
@@ -1057,8 +1083,80 @@ ApplicationWindow {
                                 ? win.skin.selectedBorder
                                 : (win.skin.isPlain ? win.skin.line : "transparent")
                             border.width: index === backend.selected || win.skin.isPlain ? 1 : 0
+                            MouseArea {
+                                id: rowMouse
+                                anchors.fill: parent
+                                z: 0
+                                enabled: list.editingId !== modelData.id
+                                acceptedButtons: Qt.LeftButton
+                                readonly property bool canReorder: list.editingId === "" && index < backend.reorderCount && backend.reorderCount > 1
+                                property real pressX: 0
+                                property real pressY: 0
+                                property bool startedDrag: false
+                                property bool swipedHome: false
+                                preventStealing: startedDrag
+                                cursorShape: canReorder
+                                    ? (startedDrag ? Qt.ClosedHandCursor : Qt.OpenHandCursor)
+                                    : Qt.PointingHandCursor
+                                onPressed: mouse => {
+                                    pressX = mouse.x
+                                    pressY = mouse.y
+                                    startedDrag = false
+                                    swipedHome = false
+                                    list.taskPress = true
+                                }
+                                onPositionChanged: mouse => {
+                                    if (!pressed)
+                                        return
+                                    const dx = mouse.x - pressX
+                                    const dy = mouse.y - pressY
+                                    if (!startedDrag && !swipedHome && backend.page === "home" && !backend.menuOpen
+                                            && Math.abs(dx) > 24 && Math.abs(dx) > Math.abs(dy) * 1.5) {
+                                        swipedHome = true
+                                        backend.nudgeHomePane(Math.round(dx))
+                                        return
+                                    }
+                                    if (swipedHome)
+                                        return
+                                    if (!startedDrag && canReorder && Math.abs(dy) >= 6) {
+                                        startedDrag = true
+                                        const g = rowMouse.mapToGlobal(mouse.x, mouse.y)
+                                        list.beginDrag(index, taskRow.height + list.spacing, g.x, g.y)
+                                    }
+                                    if (startedDrag) {
+                                        const g = rowMouse.mapToGlobal(mouse.x, mouse.y)
+                                        list.trackDrag(g.x, g.y)
+                                    }
+                                }
+                                onReleased: {
+                                    list.taskPress = false
+                                    if (startedDrag) {
+                                        startedDrag = false
+                                        Qt.callLater(list.finishDrag)
+                                        return
+                                    }
+                                    if (swipedHome) {
+                                        swipedHome = false
+                                        return
+                                    }
+                                    const rowIndex = index
+                                    const id = modelData.id
+                                    const title = modelData.title
+                                    const kind = modelData.kind
+                                    Qt.callLater(list.openTaskFromTap, rowIndex, id, title, kind, false)
+                                }
+                                onCanceled: {
+                                    list.taskPress = false
+                                    swipedHome = false
+                                    if (startedDrag) {
+                                        startedDrag = false
+                                        list.cancelDrag()
+                                    }
+                                }
+                            }
                             RowLayout {
                                 id: row
+                                z: 1
                                 anchors.left: parent.left
                                 anchors.right: parent.right
                                 anchors.verticalCenter: parent.verticalCenter
@@ -1077,17 +1175,15 @@ ApplicationWindow {
                                         color: win.skin.accent
                                         font.pixelSize: 18
                                     }
-                                    HoverHandler {
+                                    MouseArea {
+                                        anchors.fill: parent
+                                        anchors.margins: -4
                                         enabled: mark.visible
                                         cursorShape: Qt.PointingHandCursor
-                                    }
-                                    // The row handler is off while this task is open, so the
-                                    // circle keeps its own click for that case.
-                                    TapHandler {
-                                        gesturePolicy: TapHandler.DragThreshold
-                                        enabled: mark.visible && modelData.id === list.editingId
-                                        onPressedChanged: list.taskPress = pressed
-                                        onTapped: Qt.callLater(list.finishCircleTap, index)
+                                        onPressed: list.taskPress = true
+                                        onReleased: list.taskPress = false
+                                        onCanceled: list.taskPress = false
+                                        onClicked: Qt.callLater(list.finishCircleTap, index)
                                     }
                                 }
                                 ColumnLayout {
@@ -1109,10 +1205,6 @@ ApplicationWindow {
                                         wrapMode: wrapTitle ? Text.Wrap : Text.NoWrap
                                         elide: wrapTitle ? Text.ElideNone : Text.ElideRight
                                         Layout.fillWidth: true
-                                        HoverHandler {
-                                            enabled: titleLabel.visible && (modelData.kind === "todo" || modelData.kind === "done")
-                                            cursorShape: Qt.IBeamCursor
-                                        }
                                     }
                                     TextField {
                                         id: taskField
@@ -1182,15 +1274,96 @@ ApplicationWindow {
                                     color: win.skin.muted
                                     visible: text.length > 0
                                 }
-                                Label {
-                                    id: habitEdit
-                                    text: modelData.kind === "habit" && backend.page === "habits" ? qsTr("edit") : ""
-                                    color: win.skin.accent
-                                    visible: text.length > 0
+                                Rectangle {
+                                    id: taskEdit
+                                    objectName: "taskEditButton"
+                                    visible: (modelData.kind === "todo" || modelData.kind === "done") && modelData.id !== list.editingId
+                                    radius: Math.min(4, win.skin.cardRadius)
+                                    color: taskEditMouse.containsMouse ? win.skin.hoverBg : "transparent"
+                                    border.color: taskEditMouse.containsMouse ? win.skin.line : "transparent"
+                                    border.width: 1
+                                    implicitWidth: taskEditLbl.implicitWidth + 16
+                                    implicitHeight: 28
+                                    Layout.preferredWidth: implicitWidth
+                                    Layout.preferredHeight: implicitHeight
+                                    Layout.alignment: Qt.AlignVCenter
                                     z: 2
+                                    Label {
+                                        id: taskEditLbl
+                                        anchors.centerIn: parent
+                                        text: qsTr("edit")
+                                        color: win.skin.accent
+                                        font.pixelSize: 12
+                                    }
                                     MouseArea {
+                                        id: taskEditMouse
                                         anchors.fill: parent
-                                        anchors.margins: -8
+                                        hoverEnabled: true
+                                        cursorShape: Qt.PointingHandCursor
+                                        Accessible.role: Accessible.Button
+                                        Accessible.name: qsTr("Edit task")
+                                        onPressed: list.taskPress = true
+                                        onReleased: list.taskPress = false
+                                        onCanceled: list.taskPress = false
+                                        onClicked: Qt.callLater(list.editTaskFromButton, index, modelData.id, modelData.title)
+                                    }
+                                }
+                                Rectangle {
+                                    id: taskSave
+                                    visible: (modelData.kind === "todo" || modelData.kind === "done") && modelData.id === list.editingId
+                                    radius: Math.min(4, win.skin.cardRadius)
+                                    color: taskSaveMouse.containsMouse ? win.skin.hoverBg : "transparent"
+                                    border.color: win.skin.accent
+                                    border.width: 1
+                                    implicitWidth: taskSaveLbl.implicitWidth + 16
+                                    implicitHeight: 28
+                                    Layout.preferredWidth: implicitWidth
+                                    Layout.preferredHeight: implicitHeight
+                                    Layout.alignment: Qt.AlignVCenter
+                                    z: 2
+                                    Label {
+                                        id: taskSaveLbl
+                                        anchors.centerIn: parent
+                                        text: qsTr("Save")
+                                        color: win.skin.accent
+                                        font.pixelSize: 12
+                                    }
+                                    MouseArea {
+                                        id: taskSaveMouse
+                                        anchors.fill: parent
+                                        hoverEnabled: true
+                                        cursorShape: Qt.PointingHandCursor
+                                        onPressed: list.taskPress = true
+                                        onReleased: list.taskPress = false
+                                        onCanceled: list.taskPress = false
+                                        onClicked: Qt.callLater(list.commitTaskEditAndFocusCommand)
+                                    }
+                                }
+                                Rectangle {
+                                    id: habitEdit
+                                    visible: modelData.kind === "habit" && backend.page === "habits"
+                                    radius: Math.min(4, win.skin.cardRadius)
+                                    color: habitEditMouse.containsMouse ? win.skin.hoverBg : "transparent"
+                                    border.color: habitEditMouse.containsMouse ? win.skin.line : "transparent"
+                                    border.width: 1
+                                    implicitWidth: habitEditLbl.implicitWidth + 16
+                                    implicitHeight: 28
+                                    Layout.preferredWidth: implicitWidth
+                                    Layout.preferredHeight: implicitHeight
+                                    Layout.alignment: Qt.AlignVCenter
+                                    z: 2
+                                    Label {
+                                        id: habitEditLbl
+                                        anchors.centerIn: parent
+                                        text: qsTr("edit")
+                                        color: win.skin.accent
+                                        font.pixelSize: 12
+                                    }
+                                    MouseArea {
+                                        id: habitEditMouse
+                                        anchors.fill: parent
+                                        hoverEnabled: true
+                                        cursorShape: Qt.PointingHandCursor
                                         onClicked: {
                                             backend.moveSelection(index - backend.selected)
                                             backend.editSelection()
@@ -1206,6 +1379,7 @@ ApplicationWindow {
                                     MouseArea {
                                         anchors.fill: parent
                                         anchors.margins: -8
+                                        cursorShape: Qt.PointingHandCursor
                                         onClicked: backend.resetTimer(modelData.id)
                                     }
                                 }
@@ -1218,6 +1392,7 @@ ApplicationWindow {
                                     MouseArea {
                                         anchors.fill: parent
                                         anchors.margins: -8
+                                        cursorShape: Qt.PointingHandCursor
                                         onClicked: backend.copyText(modelData.title)
                                     }
                                 }
@@ -1260,80 +1435,16 @@ ApplicationWindow {
                                     }
                                 }
                             }
-                            TapHandler {
-                                gesturePolicy: TapHandler.DragThreshold
-                                // Off while this row is the editor, so the field can place the cursor.
-                                enabled: list.editingId !== modelData.id
-                                onPressedChanged: list.taskPress = pressed
-                                onTapped: (point) => {
-                                    const editAt = habitEdit.mapFromGlobal(point.globalPosition.x, point.globalPosition.y)
-                                    if (habitEdit.visible && editAt.x >= -8 && editAt.y >= -8
-                                            && editAt.x <= habitEdit.width + 8 && editAt.y <= habitEdit.height + 8)
-                                        return
-                                    const resetAt = timerReset.mapFromGlobal(point.globalPosition.x, point.globalPosition.y)
-                                    if (timerReset.visible && resetAt.x >= -8 && resetAt.y >= -8
-                                            && resetAt.x <= timerReset.width + 8 && resetAt.y <= timerReset.height + 8)
-                                        return
-                                    const copyAt = msgCopy.mapFromGlobal(point.globalPosition.x, point.globalPosition.y)
-                                    if (msgCopy.visible && copyAt.x >= -8 && copyAt.y >= -8
-                                            && copyAt.x <= msgCopy.width + 8 && copyAt.y <= msgCopy.height + 8)
-                                        return
-                                    const deleteAt = deleteTap.mapFromGlobal(point.globalPosition.x, point.globalPosition.y)
-                                    if (deleteTap.visible && deleteAt.x >= 0 && deleteAt.y >= 0
-                                            && deleteAt.x <= deleteTap.width && deleteAt.y <= deleteTap.height)
-                                        return
-                                    const rowIndex = index
-                                    const id = modelData.id
-                                    const title = modelData.title
-                                    const kind = modelData.kind
-                                    const at = mark.mapFromGlobal(point.globalPosition.x, point.globalPosition.y)
-                                    const onCircle = mark.visible && at.x >= -4 && at.y >= -8 && at.x <= mark.width + 4 && at.y <= mark.height + 8
-                                    // Save after this tap returns. A rebuild inside the press
-                                    // drops the handler before the click can land.
-                                    Qt.callLater(list.openTaskFromTap, rowIndex, id, title, kind, onCircle)
-                                }
-                            }
-                            DragHandler {
-                                id: rowDrag
-                                target: null
-                                xAxis.enabled: false
-                                cursorShape: Qt.ClosedHandCursor
-                                enabled: list.editingId === "" && index < backend.reorderCount && backend.reorderCount > 1
-                                property int origin: -1
-                                onActiveChanged: {
-                                    if (active) {
-                                        origin = index
-                                        const press = centroid.scenePressPosition
-                                        list.beginDrag(index, taskRow.height + list.spacing, press.x, press.y)
-                                        list.trackDrag(centroid.scenePosition.x, centroid.scenePosition.y)
-                                    } else if (origin === list.dragFrom && list.dragging) {
-                                        origin = -1
-                                        // A rebuild in this same turn cancels first; the drop then sees it.
-                                        Qt.callLater(function() { list.finishDrag() })
-                                    } else {
-                                        origin = -1
-                                    }
-                                }
-                                onTranslationChanged: {
-                                    if (active && list.dragging && origin === list.dragFrom)
-                                        list.trackDrag(centroid.scenePosition.x, centroid.scenePosition.y)
-                                }
-                            }
-                            HoverHandler {
-                                enabled: rowDrag.enabled
-                                cursorShape: Qt.OpenHandCursor
-                            }
-                            // The tap above still sees this press. It returns when the
-                            // point lands here, and this area deletes the note.
                             MouseArea {
                                 id: deleteTap
-                                z: 1
+                                z: 2
                                 width: 44
                                 anchors.right: parent.right
                                 anchors.top: parent.top
                                 anchors.bottom: parent.bottom
                                 visible: deleteMark.visible
                                 enabled: deleteMark.visible
+                                cursorShape: Qt.PointingHandCursor
                                 Accessible.role: Accessible.Button
                                 Accessible.name: (modelData.kind === "show" || modelData.kind === "channel") ? qsTr("Unsubscribe") : qsTr("Delete note")
                                 function removeNote() {
@@ -1348,6 +1459,12 @@ ApplicationWindow {
                     Connections {
                         target: backend
                         function onChanged() {
+                            if (backend.page !== list.savedPage) {
+                                list.savedPage = backend.page
+                                list.savedContentY = 0
+                                list.followedSelection = backend.selected
+                                return
+                            }
                             if (list.followedSelection === backend.selected)
                                 return
                             const index = backend.selected
@@ -1358,11 +1475,12 @@ ApplicationWindow {
                             })
                         }
                         function onRowsChanged() {
-                            if (!list.dragging)
-                                return
-                            if (list.reorderSignature() === list.dragIds)
-                                return
-                            list.cancelDrag()
+                            if (list.dragging) {
+                                if (list.reorderSignature() !== list.dragIds)
+                                    list.cancelDrag()
+                            }
+                            if (backend.page === list.savedPage && !backend.menuOpen && list.savedContentY > 0)
+                                Qt.callLater(list.restoreScroll)
                         }
                     }
                     Keys.onPressed: event => {
@@ -1375,13 +1493,26 @@ ApplicationWindow {
                         if (event.key === Qt.Key_Space) { backend.toggleSelection(); event.accepted = true }
                         if (event.key === Qt.Key_X || event.key === Qt.Key_Delete || event.key === Qt.Key_Backspace) { backend.deleteSelection(); event.accepted = true }
                         if (event.key === Qt.Key_E && backend.page === "habits") { backend.editSelection(); event.accepted = true }
+                        if (event.key === Qt.Key_E && (backend.page === "tasks" || backend.page === "home")) {
+                            const rows = backend.rows
+                            const sel = backend.selected
+                            if (sel >= 0 && sel < rows.length && (rows[sel].kind === "todo" || rows[sel].kind === "done")) {
+                                list.editTaskFromButton(sel, rows[sel].id, rows[sel].title)
+                                event.accepted = true
+                            }
+                        }
                         if (event.key === Qt.Key_Left && backend.page === "home") { backend.nudgeHomePane(80); event.accepted = true }
                         if (event.key === Qt.Key_Right && backend.page === "home") { backend.nudgeHomePane(-80); event.accepted = true }
                         if (event.key === Qt.Key_Question) { win.helpVisible = !win.helpVisible; event.accepted = true }
                     }
-                    // The list would otherwise consume the wheel before a child sees it.
-                    WheelHandler {
-                        blocking: true
+                    // Catch wheel events from every pointer device (mouse, touchpad, and
+                    // Wayland virtual/unknown seat devices) while letting all clicks,
+                    // hovers, drags, and scrollbar interactions pass through untouched.
+                    MouseArea {
+                        id: listWheel
+                        anchors.fill: parent
+                        z: 10
+                        acceptedButtons: Qt.NoButton
                         onWheel: wheel => {
                             if (list.dragging) {
                                 wheel.accepted = true
@@ -1398,7 +1529,7 @@ ApplicationWindow {
                     DragHandler {
                         id: homeSwipe
                         target: null
-                        enabled: backend.page === "home" && !backend.menuOpen && list.editingId === ""
+                        enabled: backend.page === "home" && !backend.menuOpen && list.editingId === "" && !list.dragging
                         yAxis.enabled: false
                         property real dragDx: 0
                         onActiveChanged: {
@@ -1985,11 +2116,12 @@ ApplicationWindow {
                 boundsBehavior: Flickable.StopAtBounds
                 flickableDirection: Flickable.VerticalFlick
                 ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
-                WheelHandler {
-                    blocking: true
+                MouseArea {
+                    anchors.fill: parent
+                    z: 10
+                    acceptedButtons: Qt.NoButton
                     onWheel: wheel => {
-                        const notch = Math.max(1, Application.styleHints.wheelScrollLines) * 24 * 4
-                        const dy = wheel.angleDelta.y !== 0 ? wheel.angleDelta.y / 120 * notch : wheel.pixelDelta.y * 4
+                        const dy = list.wheelDistance(wheel)
                         if (dy !== 0) {
                             overlayScroll.cancelFlick()
                             const bottom = Math.max(0, overlayScroll.contentHeight - overlayScroll.height)
@@ -2040,7 +2172,7 @@ ApplicationWindow {
                 color: win.skin.bg
                 border.color: win.skin.line
                 border.width: 1
-                radius: win.skin.radius
+                radius: win.skin.cardRadius
                 MouseArea { anchors.fill: parent }
                 ColumnLayout {
                     anchors.fill: parent
@@ -2110,6 +2242,20 @@ ApplicationWindow {
                         boundsBehavior: Flickable.StopAtBounds
                         flickableDirection: Flickable.VerticalFlick
                         ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
+                        MouseArea {
+                            anchors.fill: parent
+                            z: 10
+                            acceptedButtons: Qt.NoButton
+                            onWheel: wheel => {
+                                const dy = list.wheelDistance(wheel)
+                                if (dy !== 0) {
+                                    previewLinkScroll.cancelFlick()
+                                    const bottom = Math.max(0, previewLinkScroll.contentHeight - previewLinkScroll.height)
+                                    previewLinkScroll.contentY = Math.max(0, Math.min(bottom, previewLinkScroll.contentY - dy))
+                                }
+                                wheel.accepted = true
+                            }
+                        }
                         TextArea {
                             id: previewLinkBody
                             width: previewLinkScroll.width - 12

@@ -243,6 +243,7 @@
   "Downloading S3 backup…": "Henter S3-sikkerhedskopi…",
   "Downloading article audio…": "Henter artikkellyd…",
   "Edit": "Redigér",
+  "Edit task": "Redigér opgave",
   "Edit note": "Redigér note",
   "Encrypted S3 backup": "Krypteret S3-sikkerhedskopi",
   "Encryption failed.": "Kryptering mislykkedes.",

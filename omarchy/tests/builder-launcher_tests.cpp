@@ -7,14 +7,21 @@
 #include <QLocalServer>
 #include <QLocalSocket>
 #include <QMetaProperty>
+#include <QMouseEvent>
+#include <QPointingDevice>
+#include <QQmlApplicationEngine>
 #include <QQmlComponent>
+#include <QQmlContext>
 #include <QQmlEngine>
+#include <QQuickItem>
+#include <QQuickWindow>
 #include <QSignalSpy>
 #include <QStandardPaths>
 #include <QTcpServer>
 #include <QTcpSocket>
 #include <QTemporaryDir>
 #include <QTimeZone>
+#include <QWheelEvent>
 #include <QtTest>
 
 #include "backend.h"
@@ -239,6 +246,7 @@ private slots:
     void qmlComponentsCompileCleanly();
     void slashUpdateForceUpdatesAndHandlesErrors();
     void articleLinksHtmlAndPreview();
+    void listViewMouseScrollDragReorderAndTaskEdit();
 
 private:
     static void finishRemovals(Backend &backend) {
@@ -4915,6 +4923,136 @@ void BuilderLauncherTests::articleLinksHtmlAndPreview() {
 
     backend.closeArticleLinkPreview();
     QVERIFY(!backend.linkPreviewOpen());
+}
+
+void BuilderLauncherTests::listViewMouseScrollDragReorderAndTaskEdit() {
+    QStandardPaths::setTestModeEnabled(true);
+    Theme theme;
+    Translator translator;
+    Backend backend;
+    backend.loadDemo();
+    backend.go(QStringLiteral("tasks"));
+    for (int i = 0; i < 20; ++i) {
+        backend.setDraft(QStringLiteral("Task %1").arg(i));
+        backend.submit();
+    }
+
+    const QString repoRoot = QFileInfo(QString::fromUtf8(__FILE__)).absolutePath() + QStringLiteral("/..");
+    QQmlApplicationEngine engine;
+    engine.rootContext()->setContextProperty(QStringLiteral("backend"), &backend);
+    engine.rootContext()->setContextProperty(QStringLiteral("theme"), &theme);
+    engine.rootContext()->setContextProperty(QStringLiteral("translator"), &translator);
+    engine.rootContext()->setContextProperty(QStringLiteral("startHidden"), false);
+    engine.load(QUrl::fromLocalFile(repoRoot + QStringLiteral("/src/Main.qml")));
+    QVERIFY(!engine.rootObjects().isEmpty());
+    auto *win = qobject_cast<QQuickWindow *>(engine.rootObjects().first());
+    QVERIFY(win != nullptr);
+    win->resize(640, 720);
+    win->show();
+
+    std::function<QQuickItem *(QQuickItem *, const QString &)> findByName = [&](QQuickItem *root, const QString &name) -> QQuickItem * {
+        if (!root)
+            return nullptr;
+        if (root->objectName() == name)
+            return root;
+        for (auto *child : root->childItems()) {
+            if (auto *found = findByName(child, name))
+                return found;
+        }
+        return nullptr;
+    };
+
+    QQuickItem *list = nullptr;
+    QTRY_VERIFY_WITH_TIMEOUT((list = findByName(win->contentItem(), QStringLiteral("mainList"))) != nullptr &&
+                                 list->property("contentHeight").toDouble() > list->height() + 100,
+                             3000);
+
+    // 1. Mouse, TouchPad, and Unknown (Wayland seat) wheel events all scroll list.contentY.
+    const QPointF mid = list->mapToScene(QPointF(list->width() / 2.0, list->height() / 2.0));
+    QCOMPARE(list->property("contentY").toDouble(), 0.0);
+
+    QWheelEvent mouseWheel(mid, win->mapToGlobal(mid), QPoint(0, 0), QPoint(0, -120),
+                           Qt::NoButton, Qt::NoModifier, Qt::NoScrollPhase, false);
+    QCoreApplication::sendEvent(win, &mouseWheel);
+    const double afterMouse = list->property("contentY").toDouble();
+    QVERIFY2(afterMouse > 50.0, qPrintable(QStringLiteral("Expected mouse wheel scroll, got %1").arg(afterMouse)));
+
+    QPointingDevice pad(QStringLiteral("pad"), 2, QInputDevice::DeviceType::TouchPad,
+                        QPointingDevice::PointerType::Finger,
+                        QInputDevice::Capability::Position | QInputDevice::Capability::Scroll, 2, 0);
+    QWheelEvent padWheel(mid, win->mapToGlobal(mid), QPoint(0, -25), QPoint(0, -25),
+                         Qt::NoButton, Qt::NoModifier, Qt::ScrollUpdate, false,
+                         Qt::MouseEventNotSynthesized, &pad);
+    QCoreApplication::sendEvent(win, &padWheel);
+    const double afterPad = list->property("contentY").toDouble();
+    QVERIFY2(afterPad > afterMouse + 20.0, qPrintable(QStringLiteral("Expected touchpad scroll, got %1 vs %2").arg(afterPad).arg(afterMouse)));
+
+    QPointingDevice unk(QStringLiteral("unk"), 3, QInputDevice::DeviceType::Unknown,
+                        QPointingDevice::PointerType::Unknown,
+                        QInputDevice::Capability::Position | QInputDevice::Capability::Scroll, 1, 0);
+    QWheelEvent unkWheel(mid, win->mapToGlobal(mid), QPoint(0, 0), QPoint(0, -120),
+                         Qt::NoButton, Qt::NoModifier, Qt::NoScrollPhase, false,
+                         Qt::MouseEventNotSynthesized, &unk);
+    QCoreApplication::sendEvent(win, &unkWheel);
+    const double afterUnk = list->property("contentY").toDouble();
+    QVERIFY2(afterUnk > afterPad + 20.0, qPrintable(QStringLiteral("Expected unknown-device scroll, got %1 vs %2").arg(afterUnk).arg(afterPad)));
+
+    // 2. Clicking a task row selects it WITHOUT auto-entering inline edit mode.
+    list->setProperty("contentY", 0.0);
+    QTest::qWait(40);
+    const QPointF row0 = list->mapToScene(QPointF(160.0, 26.0));
+    QMouseEvent clickPress(QEvent::MouseButtonPress, row0, win->mapToGlobal(row0), Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+    QCoreApplication::sendEvent(win, &clickPress);
+    QMouseEvent clickRel(QEvent::MouseButtonRelease, row0, win->mapToGlobal(row0), Qt::LeftButton, Qt::NoButton, Qt::NoModifier);
+    QCoreApplication::sendEvent(win, &clickRel);
+    QTest::qWait(50);
+    QCOMPARE(list->property("editingId").toString(), QString());
+
+    // 3. Clicking the explicit right-side Edit button enters inline edit mode.
+    QQuickItem *editBtn = nullptr;
+    std::function<void(QQuickItem *)> findTopEdit = [&](QQuickItem *root) {
+        if (!root)
+            return;
+        if (root->objectName() == QLatin1String("taskEditButton") && root->isVisible()) {
+            const double y = root->mapToScene(QPointF(0, 0)).y();
+            if (!editBtn || y < editBtn->mapToScene(QPointF(0, 0)).y())
+                editBtn = root;
+        }
+        for (auto *child : root->childItems())
+            findTopEdit(child);
+    };
+    findTopEdit(list);
+    QVERIFY(editBtn != nullptr);
+    const QPointF editPt = editBtn->mapToScene(QPointF(editBtn->width() / 2.0, editBtn->height() / 2.0));
+    QMouseEvent editPress(QEvent::MouseButtonPress, editPt, win->mapToGlobal(editPt), Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+    QCoreApplication::sendEvent(win, &editPress);
+    QMouseEvent editRel(QEvent::MouseButtonRelease, editPt, win->mapToGlobal(editPt), Qt::LeftButton, Qt::NoButton, Qt::NoModifier);
+    QCoreApplication::sendEvent(win, &editRel);
+    const QString topId = backend.rows().at(0).toMap().value(QStringLiteral("id")).toString();
+    QTRY_COMPARE_WITH_TIMEOUT(list->property("editingId").toString(), topId, 1000);
+    QMetaObject::invokeMethod(list, "cancelTaskEdit");
+    QCOMPARE(list->property("editingId").toString(), QString());
+
+    // 4. Clicking and dragging row 0 diagonally reorders it cleanly without crashing.
+    const QString before0 = backend.rows().at(0).toMap().value(QStringLiteral("title")).toString();
+    const QString before1 = backend.rows().at(1).toMap().value(QStringLiteral("title")).toString();
+    QMouseEvent dragPress(QEvent::MouseButtonPress, row0, win->mapToGlobal(row0), Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+    QCoreApplication::sendEvent(win, &dragPress);
+    for (int step = 1; step <= 12; ++step) {
+        const QPointF pt = row0 + QPointF(step * 2.5, step * 10.0);
+        QMouseEvent move(QEvent::MouseMove, pt, win->mapToGlobal(pt), Qt::NoButton, Qt::LeftButton, Qt::NoModifier);
+        QCoreApplication::sendEvent(win, &move);
+    }
+    QVERIFY(list->property("dragging").toBool());
+    QCOMPARE(list->property("dragFrom").toInt(), 0);
+    QVERIFY(list->property("dragTo").toInt() >= 1);
+    const QPointF dragEnd = row0 + QPointF(30.0, 120.0);
+    QMouseEvent dragRel(QEvent::MouseButtonRelease, dragEnd, win->mapToGlobal(dragEnd), Qt::LeftButton, Qt::NoButton, Qt::NoModifier);
+    QCoreApplication::sendEvent(win, &dragRel);
+    QTRY_COMPARE_WITH_TIMEOUT(backend.rows().at(0).toMap().value(QStringLiteral("title")).toString(), before1, 2000);
+    QVERIFY(backend.rows().at(1).toMap().value(QStringLiteral("title")).toString() == before0 ||
+            backend.rows().at(2).toMap().value(QStringLiteral("title")).toString() == before0);
+    QCOMPARE(list->property("editingId").toString(), QString());
 }
 
 QTEST_MAIN(BuilderLauncherTests)
