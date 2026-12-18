@@ -69,6 +69,24 @@ class HubMessagesTest {
     }
 
     @Test
+    fun openBubblesAndBlueBubblesCountAndSkipOngoingService() {
+        assertTrue(HubMessages.isKnownMessenger("com.openbubbles.messaging"))
+        assertTrue(HubMessages.isReplyable(packageName = "com.openbubbles.messaging"))
+        assertTrue(HubMessages.isKnownMessenger("com.openbubbles.messaging.debug"))
+        assertTrue(HubMessages.isKnownMessenger("com.bluebubbles.messaging"))
+        assertFalse(HubMessages.isReplyable(packageName = "com.openbubbles.messaging", ongoing = true))
+        assertFalse(HubMessages.isReplyable(packageName = "com.openbubbles.messaging", groupSummary = true))
+    }
+
+    @Test
+    fun notificationTitleFallsBackToConversationThenSenderThenLabel() {
+        assertEquals("Alice", HubMessages.notificationTitle("Alice", "Family", "Bob", "OpenBubbles"))
+        assertEquals("Family", HubMessages.notificationTitle("", "Family", "Bob", "OpenBubbles"))
+        assertEquals("Bob", HubMessages.notificationTitle("", "", "Bob", "OpenBubbles"))
+        assertEquals("OpenBubbles", HubMessages.notificationTitle("", "", "", "OpenBubbles"))
+    }
+
+    @Test
     fun restrictedSelectionDropsUncheckedMessenger() {
         val selection = HubAppSelection(restrict = true, packages = setOf("com.slack"))
         assertFalse(HubMessages.isReplyable(packageName = "org.thoughtcrime.securesms", selection = selection))

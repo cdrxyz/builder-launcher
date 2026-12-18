@@ -17,6 +17,7 @@ class HubAppSelectionTest {
     fun slackStartsChecked() {
         val selection = HubAppSelection()
         assertTrue(selection.checked("com.Slack"))
+        assertTrue(selection.checked("com.openbubbles.messaging"))
         assertFalse(selection.checked("com.google.android.calendar"))
     }
 

@@ -32,6 +32,8 @@ object HubMessages {
         "im.vector.app",
         "ch.threema.app",
         "xyz.klinker.messenger",
+        "com.openbubbles.messaging",
+        "com.bluebubbles.messaging",
     )
 
     private val knownLower = knownPackages.map { it.lowercase() }.toSet()
@@ -52,7 +54,9 @@ object HubMessages {
         return p.contains("signal") ||
             p.contains("molly") ||
             p.contains("securesms") ||
-            p.contains("slack")
+            p.contains("slack") ||
+            p.contains("openbubbles") ||
+            p.contains("bluebubbles")
     }
 
     fun notificationKey(
@@ -74,5 +78,18 @@ object HubMessages {
         val joined = lines.map { it.trim() }.filter { it.isNotEmpty() }.takeLast(3).joinToString("\n")
         if (joined.isNotBlank()) return joined
         return summary.trim()
+    }
+
+    /** MessagingStyle apps (like OpenBubbles) may put the sender only in message entries. */
+    fun notificationTitle(
+        title: String,
+        conversation: String = "",
+        sender: String = "",
+        fallback: String = "",
+    ): String {
+        if (title.isNotBlank()) return title.trim()
+        if (conversation.isNotBlank()) return conversation.trim()
+        if (sender.isNotBlank()) return sender.trim()
+        return fallback.trim()
     }
 }
