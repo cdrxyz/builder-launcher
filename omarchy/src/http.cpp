@@ -72,24 +72,31 @@ quint64 Http::request(const QString &method, const QUrl &url, const QByteArray &
 
 quint64 Http::request(const QString &method, const QUrl &url, const QByteArray &body, const QString &token,
                       const QByteArray &accept, int timeoutMs, Chunk onChunk, StreamDone done,
-                      const QString &userAgent, const HeaderList &extraHeaders, bool bufferChunks) {
+                      const QString &userAgent, const HeaderList &extraHeaders, bool bufferChunks,
+                      const HopGuard &hopGuard) {
     if (m_destroying)
         return 0;
     const quint64 requestId = m_nextId++;
     dispatch(requestId, method, url, body, token, accept, timeoutMs, std::move(onChunk), std::move(done),
-             userAgent, extraHeaders, bufferChunks, kMaxRedirects);
+             userAgent, extraHeaders, bufferChunks, kMaxRedirects, hopGuard);
     return requestId;
 }
 
 void Http::dispatch(quint64 requestId, const QString &method, const QUrl &url, const QByteArray &body,
                     const QString &token, const QByteArray &accept, int timeoutMs, Chunk onChunk, StreamDone done,
-                    const QString &userAgent, const HeaderList &extraHeaders, bool bufferChunks, int redirectsLeft) {
+                    const QString &userAgent, const HeaderList &extraHeaders, bool bufferChunks, int redirectsLeft,
+                    const HopGuard &hopGuard) {
     if (m_destroying)
         return;
     const QString initialScheme = url.scheme().toLower();
     if (!url.isValid() || (initialScheme != QLatin1String("http") && initialScheme != QLatin1String("https"))) {
         if (done)
             done(0, QString(), QByteArray(), QStringLiteral("URL scheme not allowed"));
+        return;
+    }
+    if (hopGuard && !hopGuard(url)) {
+        if (done)
+            done(0, QString(), QByteArray(), QStringLiteral("URL not allowed"));
         return;
     }
     QNetworkRequest request(url);
@@ -167,7 +174,7 @@ void Http::dispatch(quint64 requestId, const QString &method, const QUrl &url, c
 
     QObject::connect(reply, &QNetworkReply::finished, this,
                      [this, reply, timer, timedOut, requestId, method, url, body, token, accept, timeoutMs,
-                      onChunk, done, userAgent, extraHeaders, bufferChunks, redirectsLeft, buffer] {
+                      onChunk, done, userAgent, extraHeaders, bufferChunks, redirectsLeft, buffer, hopGuard] {
                          timer->stop();
                          m_replies.remove(reply);
                          if (m_byId.value(requestId) == reply)
@@ -215,8 +222,14 @@ void Http::dispatch(quint64 requestId, const QString &method, const QUrl &url, c
                                      nextBody.clear();
                                  }
                                  reply->deleteLater();
+                                 if (hopGuard && !hopGuard(nextUrl)) {
+                                     if (done)
+                                         done(0, QString(), QByteArray(), QStringLiteral("Redirect target not allowed"));
+                                     return;
+                                 }
                                  dispatch(requestId, nextMethod, nextUrl, nextBody, nextToken, accept, timeoutMs,
-                                          onChunk, done, userAgent, nextHeaders, bufferChunks, redirectsLeft - 1);
+                                          onChunk, done, userAgent, nextHeaders, bufferChunks, redirectsLeft - 1,
+                                          hopGuard);
                                  return;
                              }
                          }
