@@ -88,24 +88,25 @@ test('a player response keeps audio separate from the picture', () => {
 	assert.equal(pickStreams({ playabilityStatus: { status: 'LOGIN_REQUIRED', reason: 'Sign in' } }).ok, false);
 });
 
-test('playerAttempts uses ANDROID_VR, ANDROID, and IOS in order and sanitizes bot/deprecated errors', () => {
+test('playerAttempts uses ANDROID, IOS, and ANDROID_VR in order and sanitizes bot/deprecated errors', () => {
 	const attempts = playerAttempts('dQw4w9WgXcQ');
 	assert.equal(attempts.length, 3);
-	assert.equal(attempts[0].client, 'ANDROID_VR');
-	assert.match(attempts[0].headers['user-agent'], /com\.google\.android\.apps\.youtube\.vr\.oculus\/1\.60\.19/);
-	const vrBody = JSON.parse(attempts[0].body);
+	assert.equal(attempts[0].client, 'ANDROID');
+	const androidBody = JSON.parse(attempts[0].body);
+	assert.equal(androidBody.context.client.clientName, 'ANDROID');
+	assert.equal(androidBody.context.client.clientVersion, '20.10.38');
+
+	const iosBody = JSON.parse(attempts[1].body);
+	assert.equal(iosBody.context.client.clientName, 'IOS');
+	assert.equal(iosBody.context.client.clientVersion, '20.10.4');
+
+	assert.equal(attempts[2].client, 'ANDROID_VR');
+	assert.match(attempts[2].headers['user-agent'], /com\.google\.android\.apps\.youtube\.vr\.oculus\/1\.60\.19/);
+	const vrBody = JSON.parse(attempts[2].body);
 	assert.equal(vrBody.context.client.clientName, 'ANDROID_VR');
 	assert.equal(vrBody.context.client.deviceMake, 'Oculus');
 	assert.equal(vrBody.context.client.deviceModel, 'Quest 3');
 	assert.equal(vrBody.context.client.androidSdkVersion, 32);
-
-	const androidBody = JSON.parse(attempts[1].body);
-	assert.equal(androidBody.context.client.clientName, 'ANDROID');
-	assert.equal(androidBody.context.client.clientVersion, '20.10.38');
-
-	const iosBody = JSON.parse(attempts[2].body);
-	assert.equal(iosBody.context.client.clientName, 'IOS');
-	assert.equal(iosBody.context.client.clientVersion, '20.10.4');
 
 	assert.equal(playerRequest('dQw4w9WgXcQ').client, 'ANDROID_VR');
 	assert.equal(publicVideoError("Sign in to confirm you're not a bot"), 'Could not play that video.');

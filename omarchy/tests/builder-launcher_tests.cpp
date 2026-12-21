@@ -3287,9 +3287,9 @@ void BuilderLauncherTests::videoExtractorYtDlpAndInnerTubeParsing() {
     // 3. Direct InnerTube attempts + player parsing + description chapters.
     const auto attempts = VideoExtractor::innerTubePlayerAttempts(QStringLiteral("dQw4w9WgXcQ"));
     QCOMPARE(attempts.size(), 3);
-    QCOMPARE(attempts.at(0).client, QStringLiteral("ANDROID_VR"));
-    QCOMPARE(attempts.at(1).client, QStringLiteral("ANDROID"));
-    QCOMPARE(attempts.at(2).client, QStringLiteral("IOS"));
+    QCOMPARE(attempts.at(0).client, QStringLiteral("ANDROID"));
+    QCOMPARE(attempts.at(1).client, QStringLiteral("IOS"));
+    QCOMPARE(attempts.at(2).client, QStringLiteral("ANDROID_VR"));
 
     const QByteArray innerTubeJson = R"({
         "playabilityStatus": {"status": "OK"},

@@ -136,9 +136,9 @@ export function playerRequest(id, client = 'ANDROID_VR') {
 
 export function playerAttempts(id) {
 	return [
-		playerRequest(id, 'ANDROID_VR'),
 		playerRequest(id, 'ANDROID'),
 		playerRequest(id, 'IOS'),
+		playerRequest(id, 'ANDROID_VR'),
 	];
 }
 

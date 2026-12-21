@@ -803,9 +803,9 @@ QVector<InnerTubeRequest> innerTubePlayerAttempts(const QString &videoId, const 
     ios.insert(QStringLiteral("hl"), QStringLiteral("en"));
     ios.insert(QStringLiteral("gl"), QStringLiteral("US"));
 
-    return {makeReq(QStringLiteral("ANDROID_VR"), QLatin1String(kAndroidVrUa), vr),
-            makeReq(QStringLiteral("ANDROID"), QLatin1String(kAndroidUa), android),
-            makeReq(QStringLiteral("IOS"), QLatin1String(kIosUa), ios)};
+    return {makeReq(QStringLiteral("ANDROID"), QLatin1String(kAndroidUa), android),
+            makeReq(QStringLiteral("IOS"), QLatin1String(kIosUa), ios),
+            makeReq(QStringLiteral("ANDROID_VR"), QLatin1String(kAndroidVrUa), vr)};
 }
 
 InnerTubeRequest innerTubeSearchRequest(const QString &query, const QString &baseUrl) {

@@ -1048,8 +1048,10 @@ void Backend::applyResolvedVideo(const QString &id, const ResolvedVideo &resolve
     mutate(touchExported(next, QDateTime::currentMSecsSinceEpoch()));
 
     m_resolvedVideo = resolved;
+    const bool sameVideo = (m_videoId == id);
     m_videoId = id;
-    m_videoAudioOnly = false;
+    if (!sameVideo)
+        m_videoAudioOnly = false;
     m_videoQuality.clear();
     for (const auto &q : resolved.qualities) {
         if (q.videoUrl == resolved.videoUrl) {
