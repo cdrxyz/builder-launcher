@@ -138,6 +138,16 @@ export function createVideoController({
 		} catch {
 			/* ignore autoplay unlock errors */
 		}
+		if (videoEl.paused && !videoEl.src) {
+			try {
+				videoEl.muted = true;
+				videoEl.src = VIDEO_AUDIO_HOLD;
+				const vPending = videoEl.play();
+				if (vPending && typeof vPending.catch === 'function') vPending.catch(() => {});
+			} catch {
+				/* ignore video autoplay unlock errors */
+			}
+		}
 	}
 
 	function setMediaSrc(el, url) {
@@ -1149,7 +1159,7 @@ export function createVideoController({
 
 	async function toggleVideoAudioOnly(video) {
 		const nextQuality = videoSpeak.audioOnly ? 'auto' : 'audio';
-		await selectVideoQuality(video, nextQuality, { autoPlay: nextQuality === 'audio' });
+		await selectVideoQuality(video, nextQuality, { autoPlay: true });
 	}
 
 	function removeVideo(id) {

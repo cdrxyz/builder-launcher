@@ -313,9 +313,9 @@ object Videos {
         """{"context":{"client":{"clientName":"TVHTML5_SIMPLY_EMBEDDED_PLAYER","clientVersion":"2.0","hl":"en","gl":"US"},"thirdParty":{"embedUrl":"https://www.youtube.com/"}},"videoId":"$youtubeId","contentCheckOk":true,"racyCheckOk":true}"""
 
     fun playerAttempts(youtubeId: String): List<Pair<String, String>> = listOf(
-        ANDROID_VR_UA to androidVrBody(youtubeId),
         PLAYER_UA to playerBody(youtubeId),
         IOS_UA to iosBody(youtubeId),
+        ANDROID_VR_UA to androidVrBody(youtubeId),
     )
 
     fun isHlsUrl(url: String): Boolean {

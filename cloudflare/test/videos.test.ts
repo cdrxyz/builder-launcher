@@ -116,8 +116,8 @@ test('resolve tries ANDROID_VR first, signs googlevideo audio/video/qualities, a
 		const res = await handleVideos(req(url), url, env);
 		assert.ok(res);
 		assert.equal(res.status, 200);
-		assert.deepEqual(seenClients, ['ANDROID_VR']);
-		assert.match(seenUserAgents[0], /vr\.oculus\/1\.60\.19/);
+		assert.deepEqual(seenClients, ['ANDROID']);
+		assert.match(seenUserAgents[0], /youtube\/20\.10\.38/);
 
 		const body = (await res.json()) as {
 			ok: boolean;

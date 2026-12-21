@@ -141,7 +141,11 @@ class VideosRepository(
             if (proved != null) return@withContext VideoProofs.apply(proved, proof.streamingPot)
         }
         for ((ua, body) in Videos.playerAttempts(id)) {
-            postPlayer(Videos.playerUrl(), ua, body)?.let { return@withContext it }
+            val candidate = postPlayer(Videos.playerUrl(), ua, body) ?: continue
+            val probeUrl = candidate.videoUrl.ifBlank { candidate.audioUrl }
+            if (probeUrl.isBlank() || probeStreamPlayable(probeUrl, candidate.userAgent.ifBlank { ua })) {
+                return@withContext candidate
+            }
         }
         val base = VideoSearch.safeResolverBase(resolverUrl)
         if (base.isNotEmpty()) {
@@ -176,6 +180,18 @@ class VideosRepository(
     private fun postPlayer(url: String, ua: String, body: String): PickedVideo? {
         val text = postJson(url, ua, body) ?: return null
         return Videos.pick(text, ua)
+    }
+
+    private fun probeStreamPlayable(url: String, ua: String): Boolean {
+        val request = Request.Builder()
+            .url(url)
+            .header("User-Agent", ua.ifBlank { Videos.PLAYER_UA })
+            .header("Range", "bytes=0-0")
+            .get()
+            .build()
+        return runCatching {
+            http.newCall(request).execute().use { it.code != 403 && it.code != 410 }
+        }.getOrDefault(true)
     }
 
     private fun postJson(url: String, ua: String, body: String): String? {

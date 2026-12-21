@@ -94,13 +94,13 @@ class VideosTest {
         assertEquals(null, Videos.pick("""{"playabilityStatus":{"status":"LOGIN_REQUIRED","reason":"Sign in"}}"""))
         val attempts = Videos.playerAttempts("dQw4w9WgXcQ")
         assertEquals(3, attempts.size)
-        assertEquals(Videos.ANDROID_VR_UA, attempts[0].first)
-        assertTrue(attempts[0].second.contains("\"clientName\":\"ANDROID_VR\""))
-        assertTrue(attempts[0].second.contains("\"androidSdkVersion\":32"))
-        assertEquals(Videos.PLAYER_UA, attempts[1].first)
-        assertTrue(attempts[1].second.contains("\"clientName\":\"ANDROID\""))
-        assertEquals(Videos.IOS_UA, attempts[2].first)
-        assertTrue(attempts[2].second.contains("\"clientName\":\"IOS\""))
+        assertEquals(Videos.PLAYER_UA, attempts[0].first)
+        assertTrue(attempts[0].second.contains("\"clientName\":\"ANDROID\""))
+        assertEquals(Videos.IOS_UA, attempts[1].first)
+        assertTrue(attempts[1].second.contains("\"clientName\":\"IOS\""))
+        assertEquals(Videos.ANDROID_VR_UA, attempts[2].first)
+        assertTrue(attempts[2].second.contains("\"clientName\":\"ANDROID_VR\""))
+        assertTrue(attempts[2].second.contains("\"androidSdkVersion\":32"))
     }
 
     @Test
