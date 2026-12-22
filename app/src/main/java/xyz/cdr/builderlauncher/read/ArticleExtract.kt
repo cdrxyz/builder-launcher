@@ -16,6 +16,16 @@ object ArticleExtract {
     private val ATTR_PROPERTY = Regex("""\bproperty\s*=\s*(?:"([^"]*)"|'([^']*)')""", RegexOption.IGNORE_CASE)
     private val ATTR_NAME = Regex("""\bname\s*=\s*(?:"([^"]*)"|'([^']*)')""", RegexOption.IGNORE_CASE)
     private val ATTR_CONTENT = Regex("""\bcontent\s*=\s*(?:"([^"]*)"|'([^']*)')""", RegexOption.IGNORE_CASE)
+    private val ATTR_SRC = Regex("""\bsrc\s*=\s*(?:"([^"]*)"|'([^']*)')""", RegexOption.IGNORE_CASE)
+    private val ATTR_DATA_SRC = Regex("""\bdata-src\s*=\s*(?:"([^"]*)"|'([^']*)')""", RegexOption.IGNORE_CASE)
+    private val ATTR_DATA_LAZY_SRC = Regex("""\bdata-lazy-src\s*=\s*(?:"([^"]*)"|'([^']*)')""", RegexOption.IGNORE_CASE)
+    private val ATTR_DATA_ORIGINAL = Regex("""\bdata-original\s*=\s*(?:"([^"]*)"|'([^']*)')""", RegexOption.IGNORE_CASE)
+    private val ATTR_SRCSET = Regex("""\bsrcset\s*=\s*(?:"([^"]*)"|'([^']*)')""", RegexOption.IGNORE_CASE)
+    private val ATTR_DATA_SRCSET = Regex("""\bdata-srcset\s*=\s*(?:"([^"]*)"|'([^']*)')""", RegexOption.IGNORE_CASE)
+    private val ATTR_ALT = Regex("""\balt\s*=\s*(?:"([^"]*)"|'([^']*)')""", RegexOption.IGNORE_CASE)
+    private val ATTR_WIDTH = Regex("""\bwidth\s*=\s*(?:"([^"]*)"|'([^']*)')""", RegexOption.IGNORE_CASE)
+    private val ATTR_HEIGHT = Regex("""\bheight\s*=\s*(?:"([^"]*)"|'([^']*)')""", RegexOption.IGNORE_CASE)
+    private val ICON_OR_TRACKER_URL = Regex("""\.svg(?:[?#]|$)|/(?:pixel|spacer|blank|1x1)\b""", RegexOption.IGNORE_CASE)
 
     fun extract(html: String, pageUrl: String): Article? {
         val metas = collectMetas(html)
@@ -325,12 +335,40 @@ object ArticleExtract {
         return match.groupValues[1].ifEmpty { match.groupValues[2] }
     }
 
+    private fun pickSrcsetUrl(raw: String?): String? {
+        if (raw.isNullOrBlank()) return null
+        var bestUrl: String? = null
+        var bestW = -1
+        for (part in decode(raw).split(',')) {
+            val trimmed = part.trim()
+            if (trimmed.isEmpty()) continue
+            val pieces = trimmed.split(WS)
+            val url = pieces.firstOrNull()?.takeIf { it.isNotEmpty() } ?: continue
+            val desc = pieces.getOrNull(1) ?: ""
+            val w = if (desc.endsWith("w")) desc.dropLast(1).toIntOrNull() ?: 0 else 0
+            if (bestUrl == null || (w > bestW && w <= 1600)) {
+                bestUrl = url
+                bestW = w
+            }
+        }
+        return bestUrl
+    }
+
+    private fun isTinyOrIconImage(tag: String, url: String): Boolean {
+        val w = attr(tag, ATTR_WIDTH)?.trim()?.toIntOrNull()
+        val h = attr(tag, ATTR_HEIGHT)?.trim()?.toIntOrNull()
+        if ((w != null && w in 1..24) || (h != null && h in 1..24)) return true
+        return ICON_OR_TRACKER_URL.containsMatchIn(url)
+    }
+
     private fun plain(html: String, maxChars: Int = Int.MAX_VALUE, baseUrl: String? = null): String {
         val len = html.length
         val out = StringBuilder(minOf(len, minOf(maxChars, 65_536)))
         var lineStarted = false
         var pendingSpace = false
         var hasLine = false
+        var lastImgUrl: String? = null
+        var imgCount = 0
         var i = 0
         while (i < len && out.length < maxChars) {
             val c = html[i]
@@ -394,6 +432,38 @@ object ArticleExtract {
                                     }
                                 }
                             }
+                        }
+                        if (baseUrl != null &&
+                            imgCount < 40 &&
+                            nameLen == 3 &&
+                            html.regionMatches(nameStart, "img", 0, 3, ignoreCase = true)
+                        ) {
+                            val tag = html.substring(i, gt + 1)
+                            val rawSrc = attr(tag, ATTR_SRC)
+                                ?: attr(tag, ATTR_DATA_SRC)
+                                ?: attr(tag, ATTR_DATA_LAZY_SRC)
+                                ?: attr(tag, ATTR_DATA_ORIGINAL)
+                                ?: pickSrcsetUrl(attr(tag, ATTR_SRCSET) ?: attr(tag, ATTR_DATA_SRCSET))
+                            val resolved = rawSrc?.let { Reads.resolveArticleLink(it, baseUrl) }
+                            if (resolved != null && resolved != lastImgUrl && !isTinyOrIconImage(tag, resolved)) {
+                                val alt = WS.replace(decode(attr(tag, ATTR_ALT) ?: ""), " ")
+                                    .replace('[', '(')
+                                    .replace(']', ')')
+                                    .trim()
+                                    .take(160)
+                                val token = "![$alt]($resolved)"
+                                if (hasLine && out.length < maxChars) out.append('\n')
+                                if (out.length + token.length <= maxChars) {
+                                    out.append(token)
+                                    hasLine = true
+                                    lineStarted = false
+                                    pendingSpace = false
+                                    lastImgUrl = resolved
+                                    imgCount++
+                                }
+                            }
+                            i = gt + 1
+                            continue
                         }
                         if (nameLen == 2 && html.regionMatches(nameStart, "br", 0, 2, ignoreCase = true)) {
                             lineStarted = false

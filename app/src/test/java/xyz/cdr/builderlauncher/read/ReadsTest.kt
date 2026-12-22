@@ -700,6 +700,42 @@ class ReadsTest {
         assertTrue(article.text.contains("[reference](https://example.org/ref)"))
     }
 
+    @Test
+    fun extractionPreservesParagraphBreaksAndEmbeddedImages() {
+        val html = """
+            <!doctype html>
+            <html>
+            <head><title>Visual Essay</title></head>
+            <body>
+            <article>
+                <p>First paragraph introduces the workshop layout and why the bench sits near the window.</p>
+                <figure><img src="/img/bench.jpg" alt="Oak workbench by window" width="800" height="500"></figure>
+                <p>Second paragraph explains the lighting choices and tool wall.</p>
+                <img src="https://cdn.example.com/pixel.gif" width="1" height="1" alt="tracker">
+                <img src="/icons/logo.svg" alt="logo">
+                <img data-src="https://cdn.example.com/chart.png" alt="Measurement chart">
+                <p>Third paragraph wraps up the build notes.</p>
+            </article>
+            </body>
+            </html>
+        """.trimIndent()
+        val article = ArticleExtract.extract(html, "https://example.com/posts/bench")!!
+        assertTrue(article.text.contains("![Oak workbench by window](https://example.com/img/bench.jpg)"))
+        assertTrue(article.text.contains("![Measurement chart](https://cdn.example.com/chart.png)"))
+        assertTrue(!article.text.contains("pixel.gif"))
+        assertTrue(!article.text.contains("logo.svg"))
+
+        val parsed = Reads.parseLinks(article.text)
+        assertEquals(2, parsed.images.size)
+        assertEquals("https://example.com/img/bench.jpg", parsed.images[0].url)
+        assertEquals("Oak workbench by window", parsed.images[0].alt)
+        assertEquals("https://cdn.example.com/chart.png", parsed.images[1].url)
+        assertTrue(!parsed.plain.contains("bench.jpg"))
+        assertTrue(!parsed.plain.contains("chart.png"))
+        assertEquals(3, parsed.plain.split('\n').count { it.isNotBlank() })
+        assertEquals(Reads.wordCount(parsed.plain), Reads.wordCount(article.text))
+    }
+
     private fun article(id: String, title: String = id, text: String = "body", addedAt: Long = 0) =
         ReadArticle(id = id, url = "https://example.com/$id", title = title, publication = "Example", text = text, addedAt = addedAt)
 }

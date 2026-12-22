@@ -84,6 +84,41 @@ public enum ArticleLinksCore {
         var i = 0
 
         while i < len {
+            if chars[i] == "!" && i + 1 < len && chars[i + 1] == "[" {
+                var closeBracket = -1
+                var j = i + 2
+                while j + 1 < len {
+                    if chars[j] == "\n" || chars[j] == "[" {
+                        break
+                    }
+                    if chars[j] == "]" && chars[j + 1] == "(" {
+                        closeBracket = j
+                        break
+                    }
+                    j += 1
+                }
+                if closeBracket >= i + 2 {
+                    var closeParen = -1
+                    var k = closeBracket + 2
+                    while k < len {
+                        if chars[k] == ")" {
+                            closeParen = k
+                            break
+                        }
+                        k += 1
+                    }
+                    if closeParen > closeBracket + 2 {
+                        let rawUrl = String(chars[(closeBracket + 2)..<closeParen]).trimmingCharacters(in: .whitespacesAndNewlines)
+                        if isPublicHttpUrl(rawUrl) {
+                            i = closeParen + 1
+                            if i < len && chars[i] == "\n" && (out.isEmpty || out.last == "\n") {
+                                i += 1
+                            }
+                            continue
+                        }
+                    }
+                }
+            }
             if chars[i] == "[" {
                 var closeBracket = -1
                 var j = i + 1

@@ -43,7 +43,13 @@ data class ReadChunk(val start: Int, val end: Int, val startMs: Long, val endMs:
 
 data class ArticleLink(val start: Int, val end: Int, val url: String)
 
-data class ParsedArticleText(val plain: String, val links: List<ArticleLink>)
+data class ArticleImage(val offset: Int, val alt: String, val url: String)
+
+data class ParsedArticleText(
+    val plain: String,
+    val links: List<ArticleLink>,
+    val images: List<ArticleImage> = emptyList(),
+)
 
 object Reads {
     const val BACK = "<"
@@ -237,12 +243,34 @@ object Reads {
     }
 
     fun parseLinks(raw: String): ParsedArticleText {
-        if (!raw.contains("](")) return ParsedArticleText(raw, emptyList())
+        if (!raw.contains("](")) return ParsedArticleText(raw, emptyList(), emptyList())
         val out = StringBuilder(raw.length)
         val links = ArrayList<ArticleLink>()
+        val images = ArrayList<ArticleImage>()
         var i = 0
         val len = raw.length
         while (i < len) {
+            if (raw[i] == '!' && i + 1 < len && raw[i + 1] == '[') {
+                val closeBracket = raw.indexOf("](", i + 2)
+                if (closeBracket >= i + 2) {
+                    val closeParen = raw.indexOf(')', closeBracket + 2)
+                    if (closeParen > closeBracket + 2) {
+                        val alt = raw.substring(i + 2, closeBracket)
+                        if ('\n' !in alt && '[' !in alt) {
+                            val rawUrl = raw.substring(closeBracket + 2, closeParen).trim()
+                            val safeUrl = fetchUrl(rawUrl)
+                            if (safeUrl != null) {
+                                images.add(ArticleImage(out.length, alt.trim(), safeUrl))
+                                i = closeParen + 1
+                                if (i < len && raw[i] == '\n' && (out.isEmpty() || out[out.length - 1] == '\n')) {
+                                    i++
+                                }
+                                continue
+                            }
+                        }
+                    }
+                }
+            }
             if (raw[i] == '[') {
                 val closeBracket = raw.indexOf("](", i + 1)
                 if (closeBracket > i + 1) {
@@ -267,7 +295,7 @@ object Reads {
             out.append(raw[i])
             i++
         }
-        return ParsedArticleText(out.toString(), links)
+        return ParsedArticleText(out.toString(), links, images)
     }
 
     fun plainText(raw: String): String = if (raw.contains("](")) parseLinks(raw).plain else raw

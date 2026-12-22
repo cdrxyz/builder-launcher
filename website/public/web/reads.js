@@ -147,12 +147,32 @@ function isWhitespaceCode(c) {
 
 export function parseArticleLinks(raw) {
 	const src = String(raw || '');
-	if (!src.includes('](')) return { text: src, links: [] };
+	if (!src.includes('](')) return { text: src, links: [], images: [] };
 	let out = '';
 	const links = [];
+	const images = [];
 	let i = 0;
 	const len = src.length;
 	while (i < len) {
+		if (src[i] === '!' && src[i + 1] === '[') {
+			const closeBracket = src.indexOf('](', i + 2);
+			if (closeBracket >= i + 2) {
+				const closeParen = src.indexOf(')', closeBracket + 2);
+				const alt = src.slice(i + 2, closeBracket);
+				if (closeParen > closeBracket + 2 && !alt.includes('\n') && !alt.includes('[')) {
+					const rawUrl = src.slice(closeBracket + 2, closeParen).trim();
+					const safeUrl = fetchUrl(rawUrl);
+					if (safeUrl) {
+						images.push({ offset: out.length, alt: alt.trim(), url: safeUrl });
+						i = closeParen + 1;
+						if (src[i] === '\n' && (!out.length || out[out.length - 1] === '\n')) {
+							i += 1;
+						}
+						continue;
+					}
+				}
+			}
+		}
 		if (src[i] === '[') {
 			const closeBracket = src.indexOf('](', i + 1);
 			if (closeBracket > i + 1) {
@@ -175,7 +195,7 @@ export function parseArticleLinks(raw) {
 		out += src[i];
 		i += 1;
 	}
-	return { text: out, links };
+	return { text: out, links, images };
 }
 
 export function plainArticleText(raw) {
@@ -985,9 +1005,92 @@ function preserveLinks(html, baseUrl) {
 	return out;
 }
 
+function pickSrcsetUrl(raw) {
+	const items = decode(String(raw || ''))
+		.split(',')
+		.map((part) => part.trim())
+		.filter(Boolean);
+	let bestUrl = '';
+	let bestW = -1;
+	for (const item of items) {
+		const parts = item.split(/\s+/);
+		const url = parts[0];
+		if (!url) continue;
+		const desc = parts[1] || '';
+		const w = desc.endsWith('w') ? Number.parseInt(desc, 10) : 0;
+		if (!bestUrl || (Number.isFinite(w) && w > bestW && w <= 1600)) {
+			bestUrl = url;
+			bestW = Number.isFinite(w) ? w : 0;
+		}
+	}
+	return bestUrl;
+}
+
+function isTinyOrIconImage(tag, url) {
+	const w = Number.parseInt(attr(tag, 'width'), 10);
+	const h = Number.parseInt(attr(tag, 'height'), 10);
+	if ((Number.isFinite(w) && w > 0 && w <= 24) || (Number.isFinite(h) && h > 0 && h <= 24)) return true;
+	const lower = url.toLowerCase();
+	if (/\.svg(?:[?#]|$)|\/(?:pixel|spacer|blank|1x1)\b/i.test(lower)) return true;
+	return false;
+}
+
+function preserveImages(html, baseUrl) {
+	if (!baseUrl) return html;
+	const src = String(html || '');
+	const lower = src.toLowerCase();
+	let out = '';
+	let pos = 0;
+	let lastUrl = '';
+	let count = 0;
+	while (pos < src.length) {
+		const open = lower.indexOf('<img', pos);
+		if (open < 0) {
+			out += src.slice(pos);
+			break;
+		}
+		const after = open + 4;
+		if (after < src.length && !isTagNameBoundary(lower.charCodeAt(after))) {
+			out += src.slice(pos, after);
+			pos = after;
+			continue;
+		}
+		const gt = src.indexOf('>', after);
+		if (gt < 0) {
+			out += src.slice(pos);
+			break;
+		}
+		out += src.slice(pos, open);
+		const tag = src.slice(open, gt + 1);
+		if (count < 40) {
+			const rawSrc =
+				attr(tag, 'src') ||
+				attr(tag, 'data-src') ||
+				attr(tag, 'data-lazy-src') ||
+				attr(tag, 'data-original') ||
+				pickSrcsetUrl(attr(tag, 'srcset') || attr(tag, 'data-srcset'));
+			const url = resolveArticleLink(rawSrc, baseUrl);
+			if (url && url !== lastUrl && !isTinyOrIconImage(tag, url)) {
+				const alt = decode(attr(tag, 'alt') || '')
+					.replace(/\s+/g, ' ')
+					.replace(/\[/g, '(')
+					.replace(/\]/g, ')')
+					.trim()
+					.slice(0, 160);
+				out += `\n![${alt}](${url})\n`;
+				lastUrl = url;
+				count += 1;
+			}
+		}
+		pos = gt + 1;
+	}
+	return out;
+}
+
 function plain(html, baseUrl = '') {
 	let body = stripNoiseBlocks(html);
 	if (baseUrl) body = preserveLinks(body, baseUrl);
+	if (baseUrl) body = preserveImages(body, baseUrl);
 	body = body.replace(/<br\s*\/?>/gi, '\n');
 	body = body.replace(/<\/(p|div|h[1-6]|li|blockquote|tr|section|article|figcaption)>/gi, '\n');
 	body = body.replace(/<[^>]+>/g, ' ');

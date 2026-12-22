@@ -1706,6 +1706,24 @@ QString plainArticleText(const QString &raw) {
     qsizetype i = 0;
     const qsizetype len = raw.size();
     while (i < len) {
+        if (raw.at(i) == QLatin1Char('!') && i + 1 < len && raw.at(i + 1) == QLatin1Char('[')) {
+            const qsizetype closeBracket = raw.indexOf(QLatin1String("]("), i + 2);
+            if (closeBracket >= i + 2) {
+                const qsizetype closeParen = raw.indexOf(QLatin1Char(')'), closeBracket + 2);
+                if (closeParen > closeBracket + 2) {
+                    const QString alt = raw.mid(i + 2, closeBracket - i - 2);
+                    if (!alt.contains(QLatin1Char('\n')) && !alt.contains(QLatin1Char('['))) {
+                        const QString rawUrl = raw.mid(closeBracket + 2, closeParen - closeBracket - 2).trimmed();
+                        if (isPublicArticleLink(rawUrl)) {
+                            i = closeParen + 1;
+                            if (i < len && raw.at(i) == QLatin1Char('\n') && (out.isEmpty() || out.endsWith(QLatin1Char('\n'))))
+                                ++i;
+                            continue;
+                        }
+                    }
+                }
+            }
+        }
         if (raw.at(i) == QLatin1Char('[')) {
             const qsizetype closeBracket = raw.indexOf(QLatin1String("]("), i + 1);
             if (closeBracket > i + 1) {
@@ -1732,49 +1750,75 @@ QString plainArticleText(const QString &raw) {
 QString articleTextToHtml(const QString &raw, const QString &accentColor) {
     const QString color = accentColor.trimmed().isEmpty() ? QStringLiteral("#4ade80") : accentColor.trimmed().toHtmlEscaped();
     QString out;
-    out.reserve(raw.size() + 128);
-    out.append(QStringLiteral("<div style=\"white-space:pre-wrap;\">"));
-    qsizetype i = 0;
-    const qsizetype len = raw.size();
-    while (i < len) {
-        if (raw.at(i) == QLatin1Char('[')) {
-            const qsizetype closeBracket = raw.indexOf(QLatin1String("]("), i + 1);
-            if (closeBracket > i + 1) {
-                const qsizetype closeParen = raw.indexOf(QLatin1Char(')'), closeBracket + 2);
-                if (closeParen > closeBracket + 2) {
-                    const QString label = raw.mid(i + 1, closeBracket - i - 1);
-                    if (!label.contains(QLatin1Char('\n')) && !label.contains(QLatin1Char('[')) && !label.trimmed().isEmpty()) {
-                        const QString rawUrl = raw.mid(closeBracket + 2, closeParen - closeBracket - 2).trimmed();
-                        QString safeUrl;
-                        if (isPublicArticleLink(rawUrl, &safeUrl)) {
-                            out.append(QStringLiteral("<a href=\""));
-                            out.append(safeUrl.toHtmlEscaped());
-                            out.append(QStringLiteral("\" style=\"color:"));
-                            out.append(color);
-                            out.append(QStringLiteral(";text-decoration:underline;\">"));
-                            out.append(label.toHtmlEscaped());
-                            out.append(QStringLiteral("</a>"));
-                            i = closeParen + 1;
-                            continue;
+    out.reserve(raw.size() + 256);
+    out.append(QStringLiteral("<div>"));
+    const QStringList lines = raw.split(QLatin1Char('\n'));
+    for (const QString &line : lines) {
+        const QString trimmed = line.trimmed();
+        if (trimmed.isEmpty())
+            continue;
+        if (trimmed.startsWith(QLatin1String("![")) && trimmed.endsWith(QLatin1Char(')'))) {
+            const qsizetype closeBracket = trimmed.indexOf(QLatin1String("]("), 2);
+            if (closeBracket >= 2) {
+                const QString alt = trimmed.mid(2, closeBracket - 2).trimmed();
+                const QString rawUrl = trimmed.mid(closeBracket + 2, trimmed.size() - closeBracket - 3).trimmed();
+                QString safeUrl;
+                if (!alt.contains(QLatin1Char('[')) && isPublicArticleLink(rawUrl, &safeUrl)) {
+                    out.append(QStringLiteral("<p style=\"margin:12px 0;\"><img src=\""));
+                    out.append(safeUrl.toHtmlEscaped());
+                    out.append(QStringLiteral("\" width=\"520\"/>"));
+                    if (!alt.isEmpty()) {
+                        out.append(QStringLiteral("<br/><span style=\"font-size:small;opacity:0.75;\">"));
+                        out.append(alt.toHtmlEscaped());
+                        out.append(QStringLiteral("</span>"));
+                    }
+                    out.append(QStringLiteral("</p>"));
+                    continue;
+                }
+            }
+        }
+        out.append(QStringLiteral("<p style=\"margin:0 0 12px 0;\">"));
+        qsizetype i = 0;
+        const qsizetype len = line.size();
+        while (i < len) {
+            if (line.at(i) == QLatin1Char('[')) {
+                const qsizetype closeBracket = line.indexOf(QLatin1String("]("), i + 1);
+                if (closeBracket > i + 1) {
+                    const qsizetype closeParen = line.indexOf(QLatin1Char(')'), closeBracket + 2);
+                    if (closeParen > closeBracket + 2) {
+                        const QString label = line.mid(i + 1, closeBracket - i - 1);
+                        if (!label.contains(QLatin1Char('[')) && !label.trimmed().isEmpty()) {
+                            const QString rawUrl = line.mid(closeBracket + 2, closeParen - closeBracket - 2).trimmed();
+                            QString safeUrl;
+                            if (isPublicArticleLink(rawUrl, &safeUrl)) {
+                                out.append(QStringLiteral("<a href=\""));
+                                out.append(safeUrl.toHtmlEscaped());
+                                out.append(QStringLiteral("\" style=\"color:"));
+                                out.append(color);
+                                out.append(QStringLiteral(";text-decoration:underline;\">"));
+                                out.append(label.toHtmlEscaped());
+                                out.append(QStringLiteral("</a>"));
+                                i = closeParen + 1;
+                                continue;
+                            }
                         }
                     }
                 }
             }
+            const QChar ch = line.at(i);
+            if (ch == QLatin1Char('&'))
+                out.append(QStringLiteral("&amp;"));
+            else if (ch == QLatin1Char('<'))
+                out.append(QStringLiteral("&lt;"));
+            else if (ch == QLatin1Char('>'))
+                out.append(QStringLiteral("&gt;"));
+            else if (ch == QLatin1Char('"'))
+                out.append(QStringLiteral("&quot;"));
+            else
+                out.append(ch);
+            ++i;
         }
-        const QChar ch = raw.at(i);
-        if (ch == QLatin1Char('&'))
-            out.append(QStringLiteral("&amp;"));
-        else if (ch == QLatin1Char('<'))
-            out.append(QStringLiteral("&lt;"));
-        else if (ch == QLatin1Char('>'))
-            out.append(QStringLiteral("&gt;"));
-        else if (ch == QLatin1Char('"'))
-            out.append(QStringLiteral("&quot;"));
-        else if (ch == QLatin1Char('\n'))
-            out.append(QStringLiteral("<br/>"));
-        else
-            out.append(ch);
-        ++i;
+        out.append(QStringLiteral("</p>"));
     }
     out.append(QStringLiteral("</div>"));
     return out;
