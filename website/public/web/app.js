@@ -4569,6 +4569,19 @@ function bindReadingPlace() {
 const clipUrls = new Map();
 const audioJobs = new Map();
 const audioProbes = new Set();
+const audioRevisions = new Map();
+
+function resetArticleAudioState(article) {
+	if (!article) return;
+	const key = audioJobKey(article);
+	audioJobs.delete(key);
+	audioProbes.delete(key);
+	speechRuns.delete(key);
+	const prefix = `${article.id}:`;
+	for (const k of [...clipUrls.keys()]) {
+		if (k.startsWith(prefix)) clipUrls.delete(k);
+	}
+}
 
 function audioJobKey(article, voice = state.voice) {
 	return `${article.id}:${voiceId(voice)}:${speechHash(article.text)}`;
@@ -4622,16 +4635,24 @@ async function reprocessArticle(article) {
 		const deletedAt = deletedAtAfterAdd(bag.deletedAt, article.id, droppedIds, now);
 		const changed = merged.text !== prev.text;
 		mutate({ exportedAt: now, reads: { ...bag, articles, deletedIds, deletedAt } });
-		if (changed) {
-			const oldKey = audioJobKey(prev);
-			audioJobs.delete(oldKey);
-			audioProbes.delete(oldKey);
-			speechRuns.delete(oldKey);
-			paintAudio(article.id);
-			void prepareArticleAudio(merged);
-			setStatus('Article updated.');
+		if (readSpeak.id === article.id) {
+			readStop(false);
+			readSpeak.id = null;
+			readSpeak.article = null;
+			if (readSpeak.audio) {
+				readSpeak.audio.removeAttribute('src');
+				readSpeak.audio.load();
+			}
+		}
+		resetArticleAudioState(prev);
+		resetArticleAudioState(merged);
+		audioRevisions.set(article.id, (audioRevisions.get(article.id) || 0) + 1);
+		paintAudio(article.id);
+		if (signedIn()) {
+			void prepareArticleAudio(merged, { force: true });
+			setStatus(changed ? 'Article updated · regenerating audio…' : 'Regenerating audio…');
 		} else {
-			setStatus('Article already up to date.');
+			setStatus(changed ? 'Article updated.' : 'Article already up to date.');
 		}
 	} catch (err) {
 		setStatus(`Could not re-process: ${err.message || 'try again.'}`);
@@ -4851,18 +4872,19 @@ function xaiFallbackBearer() {
 	return String(settings.apiKey || '').trim();
 }
 
-function requestBackendSpeech(article, index) {
+function requestBackendSpeech(article, index, { force = false } = {}) {
 	const voice = voiceId(state.voice);
 	const hash = speechHash(article.text);
 	const key = Number.isInteger(index) && index > 0
 		? `${article.id}:${voice}:${hash}:${index}`
 		: `${article.id}:${voice}:${hash}`;
-	const existing = speechInFlight.get(key);
+	const existing = !force ? speechInFlight.get(key) : null;
 	if (existing) return existing;
 	const payload = { id: article.id, text: article.text, voice };
 	const fallbackBearer = xaiFallbackBearer();
 	if (fallbackBearer) payload.bearer = fallbackBearer;
 	if (Number.isInteger(index) && index >= 0) payload.index = index;
+	if (force) payload.force = true;
 	const promise = apiFetch('/api/articles/audio', {
 		method: 'POST',
 		headers: { accept: 'application/json', 'content-type': 'application/json' },
@@ -4882,31 +4904,49 @@ function requestBackendSpeech(article, index) {
 	return promise;
 }
 
-function prepareArticleAudio(article) {
+function prepareArticleAudio(article, { force = false } = {}) {
 	if (!signedIn() || !article?.text) return;
 	const key = audioJobKey(article);
-	if (audioJobs.get(key)?.status === 'ready' || speechRuns.get(key)?.pumping || speechInFlight.has(key)) return;
+	if (!force && (audioJobs.get(key)?.status === 'ready' || speechRuns.get(key)?.pumping || speechInFlight.has(key))) return;
 	const pieces = storedRows(article.text);
-	const prevDone = Math.max(audioJobs.get(key)?.done || 0, cachedIndexes(article, pieces.length).length);
+	const prevDone = force ? 0 : Math.max(audioJobs.get(key)?.done || 0, cachedIndexes(article, pieces.length).length);
+	const run = { pumping: true };
+	speechRuns.set(key, run);
 	setAudioJob(key, {
 		status: 'preparing',
 		done: prevDone,
 		total: pieces.length,
 		articleId: article.id,
 	});
-	requestBackendSpeech(article)
-		.then((res) => {
-			setAudioJob(key, articleAudioJobFromResponse(article.id, res, pieces.length, prevDone));
-		})
+	const pump = async () => {
+		let done = prevDone;
+		const total = Math.max(1, pieces.length);
+		for (let i = force ? 0 : done; i < total; i += 1) {
+			if (speechRuns.get(key) !== run) return;
+			const res = await requestBackendSpeech(article, i, { force });
+			if (speechRuns.get(key) !== run) return;
+			done = i + 1;
+			const job = force
+				? { status: done >= total ? 'ready' : 'preparing', done, total, articleId: article.id }
+				: articleAudioJobFromResponse(article.id, res, pieces.length, done - 1);
+			setAudioJob(key, job);
+			if (!force && job.status === 'ready') break;
+		}
+	};
+	pump()
 		.catch((err) => {
+			if (speechRuns.get(key) !== run) return;
 			const message = err.message || 'Could not prepare audio.';
 			setAudioJob(key, {
 				status: 'failed',
-				done: cachedIndexes(article, pieces.length).length,
+				done: force ? 0 : cachedIndexes(article, pieces.length).length,
 				total: pieces.length,
 				error: message,
 				articleId: article.id,
 			});
+		})
+		.finally(() => {
+			if (speechRuns.get(key) === run) speechRuns.delete(key);
 		});
 }
 
@@ -4984,7 +5024,10 @@ function speakStoredChunk(row) {
 function storedFileUrl(article, index) {
 	const voice = voiceId(state.voice);
 	const hash = speechHash(article.text);
-	return `/api/articles/audio?${new URLSearchParams({ id: article.id, voice, hash, index: String(index) })}`;
+	const params = new URLSearchParams({ id: article.id, voice, hash, index: String(index) });
+	const rev = audioRevisions.get(article.id);
+	if (rev) params.set('_r', String(rev));
+	return `/api/articles/audio?${params}`;
 }
 
 function sameMediaSrc(clip, url) {

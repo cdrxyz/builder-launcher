@@ -713,3 +713,46 @@ test('putAudio skips LLM rewrite and splits long pieces into parallel TTS segmen
 		globalThis.fetch = origFetch;
 	}
 });
+
+test('putAudio force=true re-synthesizes and overwrites an already-ready clip', async () => {
+	const { db, token } = await setupAuthedDb();
+	const vault = fakeVault();
+	const origFetch = globalThis.fetch;
+	const text = 'Short essay about personal knowledge graphs and local storage.';
+	let ttsCalls = 0;
+	globalThis.fetch = (async (input: RequestInfo | URL) => {
+		const url = String(input);
+		if (url.includes('/chat/completions')) {
+			return Response.json({ choices: [{ message: { content: text } }] });
+		}
+		ttsCalls += 1;
+		const bytes = new Uint8Array(128).fill(ttsCalls);
+		return new Response(bytes, { status: 200, headers: { 'content-type': 'audio/mpeg' } });
+	}) as typeof fetch;
+	try {
+		const post = (force = false) =>
+			new Request('https://builder.cdr.xyz/api/articles/audio', {
+				method: 'POST',
+				headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
+				body: JSON.stringify({ id: 'r0123456789abcdef', text, voice: 'leo', index: 0, ...(force ? { force: true } : {}) }),
+			});
+		const first = await handleArticleAudio(post(false), new URL('https://builder.cdr.xyz/api/articles/audio'), { DB: db, VAULT: vault, XAI_API_KEY: 'xai-key' });
+		assert.equal(first?.status, 200);
+		assert.equal(ttsCalls, 1);
+		// Without force, second call skips synthesis.
+		const cached = await handleArticleAudio(post(false), new URL('https://builder.cdr.xyz/api/articles/audio'), { DB: db, VAULT: vault, XAI_API_KEY: 'xai-key' });
+		assert.equal(cached?.status, 200);
+		assert.equal(ttsCalls, 1);
+		// With force=true, re-synthesizes and overwrites R2 object.
+		const forced = await handleArticleAudio(post(true), new URL('https://builder.cdr.xyz/api/articles/audio'), { DB: db, VAULT: vault, XAI_API_KEY: 'xai-key' });
+		assert.equal(forced?.status, 200);
+		assert.equal(ttsCalls, 2);
+		const body = (await forced?.json()) as { hash: string };
+		const stored = await vault.get(`speech/u1/r0123456789abcdef/leo/${body.hash}/0.mp3`);
+		assert.ok(stored);
+		const arr = new Uint8Array(await new Response(stored.body).arrayBuffer());
+		assert.equal(arr[0], 2);
+	} finally {
+		globalThis.fetch = origFetch;
+	}
+});

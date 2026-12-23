@@ -419,10 +419,13 @@ async function putAudio(request: Request, env: AudioEnv, userId: string): Promis
 	]);
 	if (!hasStaticCred && !oauthToken) return jsonError('Speech is not configured', 503);
 	if (!pieces.length) return Response.json({ ready: true, total: 0, hash, voice }, { headers: { 'cache-control': 'no-store' } });
+	const force = Boolean(body.force);
 	let index = Number(body.index);
 	if (!Number.isInteger(index) || index < 0 || index >= pieces.length) {
 		index = 0;
-		while (index < pieces.length && ready.has(index)) index += 1;
+		if (!force) {
+			while (index < pieces.length && ready.has(index)) index += 1;
+		}
 	}
 	if (index >= pieces.length) {
 		return Response.json(
@@ -430,7 +433,7 @@ async function putAudio(request: Request, env: AudioEnv, userId: string): Promis
 			{ headers: { 'cache-control': 'no-store' } },
 		);
 	}
-	if (!ready.has(index)) {
+	if (force || !ready.has(index)) {
 		try {
 			const audio = await synthesizeWithFallback(pieces[index], voice, env, supplied);
 			await vault.put(speechObjectKey(userId, articleId, voice, hash, index), audio, {
