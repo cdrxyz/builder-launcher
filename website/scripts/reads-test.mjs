@@ -455,3 +455,36 @@ test('article extraction preserves public hyperlinks and aligns chunks and wordC
 	assert.ok(sub.text.includes('[part two](https://pub.substack.com/p/part-two)'));
 	assert.ok(sub.text.includes('[reference](https://example.org/ref)'));
 });
+
+test('article extraction preserves paragraph breaks and embedded images while keeping TTS plain text clean', () => {
+	const html = `<!doctype html><html><head><title>Visual Essay</title></head><body><article>
+		<p>First paragraph introduces the workshop layout and why the bench sits near the window.</p>
+		<figure><img src="/img/bench.jpg" alt="Oak workbench by window" width="800" height="500"></figure>
+		<p>Second paragraph explains the lighting choices and tool wall.</p>
+		<img src="https://cdn.example.com/pixel.gif" width="1" height="1" alt="tracker">
+		<img src="/icons/logo.svg" alt="logo">
+		<img data-src="https://cdn.example.com/chart.png" alt="Measurement chart">
+		<p>Third paragraph wraps up the build notes.</p>
+	</article></body></html>`;
+	const article = extractArticle(html, 'https://example.com/posts/bench');
+	assert.ok(article);
+	assert.ok(article.text.includes('![Oak workbench by window](https://example.com/img/bench.jpg)'));
+	assert.ok(article.text.includes('![Measurement chart](https://cdn.example.com/chart.png)'));
+	assert.ok(!article.text.includes('pixel.gif'));
+	assert.ok(!article.text.includes('logo.svg'));
+
+	const parsed = parseArticleLinks(article.text);
+	assert.equal(parsed.images.length, 2);
+	assert.equal(parsed.images[0].url, 'https://example.com/img/bench.jpg');
+	assert.equal(parsed.images[0].alt, 'Oak workbench by window');
+	assert.equal(parsed.images[1].url, 'https://cdn.example.com/chart.png');
+	assert.ok(!parsed.text.includes('bench.jpg'));
+	assert.ok(!parsed.text.includes('chart.png'));
+	// Paragraph breaks survive in plain text.
+	const paragraphs = parsed.text.split('\n').filter(Boolean);
+	assert.equal(paragraphs.length, 3);
+	assert.equal(plainArticleText(article.text), parsed.text);
+	assert.equal(wordCount(article.text), wordCount(parsed.text));
+	assert.ok(parsed.images[0].offset >= paragraphs[0].length);
+	assert.ok(parsed.images[1].offset > parsed.images[0].offset);
+});

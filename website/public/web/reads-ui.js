@@ -184,13 +184,15 @@ export function buildArticleScreen({
 	onRemove,
 }) {
 	const wrap = document.createElement('div');
-	wrap.className = 'player';
+	wrap.className = 'player article-player';
 	const bag = readsOf(doc);
 	const article = bag.articles.find((item) => item.id === articleId);
 	if (!article) {
 		wrap.append(empty('Article gone.'));
 		return wrap;
 	}
+	const chrome = document.createElement('div');
+	chrome.className = 'article-chrome';
 	const pub = document.createElement('p');
 	pub.className = 'hint';
 	pub.textContent = article.publication || '';
@@ -200,7 +202,7 @@ export function buildArticleScreen({
 	const downloadRow = document.createElement('div');
 	downloadRow.className = 'article-download-row';
 	downloadRow.append(renderDownloadControl(article));
-	wrap.append(downloadRow, pub, h, renderAudioState(article));
+	chrome.append(downloadRow, pub, h, renderAudioState(article));
 	const dur = readDurationMs(article.text);
 	const live = readSpeak.id === article.id;
 	const pos = live ? readSpeak.positionMs : (progressFor(bag.progress, article.id)?.positionMs || 0);
@@ -278,23 +280,81 @@ export function buildArticleScreen({
 		button('re-process', () => onReprocess?.(article), 'ghost read-reprocess'),
 		button('remove', () => onRemove?.(article), 'ghost'),
 	);
+	chrome.append(posRow, scrub, controls, actions);
+	const scroller = document.createElement('div');
+	scroller.className = 'read-scroll';
 	const text = document.createElement('div');
 	text.className = 'read-text';
 	const parsed = parseArticleLinks(article.text);
+	const images = parsed.images || [];
 	const rows = readChunks(parsed.text);
+	let imgIdx = 0;
+	let currentPara = null;
+	const flushPara = () => {
+		if (currentPara) {
+			text.append(currentPara);
+			currentPara = null;
+		}
+	};
+	const appendFigure = (image) => {
+		const figure = document.createElement('figure');
+		figure.className = 'read-figure';
+		const img = document.createElement('img');
+		img.className = 'read-img';
+		img.src = image.url;
+		img.alt = image.alt || '';
+		img.loading = 'lazy';
+		img.decoding = 'async';
+		img.referrerPolicy = 'no-referrer';
+		img.addEventListener('error', () => figure.remove());
+		figure.append(img);
+		if (image.alt) {
+			const cap = document.createElement('figcaption');
+			cap.className = 'read-caption';
+			cap.textContent = image.alt;
+			figure.append(cap);
+		}
+		text.append(figure);
+	};
+	const emitImagesBefore = (offset) => {
+		while (imgIdx < images.length && images[imgIdx].offset <= offset) {
+			flushPara();
+			appendFigure(images[imgIdx]);
+			imgIdx += 1;
+		}
+	};
 	if (!rows.length) {
-		appendLinkedSlice(text, parsed.text, 0, parsed.text.length, parsed.links, onOpenLink);
+		emitImagesBefore(0);
+		if (parsed.text.trim()) {
+			const p = document.createElement('p');
+			p.className = 'read-para';
+			appendLinkedSlice(p, parsed.text, 0, parsed.text.length, parsed.links, onOpenLink);
+			text.append(p);
+		}
+	} else {
+		rows.forEach((row, index) => {
+			emitImagesBefore(row.start);
+			const prev = index > 0 ? rows[index - 1] : null;
+			const hasBreak = prev && parsed.text.slice(prev.end, row.start).includes('\n');
+			if (hasBreak) flushPara();
+			if (!currentPara) {
+				currentPara = document.createElement('p');
+				currentPara.className = 'read-para';
+			} else {
+				currentPara.append(document.createTextNode(' '));
+			}
+			const span = document.createElement('span');
+			span.className = 'read-sentence';
+			span.dataset.i = String(index);
+			span.dataset.start = String(row.start);
+			if (live && readSpeak.playing && index === readSpeak.index) span.classList.add('read-current');
+			appendLinkedSlice(span, parsed.text, row.start, row.end, parsed.links, onOpenLink);
+			currentPara.append(span);
+		});
+		flushPara();
 	}
-	rows.forEach((row, index) => {
-		if (index) text.append(document.createTextNode(' '));
-		const span = document.createElement('span');
-		span.className = 'read-sentence';
-		span.dataset.i = String(index);
-		span.dataset.start = String(row.start);
-		if (live && readSpeak.playing && index === readSpeak.index) span.classList.add('read-current');
-		appendLinkedSlice(span, parsed.text, row.start, row.end, parsed.links, onOpenLink);
-		text.append(span);
-	});
-	wrap.append(posRow, scrub, controls, actions, text);
+	emitImagesBefore(Number.POSITIVE_INFINITY);
+	scroller.append(text);
+	wrap.append(chrome, scroller);
 	return wrap;
 }

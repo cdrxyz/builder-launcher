@@ -1,6 +1,20 @@
 package xyz.cdr.builderlauncher.ui
 
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.material3.HorizontalDivider
+import android.graphics.BitmapFactory
+import android.util.LruCache
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import xyz.cdr.builderlauncher.read.ArticleImage
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -226,24 +240,32 @@ fun ReadPlayerChrome(
     val scroll = rememberScrollState()
     val sample = remember(articleKey) { ReadingSample() }
     val parsed = remember(articleKey, text) { Reads.parseLinks(text) }
+    val blocks = remember(parsed) { buildArticleBlocks(parsed) }
     val chunks = remember(articleKey, parsed.plain) { Reads.chunks(parsed.plain) }
     val totalDurationMs = remember(chunks) { chunks.lastOrNull()?.endMs ?: 0L }
-    var layout by remember(articleKey) { mutableStateOf<TextLayoutResult?>(null) }
-    val lines = remember(layout) {
-        val result = layout ?: return@remember emptyList<Reads.ReadingLine>()
-        List(result.lineCount) { i ->
-            Reads.ReadingLine(result.getLineTop(i).toInt(), result.getLineStart(i))
-        }
-    }
-    var textWindowTop by remember(articleKey) { mutableIntStateOf(0) }
-    var textPositioned by remember(articleKey) { mutableStateOf(false) }
+    val paraTops = remember(articleKey, blocks.size) { mutableMapOf<Int, Int>() }
+    val paraLayouts = remember(articleKey, blocks.size) { mutableMapOf<Int, TextLayoutResult>() }
+    var layoutVersion by remember(articleKey) { mutableIntStateOf(0) }
     var columnWindowTop by remember(articleKey) { mutableIntStateOf(0) }
+    var columnPositioned by remember(articleKey) { mutableStateOf(false) }
+    val lines = remember(blocks, layoutVersion, columnWindowTop) {
+        val out = ArrayList<Reads.ReadingLine>()
+        blocks.forEachIndexed { idx, block ->
+            if (block is ArticleBlock.Paragraph) {
+                val res = paraLayouts[idx] ?: return@forEachIndexed
+                val top = paraTops[idx] ?: 0
+                for (i in 0 until res.lineCount) {
+                    out.add(Reads.ReadingLine(top + res.getLineTop(i).toInt(), block.start + res.getLineStart(i)))
+                }
+            }
+        }
+        out
+    }
     val lifecycleOwner = LocalLifecycleOwner.current
     sample.playing = playing
     fun placeMs(): Long {
         if (lines.isEmpty()) return sample.positionMs
-        val textTop = textWindowTop - columnWindowTop + scroll.value
-        return Reads.positionMsAtChar(chunks, Reads.charAtReadingScroll(scroll.value, textTop, lines), totalDurationMs)
+        return Reads.positionMsAtChar(chunks, Reads.charAtReadingScroll(scroll.value, 0, lines), totalDurationMs)
     }
     fun flush(force: Boolean, precomputedMs: Long? = null) {
         if (!sample.placed || sample.playing || !sample.moved) return
@@ -255,14 +277,13 @@ fun ReadPlayerChrome(
         sample.positionMs = next
         onReadingPlace(next)
     }
-    LaunchedEffect(articleKey, layout, textWindowTop, columnWindowTop, textPositioned, savedPositionMs) {
-        if (lines.isEmpty() || !textPositioned) return@LaunchedEffect
+    LaunchedEffect(articleKey, layoutVersion, columnWindowTop, columnPositioned, savedPositionMs) {
+        if (lines.isEmpty() || !columnPositioned) return@LaunchedEffect
         val jump = sample.placed && kotlin.math.abs(savedPositionMs - sample.restoredMs) >= Reads.SKIP_MS
         if (sample.placed && !jump) return@LaunchedEffect
         if (sample.moved && !jump) return@LaunchedEffect
-        val textTop = textWindowTop - columnWindowTop + scroll.value
         val char = Reads.charIndexAtPosition(chunks, savedPositionMs)
-        val target = Reads.scrollForReadingChar(textTop, lines, char).coerceIn(0, scroll.maxValue.coerceAtLeast(0))
+        val target = Reads.scrollForReadingChar(0, lines, char).coerceIn(0, scroll.maxValue.coerceAtLeast(0))
         if (savedPositionMs > 0L && target == 0 && scroll.maxValue == 0) return@LaunchedEffect
         scroll.scrollTo(target)
         sample.restoreScroll = scroll.value
@@ -274,7 +295,7 @@ fun ReadPlayerChrome(
     }
     LaunchedEffect(articleKey, scroll) {
         snapshotFlow { scroll.value }
-            .debounce(250L)
+            .debounce(400L)
             .collect { value ->
                 if (!sample.placed) return@collect
                 if (Reads.readingMoved(sample.restoreScroll, value)) sample.moved = true
@@ -303,123 +324,251 @@ fun ReadPlayerChrome(
             ArticleDownloadMark(showButton = downloadVisible, downloaded = downloaded, label = downloadLabel, onDownload = onDownload)
         }
         Spacer(Modifier.height(8.dp))
+        if (publication.isNotBlank()) {
+            Text(publication, color = Dim, style = MaterialTheme.typography.bodyMedium)
+        }
+        Text(title, color = Paper, style = MaterialTheme.typography.headlineLarge)
+        if (audioLabel.isNotBlank()) {
+            Spacer(Modifier.height(4.dp))
+            if (audioLabel.startsWith("audio failed")) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    modifier = Modifier
+                        .clickable(onClick = onRetryAudio)
+                        .padding(vertical = 4.dp),
+                ) {
+                    Text(
+                        audioLabel,
+                        color = Loss,
+                        style = MaterialTheme.typography.bodyMedium,
+                        modifier = Modifier.weight(1f, fill = false),
+                    )
+                    Text(
+                        "retry",
+                        color = Accent,
+                        style = MaterialTheme.typography.bodyMedium,
+                        modifier = Modifier.semantics { contentDescription = "retry audio" },
+                    )
+                }
+            } else {
+                Text(
+                    audioLabel,
+                    color = Dim,
+                    style = MaterialTheme.typography.bodyMedium,
+                )
+            }
+        }
+        Spacer(Modifier.height(10.dp))
+        Row(
+            Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(position, color = Dim)
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                voice()
+                Spacer(Modifier.width(12.dp))
+                speed()
+            }
+        }
+        Spacer(Modifier.height(10.dp))
+        PodcastScrubBar(progress = progress, onSeekFraction = onSeek)
+        Spacer(Modifier.height(10.dp))
+        Row(
+            Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                "−15",
+                color = Paper,
+                modifier = Modifier.clickable(onClick = onBack15).padding(vertical = 8.dp),
+            )
+            PlayPauseIcon(
+                playing = playing,
+                modifier = Modifier
+                    .clickable(onClick = onToggle)
+                    .padding(vertical = 8.dp)
+                    .semantics { contentDescription = if (playing) "pause" else "play" },
+            )
+            Text(
+                "+15",
+                color = Paper,
+                modifier = Modifier.clickable(onClick = onForward15).padding(vertical = 8.dp),
+            )
+        }
+        Spacer(Modifier.height(4.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+            Text(
+                Reads.OPEN,
+                color = Accent,
+                modifier = Modifier.clickable(onClick = onOpen).padding(vertical = 6.dp),
+            )
+            Text(
+                Reads.REPROCESS,
+                color = Dim,
+                modifier = Modifier
+                    .semantics { contentDescription = "re-process article" }
+                    .clickable(onClick = onReprocess)
+                    .padding(vertical = 6.dp),
+            )
+            Text(
+                Reads.REMOVE,
+                color = Dim,
+                modifier = Modifier.clickable(onClick = onRemove).padding(vertical = 6.dp),
+            )
+        }
+        Spacer(Modifier.height(6.dp))
+        HorizontalDivider(color = Dim.copy(alpha = 0.25f))
         Column(
             Modifier
                 .weight(1f)
                 .fillMaxWidth()
-                .onGloballyPositioned { columnWindowTop = it.boundsInWindow().top.toInt() }
-                .verticalScroll(scroll),
+                .onGloballyPositioned {
+                    columnWindowTop = it.boundsInWindow().top.toInt()
+                    columnPositioned = true
+                }
+                .verticalScroll(scroll)
+                .padding(top = 12.dp, bottom = 24.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            if (publication.isNotBlank()) {
-                Text(publication, color = Dim, style = MaterialTheme.typography.bodyMedium)
-            }
-            Text(title, color = Paper, style = MaterialTheme.typography.headlineLarge)
-            if (audioLabel.isNotBlank()) {
-                Spacer(Modifier.height(4.dp))
-                if (audioLabel.startsWith("audio failed")) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        modifier = Modifier
-                            .clickable(onClick = onRetryAudio)
-                            .padding(vertical = 4.dp),
-                    ) {
-                        Text(
-                            audioLabel,
-                            color = Loss,
-                            style = MaterialTheme.typography.bodyMedium,
-                            modifier = Modifier.weight(1f, fill = false),
-                        )
-                        Text(
-                            "retry",
-                            color = Accent,
-                            style = MaterialTheme.typography.bodyMedium,
-                            modifier = Modifier.semantics { contentDescription = "retry audio" },
+            val highlightColor = Accent
+            blocks.forEachIndexed { idx, block ->
+                when (block) {
+                    is ArticleBlock.Paragraph -> {
+                        val sliceText = remember(parsed, block, highlightStart, highlightEnd, highlightColor, onLinkClick) {
+                            highlightedSliceWithLinks(parsed, block.start, block.end, highlightStart, highlightEnd, highlightColor, onLinkClick)
+                        }
+                        BasicText(
+                            text = sliceText,
+                            style = MaterialTheme.typography.bodyLarge.copy(color = Paper),
+                            onTextLayout = {
+                                paraLayouts[idx] = it
+                                layoutVersion++
+                            },
+                            modifier = Modifier.onGloballyPositioned {
+                                val nextTop = it.boundsInWindow().top.toInt() - columnWindowTop + scroll.value
+                                if (paraTops[idx] != nextTop) {
+                                    paraTops[idx] = nextTop
+                                    layoutVersion++
+                                }
+                            },
                         )
                     }
-                } else {
-                    Text(
-                        audioLabel,
-                        color = Dim,
-                        style = MaterialTheme.typography.bodyMedium,
-                    )
+                    is ArticleBlock.Photo -> {
+                        ArticleInlineImage(block.image)
+                    }
                 }
             }
-            Spacer(Modifier.height(12.dp))
-            Row(
-                Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text(position, color = Dim)
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    voice()
-                    Spacer(Modifier.width(12.dp))
-                    speed()
+        }
+    }
+}
+
+private sealed interface ArticleBlock {
+    data class Paragraph(val start: Int, val end: Int) : ArticleBlock
+    data class Photo(val image: ArticleImage) : ArticleBlock
+}
+
+private fun buildArticleBlocks(parsed: ParsedArticleText): List<ArticleBlock> {
+    val out = ArrayList<ArticleBlock>()
+    val plain = parsed.plain
+    val images = parsed.images
+    var imgIdx = 0
+    fun emitImagesBefore(offset: Int) {
+        while (imgIdx < images.size && images[imgIdx].offset <= offset) {
+            out.add(ArticleBlock.Photo(images[imgIdx]))
+            imgIdx++
+        }
+    }
+    var start = 0
+    val len = plain.length
+    while (start < len) {
+        val nl = plain.indexOf('\n', start)
+        val end = if (nl < 0) len else nl
+        emitImagesBefore(start)
+        if (end > start && plain.substring(start, end).isNotBlank()) {
+            out.add(ArticleBlock.Paragraph(start, end))
+        }
+        start = if (nl < 0) len else nl + 1
+    }
+    emitImagesBefore(Int.MAX_VALUE)
+    return out
+}
+
+private val articleImageCache = object : LruCache<String, ImageBitmap>(16) {}
+private val articleImageHttp by lazy { OkHttpClient() }
+
+@Composable
+private fun ArticleInlineImage(image: ArticleImage) {
+    var bitmap by remember(image.url) { mutableStateOf(articleImageCache.get(image.url)) }
+    LaunchedEffect(image.url) {
+        if (bitmap != null) return@LaunchedEffect
+        val loaded = withContext(Dispatchers.IO) {
+            runCatching {
+                val req = Request.Builder().url(image.url).build()
+                articleImageHttp.newCall(req).execute().use { res ->
+                    if (!res.isSuccessful) return@use null
+                    val bytes = res.body?.bytes() ?: return@use null
+                    BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap()
                 }
-            }
-            Spacer(Modifier.height(12.dp))
-            PodcastScrubBar(progress = progress, onSeekFraction = onSeek)
-            Spacer(Modifier.height(12.dp))
-            Row(
-                Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text(
-                    "−15",
-                    color = Paper,
-                    modifier = Modifier.clickable(onClick = onBack15).padding(vertical = 8.dp),
-                )
-                PlayPauseIcon(
-                    playing = playing,
-                    modifier = Modifier
-                        .clickable(onClick = onToggle)
-                        .padding(vertical = 8.dp)
-                        .semantics { contentDescription = if (playing) "pause" else "play" },
-                )
-                Text(
-                    "+15",
-                    color = Paper,
-                    modifier = Modifier.clickable(onClick = onForward15).padding(vertical = 8.dp),
-                )
-            }
-            Spacer(Modifier.height(8.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
-                Text(
-                    Reads.OPEN,
-                    color = Accent,
-                    modifier = Modifier.clickable(onClick = onOpen).padding(vertical = 8.dp),
-                )
-                Text(
-                    Reads.REPROCESS,
-                    color = Dim,
-                    modifier = Modifier
-                        .semantics { contentDescription = "re-process article" }
-                        .clickable(onClick = onReprocess)
-                        .padding(vertical = 8.dp),
-                )
-                Text(
-                    Reads.REMOVE,
-                    color = Dim,
-                    modifier = Modifier.clickable(onClick = onRemove).padding(vertical = 8.dp),
-                )
-            }
-            Spacer(Modifier.height(12.dp))
-            val highlightColor = Accent
-            val bodyText = remember(parsed, highlightStart, highlightEnd, highlightColor, onLinkClick) {
-                highlightedWithLinks(parsed, highlightStart, highlightEnd, highlightColor, onLinkClick)
-            }
-            BasicText(
-                text = bodyText,
-                style = MaterialTheme.typography.bodyLarge.copy(color = Paper),
-                onTextLayout = { layout = it },
-                modifier = Modifier.onGloballyPositioned {
-                    textWindowTop = it.boundsInWindow().top.toInt()
-                    textPositioned = true
-                },
+            }.getOrNull()
+        }
+        if (loaded != null) {
+            articleImageCache.put(image.url, loaded)
+            bitmap = loaded
+        }
+    }
+    val bmp = bitmap ?: return
+    Column(Modifier.fillMaxWidth()) {
+        Image(
+            bitmap = bmp,
+            contentDescription = image.alt.ifBlank { null },
+            contentScale = ContentScale.FillWidth,
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(6.dp)),
+        )
+        if (image.alt.isNotBlank()) {
+            Spacer(Modifier.height(4.dp))
+            Text(image.alt, color = Dim, style = MaterialTheme.typography.bodySmall)
+        }
+    }
+}
+
+private fun highlightedSliceWithLinks(
+    parsed: ParsedArticleText,
+    sliceStart: Int,
+    sliceEnd: Int,
+    highlightStart: Int,
+    highlightEnd: Int,
+    accent: Color,
+    onLinkClick: (String) -> Unit,
+) = buildAnnotatedString {
+    append(parsed.plain.substring(sliceStart, sliceEnd))
+    val hStart = maxOf(sliceStart, highlightStart) - sliceStart
+    val hEnd = minOf(sliceEnd, highlightEnd) - sliceStart
+    if (highlightStart >= 0 && hEnd > hStart && hStart >= 0) {
+        addStyle(SpanStyle(color = accent), hStart, hEnd)
+    }
+    val linkStyle = TextLinkStyles(
+        style = SpanStyle(color = accent, textDecoration = TextDecoration.Underline),
+    )
+    for (link in parsed.links) {
+        if (link.end <= sliceStart) continue
+        if (link.start >= sliceEnd) break
+        val lStart = maxOf(sliceStart, link.start) - sliceStart
+        val lEnd = minOf(sliceEnd, link.end) - sliceStart
+        if (lEnd > lStart) {
+            addLink(
+                LinkAnnotation.Clickable(
+                    tag = "article_link",
+                    styles = linkStyle,
+                    linkInteractionListener = { onLinkClick(link.url) },
+                ),
+                lStart,
+                lEnd,
             )
-            Spacer(Modifier.height(24.dp))
         }
     }
 }

@@ -1596,6 +1596,7 @@ function statusLine(className = 'status') {
 function main() {
 	const el = document.createElement('main');
 	if (state.tab === 'home') el.classList.add('home-main');
+	if (state.tab === 'article') el.classList.add('article-main');
 	if (state.tab === 'settings') el.append(settingsScreen());
 	else if (state.tab === 'notes') el.append(notesScreen());
 	else if (state.tab === 'note') el.append(noteScreen());
@@ -4453,11 +4454,17 @@ function paintReadPos() {
 }
 
 let readingPlacedFor = null;
+let readingScrollNode = null;
 let readingRestoreScroll = null;
 let readingUserMoved = false;
 let readingSavedAt = 0;
+let readingSyncedAt = 0;
 let readingSavedPos = -1;
 let readingScrollTimer = 0;
+
+function readingScrollEl() {
+	return document.querySelector('.read-scroll') || document.querySelector('main');
+}
 
 function saveReadingPlace(force) {
 	if (state.tab !== 'article' || !state.articleId || !state.doc) return;
@@ -4469,7 +4476,8 @@ function saveReadingPlace(force) {
 	if (!article) return;
 	const pos = readingPositionMs(article);
 	if (pos == null) return;
-	if (!shouldSaveReading(readingSavedAt, now, readingSavedPos, pos, readingUserMoved, force, PLAY_SAVE_MS)) return;
+	const changed = Math.abs(pos - readingSavedPos) >= 1000 || (pos === 0 && readingSavedPos > 0);
+	if (!force && !changed) return;
 	readingSavedAt = now;
 	readingSavedPos = pos;
 	const bag = readsOf(state.doc);
@@ -4477,16 +4485,25 @@ function saveReadingPlace(force) {
 	state.doc = { ...state.doc, reads: { ...bag, progress: upsertReadProgress(bag.progress, next) } };
 	state.dirty = true;
 	saveSnapshot(state.doc);
-	maybeSyncSave();
+	const dur = readDurationMs(article.text);
+	const posEl = document.getElementById('play-pos');
+	if (posEl) posEl.textContent = positionLabel(pos, dur);
+	const fill = document.getElementById('play-scrub-fill');
+	const knob = document.getElementById('play-scrub-knob');
+	if (fill && knob) setScrub(dur ? pos / dur : 0, fill, knob);
+	if (shouldSaveReading(readingSyncedAt, now, -1, pos, readingUserMoved, force, PLAY_SAVE_MS)) {
+		readingSyncedAt = now;
+		maybeSyncSave();
+	}
 }
 
 function readingPositionMs(article) {
-	const mainEl = document.querySelector('main');
-	if (!mainEl) return null;
-	const nodes = document.querySelectorAll('.read-sentence');
+	const scroller = readingScrollEl();
+	if (!scroller) return null;
+	const nodes = scroller.querySelectorAll('.read-sentence');
 	const count = nodes.length;
 	if (!count) return 0;
-	const threshold = mainEl.getBoundingClientRect().top + 8;
+	const threshold = scroller.getBoundingClientRect().top + 8;
 	let lo = 0;
 	let hi = count - 1;
 	if (nodes[0].getBoundingClientRect().top > threshold) {
@@ -4505,44 +4522,47 @@ function readingPositionMs(article) {
 function restoreReadingPlace() {
 	if (state.tab !== 'article') {
 		readingPlacedFor = null;
+		readingScrollNode = null;
 		return;
 	}
-	if (!state.articleId || readingPlacedFor === state.articleId) return;
+	const scroller = readingScrollEl();
+	if (!state.articleId || !scroller) return;
+	if (readingPlacedFor === state.articleId && readingScrollNode === scroller) return;
 	const article = readsOf(state.doc).articles.find((item) => item.id === state.articleId);
-	const mainEl = document.querySelector('main');
-	if (!article || !mainEl) return;
+	if (!article) return;
 	const saved = progressFor(readsOf(state.doc).progress, article.id)?.positionMs || 0;
 	const rows = readChunks(article.text);
 	const index = chunkIndexAt(rows, saved);
-	const node = mainEl.querySelector(`.read-sentence[data-i="${index}"]`);
+	const node = scroller.querySelector(`.read-sentence[data-i="${index}"]`);
 	readingSavedPos = saved;
 	readingSavedAt = Date.now();
 	readingUserMoved = false;
 	if (node && saved > 0) {
 		const top = node.getBoundingClientRect().top;
-		const viewportTop = mainEl.getBoundingClientRect().top;
-		mainEl.scrollTop = scrollForReadingChar(
-			mainEl.scrollTop,
+		const viewportTop = scroller.getBoundingClientRect().top;
+		scroller.scrollTop = scrollForReadingChar(
+			scroller.scrollTop,
 			[{ topPx: Math.round(top - viewportTop), start: 1 }],
 			1,
 		);
 	}
-	readingRestoreScroll = mainEl.scrollTop;
+	readingRestoreScroll = scroller.scrollTop;
 	readingPlacedFor = state.articleId;
+	readingScrollNode = scroller;
 }
 
 function bindReadingPlace() {
-	const mainEl = document.querySelector('main');
-	if (!mainEl || state.tab !== 'article') return;
-	mainEl.addEventListener('scroll', () => {
+	const scroller = readingScrollEl();
+	if (!scroller || state.tab !== 'article') return;
+	scroller.addEventListener('scroll', () => {
 		if (readingPlacedFor !== state.articleId || readingRestoreScroll == null) return;
-		if (!readingUserMoved && readingMoved(readingRestoreScroll, mainEl.scrollTop)) readingUserMoved = true;
+		if (!readingUserMoved && readingMoved(readingRestoreScroll, scroller.scrollTop)) readingUserMoved = true;
 		if (!readingUserMoved) return;
 		clearTimeout(readingScrollTimer);
 		readingScrollTimer = setTimeout(() => {
 			readingScrollTimer = 0;
 			saveReadingPlace(false);
-		}, 150);
+		}, 400);
 	}, { passive: true });
 }
 
