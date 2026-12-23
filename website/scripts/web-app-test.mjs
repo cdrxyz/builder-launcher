@@ -1039,7 +1039,7 @@ test('command dock keeps extra bottom space on iPhone standalone PWA', async () 
 		css,
 		/@media \(display-mode: standalone\) \{\s*\.command-dock \{\s*padding-bottom:\s*max\(3\.5rem, calc\(2\.25rem \+ env\(safe-area-inset-bottom, 0px\)\)\)/s,
 	);
-	assert.match(sw, /builder-launcher-web-v94/);
+	assert.match(sw, /builder-launcher-web-v95/);
 	assert.doesNotMatch(sw, /\/api\/articles\/live/);
 	assert.doesNotMatch(sw, /liveStreams/);
 });
@@ -2092,8 +2092,10 @@ test('article re-process re-fetches the URL, heals the text, and regenerates cha
 	assert.match(body, /addArticle\(bag\.articles, merged, now\)/);
 	assert.match(body, /deletedIdsAfterAdd\(bag\.deletedIds, article\.id, droppedIds\)/);
 	assert.match(body, /const changed = merged\.text !== prev\.text/);
-	assert.match(body, /audioJobs\.delete\(oldKey\)/);
-	assert.match(body, /prepareArticleAudio\(merged\)/);
+	assert.match(body, /resetArticleAudioState\(prev\)/);
+	assert.match(body, /resetArticleAudioState\(merged\)/);
+	assert.match(body, /prepareArticleAudio\(merged, \{ force: true \}\)/);
+	assert.match(body, /Regenerating audio…/);
 	assert.match(body, /Article already up to date\./);
 	assert.match(body, /Could not re-process:/);
 	// Player action row and list row both offer the control.
