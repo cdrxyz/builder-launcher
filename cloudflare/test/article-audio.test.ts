@@ -660,3 +660,56 @@ test('putAudio chains long article text up to the 200k ceiling and rejects beyon
 		globalThis.fetch = origFetch;
 	}
 });
+
+test('putAudio skips LLM rewrite and splits long pieces into parallel TTS segments stripped of extra ID3 headers', async () => {
+	const { db, token } = await setupAuthedDb();
+	const vault = fakeVault();
+	const origFetch = globalThis.fetch;
+	const longArticle = 'A detailed paragraph about American social life and community habits. '.repeat(750);
+	let llmCalls = 0;
+	const ttsLengths: number[] = [];
+	const makeMp3WithId3 = (tagByte: number) => {
+		// 10-byte ID3v2 header (size = 4) + 4-byte ID3 body + 70-byte audio payload
+		const buf = new Uint8Array(84);
+		buf[0] = 0x49;
+		buf[1] = 0x44;
+		buf[2] = 0x33;
+		buf[9] = 4;
+		buf.fill(tagByte, 14);
+		return buf;
+	};
+	globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+		const url = String(input);
+		if (url.includes('/chat/completions')) {
+			llmCalls += 1;
+			return new Response('{}', { status: 500 });
+		}
+		const payload = JSON.parse(String(init?.body || '{}')) as { text?: string };
+		ttsLengths.push(String(payload.text || '').length);
+		return new Response(makeMp3WithId3(0xaa + ttsLengths.length), {
+			status: 200,
+			headers: { 'content-type': 'audio/mpeg' },
+		});
+	}) as typeof fetch;
+	try {
+		const req = new Request('https://builder.cdr.xyz/api/articles/audio', {
+			method: 'POST',
+			headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
+			body: JSON.stringify({ id: 'r0123456789abcdef', text: longArticle, voice: 'leo', index: 0 }),
+		});
+		const res = await handleArticleAudio(req, new URL(req.url), { DB: db, VAULT: vault, XAI_API_KEY: 'xai-key' });
+		assert.equal(res?.status, 200);
+		assert.equal(llmCalls, 0);
+		assert.ok(ttsLengths.length >= 3, `expected >=3 parallel segments, got ${ttsLengths.length}`);
+		assert.ok(ttsLengths.every((n) => n <= 14_000));
+		const body = (await res?.json()) as { ready: boolean; hash: string };
+		assert.equal(body.ready, true);
+		const stored = await vault.get(`speech/u1/r0123456789abcdef/leo/${body.hash}/0.mp3`);
+		assert.ok(stored);
+		// Segment 0 keeps its 14-byte ID3 header (84 bytes); subsequent segments strip ID3 (70 bytes each).
+		const expectedBytes = 84 + (ttsLengths.length - 1) * 70;
+		assert.equal(stored.size, expectedBytes);
+	} finally {
+		globalThis.fetch = origFetch;
+	}
+});

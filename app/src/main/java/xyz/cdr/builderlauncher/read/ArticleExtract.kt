@@ -50,10 +50,11 @@ object ArticleExtract {
                 )
             }
         }
-        val region = elementInner(html, "article")
-            ?: elementInner(html, "main")
-            ?: elementInner(html, "body")
-            ?: html
+        val layout = stripMarkupNoise(html)
+        val region = elementInner(layout, "article")
+            ?: elementInner(layout, "main")
+            ?: elementInner(layout, "body")
+            ?: layout
         var text = plain(region, Reads.MAX_TEXT, pageUrl)
         var ldHeadline = ""
         var ldPublisher = ""
@@ -328,6 +329,14 @@ object ArticleExtract {
             return html.substring(gt + 1, close)
         }
         return null
+    }
+
+    private val HTML_COMMENT = Regex("""<!--[\s\S]*?-->""")
+    private val MARKUP_NOISE_BLOCK = Regex("""<(style|script|noscript|template)\b[^>]*>[\s\S]*?</\1\s*>""", RegexOption.IGNORE_CASE)
+
+    private fun stripMarkupNoise(html: String): String {
+        val noComments = HTML_COMMENT.replace(html, " ")
+        return MARKUP_NOISE_BLOCK.replace(noComments, " ")
     }
 
     private fun attr(tag: String, pattern: Regex): String? {

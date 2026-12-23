@@ -572,6 +572,12 @@ export function substackPost(html) {
 	};
 }
 
+function stripMarkupNoise(html) {
+	return String(html || '')
+		.replace(/<!--[\s\S]*?-->/g, ' ')
+		.replace(/<(style|script|noscript|template)\b[^>]*>[\s\S]*?<\/\1\s*>/gi, ' ');
+}
+
 export function extractArticle(html, pageUrl) {
 	const source = String(html || '');
 	const title = meta(source, 'og:title') || meta(source, 'twitter:title') || elementText(source, 'title') || '';
@@ -588,7 +594,8 @@ export function extractArticle(html, pageUrl) {
 			};
 		}
 	}
-	const region = elementInner(source, 'article') || elementInner(source, 'main') || elementInner(source, 'body') || source;
+	const layout = stripMarkupNoise(source);
+	const region = elementInner(layout, 'article') || elementInner(layout, 'main') || elementInner(layout, 'body') || layout;
 	let text = plain(region, pageUrl).slice(0, MAX_TEXT);
 	let ldHeadline = '';
 	let ldPublisher = '';

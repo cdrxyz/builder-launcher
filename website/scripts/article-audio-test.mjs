@@ -202,7 +202,7 @@ test('browser speechSynthesis is pausable, article speed updates live, TTS reque
 	}
 	assert.doesNotMatch(sw, /\/api\/articles\/live/);
 	assert.doesNotMatch(sw, /liveStreams/);
-	assert.match(sw, /builder-launcher-web-v93/);
+	assert.match(sw, /builder-launcher-web-v94/);
 	assert.match(body('onSpeedMenuKey'), /state\.voiceMenu/);
 	assert.match(body('onSpeedMenuPointer'), /state\.voiceMenu/);
 	assert.match(body('onSpeedMenuPointer'), /\.voice-trigger/);
