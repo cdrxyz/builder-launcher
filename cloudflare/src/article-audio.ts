@@ -1,7 +1,7 @@
 import { currentUser, rateLimit, rateLimits } from './auth.ts';
 import { jsonError, readBoundedBytes, readBoundedJson, readBoundedText } from './safe.ts';
 import { SpeechHttpError, scrubSecrets, xaiSpeechBytes } from './ai.ts';
-import { XAI_OAUTH, parseRefresh, voiceId } from '../../website/public/web/ai.js';
+import { XAI_OAUTH, parseRefresh, speakPieces, voiceId } from '../../website/public/web/ai.js';
 import { audioByteRange, audioContentRange, audioIsFullRead, acceptSpeechScript, speechBearer, speechHash, storedPieces, stripSpeechNoise } from '../../website/public/web/article-audio.js';
 import { MAX_TEXT } from '../../website/public/web/reads.js';
 
@@ -227,8 +227,65 @@ async function storeAudio(request: Request, url: URL, vault: R2Bucket, userId: s
 	return Response.json({ ready: true, hash, voice, index }, { headers: { 'cache-control': 'no-store' } });
 }
 
+const LLM_CLEAN_MAX_CHARS = 12_000;
+const TTS_SEGMENT_CHARS = 14_000;
+const TTS_CONCURRENCY = 4;
+
+function stripId3v2Prefix(bytes: Uint8Array): Uint8Array {
+	if (bytes.byteLength >= 10 && bytes[0] === 0x49 && bytes[1] === 0x44 && bytes[2] === 0x33) {
+		const size =
+			((bytes[6] & 0x7f) << 21) |
+			((bytes[7] & 0x7f) << 14) |
+			((bytes[8] & 0x7f) << 7) |
+			(bytes[9] & 0x7f);
+		const offset = 10 + size;
+		if (offset > 0 && offset < bytes.byteLength) return bytes.subarray(offset);
+	}
+	return bytes;
+}
+
+export function concatMp3Buffers(buffers: ArrayBuffer[]): ArrayBuffer {
+	if (buffers.length === 1) return buffers[0];
+	const parts = buffers.map((buf, idx) => {
+		const view = new Uint8Array(buf);
+		return idx === 0 ? view : stripId3v2Prefix(view);
+	});
+	const total = parts.reduce((sum, part) => sum + part.byteLength, 0);
+	const out = new Uint8Array(total);
+	let offset = 0;
+	for (const part of parts) {
+		out.set(part, offset);
+		offset += part.byteLength;
+	}
+	return out.buffer;
+}
+
+async function synthesizeSegments(spoken: string, voice: string, token: string): Promise<ArrayBuffer> {
+	if (spoken.length <= TTS_SEGMENT_CHARS) {
+		return xaiSpeechBytes(spoken, voice, token, 1);
+	}
+	const segments = speakPieces(spoken, TTS_SEGMENT_CHARS);
+	if (segments.length <= 1) {
+		return xaiSpeechBytes(segments[0] || spoken, voice, token, 1);
+	}
+	const results = new Array<ArrayBuffer>(segments.length);
+	let next = 0;
+	const worker = async () => {
+		while (next < segments.length) {
+			const idx = next;
+			next += 1;
+			results[idx] = await xaiSpeechBytes(segments[idx], voice, token, 1);
+		}
+	};
+	await Promise.all(Array.from({ length: Math.min(TTS_CONCURRENCY, segments.length) }, () => worker()));
+	return concatMp3Buffers(results);
+}
+
 async function spokenText(text: string, bearer: string): Promise<{ text: string; cleaned: boolean }> {
 	const plain = stripSpeechNoise(text);
+	// Long cover stories cannot be echoed verbatim by an LLM within 60s and would push
+	// the request past Cloudflare's 100s response timeout; stripSpeechNoise already cleans URLs/markup.
+	if (plain.length > LLM_CLEAN_MAX_CHARS) return { text: plain, cleaned: true };
 	try {
 		const res = await fetch('https://api.x.ai/v1/chat/completions', {
 			method: 'POST',
@@ -303,7 +360,7 @@ export async function synthesizeWithFallback(piece: string, voice: string, env: 
 			spokenCleaned = prepared.cleaned;
 		}
 		try {
-			return await xaiSpeechBytes(spoken, voice, token, 1);
+			return await synthesizeSegments(spoken, voice, token);
 		} catch (err) {
 			if (!isAuthError(err)) throw err;
 			rejected.push(token);

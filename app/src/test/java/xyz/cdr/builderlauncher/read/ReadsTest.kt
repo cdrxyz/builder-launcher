@@ -736,6 +736,31 @@ class ReadsTest {
         assertEquals(Reads.wordCount(parsed.plain), Reads.wordCount(article.text))
     }
 
+    @Test
+    fun extractionIgnoresRegionTagNamesInsideStyleAndHtmlComments() {
+        val html = """
+            <!doctype html>
+            <html>
+            <head>
+                <title>Personal Knowledge Graph — Eighth Rank</title>
+                <style>/* the citation is the first <section> in <main> — so the article ran into the entry. */ .sec{border-top:1px solid #333}</style>
+                <!-- fake <article> inside comment -->
+            </head>
+            <body>
+                <main id="main">
+                    <h1>Anatomy of the Graph</h1>
+                    <p>Every computer ships a pair of daemons whose job is to build a local graph of your contacts and activity.</p>
+                    <p>In this write-up we inspect the database schema and show how the graph stays on device.</p>
+                </main>
+            </body>
+            </html>
+        """.trimIndent()
+        val article = ArticleExtract.extract(html, "https://8rank.ai/game/example")!!
+        assertTrue(article.text.contains("Every computer ships a pair of daemons"))
+        assertTrue(!article.text.contains("border-top:1px"))
+        assertTrue(!article.text.contains("ran into the entry"))
+    }
+
     private fun article(id: String, title: String = id, text: String = "body", addedAt: Long = 0) =
         ReadArticle(id = id, url = "https://example.com/$id", title = title, publication = "Example", text = text, addedAt = addedAt)
 }

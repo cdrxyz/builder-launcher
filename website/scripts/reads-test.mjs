@@ -488,3 +488,22 @@ test('article extraction preserves paragraph breaks and embedded images while ke
 	assert.ok(parsed.images[0].offset >= paragraphs[0].length);
 	assert.ok(parsed.images[1].offset > parsed.images[0].offset);
 });
+
+test('article extraction ignores <main> and <article> mentions inside <style> or HTML comments', () => {
+	const html = `<!doctype html><html><head>
+		<title>Personal Knowledge Graph — Eighth Rank</title>
+		<style>/* the citation is the first <section> in <main> — so the article ran into the entry. */ .sec{border-top:1px solid #333}</style>
+		<!-- fake <article> inside comment -->
+	</head><body>
+		<main id="main">
+			<h1>Anatomy of the Graph</h1>
+			<p>Every computer ships a pair of daemons whose job is to build a local graph of your contacts and activity.</p>
+			<p>In this write-up we inspect the database schema and show how the graph stays on device.</p>
+		</main>
+	</body></html>`;
+	const article = extractArticle(html, 'https://8rank.ai/game/example');
+	assert.ok(article);
+	assert.ok(article.text.includes('Every computer ships a pair of daemons'));
+	assert.ok(!article.text.includes('border-top:1px'));
+	assert.ok(!article.text.includes('ran into the entry'));
+});
