@@ -281,8 +281,31 @@ export function buildArticleScreen({
 		button('remove', () => onRemove?.(article), 'ghost'),
 	);
 	chrome.append(posRow, scrub, controls, actions);
+	const miniBar = document.createElement('div');
+	miniBar.className = 'article-mini-bar';
+	miniBar.hidden = true;
+	const miniTitle = document.createElement('button');
+	miniTitle.type = 'button';
+	miniTitle.className = 'ghost article-mini-title';
+	miniTitle.textContent = article.title;
+	miniTitle.setAttribute('aria-label', 'Scroll to top');
+	const miniControls = document.createElement('div');
+	miniControls.className = 'article-mini-controls';
+	const miniBack15 = button('−15', () => onSkip?.(article, -15_000, dur), 'ghost');
+	miniBack15.setAttribute('aria-label', 'Back 15 seconds');
+	const miniFwd15 = button('+15', () => onSkip?.(article, 15_000, dur), 'ghost');
+	miniFwd15.setAttribute('aria-label', 'Forward 15 seconds');
+	miniControls.append(
+		miniBack15,
+		playPauseButton(!(live && readSpeak.playing), () => onTogglePlay?.(article)),
+		miniFwd15,
+	);
+	miniBar.append(miniTitle, miniControls);
 	const scroller = document.createElement('div');
 	scroller.className = 'read-scroll';
+	miniTitle.addEventListener('click', () => {
+		scroller.scrollTo({ top: 0, behavior: 'smooth' });
+	});
 	const text = document.createElement('div');
 	text.className = 'read-text';
 	const parsed = parseArticleLinks(article.text);
@@ -354,7 +377,7 @@ export function buildArticleScreen({
 		flushPara();
 	}
 	emitImagesBefore(Number.POSITIVE_INFINITY);
-	scroller.append(text);
-	wrap.append(chrome, scroller);
+	scroller.append(chrome, text);
+	wrap.append(miniBar, scroller);
 	return wrap;
 }
