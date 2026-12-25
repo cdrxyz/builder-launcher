@@ -1,12 +1,14 @@
 package xyz.cdr.builderlauncher.ui
 
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.material3.HorizontalDivider
 import android.graphics.BitmapFactory
 import android.util.LruCache
@@ -314,6 +316,9 @@ fun ReadPlayerChrome(
             lifecycleOwner.lifecycle.removeObserver(observer)
         }
     }
+    val scrollScope = rememberCoroutineScope()
+    var chromeHeightPx by remember(articleKey) { mutableIntStateOf(0) }
+    val showMiniBar = chromeHeightPx > 0 && scroll.value >= (chromeHeightPx - 8).coerceAtLeast(40)
     Column(Modifier.fillMaxSize()) {
         Row(
             Modifier.fillMaxWidth(),
@@ -324,141 +329,205 @@ fun ReadPlayerChrome(
             ArticleDownloadMark(showButton = downloadVisible, downloaded = downloaded, label = downloadLabel, onDownload = onDownload)
         }
         Spacer(Modifier.height(8.dp))
-        if (publication.isNotBlank()) {
-            Text(publication, color = Dim, style = MaterialTheme.typography.bodyMedium)
-        }
-        Text(title, color = Paper, style = MaterialTheme.typography.headlineLarge)
-        if (audioLabel.isNotBlank()) {
-            Spacer(Modifier.height(4.dp))
-            if (audioLabel.startsWith("audio failed")) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    modifier = Modifier
-                        .clickable(onClick = onRetryAudio)
-                        .padding(vertical = 4.dp),
+        Box(Modifier.weight(1f).fillMaxWidth()) {
+            Column(
+                Modifier
+                    .fillMaxSize()
+                    .onGloballyPositioned {
+                        columnWindowTop = it.boundsInWindow().top.toInt()
+                        columnPositioned = true
+                    }
+                    .verticalScroll(scroll)
+                    .padding(bottom = 24.dp),
+            ) {
+                Column(
+                    Modifier
+                        .fillMaxWidth()
+                        .onGloballyPositioned { chromeHeightPx = it.size.height },
                 ) {
-                    Text(
-                        audioLabel,
-                        color = Loss,
-                        style = MaterialTheme.typography.bodyMedium,
-                        modifier = Modifier.weight(1f, fill = false),
-                    )
-                    Text(
-                        "retry",
-                        color = Accent,
-                        style = MaterialTheme.typography.bodyMedium,
-                        modifier = Modifier.semantics { contentDescription = "retry audio" },
-                    )
-                }
-            } else {
-                Text(
-                    audioLabel,
-                    color = Dim,
-                    style = MaterialTheme.typography.bodyMedium,
-                )
-            }
-        }
-        Spacer(Modifier.height(10.dp))
-        Row(
-            Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Text(position, color = Dim)
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                voice()
-                Spacer(Modifier.width(12.dp))
-                speed()
-            }
-        }
-        Spacer(Modifier.height(10.dp))
-        PodcastScrubBar(progress = progress, onSeekFraction = onSeek)
-        Spacer(Modifier.height(10.dp))
-        Row(
-            Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Text(
-                "−15",
-                color = Paper,
-                modifier = Modifier.clickable(onClick = onBack15).padding(vertical = 8.dp),
-            )
-            PlayPauseIcon(
-                playing = playing,
-                modifier = Modifier
-                    .clickable(onClick = onToggle)
-                    .padding(vertical = 8.dp)
-                    .semantics { contentDescription = if (playing) "pause" else "play" },
-            )
-            Text(
-                "+15",
-                color = Paper,
-                modifier = Modifier.clickable(onClick = onForward15).padding(vertical = 8.dp),
-            )
-        }
-        Spacer(Modifier.height(4.dp))
-        Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
-            Text(
-                Reads.OPEN,
-                color = Accent,
-                modifier = Modifier.clickable(onClick = onOpen).padding(vertical = 6.dp),
-            )
-            Text(
-                Reads.REPROCESS,
-                color = Dim,
-                modifier = Modifier
-                    .semantics { contentDescription = "re-process article" }
-                    .clickable(onClick = onReprocess)
-                    .padding(vertical = 6.dp),
-            )
-            Text(
-                Reads.REMOVE,
-                color = Dim,
-                modifier = Modifier.clickable(onClick = onRemove).padding(vertical = 6.dp),
-            )
-        }
-        Spacer(Modifier.height(6.dp))
-        HorizontalDivider(color = Dim.copy(alpha = 0.25f))
-        Column(
-            Modifier
-                .weight(1f)
-                .fillMaxWidth()
-                .onGloballyPositioned {
-                    columnWindowTop = it.boundsInWindow().top.toInt()
-                    columnPositioned = true
-                }
-                .verticalScroll(scroll)
-                .padding(top = 12.dp, bottom = 24.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-            val highlightColor = Accent
-            blocks.forEachIndexed { idx, block ->
-                when (block) {
-                    is ArticleBlock.Paragraph -> {
-                        val sliceText = remember(parsed, block, highlightStart, highlightEnd, highlightColor, onLinkClick) {
-                            highlightedSliceWithLinks(parsed, block.start, block.end, highlightStart, highlightEnd, highlightColor, onLinkClick)
+                    if (publication.isNotBlank()) {
+                        Text(publication, color = Dim, style = MaterialTheme.typography.bodyMedium)
+                    }
+                    Text(title, color = Paper, style = MaterialTheme.typography.titleLarge)
+                    if (audioLabel.isNotBlank()) {
+                        Spacer(Modifier.height(4.dp))
+                        if (audioLabel.startsWith("audio failed")) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                modifier = Modifier
+                                    .clickable(onClick = onRetryAudio)
+                                    .padding(vertical = 4.dp),
+                            ) {
+                                Text(
+                                    audioLabel,
+                                    color = Loss,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    modifier = Modifier.weight(1f, fill = false),
+                                )
+                                Text(
+                                    "retry",
+                                    color = Accent,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    modifier = Modifier.semantics { contentDescription = "retry audio" },
+                                )
+                            }
+                        } else {
+                            Text(
+                                audioLabel,
+                                color = Dim,
+                                style = MaterialTheme.typography.bodyMedium,
+                            )
                         }
-                        BasicText(
-                            text = sliceText,
-                            style = MaterialTheme.typography.bodyLarge.copy(color = Paper),
-                            onTextLayout = {
-                                paraLayouts[idx] = it
-                                layoutVersion++
-                            },
-                            modifier = Modifier.onGloballyPositioned {
-                                val nextTop = it.boundsInWindow().top.toInt() - columnWindowTop + scroll.value
-                                if (paraTops[idx] != nextTop) {
-                                    paraTops[idx] = nextTop
-                                    layoutVersion++
-                                }
-                            },
+                    }
+                    Spacer(Modifier.height(10.dp))
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(position, color = Dim)
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            voice()
+                            Spacer(Modifier.width(12.dp))
+                            speed()
+                        }
+                    }
+                    Spacer(Modifier.height(10.dp))
+                    PodcastScrubBar(progress = progress, onSeekFraction = onSeek)
+                    Spacer(Modifier.height(10.dp))
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            "−15",
+                            color = Paper,
+                            modifier = Modifier.clickable(onClick = onBack15).padding(vertical = 8.dp),
+                        )
+                        PlayPauseIcon(
+                            playing = playing,
+                            modifier = Modifier
+                                .clickable(onClick = onToggle)
+                                .padding(vertical = 8.dp)
+                                .semantics { contentDescription = if (playing) "pause" else "play" },
+                        )
+                        Text(
+                            "+15",
+                            color = Paper,
+                            modifier = Modifier.clickable(onClick = onForward15).padding(vertical = 8.dp),
                         )
                     }
-                    is ArticleBlock.Photo -> {
-                        ArticleInlineImage(block.image)
+                    Spacer(Modifier.height(4.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                        Text(
+                            Reads.OPEN,
+                            color = Accent,
+                            modifier = Modifier.clickable(onClick = onOpen).padding(vertical = 6.dp),
+                        )
+                        Text(
+                            Reads.REPROCESS,
+                            color = Dim,
+                            modifier = Modifier
+                                .semantics { contentDescription = "re-process article" }
+                                .clickable(onClick = onReprocess)
+                                .padding(vertical = 6.dp),
+                        )
+                        Text(
+                            Reads.REMOVE,
+                            color = Dim,
+                            modifier = Modifier.clickable(onClick = onRemove).padding(vertical = 6.dp),
+                        )
                     }
+                    Spacer(Modifier.height(6.dp))
+                    HorizontalDivider(color = Dim.copy(alpha = 0.25f))
+                }
+                Spacer(Modifier.height(12.dp))
+                Column(
+                    Modifier.fillMaxWidth(),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    val highlightColor = Accent
+                    blocks.forEachIndexed { idx, block ->
+                        when (block) {
+                            is ArticleBlock.Paragraph -> {
+                                val sliceText = remember(parsed, block, highlightStart, highlightEnd, highlightColor, onLinkClick) {
+                                    highlightedSliceWithLinks(parsed, block.start, block.end, highlightStart, highlightEnd, highlightColor, onLinkClick)
+                                }
+                                BasicText(
+                                    text = sliceText,
+                                    style = MaterialTheme.typography.bodyLarge.copy(color = Paper),
+                                    onTextLayout = {
+                                        paraLayouts[idx] = it
+                                        layoutVersion++
+                                    },
+                                    modifier = Modifier.onGloballyPositioned {
+                                        val nextTop = it.boundsInWindow().top.toInt() - columnWindowTop + scroll.value
+                                        if (paraTops[idx] != nextTop) {
+                                            paraTops[idx] = nextTop
+                                            layoutVersion++
+                                        }
+                                    },
+                                )
+                            }
+                            is ArticleBlock.Photo -> {
+                                ArticleInlineImage(block.image)
+                            }
+                        }
+                    }
+                }
+            }
+            if (showMiniBar) {
+                Column(
+                    Modifier
+                        .align(Alignment.TopCenter)
+                        .fillMaxWidth()
+                        .background(Ink),
+                ) {
+                    Row(
+                        Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 8.dp),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            title,
+                            color = Paper,
+                            style = MaterialTheme.typography.bodyLarge,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier
+                                .weight(1f)
+                                .clickable { scrollScope.launch { scroll.animateScrollTo(0) } },
+                        )
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                "−15",
+                                color = Paper,
+                                style = MaterialTheme.typography.bodyMedium,
+                                modifier = Modifier.clickable(onClick = onBack15).padding(vertical = 4.dp),
+                            )
+                            PlayPauseIcon(
+                                playing = playing,
+                                modifier = Modifier
+                                    .clickable(onClick = onToggle)
+                                    .padding(vertical = 4.dp)
+                                    .semantics { contentDescription = if (playing) "pause" else "play" },
+                            )
+                            Text(
+                                "+15",
+                                color = Paper,
+                                style = MaterialTheme.typography.bodyMedium,
+                                modifier = Modifier.clickable(onClick = onForward15).padding(vertical = 4.dp),
+                            )
+                        }
+                    }
+                    HorizontalDivider(color = Dim.copy(alpha = 0.25f))
                 }
             }
         }

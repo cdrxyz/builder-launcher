@@ -4497,13 +4497,24 @@ function saveReadingPlace(force) {
 	}
 }
 
+function syncArticleMiniBar(scroller) {
+	if (!scroller) return;
+	const miniBar = document.querySelector('.article-mini-bar');
+	const chrome = scroller.querySelector('.article-chrome');
+	if (!miniBar || !chrome) return;
+	const threshold = Math.max(40, chrome.offsetHeight - 8);
+	miniBar.hidden = scroller.scrollTop < threshold;
+}
+
 function readingPositionMs(article) {
 	const scroller = readingScrollEl();
 	if (!scroller) return null;
 	const nodes = scroller.querySelectorAll('.read-sentence');
 	const count = nodes.length;
 	if (!count) return 0;
-	const threshold = scroller.getBoundingClientRect().top + 8;
+	const miniBar = document.querySelector('.article-mini-bar');
+	const miniOffset = miniBar && !miniBar.hidden ? miniBar.offsetHeight : 0;
+	const threshold = scroller.getBoundingClientRect().top + miniOffset + 8;
 	let lo = 0;
 	let hi = count - 1;
 	if (nodes[0].getBoundingClientRect().top > threshold) {
@@ -4549,12 +4560,15 @@ function restoreReadingPlace() {
 	readingRestoreScroll = scroller.scrollTop;
 	readingPlacedFor = state.articleId;
 	readingScrollNode = scroller;
+	syncArticleMiniBar(scroller);
 }
 
 function bindReadingPlace() {
 	const scroller = readingScrollEl();
 	if (!scroller || state.tab !== 'article') return;
+	syncArticleMiniBar(scroller);
 	scroller.addEventListener('scroll', () => {
+		syncArticleMiniBar(scroller);
 		if (readingPlacedFor !== state.articleId || readingRestoreScroll == null) return;
 		if (!readingUserMoved && readingMoved(readingRestoreScroll, scroller.scrollTop)) readingUserMoved = true;
 		if (!readingUserMoved) return;
@@ -4956,11 +4970,10 @@ function speakReadChunk() {
 		readSpeak.playing = false;
 		readCheckpoint(true);
 		paintReadPos();
-		const toggle = document.querySelector('.play-toggle');
-		if (toggle) {
+		document.querySelectorAll('.play-toggle').forEach((toggle) => {
 			toggle.setAttribute('aria-label', 'play');
 			toggle.innerHTML = playPauseSvg(false);
-		}
+		});
 		return;
 	}
 	if (readSpeak.stored) speakStoredChunk(row);

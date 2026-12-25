@@ -631,7 +631,7 @@ internal fun ColumnScope.PodcastEpisodeScreen(
         Box(Modifier.weight(1f).fillMaxWidth()) {
             Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
                 Text(show?.title ?: "Podcast", color = Dim, style = MaterialTheme.typography.bodyMedium)
-                Text(ep.title, color = Paper, style = MaterialTheme.typography.headlineLarge)
+                Text(ep.title, color = Paper, style = MaterialTheme.typography.titleLarge)
                 Spacer(Modifier.height(12.dp))
                 Row(
                     Modifier.fillMaxWidth(),

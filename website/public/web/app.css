@@ -1193,10 +1193,10 @@ label span {
 }
 
 .read-title {
-	font-size: 1.7rem;
+	font-size: 1.15rem;
 	font-weight: 600;
-	line-height: 1.2;
-	margin: 0.2rem 0 0.8rem;
+	line-height: 1.25;
+	margin: 0.15rem 0 0.45rem;
 	overflow-wrap: break-word;
 }
 
@@ -1270,6 +1270,7 @@ label span {
 }
 
 .article-player {
+	position: relative;
 	display: flex;
 	flex-direction: column;
 	flex: 1;
@@ -1277,10 +1278,55 @@ label span {
 	overflow: hidden;
 }
 
+.article-mini-bar {
+	position: absolute;
+	top: 0;
+	left: 0;
+	right: 0;
+	z-index: 5;
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 0.65rem;
+	padding: 0.55rem 0;
+	min-height: 2.75rem;
+	background: var(--bg);
+	border-bottom: 1px solid var(--line);
+}
+
+.article-mini-bar[hidden] {
+	display: none;
+}
+
+.article-mini-title {
+	flex: 1;
+	min-width: 0;
+	text-align: left;
+	font-size: 0.95rem;
+	font-weight: 500;
+	color: var(--fg);
+	white-space: nowrap;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	padding: 0.2rem 0;
+}
+
+.article-mini-controls {
+	display: inline-flex;
+	align-items: center;
+	gap: 0.35rem;
+	flex: none;
+}
+
+.article-mini-controls button {
+	padding: 0.2rem 0.35rem;
+	font-size: 0.85rem;
+}
+
 .article-chrome {
-	flex-shrink: 0;
 	border-bottom: 1px solid var(--line);
 	padding-bottom: 0.55rem;
+	margin-bottom: 0.8rem;
 }
 
 .read-scroll {
@@ -1288,7 +1334,7 @@ label span {
 	min-height: 0;
 	overflow-y: auto;
 	-webkit-overflow-scrolling: touch;
-	padding: 0.8rem 0 var(--screen-pad-bottom);
+	padding: 0 0 var(--screen-pad-bottom);
 }
 
 .read-text {
@@ -1426,9 +1472,10 @@ label span {
 }
 
 .player h2 {
-	font-size: 1rem;
+	font-size: 1.05rem;
 	font-weight: 600;
-	margin: 0.4rem 0 0.2rem;
+	line-height: 1.25;
+	margin: 0.2rem 0 0.35rem;
 	overflow-wrap: break-word;
 	word-break: normal;
 }

@@ -1420,7 +1420,7 @@ fun PodcastEpisodeChrome(
         Box(Modifier.weight(1f).fillMaxWidth()) {
             Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
             Text(show, color = Dim, style = MaterialTheme.typography.bodyMedium)
-            Text(title, color = Paper, style = MaterialTheme.typography.headlineLarge)
+            Text(title, color = Paper, style = MaterialTheme.typography.titleLarge)
             Spacer(Modifier.height(12.dp))
             Row(
                 Modifier.fillMaxWidth(),
