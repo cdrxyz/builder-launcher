@@ -162,10 +162,12 @@ class PodcastsTest {
         )
         val episodes = listOf(older, newer, played)
         val shows = listOf(show)
-        assertEquals(listOf("new", "play"), Podcasts.recentEpisodes(shows, episodes, progress).map { it.id })
+        // Played episodes always rank ahead of saved-only (+) episodes in recent;
+        // catalog / next episodes stays ordered by publish date.
+        assertEquals(listOf("play", "new"), Podcasts.recentEpisodes(shows, episodes, progress).map { it.id })
         assertEquals(listOf("new", "play", "old"), Podcasts.catalogEpisodes(shows, episodes).map { it.id })
         val rows = Podcasts.homeRows(shows, episodes, progress)
-        assertEquals(listOf("new", "play"), rows.filterIsInstance<PodcastHomeRow.Continue>().map { it.episode.id })
+        assertEquals(listOf("play", "new"), rows.filterIsInstance<PodcastHomeRow.Continue>().map { it.episode.id })
         val labels = rows.filterIsInstance<PodcastHomeRow.More>().map { it.label }
         assertEquals(listOf(Podcasts.ALL_RECENT, Podcasts.ALL_NEXT), labels)
         assertEquals("… all recent episodes >", Podcasts.ALL_RECENT)

@@ -3480,16 +3480,21 @@ async function signOut() {
 
 function nowPlayingBar() {
 	const podcastPlaying = Boolean(audio.src) && !audio.paused;
-	if (videoSpeak.playing) {
+	const bag = podcastsOf(state.doc);
+	const ep = state.episodeId ? bag.episodes.find((item) => item.id === state.episodeId) : null;
+	const epProg = ep ? progressMap(bag.progress).get(ep.id) : null;
+	const podcastLoaded = Boolean(ep) && (!finished(epProg) || !audio.paused);
+	if (videoSpeak.playing || (!podcastPlaying && !readSpeak.playing && playbackOwner === 'video' && videoSpeak.id)) {
 		const video = videosOf(state.doc).videos.find((item) => item.id === videoSpeak.id);
 		if (video) {
-			return mediaNowPlaying(video.title || 'Video', 'Saved Videos', true, () => {
+			return mediaNowPlaying(video.title || 'Video', 'Saved Videos', videoSpeak.playing, () => {
 				state.videoId = video.id;
 				go('video');
-			}, () => pauseSavedVideo());
+			}, () => (videoSpeak.playing ? pauseSavedVideo() : void playSavedVideo(video)));
 		}
 	}
-	if (podcastIndexShowsArticle(readSpeak.playing, Boolean(readSpeak.id), podcastPlaying)) {
+	const ownerForArticle = playbackOwner || (podcastLoaded ? 'podcast' : null);
+	if (podcastIndexShowsArticle(readSpeak.playing, Boolean(readSpeak.id), podcastPlaying, ownerForArticle)) {
 		const article = readSpeak.article || readsOf(state.doc).articles.find((item) => item.id === readSpeak.id);
 		if (article) {
 			return mediaNowPlaying(article.title || 'Article', 'Saved Articles', readSpeak.playing, () => {
@@ -3498,19 +3503,14 @@ function nowPlayingBar() {
 			}, () => readToggle(article));
 		}
 	}
-	if (!state.episodeId) return null;
-	const bag = podcastsOf(state.doc);
-	const episode = bag.episodes.find((item) => item.id === state.episodeId);
-	if (!episode) return null;
-	const progress = progressMap(bag.progress).get(episode.id);
-	if (finished(progress) && audio.paused) return null;
-	const show = bag.shows.find((item) => feedKey(item.feedUrl) === feedKey(episode.showId));
-	return mediaNowPlaying(episode.title, show?.title || '', !audio.paused, () => {
+	if (!podcastLoaded || !ep) return null;
+	const show = bag.shows.find((item) => feedKey(item.feedUrl) === feedKey(ep.showId));
+	return mediaNowPlaying(ep.title, show?.title || '', !audio.paused, () => {
 		state.tab = 'episode';
-		state.showId = episode.showId;
-		state.episodeId = episode.id;
+		state.showId = ep.showId;
+		state.episodeId = ep.id;
 		render();
-	}, () => togglePlay(episode));
+	}, () => togglePlay(ep));
 }
 
 function addItem(kind, text) {

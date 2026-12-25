@@ -1003,6 +1003,8 @@ test('home podcast mark matches the phone', () => {
 	assert.equal(homePodcastMark(false, true, 8000), 'HEADPHONES');
 	assert.equal(podcastIndexShowsArticle(true, true, true), true);
 	assert.equal(podcastIndexShowsArticle(false, true, true), false);
+	assert.equal(podcastIndexShowsArticle(false, true, false, 'podcast'), false);
+	assert.equal(podcastIndexShowsArticle(false, true, false, 'article'), true);
 	assert.equal(sessionPlayStartsArticle({ owner: 'article', pageVisible: true }), false);
 	assert.equal(sessionPlayStartsArticle({ owner: 'article', pageVisible: false }), true);
 	assert.equal(sessionPlayStartsArticle({ owner: 'podcast', pageVisible: false }), false);

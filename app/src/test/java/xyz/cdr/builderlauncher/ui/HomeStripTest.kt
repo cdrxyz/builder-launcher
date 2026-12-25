@@ -202,6 +202,20 @@ class HomeStripTest {
                 activeKind = MediaKind.ARTICLE,
             ),
         )
+        // When nothing is playing and activeKind is unknown, fallback prefers podcast over saved article.
+        assertEquals(
+            HomeMediaControl(NowPlayingTarget.Podcast("ep1"), playing = false),
+            HomeStrip.homeMediaControl(
+                episodeId = "ep1",
+                episodePlaying = false,
+                episodeLoaded = true,
+                articleId = "art1",
+                articlePlaying = false,
+                videoId = null,
+                videoPlaying = false,
+                activeKind = null,
+            ),
+        )
         assertEquals(
             HomeMediaControl(null, playing = false),
             HomeStrip.homeMediaControl(

@@ -119,7 +119,7 @@ object PodcastPlayer {
     fun resume() {
         val exo = player ?: return
         runCatching { exo.play() }
-        snapshot(playing = true, save = false)
+        snapshot(playing = true, save = true)
         scheduleTick()
     }
 

@@ -12,8 +12,11 @@ export function homePodcastMark(playing, episodeLoaded, pausedForMs, idleMs = HO
 	return 'HEADPHONES';
 }
 
-export function podcastIndexShowsArticle(articlePlaying, articleLoaded, podcastPlaying) {
-	return Boolean(articlePlaying) || (Boolean(articleLoaded) && !podcastPlaying);
+export function podcastIndexShowsArticle(articlePlaying, articleLoaded, podcastPlaying, owner = null) {
+	if (articlePlaying) return true;
+	if (podcastPlaying) return false;
+	if (owner && owner !== 'article') return false;
+	return Boolean(articleLoaded);
 }
 
 export function sessionPlayStartsArticle({ owner, pageVisible }) {
@@ -645,12 +648,20 @@ export function savedProgress(previous, episodeId, durationMs, now) {
 	};
 }
 
+function compareRecent(a, b) {
+	const aPlayed = (a?.lastPlayedAt || 0) > 0;
+	const bPlayed = (b?.lastPlayedAt || 0) > 0;
+	if (aPlayed !== bPlayed) return aPlayed ? -1 : 1;
+	if (aPlayed) return (b.lastPlayedAt || 0) - (a.lastPlayedAt || 0);
+	return (b?.savedAt || 0) - (a?.savedAt || 0);
+}
+
 export function recentEpisodes(shows, episodes, progress) {
 	const feeds = new Set((shows || []).map((show) => feedKey(show.feedUrl)));
 	const byId = new Map((episodes || []).map((episode) => [episode.id, episode]));
 	return [...(progress || [])]
 		.filter((row) => inRecent(row))
-		.sort((a, b) => recentAt(b) - recentAt(a))
+		.sort(compareRecent)
 		.map((row) => byId.get(row.episodeId))
 		.filter((episode) => episode && feeds.has(feedKey(episode.showId)));
 }
@@ -674,7 +685,7 @@ export function homeRows(shows, episodes, progress, currentEpisodeId = null) {
 	const currentId = currentEpisodeId || null;
 	const continueRows = [...byId.values()]
 		.filter((row) => inRecent(row) && row.episodeId !== currentId)
-		.sort((a, b) => recentAt(b) - recentAt(a))
+		.sort(compareRecent)
 		.map((row) => {
 			const episode = epById.get(row.episodeId);
 			const show = episode ? showById.get(feedKey(episode.showId)) : null;
