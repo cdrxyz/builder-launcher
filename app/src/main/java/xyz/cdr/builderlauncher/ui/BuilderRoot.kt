@@ -1364,6 +1364,7 @@ fun BuilderRoot(
                             savedVideos = savedVideos,
                             videoPlayback = videoPlayback,
                             videoResolverUrl = settings.videoResolverUrl,
+                            activeMediaKind = activeMedia?.kind,
                             prompt = prompt,
                             input = input,
                             hardware = hardware,

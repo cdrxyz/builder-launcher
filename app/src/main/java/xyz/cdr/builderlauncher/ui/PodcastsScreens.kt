@@ -134,6 +134,7 @@ internal fun ColumnScope.PodcastsIndexScreen(
     savedVideos: List<SavedVideo>,
     videoPlayback: VideoPlayback,
     videoResolverUrl: String,
+    activeMediaKind: xyz.cdr.builderlauncher.media.MediaKind? = null,
     prompt: Char,
     input: String,
     hardware: Boolean,
@@ -163,8 +164,27 @@ internal fun ColumnScope.PodcastsIndexScreen(
 ) {
     val searching = PromptRouting.screenOwns(PrefixCommands.DEFAULT_PROMPT, prompt) && input.trim().isNotEmpty()
     val videoCount = SavedVideoCount()
-    val rows = remember(podcastShows, podcastEpisodes, podcastProgress, playback.episodeId, readArticles.size, videoCount) {
-        Podcasts.homeRows(podcastShows, podcastEpisodes, podcastProgress, playback.episodeId, readArticles.size, videoCount)
+    val nowEpisode = playback.episodeId?.let { id -> podcastEpisodes.find { it.id == id } }
+    val nowEnded = nowEpisode != null && (
+        Podcasts.finished(podcastProgress[nowEpisode.id]) ||
+            Podcasts.playbackEnded(playback.playing, playback.positionMs, playback.durationMs)
+        )
+    val articleNow = readArticles.find { it.id == readPlayback.articleId }
+    val videoNow = savedVideos.find { it.id == videoPlayback.videoId }
+    val episodeBarLoaded = Podcasts.nowPlayingBarVisible(playback.episodeId, nowEnded) && nowEpisode != null
+    val nowPlaying = HomeStrip.homeMediaControl(
+        episodeId = nowEpisode?.id,
+        episodePlaying = playback.playing,
+        episodeLoaded = episodeBarLoaded,
+        articleId = articleNow?.id,
+        articlePlaying = readPlayback.playing,
+        videoId = videoNow?.id,
+        videoPlaying = videoPlayback.playing,
+        activeKind = activeMediaKind,
+    )
+    val activePodcastId = (nowPlaying.target as? NowPlayingTarget.Podcast)?.episodeId
+    val rows = remember(podcastShows, podcastEpisodes, podcastProgress, activePodcastId, readArticles.size, videoCount) {
+        Podcasts.homeRows(podcastShows, podcastEpisodes, podcastProgress, activePodcastId, readArticles.size, videoCount)
     }
     ScreenHeader(
         title = Podcasts.COMMAND,
@@ -188,24 +208,17 @@ internal fun ColumnScope.PodcastsIndexScreen(
         },
     )
     Spacer(Modifier.height(8.dp))
-    val nowEpisode = playback.episodeId?.let { id -> podcastEpisodes.find { it.id == id } }
-    val nowEnded = nowEpisode != null && (
-        Podcasts.finished(podcastProgress[nowEpisode.id]) ||
-            Podcasts.playbackEnded(playback.playing, playback.positionMs, playback.durationMs)
-        )
-    val articleNow = readArticles.find { it.id == readPlayback.articleId }
-    val videoNow = savedVideos.find { it.id == videoPlayback.videoId }
     PodcastIndexNowPlaying(
         video = videoNow,
         videoPlaying = videoPlayback.playing,
-        showVideo = videoNow != null && (videoPlayback.playing || !playback.playing),
+        showVideo = nowPlaying.target is NowPlayingTarget.Video,
         article = articleNow,
-        showArticle = articleNow != null && Reads.podcastIndexShowsArticle(readPlayback.playing, readPlayback.articleId != null, playback.playing),
+        showArticle = nowPlaying.target is NowPlayingTarget.Article,
         articlePlaying = readPlayback.playing,
         episode = nowEpisode,
         episodeShow = nowEpisode?.let { podcasts.show(it.showId)?.title }.orEmpty(),
         episodePlaying = playback.playing,
-        showEpisode = Podcasts.nowPlayingBarVisible(playback.episodeId, nowEnded) && nowEpisode != null,
+        showEpisode = nowPlaying.target is NowPlayingTarget.Podcast,
         onOpenVideo = { videoPlayback.videoId?.let(onOpenVideo) },
         onToggleVideo = {
             val player = VideoMedia.player ?: return@PodcastIndexNowPlaying

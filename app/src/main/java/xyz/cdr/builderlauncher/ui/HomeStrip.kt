@@ -103,8 +103,8 @@ object HomeStrip {
             return HomeMediaControl(activeTarget, playing = false)
         }
         val fallback = when {
-            validArticle != null -> NowPlayingTarget.Article(validArticle)
             validEpisode != null -> NowPlayingTarget.Podcast(validEpisode)
+            validArticle != null -> NowPlayingTarget.Article(validArticle)
             validVideo != null -> NowPlayingTarget.Video(validVideo)
             else -> null
         }

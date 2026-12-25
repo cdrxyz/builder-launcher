@@ -76,15 +76,15 @@ object Podcasts {
         articleCount: Int = 0,
         videoCount: Int = 0,
     ): List<PodcastHomeRow> {
-        val showById = shows.associateBy { it.feedUrl }
+        val showById = shows.associateBy { it.feedUrl.lowercase() }
         val episodesById = episodes.associateBy { it.id }
         val currentId = currentEpisodeId?.takeIf { it.isNotBlank() }
         val continueRows = progress.values
             .filter { inRecent(it) && it.episodeId != currentId }
-            .sortedByDescending { recentAt(it) }
+            .sortedWith(recentComparator())
             .mapNotNull { p ->
                 val episode = episodesById[p.episodeId] ?: return@mapNotNull null
-                val show = showById[episode.showId] ?: return@mapNotNull null
+                val show = showById[episode.showId.lowercase()] ?: return@mapNotNull null
                 PodcastHomeRow.Continue(episode, show, p)
             }
             .take(CONTINUE)
@@ -98,7 +98,7 @@ object Podcasts {
             if (episode.id in skipIds) continue
             val p = progress[episode.id]
             if (finished(p) || skipped(p)) continue
-            val show = showById[episode.showId] ?: continue
+            val show = showById[episode.showId.lowercase()] ?: continue
             val row = PodcastHomeRow.Fresh(episode, show)
             var pos = fresh.size
             while (pos > 0 && fresh[pos - 1].episode.pubDate < episode.pubDate) {
@@ -327,6 +327,17 @@ object Podcasts {
 
     fun recentAt(progress: EpisodeProgress): Long = maxOf(progress.lastPlayedAt, progress.savedAt)
 
+    // Played episodes always rank ahead of saved-only (+) episodes, ordered by most recently played.
+    private fun recentComparator(): Comparator<EpisodeProgress> = Comparator { a, b ->
+        val aPlayed = a.lastPlayedAt > 0L
+        val bPlayed = b.lastPlayedAt > 0L
+        when {
+            aPlayed != bPlayed -> if (aPlayed) -1 else 1
+            aPlayed -> b.lastPlayedAt.compareTo(a.lastPlayedAt)
+            else -> b.savedAt.compareTo(a.savedAt)
+        }
+    }
+
     fun savedProgress(
         previous: EpisodeProgress?,
         episodeId: String,
@@ -373,7 +384,7 @@ object Podcasts {
         val episodesById = episodes.associateBy { it.id }
         return progress.values
             .filter { inRecent(it) }
-            .sortedByDescending { recentAt(it) }
+            .sortedWith(recentComparator())
             .mapNotNull { row ->
                 val episode = episodesById[row.episodeId] ?: return@mapNotNull null
                 if (showById[episode.showId.lowercase()] == null) return@mapNotNull null
