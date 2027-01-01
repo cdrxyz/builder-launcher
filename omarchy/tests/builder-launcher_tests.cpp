@@ -5138,7 +5138,7 @@ void BuilderLauncherTests::desktopAlarmSettingsStayLocalAndOverrideSyncedSound()
         backend.testAlarmSound();
         QCOMPARE(backend.status(), QStringLiteral("Testing alarm sound."));
 
-        // Disabling desktop alarms skips due synced alarms completely (no alert, no sound, no lastFiredAt stamp).
+        // Disabling desktop alarms skips due synced alarms and habit reminders completely (no alert, no sound, no lastFiredAt stamp).
         const QDateTime pastDt = QDateTime::currentDateTime().addSecs(-120);
         QJsonObject alarm{{QStringLiteral("id"), QStringLiteral("a-phone-only")},
                           {QStringLiteral("hour"), pastDt.time().hour()},
@@ -5146,6 +5146,14 @@ void BuilderLauncherTests::desktopAlarmSettingsStayLocalAndOverrideSyncedSound()
                           {QStringLiteral("enabled"), true},
                           {QStringLiteral("label"), QStringLiteral("Phone Only")}};
         backend.m_doc.insert(QStringLiteral("alarms"), QJsonArray{alarm});
+        QJsonObject habit = parseHabit(QStringLiteral("water daily"));
+        habit.insert(QStringLiteral("id"), QStringLiteral("h-phone-only"));
+        habit.insert(QStringLiteral("createdAt"), double(QDateTime::currentMSecsSinceEpoch() - 24LL * 3600 * 1000));
+        habit.insert(QStringLiteral("updatedAt"), 1000.0);
+        habit.insert(QStringLiteral("enabled"), true);
+        habit.insert(QStringLiteral("times"), QJsonArray{0});
+        backend.m_doc.insert(QStringLiteral("habits"), QJsonArray{habit});
+        backend.m_habitReminded.clear();
         backend.m_dirty = false;
 
         backend.setDesktopAlarms(false);
@@ -5155,15 +5163,20 @@ void BuilderLauncherTests::desktopAlarmSettingsStayLocalAndOverrideSyncedSound()
         backend.checkAlarms();
         QVERIFY(backend.m_alertId.isEmpty());
         QVERIFY(!backend.m_alarmSoundTimer.isActive());
+        QVERIFY(backend.m_habitReminded.isEmpty());
         QCOMPARE(backend.m_dirty, false);
         QVERIFY(backend.m_doc.value(QStringLiteral("alarms")).toArray().first().toObject().value(QStringLiteral("lastFiredAt")).isUndefined());
 
-        // Re-enabling fires the alarm; disabling while ringing stops sound and clears the alarm overlay without mutating m_doc.
+        // Re-enabling fires the alarm; setting synced volume to 0 stops an active alarm sound immediately.
         backend.setDesktopAlarms(true);
+        backend.setDesktopClockVolume(-1);
         backend.checkAlarms();
         QCOMPARE(backend.m_alertId, QStringLiteral("a-phone-only"));
         QVERIFY(backend.m_alarmSoundTimer.isActive());
+        backend.setClockVolume(0);
+        QVERIFY(!backend.m_alarmSoundTimer.isActive());
 
+        // Disabling desktop alarms while an alarm overlay is up clears it without mutating m_doc.
         const QJsonObject docSnapshot = backend.m_doc;
         backend.setDesktopAlarms(false);
         QVERIFY(backend.m_alertId.isEmpty());

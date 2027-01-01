@@ -609,6 +609,8 @@ void Backend::setClockSound(const QString &sound) {
         next.insert(QStringLiteral("settings"), settings);
         mutate(touchExported(next, QDateTime::currentMSecsSinceEpoch()));
     }
+    if (effectiveClockSound() == QLatin1String("OFF"))
+        stopAlarmSound();
 }
 
 void Backend::setClockVolume(int percent) {
@@ -620,6 +622,8 @@ void Backend::setClockVolume(int percent) {
     auto next = m_doc;
     next.insert(QStringLiteral("settings"), settings);
     mutate(touchExported(next, QDateTime::currentMSecsSinceEpoch()));
+    if (effectiveClockVolume() <= 0)
+        stopAlarmSound();
 }
 
 void Backend::setDesktopAlarms(bool on) {
@@ -2681,6 +2685,8 @@ void Backend::checkAlarms() {
     } else if (m_page == QLatin1String("home") && minuteChanged) {
         emit changed();
     }
+    if (!m_desktopAlarms)
+        return;
     const auto settings = m_doc.value(QStringLiteral("settings")).toObject();
     const bool reminders = !settings.contains(QStringLiteral("habitReminders")) || settings.value(QStringLiteral("habitReminders")).toBool();
     if (!reminders)
