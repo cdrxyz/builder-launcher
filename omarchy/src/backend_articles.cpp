@@ -112,7 +112,8 @@ void Backend::tryArticleAttempt(const QString &url, const QList<ArticleFetchAtte
                                tryArticleAttempt(url, nextQueue, index + 1, teaser.isEmpty() ? article : teaser);
                            });
                    },
-                   attempt.userAgent, headers);
+                   attempt.userAgent, headers, true,
+                   [](const QUrl &u) { return isPublicArticleUrl(u.toString()); });
 }
 
 void Backend::commitFetchedArticle(const QJsonObject &body, const QString &url, bool openAfter) {
@@ -326,7 +327,8 @@ void Backend::tryPreviewAttempt(int gen, const QString &url, const QList<Article
                                tryPreviewAttempt(gen, url, queue, index + 1, teaser.isEmpty() ? article : teaser);
                            });
                    },
-                   attempt.userAgent, headers);
+                   attempt.userAgent, headers, true,
+                   [](const QUrl &u) { return isPublicArticleUrl(u.toString()); });
 }
 
 QString Backend::xaiFallbackBearer() const {
