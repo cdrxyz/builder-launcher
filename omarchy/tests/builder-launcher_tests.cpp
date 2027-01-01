@@ -248,6 +248,7 @@ private slots:
     void articleLinksHtmlAndPreview();
     void listViewMouseScrollDragReorderAndTaskEdit();
     void quoteRefreshSkipsFreshSymbols();
+    void desktopAlarmSettingsStayLocalAndOverrideSyncedSound();
 
 private:
     static void finishRemovals(Backend &backend) {
@@ -4829,6 +4830,31 @@ void BuilderLauncherTests::slashUpdateForceUpdatesAndHandlesErrors() {
     backend.forceUpdate();
     QTRY_COMPARE_WITH_TIMEOUT(backend.status(), QStringLiteral("Update failed: git fetch failed"), 3000);
 
+    // Settings Restart button invokes --restart-only --restart-now --show, and restartPending tracks state file.
+    const QByteArray prevUpdateDir = qgetenv("BUILDER_LAUNCHER_UPDATE_DIR");
+    qputenv("BUILDER_LAUNCHER_UPDATE_DIR", dir.path().toUtf8());
+    QCOMPARE(backend.restartPending(), false);
+    write(dir.path() + QStringLiteral("/restart-pending"), "1\n");
+    QCOMPARE(backend.restartPending(), true);
+
+    const QString restartLog = dir.path() + QStringLiteral("/restart.log");
+    const QString restartScript = dir.path() + QStringLiteral("/mock-restart.sh");
+    write(restartScript, QStringLiteral("#!/usr/bin/env bash\necho \"$*\" >> \"%1\"\n").arg(restartLog).toUtf8());
+    QVERIFY(QFile::setPermissions(restartScript, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
+    qputenv("BUILDER_LAUNCHER_UPDATE_BIN", restartScript.toUtf8());
+    backend.restartDesk();
+    QCOMPARE(backend.status(), QStringLiteral("Restarting…"));
+    QTRY_VERIFY_WITH_TIMEOUT([&]() {
+        QFile f(restartLog);
+        if (!f.open(QIODevice::ReadOnly))
+            return false;
+        return QString::fromUtf8(f.readAll()).contains(QStringLiteral("--restart-only --restart-now --show"));
+    }(), 3000);
+
+    if (prevUpdateDir.isEmpty())
+        qunsetenv("BUILDER_LAUNCHER_UPDATE_DIR");
+    else
+        qputenv("BUILDER_LAUNCHER_UPDATE_DIR", prevUpdateDir);
     if (prevBin.isEmpty())
         qunsetenv("BUILDER_LAUNCHER_UPDATE_BIN");
     else
@@ -5089,6 +5115,121 @@ void BuilderLauncherTests::quoteRefreshSkipsFreshSymbols() {
     QTRY_COMPARE_WITH_TIMEOUT(server.requests.size(), 3, 3000);
     QTRY_COMPARE_WITH_TIMEOUT(backend.m_quotesInFlight, 0, 3000);
     QVERIFY(server.requests.last().path.contains(QStringLiteral("symbol=NVDA")));
+}
+
+void BuilderLauncherTests::desktopAlarmSettingsStayLocalAndOverrideSyncedSound() {
+    QTemporaryDir home;
+    QVERIFY(home.isValid());
+    const QByteArray prevXdg = qgetenv("XDG_DATA_HOME");
+    qputenv("XDG_DATA_HOME", home.path().toUtf8());
+    auto restore = qScopeGuard([prevXdg]() {
+        if (prevXdg.isEmpty())
+            qunsetenv("XDG_DATA_HOME");
+        else
+            qputenv("XDG_DATA_HOME", prevXdg);
+    });
+
+    {
+        Backend backend;
+        backend.m_doc = emptyDoc(1000);
+        backend.m_dirty = false;
+
+        // Defaults follow synced settings and ring on this desk.
+        QCOMPARE(backend.desktopAlarms(), true);
+        QCOMPARE(backend.desktopClockSound(), QString());
+        QCOMPARE(backend.desktopClockVolume(), -1);
+        QCOMPARE(backend.effectiveClockSound(), QStringLiteral("PULSE"));
+        QCOMPARE(backend.effectiveClockVolume(), 50);
+
+        // Local overrides do not dirty or mutate the synced vault document.
+        backend.setDesktopClockSound(QStringLiteral("BELL"));
+        QCOMPARE(backend.desktopClockSound(), QStringLiteral("BELL"));
+        QCOMPARE(backend.effectiveClockSound(), QStringLiteral("BELL"));
+        QCOMPARE(backend.clockSound(), QStringLiteral("PULSE"));
+        QCOMPARE(backend.m_dirty, false);
+        QVERIFY(!backend.m_doc.value(QStringLiteral("settings")).toObject().contains(QStringLiteral("clockSound")));
+
+        backend.setDesktopClockVolume(125);
+        QCOMPARE(backend.desktopClockVolume(), 100);
+        backend.setDesktopClockVolume(25);
+        QCOMPARE(backend.desktopClockVolume(), 25);
+        QCOMPARE(backend.effectiveClockVolume(), 25);
+        QCOMPARE(backend.clockVolume(), 50);
+        QCOMPARE(backend.m_dirty, false);
+
+        // Turning desktop sound OFF silences testAlarmSound without changing synced clockSound.
+        backend.setDesktopClockSound(QStringLiteral("OFF"));
+        QCOMPARE(backend.effectiveClockSound(), QStringLiteral("OFF"));
+        backend.testAlarmSound();
+        QCOMPARE(backend.status(), QStringLiteral("Testing alarm sound."));
+
+        // Disabling desktop alarms skips due synced alarms and habit reminders completely (no alert, no sound, no lastFiredAt stamp).
+        const QDateTime pastDt = QDateTime::currentDateTime().addSecs(-120);
+        QJsonObject alarm{{QStringLiteral("id"), QStringLiteral("a-phone-only")},
+                          {QStringLiteral("hour"), pastDt.time().hour()},
+                          {QStringLiteral("minute"), pastDt.time().minute()},
+                          {QStringLiteral("enabled"), true},
+                          {QStringLiteral("label"), QStringLiteral("Phone Only")}};
+        backend.m_doc.insert(QStringLiteral("alarms"), QJsonArray{alarm});
+        QJsonObject habit = parseHabit(QStringLiteral("water daily"));
+        habit.insert(QStringLiteral("id"), QStringLiteral("h-phone-only"));
+        habit.insert(QStringLiteral("createdAt"), double(QDateTime::currentMSecsSinceEpoch() - 24LL * 3600 * 1000));
+        habit.insert(QStringLiteral("updatedAt"), 1000.0);
+        habit.insert(QStringLiteral("enabled"), true);
+        habit.insert(QStringLiteral("times"), QJsonArray{0});
+        backend.m_doc.insert(QStringLiteral("habits"), QJsonArray{habit});
+        backend.m_habitReminded.clear();
+        backend.m_dirty = false;
+
+        backend.setDesktopAlarms(false);
+        QCOMPARE(backend.desktopAlarms(), false);
+        QCOMPARE(backend.m_dirty, false);
+
+        backend.checkAlarms();
+        QVERIFY(backend.m_alertId.isEmpty());
+        QVERIFY(!backend.m_alarmSoundTimer.isActive());
+        QVERIFY(backend.m_habitReminded.isEmpty());
+        QCOMPARE(backend.m_dirty, false);
+        QVERIFY(backend.m_doc.value(QStringLiteral("alarms")).toArray().first().toObject().value(QStringLiteral("lastFiredAt")).isUndefined());
+
+        // Re-enabling fires the alarm; setting synced volume to 0 stops an active alarm sound immediately.
+        backend.setDesktopAlarms(true);
+        backend.setDesktopClockVolume(-1);
+        backend.checkAlarms();
+        QCOMPARE(backend.m_alertId, QStringLiteral("a-phone-only"));
+        QVERIFY(backend.m_alarmSoundTimer.isActive());
+        backend.setClockVolume(0);
+        QVERIFY(!backend.m_alarmSoundTimer.isActive());
+
+        // Disabling desktop alarms while an alarm overlay is up clears it without mutating m_doc.
+        const QJsonObject docSnapshot = backend.m_doc;
+        backend.setDesktopAlarms(false);
+        QVERIFY(backend.m_alertId.isEmpty());
+        QVERIFY(!backend.m_alarmSoundTimer.isActive());
+        QCOMPARE(backend.m_doc, docSnapshot);
+
+        // Save specific desktop values to verify reload from session.json.
+        backend.setDesktopClockSound(QStringLiteral("CHIME"));
+        backend.setDesktopClockVolume(35);
+    }
+
+    // Fresh Backend reloads local settings from session.json.
+    {
+        Backend reloaded;
+        QCOMPARE(reloaded.desktopAlarms(), false);
+        QCOMPARE(reloaded.desktopClockSound(), QStringLiteral("CHIME"));
+        QCOMPARE(reloaded.desktopClockVolume(), 35);
+        QCOMPARE(reloaded.effectiveClockSound(), QStringLiteral("CHIME"));
+        QCOMPARE(reloaded.effectiveClockVolume(), 35);
+
+        // Resetting back to synced clears overrides.
+        reloaded.setDesktopClockSound(QStringLiteral("SYNCED"));
+        reloaded.setDesktopClockVolume(-1);
+        reloaded.setDesktopAlarms(true);
+        QCOMPARE(reloaded.desktopClockSound(), QString());
+        QCOMPARE(reloaded.desktopClockVolume(), -1);
+        QCOMPARE(reloaded.desktopAlarms(), true);
+    }
 }
 
 QTEST_MAIN(BuilderLauncherTests)

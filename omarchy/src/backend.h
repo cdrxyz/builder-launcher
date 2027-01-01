@@ -98,6 +98,9 @@ class Backend : public QObject {
     Q_PROPERTY(QString stockInsert READ stockInsert NOTIFY changed)
     Q_PROPERTY(QString clockSound READ clockSound NOTIFY changed)
     Q_PROPERTY(int clockVolume READ clockVolume NOTIFY changed)
+    Q_PROPERTY(bool desktopAlarms READ desktopAlarms NOTIFY changed)
+    Q_PROPERTY(QString desktopClockSound READ desktopClockSound NOTIFY changed)
+    Q_PROPERTY(int desktopClockVolume READ desktopClockVolume NOTIFY changed)
     Q_PROPERTY(bool habitReminders READ habitReminders NOTIFY changed)
     Q_PROPERTY(QString habitSound READ habitSound NOTIFY changed)
     Q_PROPERTY(QVariantList weatherPlaceHits READ weatherPlaceHits NOTIFY changed)
@@ -137,6 +140,8 @@ class Backend : public QObject {
     Q_PROPERTY(QVariantList habitGraph READ habitGraph NOTIFY rowsChanged)
     Q_PROPERTY(QString commandHint READ commandHint NOTIFY changed)
     Q_PROPERTY(bool dirty READ dirty NOTIFY changed)
+    Q_PROPERTY(bool updating READ updating NOTIFY changed)
+    Q_PROPERTY(bool restartPending READ restartPending NOTIFY changed)
     Q_PROPERTY(bool asking READ asking NOTIFY changed)
     Q_PROPERTY(bool canBack READ canBack NOTIFY historyChanged)
     Q_PROPERTY(bool canForward READ canForward NOTIFY historyChanged)
@@ -239,6 +244,11 @@ public:
     QString stockInsert() const;
     QString clockSound() const;
     int clockVolume() const;
+    bool desktopAlarms() const { return m_desktopAlarms; }
+    QString desktopClockSound() const { return m_desktopClockSound; }
+    int desktopClockVolume() const { return m_desktopClockVolume; }
+    QString effectiveClockSound() const;
+    int effectiveClockVolume() const;
     bool habitReminders() const;
     QString habitSound() const;
     QVariantList weatherPlaceHits() const { return m_weatherPlaceHits; }
@@ -286,6 +296,8 @@ public:
     QVariantList habitGraph() const { return m_habitGraph; }
     QString commandHint() const;
     bool dirty() const { return m_dirty; }
+    bool updating() const { return m_updateProc != nullptr; }
+    bool restartPending() const;
     bool asking() const { return m_asking; }
     bool canBack() const { return m_historyIndex > 0; }
     bool canForward() const { return m_historyIndex + 1 < m_history.size(); }
@@ -341,6 +353,7 @@ public:
     Q_INVOKABLE void pull();
     Q_INVOKABLE void push();
     Q_INVOKABLE void forceUpdate();
+    Q_INVOKABLE void restartDesk();
     Q_INVOKABLE void signIn(const QString &email, const QString &password);
     Q_INVOKABLE void signUp(const QString &email, const QString &password, const QString &code);
     Q_INVOKABLE void joinWaitlist(const QString &email);
@@ -407,6 +420,9 @@ public:
     Q_INVOKABLE void pasteWatchlistCsv();
     Q_INVOKABLE void setClockSound(const QString &sound);
     Q_INVOKABLE void setClockVolume(int percent);
+    Q_INVOKABLE void setDesktopAlarms(bool on);
+    Q_INVOKABLE void setDesktopClockSound(const QString &sound);
+    Q_INVOKABLE void setDesktopClockVolume(int percent);
     Q_INVOKABLE void testAlarmSound();
     Q_INVOKABLE void setHabitReminders(bool on);
     Q_INVOKABLE void setHabitSound(const QString &sound);
@@ -697,6 +713,9 @@ private:
     bool m_quietFailed = false;
     bool m_includeAi = false;
     QString m_autoSyncMode = QStringLiteral("save");
+    bool m_desktopAlarms = true;
+    QString m_desktopClockSound;
+    int m_desktopClockVolume = -1;
     QVariantList m_weatherPlaceHits;
     int m_weatherSearchGen = 0;
     bool m_asking = false;

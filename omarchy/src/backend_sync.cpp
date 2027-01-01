@@ -609,6 +609,8 @@ void Backend::setClockSound(const QString &sound) {
         next.insert(QStringLiteral("settings"), settings);
         mutate(touchExported(next, QDateTime::currentMSecsSinceEpoch()));
     }
+    if (effectiveClockSound() == QLatin1String("OFF"))
+        stopAlarmSound();
 }
 
 void Backend::setClockVolume(int percent) {
@@ -620,6 +622,61 @@ void Backend::setClockVolume(int percent) {
     auto next = m_doc;
     next.insert(QStringLiteral("settings"), settings);
     mutate(touchExported(next, QDateTime::currentMSecsSinceEpoch()));
+    if (effectiveClockVolume() <= 0)
+        stopAlarmSound();
+}
+
+void Backend::setDesktopAlarms(bool on) {
+    if (m_desktopAlarms == on)
+        return;
+    m_desktopAlarms = on;
+    saveSession();
+    if (!on) {
+        for (int i = m_pendingAlerts.size() - 1; i >= 0; --i) {
+            if (!m_pendingAlerts.at(i).isTimer)
+                m_pendingAlerts.removeAt(i);
+        }
+        if (!m_alertId.isEmpty() && !m_alertIsTimer) {
+            m_alert.clear();
+            m_alertTime.clear();
+            m_alertId.clear();
+            m_alertIsTimer = false;
+            stopAlarmSound();
+            emit alertChanged();
+            showNextAlert();
+        }
+    }
+    emit changed();
+}
+
+void Backend::setDesktopClockSound(const QString &sound) {
+    const QString upper = sound.trimmed().toUpper();
+    QString next;
+    if (!upper.isEmpty() && upper != QLatin1String("SYNC") && upper != QLatin1String("SYNCED")) {
+        static const QStringList valid = {QStringLiteral("PULSE"),    QStringLiteral("CHIME"),   QStringLiteral("BELL"),
+                                          QStringLiteral("SOFT"),     QStringLiteral("CHIRP"),   QStringLiteral("TONE"),
+                                          QStringLiteral("ORTHODOX"), QStringLiteral("HUM"),     QStringLiteral("OFF")};
+        if (valid.contains(upper))
+            next = upper;
+    }
+    if (m_desktopClockSound == next)
+        return;
+    m_desktopClockSound = next;
+    saveSession();
+    if (effectiveClockSound() == QLatin1String("OFF"))
+        stopAlarmSound();
+    emit changed();
+}
+
+void Backend::setDesktopClockVolume(int percent) {
+    const int next = (percent < 0) ? -1 : qBound(0, percent, 100);
+    if (m_desktopClockVolume == next)
+        return;
+    m_desktopClockVolume = next;
+    saveSession();
+    if (effectiveClockVolume() <= 0)
+        stopAlarmSound();
+    emit changed();
 }
 
 void Backend::testAlarmSound() {
@@ -1314,7 +1371,59 @@ QString lastNonEmptyLine(const QString &text) {
     return {};
 }
 
+QString updateStateDir() {
+    const QString envDir = qEnvironmentVariable("BUILDER_LAUNCHER_UPDATE_DIR").trimmed();
+    if (!envDir.isEmpty())
+        return envDir;
+    const QString xdgState = qEnvironmentVariable("XDG_STATE_HOME").trimmed();
+    const QString base = xdgState.isEmpty() ? (QDir::homePath() + QStringLiteral("/.local/state")) : xdgState;
+    return base + QStringLiteral("/builder-launcher-update");
+}
+
+void launchDetachedRestart(const QString &restartBin) {
+    const QStringList restartArgs = {QStringLiteral("--restart-only"), QStringLiteral("--restart-now"),
+                                     QStringLiteral("--show")};
+    const bool skipSystemctl = qEnvironmentVariable("BUILDER_LAUNCHER_SKIP_SYSTEMCTL") == QLatin1String("1");
+    const QString systemdRun =
+        skipSystemctl ? QString() : QStandardPaths::findExecutable(QStringLiteral("systemd-run"));
+    bool launched = false;
+    if (!systemdRun.isEmpty()) {
+        const QString unit =
+            QStringLiteral("builder-launcher-restart-%1").arg(QDateTime::currentMSecsSinceEpoch());
+        QStringList unitArgs = {QStringLiteral("--user"),
+                                QStringLiteral("--quiet"),
+                                QStringLiteral("--collect"),
+                                QStringLiteral("-p"),
+                                QStringLiteral("KillMode=process"),
+                                QStringLiteral("--unit=") + unit,
+                                restartBin};
+        unitArgs.append(restartArgs);
+        launched = QProcess::startDetached(systemdRun, unitArgs);
+    }
+    if (!launched)
+        QProcess::startDetached(restartBin, restartArgs);
+}
+
 } // namespace
+
+bool Backend::restartPending() const {
+    return QFileInfo::exists(updateStateDir() + QStringLiteral("/restart-pending"));
+}
+
+void Backend::restartDesk() {
+    if (m_updateProc) {
+        setStatus(tr("Update already running…"));
+        return;
+    }
+    const QString updater = resolveUpdaterPath(true);
+    if (updater.isEmpty()) {
+        setStatus(tr("Updater not found. Run omarchy/bin/update --enable first."));
+        return;
+    }
+    saveVault();
+    setStatus(tr("Restarting…"));
+    launchDetachedRestart(updater);
+}
 
 void Backend::forceUpdate() {
     if (m_updateProc) {
@@ -1330,12 +1439,14 @@ void Backend::forceUpdate() {
     auto *proc = new QProcess(this);
     proc->setProcessChannelMode(QProcess::MergedChannels);
     m_updateProc = proc;
+    emit changed();
     setStatus(tr("Updating Builder Launcher…"));
 
     connect(proc, &QProcess::errorOccurred, this, [this, proc](QProcess::ProcessError err) {
         if (err != QProcess::FailedToStart || m_updateProc != proc)
             return;
         m_updateProc = nullptr;
+        emit changed();
         setStatus(tr("Update failed."));
         proc->deleteLater();
     });
@@ -1347,6 +1458,7 @@ void Backend::forceUpdate() {
                     return;
                 }
                 m_updateProc = nullptr;
+                emit changed();
                 const QString output = QString::fromUtf8(proc->readAll());
                 proc->deleteLater();
                 if (exitStatus != QProcess::NormalExit || exitCode != 0) {
@@ -1357,27 +1469,7 @@ void Backend::forceUpdate() {
                 saveVault();
                 setStatus(tr("Updated. Restarting…"));
                 const QString restartBin = resolveUpdaterPath(true).isEmpty() ? updater : resolveUpdaterPath(true);
-                const QStringList restartArgs = {QStringLiteral("--restart-only"), QStringLiteral("--restart-now"),
-                                                 QStringLiteral("--show")};
-                const bool skipSystemctl = qEnvironmentVariable("BUILDER_LAUNCHER_SKIP_SYSTEMCTL") == QLatin1String("1");
-                const QString systemdRun =
-                    skipSystemctl ? QString() : QStandardPaths::findExecutable(QStringLiteral("systemd-run"));
-                bool launched = false;
-                if (!systemdRun.isEmpty()) {
-                    const QString unit =
-                        QStringLiteral("builder-launcher-restart-%1").arg(QDateTime::currentMSecsSinceEpoch());
-                    QStringList unitArgs = {QStringLiteral("--user"),
-                                            QStringLiteral("--quiet"),
-                                            QStringLiteral("--collect"),
-                                            QStringLiteral("-p"),
-                                            QStringLiteral("KillMode=process"),
-                                            QStringLiteral("--unit=") + unit,
-                                            restartBin};
-                    unitArgs.append(restartArgs);
-                    launched = QProcess::startDetached(systemdRun, unitArgs);
-                }
-                if (!launched)
-                    QProcess::startDetached(restartBin, restartArgs);
+                launchDetachedRestart(restartBin);
             });
 
     proc->start(updater, {QStringLiteral("--force"), QStringLiteral("--no-restart")});
@@ -2290,8 +2382,8 @@ void Backend::checkpointPlayback(bool force, bool ended) {
 }
 
 void Backend::playAlarmChime() {
-    const QString name = clockSound();
-    const int vol = clockVolume();
+    const QString name = effectiveClockSound();
+    const int vol = effectiveClockVolume();
     if (name == QLatin1String("OFF") || vol <= 0)
         return;
     const QString event = name == QLatin1String("CHIME")  ? QStringLiteral("complete")
@@ -2578,39 +2670,41 @@ void Backend::snoozeAlert() {
 void Backend::checkAlarms() {
     const qint64 now = QDateTime::currentMSecsSinceEpoch();
     bool alarmFired = false;
-    const auto alarms = m_doc.value(QStringLiteral("alarms")).toArray();
-    for (const auto &value : alarms) {
-        const auto alarm = value.toObject();
-        if (!alarmDue(alarm, now))
-            continue;
-        const QString id = alarm.value(QStringLiteral("id")).toString();
-        QString label = alarm.value(QStringLiteral("label")).toString();
-        if (label.isEmpty())
-            label = tr("Alarm");
-        const QString timeText = formatAlarmTime(alarm.value(QStringLiteral("hour")).toInt(), alarm.value(QStringLiteral("minute")).toInt());
-        // Automated alarm firing updates lastFiredAt without pushing an undo entry.
-        m_doc = stampAlarmFired(m_doc, id, now);
-        ++m_editGen;
-        m_dirty = true;
-        alarmFired = true;
-        notify(label, timeText);
-        if (m_alertId.isEmpty()) {
-            m_alertId = id;
-            m_alert = label;
-            m_alertTime = timeText;
-            m_alertIsTimer = false;
-            startAlarmSound();
-            emit alertChanged();
-            // The desk may be hidden for the bar. The alarm screen lives on the window.
-            emit raiseRequested();
-        } else {
-            bool alreadyQueued = (m_alertId == id);
-            for (const auto &pending : m_pendingAlerts) {
-                if (pending.id == id)
-                    alreadyQueued = true;
+    if (m_desktopAlarms) {
+        const auto alarms = m_doc.value(QStringLiteral("alarms")).toArray();
+        for (const auto &value : alarms) {
+            const auto alarm = value.toObject();
+            if (!alarmDue(alarm, now))
+                continue;
+            const QString id = alarm.value(QStringLiteral("id")).toString();
+            QString label = alarm.value(QStringLiteral("label")).toString();
+            if (label.isEmpty())
+                label = tr("Alarm");
+            const QString timeText = formatAlarmTime(alarm.value(QStringLiteral("hour")).toInt(), alarm.value(QStringLiteral("minute")).toInt());
+            // Automated alarm firing updates lastFiredAt without pushing an undo entry.
+            m_doc = stampAlarmFired(m_doc, id, now);
+            ++m_editGen;
+            m_dirty = true;
+            alarmFired = true;
+            notify(label, timeText);
+            if (m_alertId.isEmpty()) {
+                m_alertId = id;
+                m_alert = label;
+                m_alertTime = timeText;
+                m_alertIsTimer = false;
+                startAlarmSound();
+                emit alertChanged();
+                // The desk may be hidden for the bar. The alarm screen lives on the window.
+                emit raiseRequested();
+            } else {
+                bool alreadyQueued = (m_alertId == id);
+                for (const auto &pending : m_pendingAlerts) {
+                    if (pending.id == id)
+                        alreadyQueued = true;
+                }
+                if (!alreadyQueued)
+                    m_pendingAlerts.append(PendingAlert{id, label, timeText, false});
             }
-            if (!alreadyQueued)
-                m_pendingAlerts.append(PendingAlert{id, label, timeText, false});
         }
     }
     const QString nowMinute = QDateTime::currentDateTime().toString(QStringLiteral("yyyy-MM-dd HH:mm"));
@@ -2626,6 +2720,8 @@ void Backend::checkAlarms() {
     } else if (m_page == QLatin1String("home") && minuteChanged) {
         emit changed();
     }
+    if (!m_desktopAlarms)
+        return;
     const auto settings = m_doc.value(QStringLiteral("settings")).toObject();
     const bool reminders = !settings.contains(QStringLiteral("habitReminders")) || settings.value(QStringLiteral("habitReminders")).toBool();
     if (!reminders)
@@ -2647,8 +2743,9 @@ void Backend::setHabitReminders(bool on) {
 }
 
 void Backend::playHabitSound(const QString &sound) {
-    const QString name = sound.toUpper();
-    if (name == QLatin1String("OFF"))
+    const QString name = (m_desktopClockSound.isEmpty() ? sound : m_desktopClockSound).toUpper();
+    const int vol = effectiveClockVolume();
+    if (name == QLatin1String("OFF") || vol <= 0)
         return;
     const QString event = name == QLatin1String("CHIME") ? QStringLiteral("complete")
         : name == QLatin1String("BELL")                  ? QStringLiteral("bell")
@@ -2658,7 +2755,13 @@ void Backend::playHabitSound(const QString &sound) {
         : name == QLatin1String("ORTHODOX")              ? QStringLiteral("dialog-information")
         : name == QLatin1String("HUM")                   ? QStringLiteral("audio-volume-change")
                                                          : QStringLiteral("message");
-    QProcess::startDetached(QStringLiteral("canberra-gtk-play"), {QStringLiteral("-i"), event});
+    if (m_desktopClockVolume >= 0) {
+        const double db = 20.0 * std::log10(std::max(0.01, double(vol) / 100.0));
+        QProcess::startDetached(QStringLiteral("canberra-gtk-play"),
+                                {QStringLiteral("-i"), event, QStringLiteral("-V"), QString::number(db, 'f', 1)});
+    } else {
+        QProcess::startDetached(QStringLiteral("canberra-gtk-play"), {QStringLiteral("-i"), event});
+    }
 }
 
 void Backend::setHabitSound(const QString &sound) {
