@@ -98,6 +98,9 @@ class Backend : public QObject {
     Q_PROPERTY(QString stockInsert READ stockInsert NOTIFY changed)
     Q_PROPERTY(QString clockSound READ clockSound NOTIFY changed)
     Q_PROPERTY(int clockVolume READ clockVolume NOTIFY changed)
+    Q_PROPERTY(bool desktopAlarms READ desktopAlarms NOTIFY changed)
+    Q_PROPERTY(QString desktopClockSound READ desktopClockSound NOTIFY changed)
+    Q_PROPERTY(int desktopClockVolume READ desktopClockVolume NOTIFY changed)
     Q_PROPERTY(bool habitReminders READ habitReminders NOTIFY changed)
     Q_PROPERTY(QString habitSound READ habitSound NOTIFY changed)
     Q_PROPERTY(QVariantList weatherPlaceHits READ weatherPlaceHits NOTIFY changed)
@@ -239,6 +242,11 @@ public:
     QString stockInsert() const;
     QString clockSound() const;
     int clockVolume() const;
+    bool desktopAlarms() const { return m_desktopAlarms; }
+    QString desktopClockSound() const { return m_desktopClockSound; }
+    int desktopClockVolume() const { return m_desktopClockVolume; }
+    QString effectiveClockSound() const;
+    int effectiveClockVolume() const;
     bool habitReminders() const;
     QString habitSound() const;
     QVariantList weatherPlaceHits() const { return m_weatherPlaceHits; }
@@ -407,6 +415,9 @@ public:
     Q_INVOKABLE void pasteWatchlistCsv();
     Q_INVOKABLE void setClockSound(const QString &sound);
     Q_INVOKABLE void setClockVolume(int percent);
+    Q_INVOKABLE void setDesktopAlarms(bool on);
+    Q_INVOKABLE void setDesktopClockSound(const QString &sound);
+    Q_INVOKABLE void setDesktopClockVolume(int percent);
     Q_INVOKABLE void testAlarmSound();
     Q_INVOKABLE void setHabitReminders(bool on);
     Q_INVOKABLE void setHabitSound(const QString &sound);
@@ -697,6 +708,9 @@ private:
     bool m_quietFailed = false;
     bool m_includeAi = false;
     QString m_autoSyncMode = QStringLiteral("save");
+    bool m_desktopAlarms = true;
+    QString m_desktopClockSound;
+    int m_desktopClockVolume = -1;
     QVariantList m_weatherPlaceHits;
     int m_weatherSearchGen = 0;
     bool m_asking = false;

@@ -812,6 +812,74 @@ Flickable {
         }
 
         Label { text: qsTr("Clock & Habits"); color: win.skin.muted; Layout.topMargin: 4 }
+        CheckBox {
+            text: qsTr("Ring alarms on this desk")
+            checked: backend.desktopAlarms
+            onToggled: backend.setDesktopAlarms(checked)
+        }
+        RowLayout {
+            Layout.fillWidth: true
+            spacing: 8
+            Label { text: qsTr("Desk sound"); color: win.skin.muted }
+            Flow {
+                Layout.fillWidth: true
+                spacing: 6
+                Repeater {
+                    model: [
+                        { id: "", label: qsTr("Synced") },
+                        { id: "OFF", label: qsTr("Off") },
+                        { id: "PULSE", label: qsTr("Pulse") },
+                        { id: "CHIME", label: qsTr("Chime") },
+                        { id: "BELL", label: qsTr("Bell") },
+                        { id: "SOFT", label: qsTr("Soft") },
+                        { id: "CHIRP", label: qsTr("Chirp") },
+                        { id: "TONE", label: qsTr("Tone") }
+                    ]
+                    Button {
+                        required property var modelData
+                        text: modelData.label
+                        highlighted: backend.desktopClockSound === modelData.id
+                        Material.accent: win.skin.accent
+                        onClicked: backend.setDesktopClockSound(modelData.id)
+                    }
+                }
+            }
+        }
+        RowLayout {
+            Layout.fillWidth: true
+            spacing: 8
+            Label { text: qsTr("Desk volume"); color: win.skin.muted }
+            Slider {
+                id: deskVolumeSlider
+                from: 0
+                to: 100
+                stepSize: 5
+                value: backend.desktopClockVolume >= 0 ? backend.desktopClockVolume : backend.clockVolume
+                Material.accent: win.skin.accent
+                Layout.fillWidth: true
+                onMoved: backend.setDesktopClockVolume(Math.round(value))
+            }
+            Label {
+                text: Math.round(deskVolumeSlider.value) + "%"
+                color: win.skin.muted
+                Layout.minimumWidth: 36
+            }
+            Button {
+                text: qsTr("Reset")
+                visible: backend.desktopClockVolume >= 0
+                onClicked: backend.setDesktopClockVolume(-1)
+            }
+            Button {
+                text: qsTr("Test sound")
+                onClicked: backend.testAlarmSound()
+            }
+        }
+        Label {
+            text: qsTr("Desk alarm settings stay on this computer and are never synced to your phone.")
+            wrapMode: Text.WordWrap
+            color: win.skin.muted
+            Layout.fillWidth: true
+        }
         RowLayout {
             Layout.fillWidth: true
             spacing: 8
@@ -856,10 +924,6 @@ Flickable {
                 text: Math.round(alarmVolumeSlider.value) + "%"
                 color: win.skin.muted
                 Layout.minimumWidth: 36
-            }
-            Button {
-                text: qsTr("Test sound")
-                onClicked: backend.testAlarmSound()
             }
         }
         CheckBox {

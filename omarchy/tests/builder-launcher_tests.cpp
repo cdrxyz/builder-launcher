@@ -248,6 +248,7 @@ private slots:
     void articleLinksHtmlAndPreview();
     void listViewMouseScrollDragReorderAndTaskEdit();
     void quoteRefreshSkipsFreshSymbols();
+    void desktopAlarmSettingsStayLocalAndOverrideSyncedSound();
 
 private:
     static void finishRemovals(Backend &backend) {
@@ -5089,6 +5090,108 @@ void BuilderLauncherTests::quoteRefreshSkipsFreshSymbols() {
     QTRY_COMPARE_WITH_TIMEOUT(server.requests.size(), 3, 3000);
     QTRY_COMPARE_WITH_TIMEOUT(backend.m_quotesInFlight, 0, 3000);
     QVERIFY(server.requests.last().path.contains(QStringLiteral("symbol=NVDA")));
+}
+
+void BuilderLauncherTests::desktopAlarmSettingsStayLocalAndOverrideSyncedSound() {
+    QTemporaryDir home;
+    QVERIFY(home.isValid());
+    const QByteArray prevXdg = qgetenv("XDG_DATA_HOME");
+    qputenv("XDG_DATA_HOME", home.path().toUtf8());
+    auto restore = qScopeGuard([prevXdg]() {
+        if (prevXdg.isEmpty())
+            qunsetenv("XDG_DATA_HOME");
+        else
+            qputenv("XDG_DATA_HOME", prevXdg);
+    });
+
+    {
+        Backend backend;
+        backend.m_doc = emptyDoc(1000);
+        backend.m_dirty = false;
+
+        // Defaults follow synced settings and ring on this desk.
+        QCOMPARE(backend.desktopAlarms(), true);
+        QCOMPARE(backend.desktopClockSound(), QString());
+        QCOMPARE(backend.desktopClockVolume(), -1);
+        QCOMPARE(backend.effectiveClockSound(), QStringLiteral("PULSE"));
+        QCOMPARE(backend.effectiveClockVolume(), 50);
+
+        // Local overrides do not dirty or mutate the synced vault document.
+        backend.setDesktopClockSound(QStringLiteral("BELL"));
+        QCOMPARE(backend.desktopClockSound(), QStringLiteral("BELL"));
+        QCOMPARE(backend.effectiveClockSound(), QStringLiteral("BELL"));
+        QCOMPARE(backend.clockSound(), QStringLiteral("PULSE"));
+        QCOMPARE(backend.m_dirty, false);
+        QVERIFY(!backend.m_doc.value(QStringLiteral("settings")).toObject().contains(QStringLiteral("clockSound")));
+
+        backend.setDesktopClockVolume(125);
+        QCOMPARE(backend.desktopClockVolume(), 100);
+        backend.setDesktopClockVolume(25);
+        QCOMPARE(backend.desktopClockVolume(), 25);
+        QCOMPARE(backend.effectiveClockVolume(), 25);
+        QCOMPARE(backend.clockVolume(), 50);
+        QCOMPARE(backend.m_dirty, false);
+
+        // Turning desktop sound OFF silences testAlarmSound without changing synced clockSound.
+        backend.setDesktopClockSound(QStringLiteral("OFF"));
+        QCOMPARE(backend.effectiveClockSound(), QStringLiteral("OFF"));
+        backend.testAlarmSound();
+        QCOMPARE(backend.status(), QStringLiteral("Testing alarm sound."));
+
+        // Disabling desktop alarms skips due synced alarms completely (no alert, no sound, no lastFiredAt stamp).
+        const QDateTime pastDt = QDateTime::currentDateTime().addSecs(-120);
+        QJsonObject alarm{{QStringLiteral("id"), QStringLiteral("a-phone-only")},
+                          {QStringLiteral("hour"), pastDt.time().hour()},
+                          {QStringLiteral("minute"), pastDt.time().minute()},
+                          {QStringLiteral("enabled"), true},
+                          {QStringLiteral("label"), QStringLiteral("Phone Only")}};
+        backend.m_doc.insert(QStringLiteral("alarms"), QJsonArray{alarm});
+        backend.m_dirty = false;
+
+        backend.setDesktopAlarms(false);
+        QCOMPARE(backend.desktopAlarms(), false);
+        QCOMPARE(backend.m_dirty, false);
+
+        backend.checkAlarms();
+        QVERIFY(backend.m_alertId.isEmpty());
+        QVERIFY(!backend.m_alarmSoundTimer.isActive());
+        QCOMPARE(backend.m_dirty, false);
+        QVERIFY(backend.m_doc.value(QStringLiteral("alarms")).toArray().first().toObject().value(QStringLiteral("lastFiredAt")).isUndefined());
+
+        // Re-enabling fires the alarm; disabling while ringing stops sound and clears the alarm overlay without mutating m_doc.
+        backend.setDesktopAlarms(true);
+        backend.checkAlarms();
+        QCOMPARE(backend.m_alertId, QStringLiteral("a-phone-only"));
+        QVERIFY(backend.m_alarmSoundTimer.isActive());
+
+        const QJsonObject docSnapshot = backend.m_doc;
+        backend.setDesktopAlarms(false);
+        QVERIFY(backend.m_alertId.isEmpty());
+        QVERIFY(!backend.m_alarmSoundTimer.isActive());
+        QCOMPARE(backend.m_doc, docSnapshot);
+
+        // Save specific desktop values to verify reload from session.json.
+        backend.setDesktopClockSound(QStringLiteral("CHIME"));
+        backend.setDesktopClockVolume(35);
+    }
+
+    // Fresh Backend reloads local settings from session.json.
+    {
+        Backend reloaded;
+        QCOMPARE(reloaded.desktopAlarms(), false);
+        QCOMPARE(reloaded.desktopClockSound(), QStringLiteral("CHIME"));
+        QCOMPARE(reloaded.desktopClockVolume(), 35);
+        QCOMPARE(reloaded.effectiveClockSound(), QStringLiteral("CHIME"));
+        QCOMPARE(reloaded.effectiveClockVolume(), 35);
+
+        // Resetting back to synced clears overrides.
+        reloaded.setDesktopClockSound(QStringLiteral("SYNCED"));
+        reloaded.setDesktopClockVolume(-1);
+        reloaded.setDesktopAlarms(true);
+        QCOMPARE(reloaded.desktopClockSound(), QString());
+        QCOMPARE(reloaded.desktopClockVolume(), -1);
+        QCOMPARE(reloaded.desktopAlarms(), true);
+    }
 }
 
 QTEST_MAIN(BuilderLauncherTests)

@@ -122,6 +122,16 @@ QString normalizeSoundId(const QString &raw) {
     return valid.contains(upper) ? upper : QStringLiteral("PULSE");
 }
 
+QString normalizeDesktopSoundId(const QString &raw) {
+    const QString upper = raw.trimmed().toUpper();
+    if (upper.isEmpty() || upper == QLatin1String("SYNC") || upper == QLatin1String("SYNCED"))
+        return QString();
+    static const QStringList valid = {QStringLiteral("PULSE"),   QStringLiteral("CHIME"),   QStringLiteral("BELL"),
+                                      QStringLiteral("SOFT"),    QStringLiteral("CHIRP"),   QStringLiteral("TONE"),
+                                      QStringLiteral("ORTHODOX"), QStringLiteral("HUM"),     QStringLiteral("OFF")};
+    return valid.contains(upper) ? upper : QString();
+}
+
 } // namespace
 
 Backend::Backend(QObject *parent)
@@ -382,6 +392,16 @@ void Backend::loadLocal() {
     m_includeAi = session.value(QStringLiteral("includeAi")).toBool();
     m_autoSyncMode = normalizeAutoSyncMode(session.value(QStringLiteral("autoSyncMode")).toString());
     m_backgroundSync.setInterval(m_autoSyncMode == QLatin1String("30s") ? 30000 : int(BACKGROUND_SYNC_MS));
+    m_desktopAlarms = !session.contains(QStringLiteral("desktopAlarms")) ||
+                      session.value(QStringLiteral("desktopAlarms")).toBool(true);
+    m_desktopClockSound = normalizeDesktopSoundId(session.value(QStringLiteral("desktopClockSound")).toString());
+    if (session.contains(QStringLiteral("desktopClockVolume")) &&
+        session.value(QStringLiteral("desktopClockVolume")).isDouble()) {
+        const int v = qRound(session.value(QStringLiteral("desktopClockVolume")).toDouble());
+        m_desktopClockVolume = (v < 0) ? -1 : qBound(0, v, 100);
+    } else {
+        m_desktopClockVolume = -1;
+    }
     const QString savedVoice = session.value(QStringLiteral("articleVoice")).toString();
     if (!savedVoice.isEmpty())
         m_articleVoice = normalizeArticleVoice(savedVoice);
@@ -423,6 +443,11 @@ void Backend::saveSession() {
     payload.insert(QStringLiteral("includeAi"), m_includeAi);
     payload.insert(QStringLiteral("autoSyncMode"), m_autoSyncMode);
     payload.insert(QStringLiteral("articleVoice"), articleVoice());
+    payload.insert(QStringLiteral("desktopAlarms"), m_desktopAlarms);
+    if (!m_desktopClockSound.isEmpty())
+        payload.insert(QStringLiteral("desktopClockSound"), m_desktopClockSound);
+    if (m_desktopClockVolume >= 0)
+        payload.insert(QStringLiteral("desktopClockVolume"), m_desktopClockVolume);
     writePrivate(dataDir() + QStringLiteral("/session.json"), QJsonDocument(payload).toJson(QJsonDocument::Compact));
 }
 
@@ -1129,6 +1154,14 @@ int Backend::clockVolume() const {
     if (!val.isDouble())
         return 50;
     return qBound(0, qRound(val.toDouble()), 100);
+}
+
+QString Backend::effectiveClockSound() const {
+    return m_desktopClockSound.isEmpty() ? clockSound() : m_desktopClockSound;
+}
+
+int Backend::effectiveClockVolume() const {
+    return m_desktopClockVolume >= 0 ? m_desktopClockVolume : clockVolume();
 }
 
 bool Backend::habitReminders() const {
