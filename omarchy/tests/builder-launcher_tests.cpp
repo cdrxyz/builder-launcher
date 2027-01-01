@@ -4830,6 +4830,31 @@ void BuilderLauncherTests::slashUpdateForceUpdatesAndHandlesErrors() {
     backend.forceUpdate();
     QTRY_COMPARE_WITH_TIMEOUT(backend.status(), QStringLiteral("Update failed: git fetch failed"), 3000);
 
+    // Settings Restart button invokes --restart-only --restart-now --show, and restartPending tracks state file.
+    const QByteArray prevUpdateDir = qgetenv("BUILDER_LAUNCHER_UPDATE_DIR");
+    qputenv("BUILDER_LAUNCHER_UPDATE_DIR", dir.path().toUtf8());
+    QCOMPARE(backend.restartPending(), false);
+    write(dir.path() + QStringLiteral("/restart-pending"), "1\n");
+    QCOMPARE(backend.restartPending(), true);
+
+    const QString restartLog = dir.path() + QStringLiteral("/restart.log");
+    const QString restartScript = dir.path() + QStringLiteral("/mock-restart.sh");
+    write(restartScript, QStringLiteral("#!/usr/bin/env bash\necho \"$*\" >> \"%1\"\n").arg(restartLog).toUtf8());
+    QVERIFY(QFile::setPermissions(restartScript, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
+    qputenv("BUILDER_LAUNCHER_UPDATE_BIN", restartScript.toUtf8());
+    backend.restartDesk();
+    QCOMPARE(backend.status(), QStringLiteral("Restarting…"));
+    QTRY_VERIFY_WITH_TIMEOUT([&]() {
+        QFile f(restartLog);
+        if (!f.open(QIODevice::ReadOnly))
+            return false;
+        return QString::fromUtf8(f.readAll()).contains(QStringLiteral("--restart-only --restart-now --show"));
+    }(), 3000);
+
+    if (prevUpdateDir.isEmpty())
+        qunsetenv("BUILDER_LAUNCHER_UPDATE_DIR");
+    else
+        qputenv("BUILDER_LAUNCHER_UPDATE_DIR", prevUpdateDir);
     if (prevBin.isEmpty())
         qunsetenv("BUILDER_LAUNCHER_UPDATE_BIN");
     else

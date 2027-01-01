@@ -1126,5 +1126,30 @@ Flickable {
             color: win.skin.muted
             Layout.fillWidth: true
         }
+
+        Label { text: qsTr("App"); color: win.skin.muted; Layout.topMargin: 4 }
+        Label {
+            visible: backend.restartPending
+            text: qsTr("An update is ready. Restart to apply it.")
+            wrapMode: Text.WordWrap
+            color: win.skin.accent
+            Layout.fillWidth: true
+        }
+        Flow {
+            Layout.fillWidth: true
+            spacing: 8
+            Button {
+                text: backend.updating ? qsTr("Updating…") : qsTr("Update now")
+                enabled: !backend.updating
+                onClicked: backend.forceUpdate()
+            }
+            Button {
+                text: qsTr("Restart")
+                enabled: !backend.updating
+                highlighted: backend.restartPending
+                Material.accent: win.skin.accent
+                onClicked: backend.restartDesk()
+            }
+        }
     }
 }

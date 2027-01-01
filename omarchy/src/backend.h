@@ -140,6 +140,8 @@ class Backend : public QObject {
     Q_PROPERTY(QVariantList habitGraph READ habitGraph NOTIFY rowsChanged)
     Q_PROPERTY(QString commandHint READ commandHint NOTIFY changed)
     Q_PROPERTY(bool dirty READ dirty NOTIFY changed)
+    Q_PROPERTY(bool updating READ updating NOTIFY changed)
+    Q_PROPERTY(bool restartPending READ restartPending NOTIFY changed)
     Q_PROPERTY(bool asking READ asking NOTIFY changed)
     Q_PROPERTY(bool canBack READ canBack NOTIFY historyChanged)
     Q_PROPERTY(bool canForward READ canForward NOTIFY historyChanged)
@@ -294,6 +296,8 @@ public:
     QVariantList habitGraph() const { return m_habitGraph; }
     QString commandHint() const;
     bool dirty() const { return m_dirty; }
+    bool updating() const { return m_updateProc != nullptr; }
+    bool restartPending() const;
     bool asking() const { return m_asking; }
     bool canBack() const { return m_historyIndex > 0; }
     bool canForward() const { return m_historyIndex + 1 < m_history.size(); }
@@ -349,6 +353,7 @@ public:
     Q_INVOKABLE void pull();
     Q_INVOKABLE void push();
     Q_INVOKABLE void forceUpdate();
+    Q_INVOKABLE void restartDesk();
     Q_INVOKABLE void signIn(const QString &email, const QString &password);
     Q_INVOKABLE void signUp(const QString &email, const QString &password, const QString &code);
     Q_INVOKABLE void joinWaitlist(const QString &email);
