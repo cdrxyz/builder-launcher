@@ -156,7 +156,7 @@ class ReadsRepository(
             val key = "${attempt.url}|${attempt.ua}|${attempt.referer}"
             if (!tried.add(key)) continue
             val downloaded = download(attempt.url, attempt.ua, attempt.referer) ?: continue
-            val amp = ArticleExtract.ampUrl(downloaded.html, downloaded.url)
+            val amp = queueableAmp(ArticleExtract.ampUrl(downloaded.html, downloaded.url))
             if (amp != null && live.none { it.url == amp }) live.add(LiveAttempt(amp, USER_AGENT))
             consider(downloaded, archive = false)?.let { return@withContext it }
         }
@@ -192,6 +192,10 @@ class ReadsRepository(
         val seen = mutableSetOf<String>()
         repeat(8) {
             if (!seen.add(current)) return null
+            // Every URL that reaches the request — the pasted start URL, an
+            // enqueue AMP copy, a wayback candidate, a manual redirect — must
+            // pass the same public-host rule as the start URL.
+            if (Reads.publicUri(current) == null) return null
             val builder = Request.Builder()
                 .url(current)
                 .header("User-Agent", ua)
@@ -239,6 +243,10 @@ class ReadsRepository(
     companion object {
         const val USER_AGENT = "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 BuilderLauncher"
         const val MAX_BYTES = 1_500_000
+
+        // An AMP copy enters the download queue from publisher HTML, so it must
+        // pass the same public-host rule as the pasted start URL.
+        internal fun queueableAmp(amp: String?): String? = amp?.let { Reads.fetchUrl(it) }
 
         internal fun readBounded(input: InputStream, maxBytes: Int = MAX_BYTES): ByteArray {
             val out = ByteArrayOutputStream()

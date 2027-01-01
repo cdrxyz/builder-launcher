@@ -309,6 +309,19 @@ class ReadsTest {
     }
 
     @Test
+    fun ampCopyJoinsTheQueueOnlyWhenItPassesThePublicHostRule() {
+        assertEquals(
+            "https://example.com/amp/story",
+            ReadsRepository.queueableAmp("https://example.com/amp/story"),
+        )
+        assertNull(ReadsRepository.queueableAmp("http://10.0.0.1/admin"))
+        assertNull(ReadsRepository.queueableAmp("http://127.0.0.1:1234/v1/models"))
+        assertNull(ReadsRepository.queueableAmp("http://169.254.169.254/latest/meta-data/"))
+        assertNull(ReadsRepository.queueableAmp("file:///etc/hosts"))
+        assertNull(ReadsRepository.queueableAmp(null))
+    }
+
+    @Test
     fun longPaywallSalesPitchIsStillATeaser() {
         val pitch = "The bull case for 2026\nSubscribe to unlock this article\nTry unlimited access\nOnly CA$1 for 4 weeks\n" +
             "Then cancel anytime. ".repeat(90)
